@@ -5,6 +5,20 @@
 
 ## [Unreleased]
 
+### CP8 — MBQC 編譯器與 T1 引擎 · MBQC compiler and the T1 engine
+
+- P2 `qcsope.compiler.native`：電路 → J(α)/CZ/MZ 原生指令（ZXZ Euler，多 qubit 巨集含 ccx/ccz/cswap），`rules.yaml` 角度化簡規則 · native decomposition with YAML rewrite rules
+- P3 `qcsope.compiler.pattern`：DKP 量測圖樣（適應角度 (−1)^{⊕x}θ + (⊕z)π）、Mhalla–Perdrix gflow、feed-forward 判定 · measurement patterns and gflow
+- P4 `qcsope.compiler.fusion` 與 `stabilizer`：GHZ-3 資源態 + type-II fusion 網路、邊方向指派、符號 GF(2) 穩定子 tableau 推得 byproduct · fusion networks with symbolic byproducts
+- `qcsope.compiler.modules`：QHDL `fbqc` 區塊（產生器、fusion、mx_static／mx_eo／mz 量測模組、開關、延遲線、feed-forward 鏈）；instrument 由 CP6 基元萃取並跨實例快取；L2 MZI 以晶片溫度網格內插 · module inventory and instruments
+- `qcsope.compiler.plan`：`CostVector`、`InstrumentCostModel`、`FBQCPathGenerator`、`PathSelector`（硬限制過濾、束搜尋、Pareto front、`explain`）· cost model and path search (spec §10.6)
+- `qcsope.compiler.schedule`（P6）：延遲線指派、feed-forward 規則、COMP-E021／E040／E041；`compile_mbqc`、`multiplexing="auto"` 求解 · scheduling and the multiplexing solver
+- `qcsope.engines.t1`：qubit 軌跡引擎（Kraus 抽樣、純化抽樣混合態、erasure 標記、SIM-E003／E004、與態無關事件的向量化預抽樣、`condition_on_heralds` 變異數縮減、每條軌跡一個 EnvironmentSample）· the T1 trajectory engine
+- `qcsope.backends.fbqc` 與 `VirtualBackend`：多 qubit 電路在 FBQC 裝置上自動走 T1；manifest 記錄多工度、預估與實際成功率、abort budget · backend integration
+- `devices/photonic/p2_fbqc_small.qhdl.yaml`（由 `tools/gen_p2_fbqc.py` 產生）；QHDL schema 新增 `fbqc` 區塊；`QuantumCircuit.ccz`／`cswap` · FBQC device and schema
+- 測試 AC-08.1–AC-08.9：隨機電路的 P2/P3 么正驗證與 golden 節點數（Bell 3、GHZ-3 5、Grover-2 10）；每個 COMP 錯誤碼在 MBQC 路線上的觸發；軌跡平均 = 密度矩陣；L0 Bell/GHZ 計數與理論多工成功率；文獻預設下的 accepted_fraction、保真度下界與 noise budget；feed-forward 鏈加長的單調代價；自動 M；成本模型 (a)–(f)；晶片溫度使兩個 MZI 相位誤差相關（independence_assumption 時消失）· acceptance tests
+- 已知限制：成本模型的不保真度為各基元相加的保守值（文獻 Bell 預估 0.96，T1 量得 ≥ 0.99）；文獻預設的 shot 成功率約 2 × 10⁻⁵，需條件化抽樣；MBQC 路線尚不支援 reset 與中途量測 · known limitations
+
 ### CP7 — 後端、MockLab 與校正 · Backends, MockLab and calibration
 
 - `qcsope.backends.drivers`：驅動抽象介面（加熱器、開關、波片、EO、光源調諧、延遲台、探測器、時序控制器）、`DriverSet`、`apply_control`、`apply_pir`（BACK-E004）· driver interfaces and PIR hand-off

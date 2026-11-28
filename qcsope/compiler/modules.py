@@ -36,7 +36,7 @@ from qcsope.channels.primitives import (
     extract_preparation,
 )
 from qcsope.compiler.synthesis import synthesize_mzi
-from qcsope.errors import CompileError
+from qcsope.errors import CompileError, PhysicsError
 from qcsope.hardware import RealizedDevice
 from qcsope.physics import NOMINAL_ENVIRONMENT, EnvironmentSample, build_component, component_params
 from qcsope.physics.base import ModeTransfer
@@ -98,9 +98,17 @@ def inventory(rd: RealizedDevice) -> FBQCInventory:
     """解析 ``fbqc`` 區塊 / parse the ``fbqc`` block.
 
     Raises:
-        CompileError: COMP-E020，裝置沒有 FBQC 模組（多 qubit 電路無可行實作）/ no FBQC modules.
+        CompileError: COMP-E020，裝置沒有 FBQC 模組（多 qubit 電路無可行實作）/ no FBQC modules;
+            COMP-E010，FBQC 路線目前只支援 dual-rail 編碼 / the FBQC route supports dual-rail only.
     """
     raw = rd.device.raw.get("fbqc")
+    encoding = str(((rd.device.raw.get("device") or {}).get("encoding") or {}).get("primary", "dual_rail"))
+    if encoding != "dual_rail":
+        raise CompileError(
+            "COMP-E010",
+            f"FBQC 路線只支援 dual-rail 編碼，裝置為 '{encoding}'",
+            f"the FBQC route supports dual-rail encoding only; the device uses '{encoding}'",
+        )
     if not isinstance(raw, Mapping):
         raise CompileError(
             "COMP-E020",
@@ -259,9 +267,16 @@ class ModuleInstruments:
     def _x_basis(self, mzi: str, rng: tuple[float, float]) -> Any:
         """MZI 固定在 X 基底（|+⟩ → bit 0）/ the MZI fixed to the X basis."""
         if mzi not in self._xsyn:
-            self._xsyn[mzi] = synthesize_mzi(
-                self.known, mzi, math.pi / 2, 0.0, self.wavelength_m, rng, self._env_nominal, "measure"
-            )
+            try:
+                self._xsyn[mzi] = synthesize_mzi(
+                    self.known, mzi, math.pi / 2, 0.0, self.wavelength_m, rng, self._env_nominal, "measure"
+                )
+            except PhysicsError as e:
+                raise CompileError(
+                    "COMP-E050",
+                    f"{mzi} 無法合成 X 基底量測：{e.message_zh}",
+                    f"cannot synthesize the X-basis measurement on {mzi}: {e.message_en}",
+                ) from e
         return self._xsyn[mzi]
 
     def _extract(self, kind: str, copy: int, angle: float, env: EnvironmentSample) -> Instrument:

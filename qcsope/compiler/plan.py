@@ -544,7 +544,7 @@ class PathSelector:
             if kind and group in self.inventory:
                 have = self.inventory[group].get(kind, 0)
                 if v > have:
-                    return f"device resources: {k} needs {v}, device has {have}"
+                    return f"COMP-E030: device resources: {k} needs {v}, device has {have}"
         for k, lim in dict(opts.max_resources or {}).items():
             if res.get(k, 0) > lim:
                 return f"max_resources: {k} = {res.get(k, 0)} > {lim}"
@@ -559,7 +559,8 @@ class PathSelector:
         """選擇路徑 / select paths.
 
         Raises:
-            CompileError: COMP-E021（只剩熱光 feed-forward）、COMP-E060（無可行解）。
+            CompileError: COMP-E021（只剩熱光 feed-forward）、COMP-E030（裝置資源不足）、COMP-E041（截止時間）、
+                COMP-E060（使用者限制下無可行解 / infeasible under user constraints）。
         """
         rejected: list[tuple[CandidatePath, str]] = []
         feasible: list[list[CandidatePath]] = []
@@ -575,14 +576,7 @@ class PathSelector:
                     ok.append(c)
             if cands and not ok:
                 reasons = [r for p, r in rejected if p.logical_op_index == cands[0].logical_op_index]
-                if all(r.startswith("COMP-E021") for r in reasons):
-                    raise CompileError(
-                        "COMP-E021",
-                        f"操作 {cands[0].logical_op_index} 只能以熱光（慢速）致動器做 feed-forward",
-                        f"op {cands[0].logical_op_index} can only do feed-forward with a slow thermo-optic actuator",
-                        "裝置需要電光（mx_eo）量測模組",
-                        "the device needs electro-optic (mx_eo) measurement modules",
-                    )
+                self._device_limit(cands[0].logical_op_index, reasons)
                 self._infeasible(cands, reasons)
             feasible.append(
                 sorted(ok, key=lambda c: _score(c.cost, options.optimization_objective, options.weights))
@@ -623,6 +617,45 @@ class PathSelector:
         front = _pareto([b[1] for b in beam])
         alts = {ok[0].logical_op_index: tuple(ok) for ok in feasible if ok}
         return PhysicalPlan(chosen, tuple(rejected), cost, front, alts, options.optimization_objective)
+
+    @staticmethod
+    def _device_limit(op_index: int, reasons: Sequence[str]) -> None:
+        """每條候選都被裝置本身擋下時，拋出對應的具體錯誤碼 / when every candidate is blocked by the
+        device itself (not by a user constraint), raise the specific code.
+
+        Raises:
+            CompileError: 全部只能熱光 feed-forward → COMP-E021；有候選卡在截止時間 → COMP-E041；
+                其餘為裝置資源不足 → COMP-E030 / all thermo-optic only → E021; deadline → E041; else
+                device resources → E030.
+        """
+        codes = [{v.split(":", 1)[0] for v in r.split("; ") if v.startswith("COMP-E")} for r in reasons]
+        if not reasons or not all(codes):
+            return
+        flat = set().union(*codes)
+        if all("COMP-E021" in c for c in codes):
+            raise CompileError(
+                "COMP-E021",
+                f"操作 {op_index} 只能以熱光（慢速）致動器做 feed-forward",
+                f"op {op_index} can only do feed-forward with a slow thermo-optic actuator",
+                "裝置需要電光（mx_eo）量測模組",
+                "the device needs electro-optic (mx_eo) measurement modules",
+            )
+        detail = "; ".join(sorted({v for r in reasons for v in r.split("; ") if v.startswith("COMP-E")}))
+        if "COMP-E041" in flat:
+            raise CompileError(
+                "COMP-E041",
+                f"操作 {op_index} 的 feed-forward 截止時間無法滿足（{detail}）",
+                f"the feed-forward deadline of op {op_index} cannot be met ({detail})",
+                "使用較快的 feed-forward 路徑（FPGA）或較長的延遲線",
+                "use a faster feed-forward route (FPGA) or longer delay lines",
+            )
+        raise CompileError(
+            "COMP-E030",
+            f"操作 {op_index} 的裝置資源不足（{detail}）",
+            f"insufficient device resources for op {op_index} ({detail})",
+            "降低多工度或使用資源較多的裝置",
+            "lower the multiplexing or use a device with more resources",
+        )
 
     @staticmethod
     def _infeasible(cands: Sequence[CandidatePath], reasons: Sequence[str]) -> None:

@@ -278,21 +278,21 @@ def find_gflow(p: MeasurementPattern) -> tuple[dict[int, frozenset[int]], dict[i
 
 
 def pattern_has_gflow(p: MeasurementPattern) -> bool:
-    """圖樣是否有 gflow，且 ``measurement_order`` 與其層次相容 / whether a gflow exists and the
-    measurement order is compatible with its layers."""
-    res = find_gflow(p)
-    if res is None:
+    """圖樣是否有 gflow，且 ``measurement_order`` 與圖樣自己的 X/Z 依賴相容（每個依賴都先量測）。
+    Whether a gflow exists and the measurement order is compatible with the pattern's own X/Z
+    dependencies (every dependency is measured first).
+
+    注意：最大延遲 gflow 只用來判定存在性；圖樣實際使用的修正（DKP 的 causal flow）可以與它不同，
+    所以順序檢查針對圖樣的依賴，而不是針對找到的那個 gflow。
+    Note: the maximally delayed gflow only decides existence; the corrections the pattern actually
+    uses (the DKP causal flow) may differ, so the order is checked against the pattern's dependencies
+    rather than against that particular gflow.
+    """
+    if find_gflow(p) is None:
         return False
-    g, _layer = res
     pos = {v: i for i, v in enumerate(p.measurement_order)}
-    end = len(pos)
-    for u, s in g.items():
-        odd: set[int] = set()
-        for v in s:
-            odd ^= set(p.neighbours(v))
-        if u in s or u not in odd:
+    for v, n in p.nodes.items():
+        here = pos.get(v, len(pos))
+        if any(pos.get(d, len(pos)) >= here for d in (*n.x_deps, *n.z_deps)):
             return False
-        for v in (set(s) | odd) - {u}:
-            if pos.get(v, end) <= pos[u]:
-                return False
     return True

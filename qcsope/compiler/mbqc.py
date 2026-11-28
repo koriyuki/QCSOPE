@@ -238,7 +238,14 @@ def compile_mbqc(
         for p in plan.chosen
     )
     cost = combine_costs(c.cost for c in final)
-    cost = replace(cost, latency_s=max(cost.latency_s, sched.latency_s), duration_s=sched.duration_s)
+    res = {
+        **cost.resources,
+        "delay_length_m": math.ceil(sched.delay_length_m),
+        "delay_lines": sched.n_delay_lines,
+    }
+    cost = replace(
+        cost, latency_s=max(cost.latency_s, sched.latency_s), duration_s=sched.duration_s, resources=res
+    )
     plan = replace(plan, chosen=final, program_cost=cost)
     net = net.with_prediction(cost.success_probability)
     if (
