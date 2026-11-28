@@ -88,6 +88,8 @@ ignore = ["RUF001", "RUF002", "RUF003", "E501"]
 "tests/**" = ["N802", "N806"]
 # 物理符號（dn_dT、dT）沿用文獻寫法 / physics symbols keep their literature spelling
 "qcsope/physics/**" = ["N802", "N806", "N815"]
+# 擬合模型是在迴圈內定義並立即使用的閉包 / fit models are closures defined and used inside a loop
+"qcsope/calibration/routines.py" = ["B023"]
 
 # ---------------------------------------------------------------- mypy
 [tool.mypy]
@@ -146,6 +148,14 @@ layers = [
     "qcsope.hardware",
     "qcsope.kernels | qcsope.units | qcsope.rng",
 ]
+
+# 真實後端不得接觸隱藏真值（AC-07.4）/ the real backend must not reach the hidden truth (AC-07.4)
+[[tool.importlinter.contracts]]
+id = "real-backend-isolation"
+name = "RealBackend and calibration never import MockLab (hidden truth)"
+type = "forbidden"
+source_modules = ["qcsope.backends.real", "qcsope.calibration"]
+forbidden_modules = ["qcsope.backends.mocklab"]
 
 [[tool.importlinter.contracts]]
 id = "no-reference-deps"

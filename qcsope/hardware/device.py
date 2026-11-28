@@ -48,6 +48,7 @@ from qcsope.hardware.qhdl_parser import (
     merge_overlay_entries,
     parse_document,
 )
+from qcsope.hardware.thermal import CrosstalkLink, parse_crosstalk
 from qcsope.rng import make_generator
 
 __all__ = [
@@ -281,8 +282,10 @@ class RealizedDevice:
         twin_level: TwinLevel,
         diagnostics: tuple[Diagnostic, ...],
         calibration_sources: tuple[str, ...] = (),
+        thermal_calibration: tuple[CrosstalkLink, ...] = (),
     ) -> None:
         self.device = device
+        self.thermal_calibration = thermal_calibration
         self.seed = seed
         self.instance_id = instance_id
         self._instance = instance
@@ -400,6 +403,14 @@ class RealizedDevice:
                     new_cal.setdefault(cid, {})[fv.param] = ResolvedParam(
                         f"{cid}.{fv.param}", fv.value_si, fv.uncertainty_si, "calibration", fv.source_ref
                     )
+        thermal = {(ln.heater, ln.target): ln for ln in self.thermal_calibration}
+        if "thermal" in cal.extra:
+            try:
+                links = parse_crosstalk(cal.extra["thermal"], "calibration", tuple(dev.components))
+            except QHDLError as exc:
+                diags.add("QHDL-E012", exc.message_zh, exc.message_en, cal.source)
+                links = ()
+            thermal.update({(ln.heater, ln.target): ln for ln in links})
         level: TwinLevel = "V3-mock" if self.twin_level == "V3-mock" else "V3"
         return RealizedDevice(
             dev,
@@ -410,6 +421,7 @@ class RealizedDevice:
             level,
             self.diagnostics,
             (*self.calibration_sources, cal.source),
+            tuple(thermal.values()),
         )
 
     # -- identity --------------------------------------------------------------------------------
@@ -424,6 +436,7 @@ class RealizedDevice:
             "V3-mock",
             self.diagnostics,
             self.calibration_sources,
+            self.thermal_calibration,
         )
 
     def known(self) -> RealizedDevice:
@@ -446,11 +459,23 @@ class RealizedDevice:
             self.twin_level,
             self.diagnostics,
             self.calibration_sources,
+            self.thermal_calibration,
         )
+
+    def crosstalk_links(self) -> tuple[CrosstalkLink, ...]:
+        """有效的熱串擾鏈（calibration ≻ design）/ effective crosstalk links (calibration ≻ design).
+
+        Raises:
+            QHDLError: QHDL-E012，``thermal`` 區塊格式錯誤 / malformed ``thermal`` block.
+        """
+        design = parse_crosstalk(self.device.raw.get("thermal"), "design", tuple(self.device.components))
+        merged = {(ln.heater, ln.target): ln for ln in design}
+        merged.update({(ln.heater, ln.target): ln for ln in self.thermal_calibration})
+        return tuple(merged[k] for k in sorted(merged))
 
     def hash(self) -> str:
         """design + fabrication + instance + calibration 的雜湊 / hash incl. instance and calibration."""
-        payload = {
+        payload: dict[str, Any] = {
             "device": self.device.hash(),
             "instance_id": self.instance_id,
             "instance": {
@@ -462,6 +487,8 @@ class RealizedDevice:
                 for cid, v in sorted(self._calibration.items())
             },
         }
+        if self.thermal_calibration:
+            payload["thermal_calibration"] = [ln.to_json() for ln in self.thermal_calibration]
         return sha256_of(payload)
 
     def manifest_fields(self) -> dict[str, Any]:

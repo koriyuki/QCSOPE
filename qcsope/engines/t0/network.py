@@ -239,6 +239,11 @@ class NetworkBuilder:
                     dsum += c[k][1].real
                     wsum += c[k][2].real
             delays[i] = dsum / wsum if wsum > 0 else 0.0
+        in_delays = np.zeros(len(starts))
+        for j, c in enumerate(cols):
+            w = sum(v[2].real for k, v in c.items() if k in keys)
+            d = sum(v[1].real for k, v in c.items() if k in keys)
+            in_delays[j] = d / w if w > 0 else 0.0
         labels_in = tuple(f"{st.port}:{st.pol}" if st.pol else st.port for st in starts)
         labels_out = tuple(mode_label(c, p) for c, p in keys)
-        return LinearOpticalNetwork(s, labels_in, labels_out, delays)
+        return LinearOpticalNetwork(s, labels_in, labels_out, delays, in_delays)

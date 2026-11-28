@@ -76,6 +76,25 @@
         }
       }
     },
+    "thermal": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "crosstalk": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["heater", "target", "r_th"],
+            "properties": {
+              "heater": {"type": "string"},
+              "target": {"type": "string"},
+              "r_th": {"$ref": "#/$defs/quantity"}
+            }
+          }
+        }
+      }
+    },
     "presets": {"type": "object", "additionalProperties": {"type": "object"}}
   },
   "$defs": {

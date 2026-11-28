@@ -2,6 +2,9 @@
 
 φ = 2π n_air L / λ + φ_vib，n_air 由 Ciddor (1996) 與環境的氣壓、溫度、CO₂ 求得；τ = n_g L / c。
 φ = 2π n_air L / λ + φ_vib with n_air from Ciddor (1996) and the environment; τ = n_g L / c.
+
+L 含 runtime ``delay_stage``（電動平移台，HOM 延遲掃描）/ L includes the runtime ``delay_stage``
+(motorised stage for HOM delay scans).
 """
 
 from __future__ import annotations
@@ -61,7 +64,8 @@ class FreeSpacePath(PhysicalComponent):
         )
 
     def derive_dynamics(self, params: ParamMap, env: EnvironmentSample, wavelength_m: float) -> ModeTransfer:
-        length = self._get(params, "length")
+        # 電動平移台增加的光程 / extra path from a motorised delay stage
+        length = self._get(params, "length") + (self._opt(params, "delay_stage") or 0.0)
         n = self.n_air(params, env, wavelength_m)
         ng = group_index_numeric(lambda lam: self.n_air(params, env, lam), wavelength_m)
         if self.fidelity == "L0":

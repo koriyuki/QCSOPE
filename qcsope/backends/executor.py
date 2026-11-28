@@ -34,6 +34,7 @@ from qcsope.engines.t0.network import NetworkBuilder, PortMode
 from qcsope.engines.t0.wavepacket import ExponentialWavepacket, overlap
 from qcsope.errors import BackendError
 from qcsope.hardware import RealizedDevice, RuntimeState
+from qcsope.hardware.thermal import crosstalk_environment
 from qcsope.physics.base import DetectorResponse, SourceEmission
 from qcsope.physics.detectors.dynamics import apply_memory
 from qcsope.physics.env_model import EnvironmentModel
@@ -50,7 +51,9 @@ __all__ = [
     "pir_runtime",
     "sample_events",
     "shot_period",
+    "simulate_events",
     "wavelength_of",
+    "with_crosstalk",
 ]
 
 
@@ -110,6 +113,26 @@ def pir_runtime(rd: RealizedDevice, pir: PhysicalIR) -> RuntimeState:
     return rt
 
 
+def with_crosstalk(rd: RealizedDevice, runtime: RuntimeState, env: EnvironmentSample) -> EnvironmentSample:
+    """把熱串擾溫升（``thermal`` 區塊 × 加熱功率）加入環境樣本 / add crosstalk temperature rises.
+
+    已有的 ``crosstalk_delta_T`` 鍵（例如測試直接給定）會與計算值相加。
+    Existing ``crosstalk_delta_T`` keys (e.g. given directly by a test) are added to.
+    """
+    links = rd.crosstalk_links()
+    if not links:
+        return env
+    powers = {
+        ln.heater: runtime.get(f"{ln.heater}.power") if runtime.has(f"{ln.heater}.power") else 0.0
+        for ln in links
+    }
+    vals = dict(env.values)
+    for key, dt in crosstalk_environment(links, powers).items():
+        base = vals.get(key)
+        vals[key] = (base + dt) if base is not None else np.array([dt])
+    return EnvironmentSample(vals, env.seed_key)
+
+
 def wavelength_of(pir: PhysicalIR) -> float:
     v = pir.metadata.get("wavelength_m")
     return float(v) if isinstance(v, int | float) else 925e-9
@@ -139,7 +162,9 @@ def batch_physics(
     """
     opts = settings or ExecutionSettings()
     lam = wavelength_m if wavelength_m is not None else wavelength_of(pir)
-    nb = NetworkBuilder(rd, pir_runtime(rd, pir), env, lam, opts.overrides, opts.fidelity)
+    runtime = pir_runtime(rd, pir)
+    env = with_crosstalk(rd, runtime, env)
+    nb = NetworkBuilder(rd, runtime, env, lam, opts.overrides, opts.fidelity)
     sources = _triggered(pir)
     if not sources:
         raise BackendError("BACK-E002", "PIR 沒有觸發任何光源", "the PIR triggers no source")
@@ -164,6 +189,8 @@ def batch_physics(
     eye = np.eye(n_in, dtype=np.complex128)
     inputs: list[MixedInput] = []
     offsets = np.cumsum([0] + [len(e.modes_out) for e in emissions])
+    in_delay = net.input_delays_s if net.input_delays_s.size == n_in else np.zeros(n_in)
+    t_arrive = [float(np.mean(in_delay[offsets[k] : offsets[k + 1]])) for k in range(len(emissions))]
     for combo in itertools.product(*[sorted(e.distribution.items()) for e in emissions]):
         w = math.prod(p for _, p in combo)
         photons = []
@@ -174,7 +201,7 @@ def batch_physics(
                 origin.extend([k] * n_j)
         inp = MixedInput(w, tuple(photons))
         if len(set(origin)) >= 2:
-            inputs.extend(_distinguishable(inp, origin, emissions))
+            inputs.extend(_distinguishable(inp, origin, emissions, t_arrive))
         else:
             inputs.append(inp)
     occ = detector_occupations(net, inputs, FockEngine(opts.max_photons), tuple(windows))
@@ -203,23 +230,34 @@ def batch_physics(
 
 
 def _distinguishable(
-    inp: MixedInput, origin: Sequence[int], emissions: Sequence[SourceEmission]
+    inp: MixedInput,
+    origin: Sequence[int],
+    emissions: Sequence[SourceEmission],
+    arrival_s: Sequence[float] | None = None,
 ) -> list[MixedInput]:
     """不同光源的光子：波包 Gram 矩陣 + 正交雜質（x = √M）/ photons from different sources.
 
-    同一次發射的光子共享內部態與雜質分支；量子點以指數波包（γ = 1/τ、頻率偏移）表示。
+    同一次發射的光子共享內部態與雜質分支；量子點以指數波包（γ = 1/τ、中心頻率差、到達時間差）表示。
     每個發射以機率 x_k = √M_k 處於其波包，否則處於與其他發射正交的私有模式。
     Photons of one emission share the internal state and the impurity branch; QDs use exponential
-    wavepackets. Emission k is in its wavepacket with probability √M_k, otherwise private.
+    wavepackets (γ = 1/τ, centre-frequency difference, arrival-time difference). Emission k is in its
+    wavepacket with probability √M_k, otherwise private.
+
+    Args:
+        arrival_s: 每個發射到達輸出的平均群延遲（波包起點）/ mean group delay of each emission to the
+            outputs (wavepacket onset); None 為全部同時 / None = simultaneous.
     """
     kinds = sorted(set(origin))
     packets: dict[int, ExponentialWavepacket | None] = {}
     purity: dict[int, float] = {}
+    nu_ref = float(emissions[kinds[0]].internal.get("center_frequency_hz", 0.0))
     for k in kinds:
         em = emissions[k]
         tau = em.emission_delay_s
-        omega = 2.0 * math.pi * float(em.internal.get("frequency_offset_hz", 0.0))
-        packets[k] = ExponentialWavepacket(1.0 / tau, 0.0, omega) if tau > 0 else None
+        nu = float(em.internal.get("center_frequency_hz", nu_ref)) - nu_ref
+        omega = 2.0 * math.pi * (nu + float(em.internal.get("frequency_offset_hz", 0.0)))
+        t0 = float(arrival_s[k]) if arrival_s is not None else 0.0
+        packets[k] = ExponentialWavepacket(1.0 / tau, t0, omega) if tau > 0 else None
         m = float(em.internal.get("indistinguishability", em.internal.get("purity", 1.0)))
         purity[k] = math.sqrt(max(min(m, 1.0), 0.0))
     impure = [k for k in kinds if purity[k] < 1.0]
@@ -361,3 +399,26 @@ def environment_samples(
             env = model.nominal()
         out.append((size, env))
     return out
+
+
+def simulate_events(
+    rd: RealizedDevice, pir: PhysicalIR, n_shots: int, seed: int, settings: ExecutionSettings
+) -> tuple[EventBatch, float, tuple[str, ...], int]:
+    """完整的 T0 事件模擬（環境批次 → 物理 → 抽樣）/ full T0 event simulation.
+
+    Returns:
+        (事件, 最大截斷權重, 效應, 環境批數) / (events, max truncated weight, effects, env batches).
+    """
+    from qcsope.rng import make_generator
+
+    period = shot_period(pir)
+    batches: list[EventBatch] = []
+    trunc = 0.0
+    effects: set[str] = set()
+    envs = environment_samples(rd, pir, int(n_shots), seed, settings)
+    for b, (n_b, env) in enumerate(envs):
+        phys = batch_physics(rd, pir, env, settings)
+        trunc = max(trunc, phys.truncated_weight)
+        effects |= set(phys.effects)
+        batches.append(sample_events(phys, n_b, make_generator(seed, (2, b)), period))
+    return EventBatch.concatenate(batches), trunc, tuple(sorted(effects)), len(envs)
