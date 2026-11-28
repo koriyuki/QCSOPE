@@ -1,0 +1,160 @@
+"""通道波導幾何與有效折射率計算（spec §7.2、§7.3）。
+
+Channel-waveguide geometry and effective-index calculations (spec §7.2, §7.3).
+
+* L2：有效折射率法（EIM）——先解垂直 slab（TE），再以其有效折射率解水平 slab（TM，對應 quasi-TE）。
+  Effective-index method: vertical slab (TE) first, then the lateral slab (TM, for quasi-TE).
+* L3：2D 半向量有限差分（``mode_solver_fd.solve_modes_2d``），格點以子像素平均處理界面。
+  2D semi-vectorial finite differences with sub-pixel averaging at interfaces.
+* 耦合器超模：兩條相同核心，取最低兩個（偶、奇）模式，κ = (π/λ)(n_even − n_odd)。
+  Coupler supermodes: two identical cores, lowest two (even, odd) modes, κ = (π/λ)(n_even − n_odd).
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from functools import lru_cache
+
+import numpy as np
+from numpy.typing import NDArray
+
+from qcsope.errors import PhysicsError
+from qcsope.physics.em.mode_solver_fd import cell_grid, solve_modes_1d, solve_modes_2d
+from qcsope.physics.em.slab import slab_neff
+from qcsope.physics.materials import get_material
+
+__all__ = [
+    "ChannelGeometry",
+    "coupler_supermodes",
+    "eim_neff",
+    "fd_neff",
+    "group_index_numeric",
+]
+
+
+@dataclass(frozen=True, slots=True)
+class ChannelGeometry:
+    """矩形核心通道波導（完全蝕刻，四周為包覆層）/ rectangular fully-etched channel waveguide.
+
+    Attributes:
+        width / height: 核心寬與高（m）/ core width and height (m).
+        core / cladding: 材料名稱（``qcsope.physics.materials``）/ material names.
+    """
+
+    width: float
+    height: float
+    core: str
+    cladding: str
+
+    def indices(self, wavelength_m: float, temperature_k: float | None) -> tuple[float, float]:
+        """(n_core, n_clad) at λ, T."""
+        return (
+            get_material(self.core).n(wavelength_m, temperature_k),
+            get_material(self.cladding).n(wavelength_m, temperature_k),
+        )
+
+
+def _r(x: float) -> float:
+    """快取鍵用的四捨五入（12 位有效數字）/ rounding for cache keys (12 significant digits)."""
+    return float(f"{x:.12g}")
+
+
+@lru_cache(maxsize=4096)
+def _eim(width: float, height: float, n_core: float, n_clad: float, lam: float) -> float:
+    n_slab = slab_neff(lam, n_core, height, n_clad, pol="TE")
+    return slab_neff(lam, n_slab, width, n_clad, pol="TM")
+
+
+def eim_neff(geom: ChannelGeometry, wavelength_m: float, temperature_k: float | None = None) -> float:
+    """L2：quasi-TE 基模的有效折射率法 n_eff / effective-index-method n_eff of the quasi-TE mode."""
+    n_core, n_clad = geom.indices(wavelength_m, temperature_k)
+    return _eim(_r(geom.width), _r(geom.height), _r(n_core), _r(n_clad), _r(wavelength_m))
+
+
+def _fill_fraction(edges: NDArray[np.float64], lo: float, hi: float) -> NDArray[np.float64]:
+    """每個格子與 [lo, hi] 重疊的比例 / overlap fraction of each cell with [lo, hi]."""
+    left, right = edges[:-1], edges[1:]
+    out: NDArray[np.float64] = np.clip(np.minimum(right, hi) - np.maximum(left, lo), 0.0, None) / (
+        right - left
+    )
+    return out
+
+
+@lru_cache(maxsize=256)
+def _fd(width: float, height: float, n_core: float, n_clad: float, lam: float, h: float, pad: float) -> float:
+    nx = max(8, round((width + 2 * pad) / h))
+    ny = max(8, round((height + 2 * pad) / h))
+    x, hx = cell_grid(-(width / 2 + pad), width / 2 + pad, nx)
+    y, hy = cell_grid(-(height / 2 + pad), height / 2 + pad, ny)
+    fx = _fill_fraction(np.concatenate([x - hx / 2, [x[-1] + hx / 2]]), -width / 2, width / 2)
+    fy = _fill_fraction(np.concatenate([y - hy / 2, [y[-1] + hy / 2]]), -height / 2, height / 2)
+    frac = np.outer(fy, fx)
+    eps = n_clad**2 + (n_core**2 - n_clad**2) * frac
+    mode = solve_modes_2d(lam, x, y, np.sqrt(eps), pol="TE")[0]
+    return mode.n_eff
+
+
+def fd_neff(
+    geom: ChannelGeometry,
+    wavelength_m: float,
+    temperature_k: float | None = None,
+    resolution_m: float = 20e-9,
+    padding_m: float | None = None,
+) -> float:
+    """L3：2D 有限差分 quasi-TE 基模 n_eff / 2D finite-difference quasi-TE fundamental n_eff."""
+    n_core, n_clad = geom.indices(wavelength_m, temperature_k)
+    pad = padding_m if padding_m is not None else 1.5 * wavelength_m
+    return _fd(
+        _r(geom.width), _r(geom.height), _r(n_core), _r(n_clad), _r(wavelength_m), _r(resolution_m), _r(pad)
+    )
+
+
+@lru_cache(maxsize=4096)
+def _supermodes_eim(
+    width: float, height: float, gap: float, n_core: float, n_clad: float, lam: float, h: float
+) -> tuple[float, float]:
+    n_slab = slab_neff(lam, n_core, height, n_clad, pol="TE")
+    half = gap / 2 + width + 2.0 * lam
+    n = max(64, round(2 * half / h))
+    x, hx = cell_grid(-half, half, n)
+    edges = np.concatenate([x - hx / 2, [x[-1] + hx / 2]])
+    frac = _fill_fraction(edges, -gap / 2 - width, -gap / 2) + _fill_fraction(edges, gap / 2, gap / 2 + width)
+    # TM（E 垂直於側壁）：以 1/ε 的加權平均做子像素平滑 / sub-pixel smoothing with averaged 1/ε
+    inv_eps = (1.0 - frac) / n_clad**2 + frac / n_slab**2
+    profile = 1.0 / np.sqrt(inv_eps)
+    modes = solve_modes_1d(lam, x, profile, pol="TM", n_modes=2)
+    if len(modes) < 2:
+        raise PhysicsError("PHYS-E003", "耦合器沒有奇超模", "the coupler has no odd supermode")
+    return modes[0].n_eff, modes[1].n_eff
+
+
+def coupler_supermodes(
+    geom: ChannelGeometry,
+    gap_m: float,
+    wavelength_m: float,
+    temperature_k: float | None = None,
+    resolution_m: float = 2e-9,
+) -> tuple[float, float]:
+    """L2：EIM 加水平 1D 有限差分的偶、奇超模 n_eff / even and odd supermode indices (EIM + lateral FD)."""
+    if gap_m <= 0.0:
+        raise PhysicsError(
+            "PHYS-E004", f"耦合器 gap 必須為正（{gap_m}）", f"coupler gap must be positive ({gap_m})"
+        )
+    n_core, n_clad = geom.indices(wavelength_m, temperature_k)
+    return _supermodes_eim(
+        _r(geom.width), _r(geom.height), _r(gap_m), _r(n_core), _r(n_clad), _r(wavelength_m), _r(resolution_m)
+    )
+
+
+def group_index_numeric(neff_of_lambda: object, wavelength_m: float, rel_step: float = 1e-3) -> float:
+    """n_g = n − λ dn/dλ，以中央差分 / group index by central difference.
+
+    Args:
+        neff_of_lambda: callable λ → n_eff。
+    """
+    f = neff_of_lambda
+    assert callable(f)
+    d = wavelength_m * rel_step
+    n0 = float(f(wavelength_m))
+    dn = (float(f(wavelength_m + d)) - float(f(wavelength_m - d))) / (2 * d)
+    return n0 - wavelength_m * dn

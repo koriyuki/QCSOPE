@@ -3,10 +3,10 @@
 Component types of the photonic architecture (spec §5.2, §5.3).
 
 每個型別都附物理原理（中英）、文獻 key、已知限制（spec §3 P2）。``model_factory`` 指向
-CP2–CP4 實作的物理模型類別（目前僅為路徑字串，不會被匯入）。
+物理模型類別（路徑字串；實際對應見 ``qcsope.physics.models.MODEL_REGISTRY``）。
 Each type carries a bilingual principle, bibliography keys and known limitations (spec §3 P2).
-``model_factory`` names the physics-model class implemented in CP2-CP4 (a path string only for
-now; never imported here).
+``model_factory`` names the physics-model class (a path string; the actual mapping is
+``qcsope.physics.models.MODEL_REGISTRY``).
 """
 
 from __future__ import annotations
@@ -310,6 +310,11 @@ _SPECS: list[ComponentSpec] = [
             "core": enum(*_MATERIALS),
             "cladding": enum(*_MATERIALS),
             "loss": q("attenuation", phys=NON_NEG, typ=(0.0, 1000.0)),
+            # L1 n_eff(λ) = n_eff + slope (λ − λ0) + curvature (λ − λ0)²
+            "n_eff": num(phys=(1.0, 5.0)),
+            "n_eff_slope": q("1/m"),
+            "n_eff_curvature": q("1/m^2"),
+            "reference_wavelength": q("length", phys=POS),
         },
         fabrication={
             "length_deviation": dev("length", "length"),
@@ -348,6 +353,13 @@ _SPECS: list[ComponentSpec] = [
             "length": q("length", req=True, phys=NON_NEG, typ=(0.0, 1e-3)),
             "waveguide": ref("waveguide"),
             "excess_loss": q("decibel", phys=NON_NEG, typ=(0.0, 1.0)),
+            # L1 κ = kappa0 exp(−(gap − kappa_gap0)/decay_length) (λ/kappa_wavelength0)^wavelength_exponent
+            "kappa0": q("1/m", phys=NON_NEG),
+            "kappa_gap0": q("length", phys=POS),
+            "decay_length": q("length", phys=POS),
+            "kappa_wavelength0": q("length", phys=POS),
+            "wavelength_exponent": num(),
+            "bend_angle": q("angle"),
         },
         fabrication={"gap_deviation": dev("length", "gap"), "length_deviation": dev("length", "length")},
         instance={"measured_gap": q("length", phys=POS, param="gap")},
@@ -380,7 +392,7 @@ _SPECS: list[ComponentSpec] = [
         },
         fabrication={"thermal_resistance_deviation": dev("K/W", "thermal_resistance")},
         calibration={"offset": q("angle"), "power_per_pi": q("power", phys=POS)},
-        runtime={"power": q("power", phys=NON_NEG), **_RT_TEMP},
+        runtime={"power": q("power", phys=NON_NEG), "target_phase": q("angle"), **_RT_TEMP},
         principle_zh="熱光相移器：加熱器升高波導溫度 ΔT = R_th P，經熱光係數 dn/dT 改變相位。只能用於靜態設定。",
         principle_en=(
             "Thermo-optic phase shifter: a heater raises the waveguide temperature ΔT = R_th P, changing "
@@ -424,6 +436,8 @@ _SPECS: list[ComponentSpec] = [
         runtime={
             "internal_phase.power": q("power", phys=NON_NEG),
             "external_phase.power": q("power", phys=NON_NEG),
+            "internal_phase.target": q("angle"),
+            "external_phase.target": q("angle"),
             **_RT_TEMP,
         },
         principle_zh="馬赫–曾德干涉儀：兩個定向耦合器夾一對相位可調的干涉臂，實現任意 SU(2) 模式轉換。",
@@ -514,6 +528,7 @@ _SPECS: list[ComponentSpec] = [
             "thickness": q("length", req=True, phys=POS, typ=(1e-6, 5e-3)),
             "design_wavelength": q("length", phys=POS),
             "mount": comp_ref(),
+            "birefringence": num(phys=(0.0, 1.0)),
         },
         fabrication={"thickness_deviation": dev("length", "thickness")},
         instance={"measured_thickness": q("length", phys=POS, param="thickness")},
@@ -537,6 +552,7 @@ _SPECS: list[ComponentSpec] = [
             "thickness": q("length", req=True, phys=POS, typ=(1e-6, 5e-3)),
             "design_wavelength": q("length", phys=POS),
             "mount": comp_ref(),
+            "birefringence": num(phys=(0.0, 1.0)),
         },
         fabrication={"thickness_deviation": dev("length", "thickness")},
         instance={"measured_thickness": q("length", phys=POS, param="thickness")},

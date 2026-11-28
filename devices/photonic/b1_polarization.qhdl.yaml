@@ -49,11 +49,11 @@ components:
     fidelity: L1
     design:
       material: alpha_quartz
-      thickness: {value: 0.5, unit: mm}       # 多階 / multi-order
+      thickness: {value: 45.57, unit: um}     # 零階：λ/(2Δn) at 810 nm / zero-order
       design_wavelength: {value: 810, unit: nm}
       mount: rot_hwp0
     fabrication:
-      thickness_deviation: {distribution: normal, sigma: 0.5, unit: um}
+      thickness_deviation: {distribution: normal, sigma: 0.2, unit: um}
     runtime:
       fast_axis_angle: {value: 0, unit: deg}
     ports: {in: {kind: optical_in}, out: {kind: optical_out}}
@@ -63,11 +63,11 @@ components:
     fidelity: L1
     design:
       material: alpha_quartz
-      thickness: {value: 0.25, unit: mm}
+      thickness: {value: 22.78, unit: um}     # 零階：λ/(4Δn) at 810 nm / zero-order
       design_wavelength: {value: 810, unit: nm}
       mount: rot_qwp0
     fabrication:
-      thickness_deviation: {distribution: normal, sigma: 0.5, unit: um}
+      thickness_deviation: {distribution: normal, sigma: 0.2, unit: um}
     runtime:
       fast_axis_angle: {value: 0, unit: deg}
     ports: {in: {kind: optical_in}, out: {kind: optical_out}}

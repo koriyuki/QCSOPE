@@ -1,0 +1,212 @@
+"""元件模型的共同介面（spec §6.5）與 ``ModeTransfer``。
+
+Common component-model interface (spec §6.5) and ``ModeTransfer``.
+
+每個元件模型：
+Every component model:
+
+* 以 ``derive_dynamics(params, env, wavelength_m)`` 由已解析的參數（spec §6.3）推導作用，
+  不呼叫任何理想閘矩陣（spec P1）。
+  derives its action from resolved parameters (spec §6.3) via ``derive_dynamics``, never calling an
+  ideal gate matrix (spec P1).
+* 在每個精度層級都有 ``ValidityDomain`` 與 ``effects_included()``（spec §7.17、AC-02.8）。
+  has a ``ValidityDomain`` and ``effects_included()`` for every fidelity level.
+* 不自行抽亂數：隨機性只經由 ``EnvironmentSample`` 或 ``realize(seed)`` 進入（Mojo 準備度）。
+  draws no randomness itself: randomness enters only via ``EnvironmentSample`` or ``realize(seed)``.
+"""
+
+from __future__ import annotations
+
+from abc import ABC, abstractmethod
+from collections.abc import Mapping
+from dataclasses import dataclass
+from typing import ClassVar
+
+import numpy as np
+from numpy.typing import NDArray
+
+from qcsope.errors import PhysicsError
+from qcsope.hardware import Diagnostic, ResolvedParam
+from qcsope.hardware.registry import ValidityDomain
+from qcsope.physics.environment import EnvironmentSample
+from qcsope.provenance.vocabulary import check_effects
+
+__all__ = [
+    "T_REF_K",
+    "ComponentAction",
+    "ModeTransfer",
+    "ParamMap",
+    "PhysicalComponent",
+]
+
+ParamMap = Mapping[str, ResolvedParam]
+T_REF_K = 293.15  # 預設晶片溫度 / default chip temperature
+C_LIGHT = 299_792_458.0
+
+
+@dataclass(frozen=True, slots=True)
+class ModeTransfer:
+    """線性光學作用（spec §6.5）/ linear-optical action (spec §6.5).
+
+    Attributes:
+        matrix: m_out × m_in 複數模式轉換矩陣，σ_max ≤ 1 / complex mode-transfer matrix.
+        modes_in / modes_out: 模式標籤，例如 ``"in0"``、``"in.H"`` / mode labels.
+        wavelength_m: 求值的波長 / wavelength the action was evaluated at.
+        group_delay_s: 每個輸出模式的群延遲 / group delay per output mode.
+        component_id: 元件 id。
+        fidelity: 精度層級 / fidelity level.
+        effects: 本次計算納入的物理效應（受控詞彙）/ physical effects included (controlled vocabulary).
+    """
+
+    matrix: NDArray[np.complex128]
+    modes_in: tuple[str, ...]
+    modes_out: tuple[str, ...]
+    wavelength_m: float
+    group_delay_s: tuple[float, ...]
+    component_id: str
+    fidelity: str
+    effects: tuple[str, ...]
+
+    def __post_init__(self) -> None:
+        shape = (len(self.modes_out), len(self.modes_in))
+        if self.matrix.shape != shape:
+            raise PhysicsError(
+                "PHYS-E004",
+                f"矩陣形狀 {self.matrix.shape} 與模式數 {shape} 不符",
+                f"matrix shape {self.matrix.shape} does not match mode counts {shape}",
+            )
+
+
+ComponentAction = ModeTransfer  # CP3/CP4 會加入 SourceEmission、DetectorPOVM 等 / more kinds later
+
+
+class PhysicalComponent(ABC):
+    """所有元件模型的基底類別 / base class of all component models.
+
+    Args:
+        component_id: QHDL 元件 id。
+        fidelity: 精度層級 / fidelity level.
+        settings: 非數值設定（材料名稱等），例如 ``{"core": "Si3N4"}`` / non-numeric settings.
+    """
+
+    type_name: ClassVar[str] = ""
+    fidelity_levels: ClassVar[tuple[str, ...]] = ("L0", "L1")
+    validity_domains: ClassVar[Mapping[str, ValidityDomain]] = {}
+    effects_by_level: ClassVar[Mapping[str, tuple[str, ...]]] = {}
+    failure_modes_: ClassVar[tuple[str, ...]] = ()
+
+    def __init__(
+        self, component_id: str, fidelity: str = "L1", settings: Mapping[str, str] | None = None
+    ) -> None:
+        if fidelity not in self.fidelity_levels:
+            raise PhysicsError(
+                "PHYS-E002",
+                f"{self.type_name} 模型不支援精度層級 {fidelity}（支援 {list(self.fidelity_levels)}）",
+                f"{self.type_name} model does not support fidelity {fidelity} (supports {list(self.fidelity_levels)})",
+            )
+        self.id = component_id
+        self.fidelity = fidelity
+        self.settings: Mapping[str, str] = dict(settings or {})
+
+    # -- spec §6.5 interface -------------------------------------------------------------------
+    @abstractmethod
+    def derive_dynamics(
+        self, params: ParamMap, env: EnvironmentSample, wavelength_m: float
+    ) -> ComponentAction:
+        """由已解析參數推導元件作用 / derive the component action from resolved parameters."""
+
+    def effects_included(self) -> tuple[str, ...]:
+        """此精度層級納入的物理效應（spec §9.5）/ physical effects modelled at this fidelity."""
+        return check_effects(self.effects_by_level.get(self.fidelity, ()))
+
+    def validity(self) -> ValidityDomain:
+        """此精度層級的模型適用範圍（spec §7.17）/ validity domain at this fidelity."""
+        return self.validity_domains.get(self.fidelity, ValidityDomain())
+
+    def failure_modes(self) -> tuple[str, ...]:
+        """故障注入效應名稱（spec §18）/ fault-injection effect names."""
+        return self.failure_modes_
+
+    def validity_warnings(
+        self, params: ParamMap, env: EnvironmentSample, wavelength_m: float
+    ) -> list[Diagnostic]:
+        """參數超出適用範圍時回傳 QHDL-W004 / QHDL-W004 diagnostics for out-of-domain values.
+
+        ``ranges`` 的鍵可為參數名、``"wavelength"`` 或 ``"temperature"``。
+        ``ranges`` keys may be parameter names, ``"wavelength"`` or ``"temperature"``.
+        """
+        out: list[Diagnostic] = []
+        for key, (lo, hi) in sorted(self.validity().ranges.items()):
+            if key == "wavelength":
+                value: float | None = wavelength_m
+            elif key == "temperature":
+                value = self.temperature(params, env)
+            else:
+                value = params[key].value_si if key in params else None
+            if value is not None and not (lo <= value <= hi):
+                out.append(
+                    Diagnostic(
+                        "QHDL-W004",
+                        f"{self.id}.{key} = {value:.6g} 超出 {self.type_name} {self.fidelity} 模型適用範圍 [{lo:.6g}, {hi:.6g}]",
+                        f"{self.id}.{key} = {value:.6g} is outside the {self.type_name} {self.fidelity} model domain [{lo:.6g}, {hi:.6g}]",
+                        f"{self.id}",
+                    )
+                )
+        return out
+
+    # -- helpers -------------------------------------------------------------------------------
+    def temperature(self, params: ParamMap, env: EnvironmentSample) -> float:
+        """元件溫度：環境樣本 ≻ runtime 參數 ≻ 晶片溫度 ≻ 293.15 K。
+        Component temperature: environment sample ≻ runtime param ≻ chip temperature ≻ 293.15 K."""
+        key = f"{self.id}.temperature"
+        if env.has(key):
+            return env.scalar(key, T_REF_K)
+        if "temperature" in params:
+            return params["temperature"].value_si
+        return env.scalar("chip_temperature", T_REF_K)
+
+    def _get(self, params: ParamMap, name: str, default: float | None = None) -> float:
+        if name in params:
+            return params[name].value_si
+        if default is None:
+            raise PhysicsError(
+                "PHYS-E001",
+                f"{self.type_name} '{self.id}' 的 {self.fidelity} 模型需要參數 '{name}'",
+                f"the {self.fidelity} {self.type_name} model of '{self.id}' needs parameter '{name}'",
+                "在 QHDL 的 design / calibration 中提供，或改用較低精度層級",
+                "provide it in the QHDL design / calibration, or use a lower fidelity level",
+            )
+        return default
+
+    def _opt(self, params: ParamMap, name: str) -> float | None:
+        return params[name].value_si if name in params else None
+
+    def _setting(self, name: str, default: str | None = None) -> str:
+        val = self.settings.get(name, default)
+        if val is None:
+            raise PhysicsError(
+                "PHYS-E001",
+                f"{self.type_name} '{self.id}' 需要設定 '{name}'（例如材料）",
+                f"{self.type_name} '{self.id}' needs setting '{name}' (e.g. a material)",
+            )
+        return val
+
+    def _transfer(
+        self,
+        matrix: NDArray[np.complex128],
+        modes_in: tuple[str, ...],
+        modes_out: tuple[str, ...],
+        wavelength_m: float,
+        delay_s: float | tuple[float, ...] = 0.0,
+    ) -> ModeTransfer:
+        delays = delay_s if isinstance(delay_s, tuple) else (float(delay_s),) * len(modes_out)
+        return ModeTransfer(
+            np.asarray(matrix, dtype=complex),
+            modes_in,
+            modes_out,
+            wavelength_m,
+            delays,
+            self.id,
+            self.fidelity,
+            self.effects_included(),
+        )

@@ -1,0 +1,80 @@
+"""Provenance 受控詞彙（spec §27.H）。
+
+Provenance controlled vocabulary (spec §27.H).
+
+``effects_included``、``effects_excluded`` 與 ``ApproximationStep.discarded`` 只能使用這裡的詞彙；
+新增詞彙時必須同時更新 spec §27.H 的表格。
+``effects_included``, ``effects_excluded`` and ``ApproximationStep.discarded`` may only use these
+terms; a new term requires updating the spec §27.H table as well.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Iterable
+
+__all__ = ["DISCARDED_INFORMATION", "PHYSICAL_EFFECTS", "check_discarded", "check_effects"]
+
+PHYSICAL_EFFECTS: frozenset[str] = frozenset(
+    {
+        "material_dispersion",
+        "waveguide_loss",
+        "material_absorption",
+        "surface_scattering",
+        "coupler_imbalance",
+        "thermal_crosstalk",
+        "temperature_drift",
+        "vibration_phase_noise",
+        "fab_variation",
+        "source_inefficiency",
+        "multiphoton_emission",
+        "phonon_dephasing",
+        "spectral_diffusion",
+        "blinking",
+        "remote_source_mismatch",
+        "detector_inefficiency",
+        "dark_counts",
+        "dead_time_memory",
+        "timing_jitter",
+        "switch_loss",
+        "switch_crosstalk",
+        "delay_line_loss",
+        "feedforward_latency",
+        "decoder_latency",
+    }
+)
+
+DISCARDED_INFORMATION: frozenset[str] = frozenset(
+    {
+        "spatial_field_profile",
+        "internal_thermal_field",
+        "internal_spectral_modes",
+        "fine_grained_timing_correlations",
+        "inter_primitive_mode_entanglement",
+        "coherent_error_components",
+        "non_clifford_detail",
+        "syndrome_history",
+        "logical_error_temporal_correlation",
+        "environment_fast_fluctuations_averaged",
+        "none",
+    }
+)
+
+
+def _check(terms: Iterable[str], allowed: frozenset[str], kind: str) -> tuple[str, ...]:
+    out = tuple(terms)
+    bad = sorted(set(out) - allowed)
+    if bad:
+        raise ValueError(
+            f"{kind} 含未定義的詞彙 {bad}（spec §27.H）/ {kind} uses undefined terms {bad} (spec §27.H)"
+        )
+    return out
+
+
+def check_effects(terms: Iterable[str]) -> tuple[str, ...]:
+    """確認物理效應詞彙皆已定義，回傳 tuple / validate physical-effect terms, return a tuple."""
+    return _check(terms, PHYSICAL_EFFECTS, "effects")
+
+
+def check_discarded(terms: Iterable[str]) -> tuple[str, ...]:
+    """確認丟棄資訊詞彙皆已定義 / validate discarded-information terms."""
+    return _check(terms, DISCARDED_INFORMATION, "discarded")

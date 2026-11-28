@@ -2,7 +2,7 @@
 # Process-lot overlay (V2): SiN lot 2027A tolerances (illustrative; real PDK from the user at CP17).
 layer: fabrication
 lot: sin_lot_2027A
-applies_to: {design_hash: "sha256:ade4a60c253329004629377a327200485e7e5c8d3c9266930c3fe64c23d89bef"}
+applies_to: {design_hash: "sha256:404424963dbcd05ee4a1a9979f0bd928a42b6c12b23cf37f5f02ad27311e4807"}
 entries:
   wg_003.width_deviation: {distribution: normal, sigma: 8, unit: nm}
   wg_004.width_deviation: {distribution: normal, sigma: 8, unit: nm}

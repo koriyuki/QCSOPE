@@ -5,6 +5,17 @@
 
 ## [Unreleased]
 
+### CP2 — 線性光學物理 · Linear-optics physics
+
+- `qcsope.physics.materials`：Sellmeier／極點色散資料（SiO₂、Si₃N₄、α-石英、方解石、LiNbO₃、KTP）、dn/dT、群折射率、Ciddor 空氣折射率 · dispersion data, thermo-optic coefficients, group index and Ciddor air index
+- `qcsope.physics.em`：解析平板模式、1D/2D 有限差分模式求解器（TM 以調和平均達二階）、有效折射率法、耦合器超模、L0–L3 波導與定向耦合器 · analytic slab, 1D/2D FD mode solver, EIM, coupler supermodes, L0–L3 waveguide and coupler models
+- `qcsope.physics.components`：熱光相移器與 R_th 串擾網路、MZI、EO 相位調變器與開關、光纖延遲與耦合、自由空間、半波片／四分之一波片（含寬頻偏振密度矩陣）、PBS · thermo-optic shifter with R_th crosstalk, MZI, EO modulator / switch, fiber, free space, wave plates (incl. broadband polarization density), PBS
+- `qcsope.physics.linear`：以 SVD 建構的 Sz.-Nagy 么正擴張與存活機率 · SVD-based Sz.-Nagy dilation and survival probabilities
+- 每個模型每個精度層級的 `ValidityDomain`、`effects_included()`（§27.H 受控詞彙）、QHDL-W004 · validity domains, effect lists and W004 per model and level
+- `MODEL_REGISTRY`、`build_component`、`component_params`：由 `RealizedDevice` 直接建立物理模型 · build models straight from a realized device
+- `PhysicsError`（PHYS-E001–E004）· physics error codes
+- 範例裝置：925 nm 50:50 耦合長度 27.78 µm；810 nm 零階石英波片厚度 · example devices updated with physically derived coupler length and wave-plate thickness
+
 ### CP1 — QHDL v0.1
 
 - `qcsope.hardware.registry`：22 種光子元件型別的 `ComponentSpec`（五層欄位、物理範圍、文獻典型範圍、模型適用範圍、中英原理、文獻、限制）· `ComponentSpec` for 22 photonic types (per-layer fields, physical / literature / validity ranges, bilingual principles, references, limitations)

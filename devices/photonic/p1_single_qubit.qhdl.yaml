@@ -123,7 +123,8 @@ components:
       epsilon: {value: 1.5, unit: K}
 
 templates:
-  dc_default: {type: directional_coupler, gap: {value: 300, unit: nm}, length: {value: 40, unit: um}}
+  # 長度取 L2 超模在 925 nm 給出 θ = π/4（50:50）的值 / length giving θ = π/4 (50:50) at 925 nm (L2)
+  dc_default: {type: directional_coupler, gap: {value: 300, unit: nm}, length: {value: 27.78, unit: um}}
   wg_sin_925:
     type: waveguide
     length: {value: 1, unit: mm}

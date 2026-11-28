@@ -1,0 +1,142 @@
+# 材料色散資料（spec §7.1）。λ 以 µm 表示，C 以 µm² 表示。
+# Material dispersion data (spec §7.1). λ in µm, C in µm².
+#
+# 形式 / forms:
+#   sellmeier: n² = A + Σ B_i λ² / (λ² − C_i) − D λ²
+#   pole:      n² = A + Σ B_i / (λ² − C_i) − D λ²
+# verified: false 表示係數或 dn/dT 尚待與原始文獻逐字核對（spec [verify]）。
+# verified: false means coefficients or dn/dT still await a word-for-word check against the source.
+SiO2:
+  description: fused silica
+  reference: Malitson1965
+  axes:
+    iso:
+      form: sellmeier
+      A: 1.0
+      B: [0.6961663, 0.4079426, 0.8974794]
+      C: [0.00467914825849, 0.01351206307396, 97.934002537921]   # (0.0684043, 0.1162414, 9.896161)²
+      range_um: [0.21, 3.71]
+      dn_dT: 9.5e-6
+      T0: 293.15
+      verified: true
+      dn_dT_verified: false
+Si3N4:
+  description: LPCVD stoichiometric silicon nitride
+  reference: Luke2015
+  axes:
+    iso:
+      form: sellmeier
+      A: 1.0
+      B: [3.0249, 40314.0]
+      C: [0.01831707800836, 1537208.184964]   # (0.1353406, 1239.842)²
+      range_um: [0.31, 5.504]
+      dn_dT: 2.45e-5
+      T0: 293.15
+      verified: false
+      dn_dT_verified: false
+alpha_quartz:
+  description: crystalline quartz (uniaxial positive)
+  reference: Ghosh1999
+  axes:
+    o:
+      form: sellmeier
+      A: 1.28604141
+      B: [1.07044083, 1.10202242]
+      C: [1.00585997e-2, 100.0]
+      range_um: [0.198, 2.05]
+      dn_dT: -6.2e-6
+      T0: 293.15
+      verified: false
+      dn_dT_verified: false
+    e:
+      form: sellmeier
+      A: 1.28851804
+      B: [1.09509924, 1.15662475]
+      C: [1.02101864e-2, 100.0]
+      range_um: [0.198, 2.05]
+      dn_dT: -7.2e-6
+      T0: 293.15
+      verified: false
+      dn_dT_verified: false
+calcite:
+  description: calcite (uniaxial negative)
+  reference: Ghosh1999
+  axes:
+    o:
+      form: sellmeier
+      A: 1.73358749
+      B: [0.96464345, 1.82831454]
+      C: [1.94325203e-2, 120.0]
+      range_um: [0.204, 2.172]
+      dn_dT: 2.1e-6
+      T0: 293.15
+      verified: false
+      dn_dT_verified: false
+    e:
+      form: sellmeier
+      A: 1.35859695
+      B: [0.82427830, 0.14429128]
+      C: [1.06689543e-2, 120.0]
+      range_um: [0.204, 2.172]
+      dn_dT: 1.19e-5
+      T0: 293.15
+      verified: false
+      dn_dT_verified: false
+LiNbO3:
+  description: congruent lithium niobate (uniaxial negative)
+  reference: Zelmon1997
+  axes:
+    o:
+      form: sellmeier
+      A: 1.0
+      B: [2.6734, 1.2290, 12.614]
+      C: [0.01764, 0.05914, 474.6]
+      range_um: [0.4, 5.0]
+      dn_dT: 3.3e-6
+      T0: 294.15
+      verified: false
+      dn_dT_verified: false
+    e:
+      form: sellmeier
+      A: 1.0
+      B: [2.9804, 0.5981, 8.9543]
+      C: [0.02047, 0.0666, 416.08]
+      range_um: [0.4, 5.0]
+      dn_dT: 3.7e-5
+      T0: 294.15
+      verified: false
+      dn_dT_verified: false
+KTP:
+  description: potassium titanyl phosphate (biaxial)
+  reference: Kato2002
+  axes:
+    x:
+      form: pole
+      A: 3.29100
+      B: [0.04140, 9.35522]
+      C: [0.03978, 31.45571]
+      range_um: [0.43, 3.54]
+      dn_dT: 6.1e-6
+      T0: 293.15
+      verified: false
+      dn_dT_verified: false
+    y:
+      form: pole
+      A: 3.45018
+      B: [0.04341, 16.98825]
+      C: [0.04597, 39.43799]
+      range_um: [0.43, 3.54]
+      dn_dT: 8.3e-6
+      T0: 293.15
+      verified: false
+      dn_dT_verified: false
+    z:
+      form: pole
+      A: 4.59423
+      B: [0.06206, 110.80672]
+      C: [0.04763, 86.12171]
+      range_um: [0.43, 3.54]
+      dn_dT: 1.45e-5
+      T0: 293.15
+      verified: false
+      dn_dT_verified: false
