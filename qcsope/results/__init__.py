@@ -1,6 +1,41 @@
 """事件串流、解碼與 Result 物件（spec §13）。
 
 Event stream, decoding and the Result object (spec §13).
-
-目前為 CP0 骨架。/ CP0 skeleton for now.
 """
+
+from qcsope.results.decode import SHOT_CLASSES, DecodedShots, classify_clicks, decode_events
+from qcsope.results.events import (
+    CAUSE_AFTERPULSE,
+    CAUSE_DARK,
+    CAUSE_MULTI,
+    CAUSE_PHOTON,
+    EventBatch,
+)
+from qcsope.results.result import (
+    B1_LABEL_EN,
+    B1_LABEL_ZH,
+    Estimate,
+    Result,
+    classical_fidelity,
+    total_variation,
+    wilson_interval,
+)
+
+__all__ = [
+    "B1_LABEL_EN",
+    "B1_LABEL_ZH",
+    "CAUSE_AFTERPULSE",
+    "CAUSE_DARK",
+    "CAUSE_MULTI",
+    "CAUSE_PHOTON",
+    "SHOT_CLASSES",
+    "DecodedShots",
+    "Estimate",
+    "EventBatch",
+    "Result",
+    "classical_fidelity",
+    "classify_clicks",
+    "decode_events",
+    "total_variation",
+    "wilson_interval",
+]

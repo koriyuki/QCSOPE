@@ -1,0 +1,224 @@
+"""由 QHDL 連線圖組裝線性光路（spec §9.3 步驟 1）。
+
+Assemble a linear optical network from the QHDL connection graph (spec §9.3 step 1).
+
+每個元件以 ``derive_dynamics`` 推導作用；光子沿連線傳播，振幅在探測器輸入端相干相加。
+偏振以模式標籤後綴表示（``in.H``）：沒有偏振後綴的元件對每個偏振作用相同（純量）。
+Each component derives its action with ``derive_dynamics``; photons propagate along connections and
+amplitudes add coherently at detector inputs. Polarization is a mode-label suffix (``in.H``);
+components without one act identically (as a scalar) on every polarization.
+"""
+
+from __future__ import annotations
+
+import math
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass, replace
+
+import numpy as np
+
+from qcsope.engines.t0.fock import LinearOpticalNetwork
+from qcsope.errors import BackendError
+from qcsope.hardware import RealizedDevice, ResolvedParam, RuntimeState
+from qcsope.physics import (
+    NOMINAL_ENVIRONMENT,
+    EnvironmentSample,
+    PhysicalComponent,
+    build_component,
+    component_params,
+)
+from qcsope.physics.base import C_LIGHT, ComponentAction, DetectorResponse, ModeTransfer, SourceEmission
+from qcsope.physics.components.fiber import FiberDelayLine
+
+__all__ = ["NetworkBuilder", "PortMode", "mode_label"]
+
+_MAX_DEPTH = 256
+
+
+@dataclass(frozen=True, slots=True)
+class PortMode:
+    """一個埠上的一個偏振模式 / one polarization mode on one port."""
+
+    port: str  # "元件.埠" / "component.port"
+    pol: str = ""
+
+
+def mode_label(cid: str, pol: str) -> str:
+    """探測器模式標籤 / detector mode label."""
+    return f"{cid}:{pol}" if pol else cid
+
+
+class NetworkBuilder:
+    """把裝置在一組控制設定與環境樣本下組成光路 / builds the device's optical network.
+
+    Args:
+        rd: 實際模擬的裝置實體 / the device instance being simulated.
+        runtime: 控制設定（PIR 的 static settings 已寫入）/ control settings.
+        env: 環境樣本 / environment sample.
+        wavelength_m: 求值波長 / wavelength.
+        overrides: 元件 id → 參數 → SI 值（noise budget 的理想化）/ per-component overrides.
+    """
+
+    def __init__(
+        self,
+        rd: RealizedDevice,
+        runtime: RuntimeState | None = None,
+        env: EnvironmentSample = NOMINAL_ENVIRONMENT,
+        wavelength_m: float = 925e-9,
+        overrides: Mapping[str, Mapping[str, float]] | None = None,
+        fidelity: Mapping[str, str] | None = None,
+    ) -> None:
+        self.rd = rd
+        self.runtime = runtime
+        self.env = env
+        self.wavelength_m = wavelength_m
+        self.overrides = {k: dict(v) for k, v in (overrides or {}).items()}
+        self.fidelity = dict(fidelity or {})
+        self._models: dict[str, PhysicalComponent] = {}
+        self._actions: dict[str, ComponentAction] = {}
+
+    # -- components ------------------------------------------------------------------------------
+    def model(self, cid: str) -> PhysicalComponent:
+        """元件模型（快取）/ component model (cached)."""
+        if cid not in self._models:
+            m = build_component(self.rd, cid)
+            if cid in self.fidelity and self.fidelity[cid] != m.fidelity:
+                m = type(m)(cid, self.fidelity[cid], m.settings)
+            self._models[cid] = m
+        return self._models[cid]
+
+    def params(self, cid: str) -> dict[str, ResolvedParam]:
+        """有效參數（含 runtime 與 overrides）/ effective parameters incl. runtime and overrides."""
+        p = component_params(self.rd, cid, self.runtime)
+        for name, value in self.overrides.get(cid, {}).items():
+            base = p.get(name)
+            p[name] = (
+                replace(base, value_si=float(value), source_ref="override")
+                if base is not None
+                else ResolvedParam(f"{cid}.{name}", float(value), None, "runtime", "override")
+            )
+        return p
+
+    def action(self, cid: str) -> ComponentAction:
+        """元件作用（快取）/ component action (cached)."""
+        if cid not in self._actions:
+            self._actions[cid] = self.model(cid).derive_dynamics(
+                self.params(cid), self.env, self.wavelength_m
+            )
+        return self._actions[cid]
+
+    def components_of(self, kind: type) -> tuple[str, ...]:
+        """作用為某型別的元件 / components whose action has the given type."""
+        out = []
+        for cid, comp in self.rd.device.components.items():
+            try:
+                act = self.action(cid)
+            except Exception:
+                del comp
+                continue
+            if isinstance(act, kind):
+                out.append(cid)
+        return tuple(sorted(out))
+
+    def sources(self) -> tuple[str, ...]:
+        """光源 / sources."""
+        return self.components_of(SourceEmission)
+
+    def detectors(self) -> tuple[str, ...]:
+        """探測器 / detectors."""
+        return self.components_of(DetectorResponse)
+
+    # -- propagation -----------------------------------------------------------------------------
+    def _medium_factor(self, src_cid: str, length: float | None, medium: str | None) -> tuple[complex, float]:
+        if length is None or medium in (None, "electrical"):
+            return 1.0 + 0j, 0.0
+        if self.rd.device.components[src_cid].fidelity == "L0":
+            return 1.0 + 0j, length / C_LIGHT
+        if medium == "fiber":
+            fiber = FiberDelayLine(f"{src_cid}->fiber", "L1")
+            p = {"length": ResolvedParam("fiber.length", length, None, "design", "connection")}
+            act = fiber.derive_dynamics(p, self.env, self.wavelength_m)
+            return complex(act.matrix[0, 0]), act.group_delay_s[0]
+        phase = 2.0 * math.pi * length / self.wavelength_m
+        return complex(np.exp(1j * phase)), length / C_LIGHT
+
+    def _propagate(
+        self,
+        mode: PortMode,
+        amp: complex,
+        delay: float,
+        acc: dict[tuple[str, str], list[complex]],
+        depth: int,
+    ) -> None:
+        if amp == 0 or depth > _MAX_DEPTH:
+            if depth > _MAX_DEPTH:
+                raise BackendError("BACK-E002", "光路有迴圈", "the optical network has a loop")
+            return
+        cid, _, pname = mode.port.partition(".")
+        comp = self.rd.device.components.get(cid)
+        if comp is None:
+            raise BackendError("BACK-E002", f"沒有元件 {cid}", f"no component {cid}")
+        port = comp.port(pname)
+        kind = port.kind if port is not None else ("optical_out" if pname.startswith("out") else "optical_in")
+        if kind == "optical_out":
+            for e in self.rd.device.graph.outgoing(mode.port):
+                f, d = self._medium_factor(cid, e.length_m, e.medium)
+                self._propagate(PortMode(e.dst, mode.pol), amp * f, delay + d, acc, depth + 1)
+            return
+        act = self.action(cid)
+        if isinstance(act, DetectorResponse):
+            # [振幅, Σ w·延遲, Σ w]（後兩者以實部儲存）/ [amplitude, Σ w·delay, Σ w] (real parts)
+            slot = acc.setdefault((cid, mode.pol), [0j, 0j, 0j])
+            w = abs(amp) ** 2
+            slot[0] += amp
+            slot[1] += w * delay
+            slot[2] += w
+            return
+        if not isinstance(act, ModeTransfer):
+            raise BackendError(
+                "BACK-E002", f"{cid} 不是線性光學元件", f"{cid} is not a linear-optical component"
+            )
+        resolved = any("." in m for m in act.modes_in)
+        label = f"{pname}.{mode.pol}" if resolved else pname
+        if label not in act.modes_in:
+            raise BackendError(
+                "BACK-E002",
+                f"{cid} 沒有輸入模式 {label}（偏振元件需要有偏振的光子）",
+                f"{cid} has no input mode {label} (polarization components need polarized photons)",
+            )
+        col = act.modes_in.index(label)
+        for j, out in enumerate(act.modes_out):
+            s = complex(act.matrix[j, col])
+            if s == 0:
+                continue
+            if "." in out:
+                p_out, pol_out = out.split(".", 1)
+            else:
+                p_out, pol_out = out, mode.pol
+            self._propagate(
+                PortMode(f"{cid}.{p_out}", pol_out), amp * s, delay + act.group_delay_s[j], acc, depth + 1
+            )
+
+    def network(
+        self, starts: Sequence[PortMode], detector_modes: Sequence[tuple[str, str]] | None = None
+    ) -> LinearOpticalNetwork:
+        """由起始模式到探測器模式的轉換矩陣 / transfer matrix from start modes to detector modes."""
+        cols: list[dict[tuple[str, str], list[complex]]] = []
+        for st in starts:
+            acc: dict[tuple[str, str], list[complex]] = {}
+            self._propagate(st, 1.0 + 0j, 0.0, acc, 0)
+            cols.append(acc)
+        keys = sorted({k for c in cols for k in c}) if detector_modes is None else list(detector_modes)
+        s = np.zeros((len(keys), len(starts)), dtype=np.complex128)
+        delays = np.zeros(len(keys))
+        for i, k in enumerate(keys):
+            wsum, dsum = 0.0, 0.0
+            for j, c in enumerate(cols):
+                if k in c:
+                    s[i, j] = c[k][0]
+                    dsum += c[k][1].real
+                    wsum += c[k][2].real
+            delays[i] = dsum / wsum if wsum > 0 else 0.0
+        labels_in = tuple(f"{st.port}:{st.pol}" if st.pol else st.port for st in starts)
+        labels_out = tuple(mode_label(c, p) for c, p in keys)
+        return LinearOpticalNetwork(s, labels_in, labels_out, delays)

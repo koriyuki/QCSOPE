@@ -209,6 +209,8 @@ _SPECS: list[ComponentSpec] = [
             "cavity_outcoupling_efficiency": frac(typ=(0.3, 1.0)),
             "fiber_coupling_efficiency": frac(typ=(0.3, 1.0)),
             "filter_efficiency": frac(),
+            # L1 g2(0) ≈ c_re · t_pulse / τ_rad（spec §7.10）[verify]
+            "reexcitation_coefficient": num(phys=(0.0, 10.0)),
         },
         fabrication={
             "wavelength_deviation": dev("length", "wavelength"),
@@ -263,6 +265,9 @@ _SPECS: list[ComponentSpec] = [
             "phase_matching": enum("type_0", "type_i", "type_ii"),
             "apodization": enum("none", "gaussian"),
             "filter_bandwidth": q("frequency", phys=POS),
+            # L1：每脈衝平均對數 μ = κ · P_pump（單一 Schmidt 模式）[verify]
+            "pair_generation_efficiency": q("1/W", phys=NON_NEG),
+            "signal_polarization": enum("H", "V"),
         },
         runtime={"pump_power": q("power", phys=NON_NEG), **_RT_TEMP},
         principle_zh="非線性晶體中的自發參量下轉換：一個泵浦光子分裂為信號與閒置光子對，以閒置光子預告信號光子。",
@@ -288,6 +293,7 @@ _SPECS: list[ComponentSpec] = [
             "stage_loss": q("decibel", phys=NON_NEG, typ=(0.0, 3.0)),
             "switching_time": q("time", phys=POS, typ=(1e-11, 1e-6)),
         },
+        runtime={"route": integer(phys=(0, 4095))},
         principle_zh="主動解多工器：電光開關樹加光纖延遲，把同一光源的時間序列光子轉為空間平行的光子。",
         principle_en=(
             "Active demultiplexer: an electro-optic switch tree with fiber delays turns a time sequence "

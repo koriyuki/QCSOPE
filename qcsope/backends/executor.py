@@ -1,0 +1,288 @@
+"""PIR 執行器（T0）：控制設定 → 光路 → 光子數分布 → 探測器事件（spec §8.1、§12.2、§13.1）。
+
+PIR executor (T0): control settings → optical network → photon-number distribution → detector
+events (spec §8.1, §12.2, §13.1).
+
+流程 / flow (每批環境樣本 / per environment batch)::
+
+    runtime = 裝置初始 runtime + PIR static settings + set_switch
+    光源 derive_dynamics → SourceEmission（光子數分布、偏振、發射延遲）
+    NetworkBuilder → LinearOpticalNetwork（光源模式 → 探測器模式）
+    FockEngine → 各探測器光子數的聯合分布（遺失光子已 trace out）
+    每個 shot：多項式抽樣佔據數 → Binomial(η) 偵測 → Bernoulli(p_dark(視窗)) → 時間戳（含抖動）
+
+探測器的 dead time 記憶效應不在 CP3 範圍（每個 shot 獨立，shot 週期涵蓋全部偵測視窗）；
+afterpulsing 與波包時間形狀於 CP5 加入。
+Detector dead-time memory is outside CP3 (shots are independent; the shot period covers every
+detection window); afterpulsing and temporal wavepackets arrive in CP5.
+"""
+
+from __future__ import annotations
+
+import itertools
+import math
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass, field
+
+import numpy as np
+from numpy.typing import NDArray
+
+from qcsope.compiler.pir import PhysicalIR
+from qcsope.engines.t0.detection import capture_probability, click_pattern_distribution, detector_occupations
+from qcsope.engines.t0.fock import FockEngine, MixedInput
+from qcsope.engines.t0.network import NetworkBuilder, PortMode
+from qcsope.errors import BackendError
+from qcsope.hardware import RealizedDevice, RuntimeState
+from qcsope.physics.base import DetectorResponse, SourceEmission
+from qcsope.physics.env_model import EnvironmentModel
+from qcsope.physics.environment import EnvironmentSample
+from qcsope.results.decode import SHOT_CLASSES, classify_clicks
+from qcsope.results.events import CAUSE_DARK, CAUSE_MULTI, CAUSE_PHOTON, EventBatch
+
+__all__ = [
+    "BatchPhysics",
+    "ExecutionSettings",
+    "batch_physics",
+    "environment_samples",
+    "exact_outcomes",
+    "pir_runtime",
+    "sample_events",
+    "shot_period",
+    "wavelength_of",
+]
+
+
+@dataclass(frozen=True)
+class ExecutionSettings:
+    """執行選項 / execution options.
+
+    Attributes:
+        overrides: 元件 → 參數 → SI 值（noise budget 的理想化）/ per-component parameter overrides.
+        fidelity: 元件 → 精度層級覆蓋 / per-component fidelity override.
+        env_batches: 環境抽樣批數（上限）/ maximum number of environment draws.
+        environment: 固定環境（不抽樣）/ fixed environment (no sampling).
+        max_photons: Fock 引擎的光子上限 / photon cap of the Fock engine.
+    """
+
+    overrides: Mapping[str, Mapping[str, float]] = field(default_factory=dict)
+    fidelity: Mapping[str, str] = field(default_factory=dict)
+    env_batches: int = 16
+    environment: EnvironmentSample | None = None
+    max_photons: int = 8
+
+
+@dataclass(frozen=True)
+class BatchPhysics:
+    """一個環境樣本下的物理結果 / physics for one environment sample.
+
+    Attributes:
+        detectors: 探測器表 / detector table.
+        occupations: int[K, n_det]，各探測器的光子數組態 / photon-number configurations.
+        probabilities: float[K]，總和 1（已除去截斷權重）/ probabilities, normalized.
+        truncated_weight: 光源截斷與引擎截斷的權重 / weight lost to truncation.
+        responses: 探測器響應 / detector responses.
+        arrival_s: 探測器 → 平均到達時間（相對於 shot 起點）/ mean arrival from shot start.
+        windows: 探測器 → (起點, 寬度) / detector → (start, width).
+    """
+
+    detectors: tuple[str, ...]
+    occupations: NDArray[np.int64]
+    probabilities: NDArray[np.float64]
+    truncated_weight: float
+    responses: Mapping[str, DetectorResponse]
+    arrival_s: Mapping[str, float]
+    windows: Mapping[str, tuple[float, float]]
+    effects: tuple[str, ...] = ()
+
+
+def pir_runtime(rd: RealizedDevice, pir: PhysicalIR) -> RuntimeState:
+    """裝置初始 runtime + PIR 的靜態設定與開關路由 / initial runtime + PIR settings and routes."""
+    rt = rd.device.runtime_state()
+    for s in pir.static_settings:
+        rt.set(f"{s.component}.{s.field}", s.value, 0.0)
+    for ins in pir.instructions:
+        if ins.op == "set_switch" and ins.value is not None:
+            rt.set(f"{ins.target}.route", float(ins.value), ins.slot * pir.slot_s + ins.offset_s)
+        elif ins.op == "set_eo_phase" and ins.value is not None:
+            rt.set(f"{ins.target}.voltage", float(ins.value), ins.slot * pir.slot_s + ins.offset_s)
+    return rt
+
+
+def wavelength_of(pir: PhysicalIR) -> float:
+    v = pir.metadata.get("wavelength_m")
+    return float(v) if isinstance(v, int | float) else 925e-9
+
+
+def shot_period(pir: PhysicalIR) -> float:
+    """涵蓋所有偵測視窗的 shot 週期（時槽整數倍）/ shot period covering every window (whole slots)."""
+    end = max((s + w for s, w in pir.windows().values()), default=pir.slot_s)
+    return max(1, math.ceil(end / pir.slot_s - 1e-12)) * pir.slot_s
+
+
+def _triggered(pir: PhysicalIR) -> tuple[str, ...]:
+    return tuple(sorted({i.target for i in pir.instructions if i.op == "trigger_source"}))
+
+
+def batch_physics(
+    rd: RealizedDevice,
+    pir: PhysicalIR,
+    env: EnvironmentSample,
+    settings: ExecutionSettings | None = None,
+    wavelength_m: float | None = None,
+) -> BatchPhysics:
+    """在一個環境樣本下計算探測器光子數分布 / detector photon-number distribution for one sample.
+
+    Raises:
+        BackendError: BACK-E002，光路無法組裝 / the network cannot be assembled.
+    """
+    opts = settings or ExecutionSettings()
+    lam = wavelength_m if wavelength_m is not None else wavelength_of(pir)
+    nb = NetworkBuilder(rd, pir_runtime(rd, pir), env, lam, opts.overrides, opts.fidelity)
+    sources = _triggered(pir)
+    if not sources:
+        raise BackendError("BACK-E002", "PIR 沒有觸發任何光源", "the PIR triggers no source")
+    emissions: list[SourceEmission] = []
+    starts: list[PortMode] = []
+    for sid in sources:
+        em = nb.action(sid)
+        if not isinstance(em, SourceEmission):
+            raise BackendError("BACK-E002", f"{sid} 不是光源", f"{sid} is not a source")
+        emissions.append(em)
+        starts.extend(PortMode(f"{sid}.{m}", em.polarization.get(m, "")) for m in em.modes_out)
+    windows = pir.windows()
+    net = nb.network(starts)
+    responses: dict[str, DetectorResponse] = {}
+    for d in sorted({lab.split(":", 1)[0] for lab in net.modes_out} | set(windows)):
+        r = nb.action(d)
+        if not isinstance(r, DetectorResponse):
+            raise BackendError("BACK-E002", f"{d} 不是探測器", f"{d} is not a detector")
+        responses[d] = r
+    # 光源組態的笛卡兒積 / Cartesian product of source configurations
+    n_in = len(starts)
+    eye = np.eye(n_in, dtype=np.complex128)
+    inputs: list[MixedInput] = []
+    offsets = np.cumsum([0] + [len(e.modes_out) for e in emissions])
+    for combo in itertools.product(*[sorted(e.distribution.items()) for e in emissions]):
+        w = math.prod(p for _, p in combo)
+        photons = []
+        for k, (config, _) in enumerate(combo):
+            for j, n_j in enumerate(config):
+                photons.extend([eye[offsets[k] + j]] * n_j)
+        inputs.append(MixedInput(w, tuple(photons)))
+    occ = detector_occupations(net, inputs, FockEngine(opts.max_photons), tuple(windows))
+    det_ids = list(occ.detectors)
+    col = occ.mode_detector
+    trunc = occ.truncated_weight  # 光源 + 引擎截斷 / source + engine truncation
+    emit = {s: e.emission_delay_s for s, e in zip(sources, emissions, strict=True)}
+    mean_emit = float(np.mean(list(emit.values())))
+    arrival: dict[str, float] = {}
+    for d in det_ids:
+        ds = [float(net.delays_s[m]) for m in range(len(net.modes_out)) if col[m] == det_ids.index(d)]
+        arrival[d] = mean_emit + (float(np.mean(ds)) if ds else 0.0)
+    effects = sorted(
+        {e for em in emissions for e in em.effects} | {e for r in responses.values() for e in r.effects}
+    )
+    return BatchPhysics(
+        occ.detectors,
+        occ.occupations,
+        occ.probabilities,
+        trunc,
+        responses,
+        arrival,
+        {d: windows.get(d, (0.0, shot_period(pir))) for d in det_ids},
+        tuple(effects),
+    )
+
+
+def exact_outcomes(
+    phys: BatchPhysics,
+    logical_bits: Sequence[tuple[int, tuple[str, str]]],
+    heralds: Sequence[str],
+    n_clbits: int,
+) -> dict[str, float]:
+    """精確的結果機率（點擊樣式 → 解碼）/ exact outcome probabilities.
+
+    Returns:
+        位元串（accepted）與 ``aborted_herald``、``erased``、``invalid`` → 機率 / bitstrings and
+        rejected classes → probability.
+    """
+    eff = np.array(
+        [
+            phys.responses[d].efficiency
+            * capture_probability(phys.responses[d], phys.arrival_s[d], phys.windows[d])
+            for d in phys.detectors
+        ]
+    )
+    p_dark = np.array([phys.responses[d].dark_probability(phys.windows[d][1]) for d in phys.detectors])
+    patterns, probs = click_pattern_distribution(phys.occupations, phys.probabilities, eff, p_dark)
+    dec = classify_clicks(patterns, phys.detectors, logical_bits, heralds, n_clbits)
+    out: dict[str, float] = {}
+    for i in range(len(patterns)):
+        c = int(dec.shot_class[i])
+        key = "".join(str(int(b)) for b in dec.bits[i]) if c == 0 else SHOT_CLASSES[c]
+        out[key] = out.get(key, 0.0) + float(probs[i])
+    return dict(sorted(out.items()))
+
+
+def sample_events(
+    phys: BatchPhysics, n_shots: int, rng: np.random.Generator, period_s: float, first_shot: int = 0
+) -> EventBatch:
+    """逐 shot 抽樣偵測事件 / sample detector events shot by shot.
+
+    Args:
+        first_shot: 此批第一個 shot 的編號（時間戳以此位移）/ index of the batch's first shot.
+    """
+    n_det = len(phys.detectors)
+    idx = rng.choice(len(phys.probabilities), size=n_shots, p=phys.probabilities)
+    occ = phys.occupations[idx]  # [n, n_det]
+    eta = np.array([phys.responses[d].efficiency for d in phys.detectors])
+    detected = rng.binomial(occ, eta[None, :])
+    p_dark = np.array([phys.responses[d].dark_probability(phys.windows[d][1]) for d in phys.detectors])
+    dark = rng.random((n_shots, n_det)) < p_dark[None, :]
+    jitter = rng.normal(0.0, 1.0, (n_shots, n_det))
+    u = rng.random((n_shots, n_det))
+    shots_l, dets_l, t_l, cause_l = [], [], [], []
+    shot_ids = np.arange(n_shots, dtype=np.int64) + first_shot
+    for j, d in enumerate(phys.detectors):
+        resp = phys.responses[d]
+        start, width = phys.windows[d]
+        ph = detected[:, j] > 0
+        dk = dark[:, j] & ~ph
+        t_ph = shot_ids[ph] * period_s + phys.arrival_s[d] + resp.jitter_sigma_s * jitter[ph, j]
+        t_dk = shot_ids[dk] * period_s + start + width * u[dk, j]
+        cause_ph = np.where(detected[ph, j] >= 2, CAUSE_MULTI, CAUSE_PHOTON)
+        shots_l += [shot_ids[ph], shot_ids[dk]]
+        dets_l += [np.full(int(ph.sum()), j), np.full(int(dk.sum()), j)]
+        t_l += [t_ph, t_dk]
+        cause_l += [cause_ph, np.full(int(dk.sum()), CAUSE_DARK)]
+    shot = np.concatenate(shots_l).astype(np.int64)
+    order = np.lexsort((np.concatenate(t_l), shot))
+    return EventBatch(
+        shot[order] - first_shot,
+        np.concatenate(dets_l).astype(np.int32)[order],
+        np.concatenate(t_l)[order] - first_shot * period_s,
+        np.concatenate(cause_l).astype(np.int8)[order],
+        phys.detectors,
+        n_shots,
+        period_s,
+    )
+
+
+def environment_samples(
+    rd: RealizedDevice, pir: PhysicalIR, n_shots: int, seed: int, settings: ExecutionSettings
+) -> list[tuple[int, EnvironmentSample]]:
+    """(shot 數, 環境樣本) 的清單 / list of (shot count, environment sample)."""
+    from qcsope.rng import make_generator
+
+    if settings.environment is not None:
+        return [(n_shots, settings.environment)]
+    model = EnvironmentModel.from_device(rd)
+    stochastic = bool(model.stds) or bool(model.stages)
+    n_b = max(1, min(settings.env_batches, n_shots)) if stochastic else 1
+    sizes = [n_shots // n_b + (1 if i < n_shots % n_b else 0) for i in range(n_b)]
+    rt = pir_runtime(rd, pir)
+    out = []
+    for b, size in enumerate(sizes):
+        env = model.sample(make_generator(seed, (1, b)), rt) if stochastic else model.nominal()
+        out.append((size, env))
+    return out

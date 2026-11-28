@@ -177,10 +177,14 @@ def heater_phase(
             "相移器需要 heater 模型或校正的 P_π",
             "a shifter needs a heater model or calibrated P_π",
         )
-    p_pi_model = heater.power_per_pi(wavelength_m) if heater is not None else None
-    p_pi_ctrl = cal_power_per_pi if cal_power_per_pi is not None else p_pi_model
-    assert p_pi_ctrl is not None
-    power = power_w if power_w is not None else max((target or 0.0) / math.pi * p_pi_ctrl, 0.0)
+    if power_w is not None:
+        power = power_w  # 直接驅動：不需要 P_π / direct drive needs no P_π
+    else:
+        p_pi_ctrl = cal_power_per_pi
+        if p_pi_ctrl is None:
+            assert heater is not None
+            p_pi_ctrl = heater.power_per_pi(wavelength_m)
+        power = max((target or 0.0) / math.pi * p_pi_ctrl, 0.0)
     if cal_power_per_pi is not None:
         phi = (cal_offset or 0.0) + math.pi * power / cal_power_per_pi
     else:

@@ -5,6 +5,18 @@
 
 ## [Unreleased]
 
+### CP3 — 單 qubit MVP · Single-qubit MVP
+
+- `qcsope.compiler`：layout、MZI／波片控制合成（prepare 與 measure 模式、最低功率解、COMP-W050 近似診斷）、`compile_measurement`、Physical IR v0.1（JSON schema、PIR-E001–E005）· layout, control synthesis, measurement compilation and the PIR
+- `qcsope.physics.env_model`：晶片／室溫、氣壓、旋轉台重複性的環境抽樣 · environment sampling
+- `qcsope.engines.t0`：光路組裝、Fock 引擎（SIM-E001 光子上限）、探測器佔據數與點擊樣式；向量化 Glynn 永久式（約 15 倍）· network assembly, Fock engine, detection, vectorized permanent
+- `qcsope.backends`：`VirtualBackend`（compile / exact / run / extract_measurement）、事件層抽樣（暗計數、jitter、多光子）、完整 run manifest · virtual backend, event sampling and manifests
+- `qcsope.results`：shot 分類（accepted／aborted_herald／erased／invalid）、Wilson 區間、`Result` 存檔 bundle · shot classes, intervals and result bundles
+- `qcsope.channels.extraction`：由物理模擬萃取量測 instrument（含 SHA-256 快取）· instrument extraction with cache
+- `qcsope.analysis`：狀態／過程斷層掃描（線性反演 + MLE）、noise budget（ablation／inclusion）· tomography and noise budget
+- 測試 AC-03.1–AC-03.8：PIR、理想比較（測試 B）、文獻預設、敏感度（測試 A）、斷層掃描、隨機 U3、事件、平台標記 · acceptance tests AC-03.1–AC-03.8
+- 修正：demux 切換時間不再當作光學延遲；dn/dT = 0 時回報 COMP-E050 · fixes: demux switching time is not an optical delay; dn/dT = 0 gives COMP-E050
+
 ### CP2 — 線性光學物理 · Linear-optics physics
 
 - `qcsope.physics.materials`：Sellmeier／極點色散資料（SiO₂、Si₃N₄、α-石英、方解石、LiNbO₃、KTP）、dn/dT、群折射率、Ciddor 空氣折射率 · dispersion data, thermo-optic coefficients, group index and Ciddor air index

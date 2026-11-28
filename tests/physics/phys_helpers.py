@@ -97,4 +97,6 @@ def catalogue() -> list[tuple[str, str, dict[str, str], dict[str, float], dict[s
                 {"extinction_ratio_t": 30.0, "extinction_ratio_r": 25.0, "insertion_loss": 0.3},
             )
         )
+        dm = {"n_outputs": 4.0, "route": 2.0}
+        out.append(("active_demux", f, {}, dm, {**dm, "stage_loss": 0.2}))
     return out

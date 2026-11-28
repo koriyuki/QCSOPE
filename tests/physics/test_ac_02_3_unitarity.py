@@ -19,6 +19,7 @@ from qcsope.physics import (
 )
 
 CASES = catalogue()
+NON_LINEAR_OPTICAL = {"qd_single_photon_source", "spdc_source", "snspd", "spad"}
 IDS = [f"{t}-{f}" for t, f, *_ in CASES]
 
 
@@ -34,6 +35,8 @@ def _action(
 def test_ac_02_3_catalogue_covers_every_model_and_level() -> None:
     covered = {(t, f) for t, f, *_ in CASES}
     for name, cls in MODEL_REGISTRY.items():
+        if name in NON_LINEAR_OPTICAL:
+            continue  # 光源與探測器不是 ModeTransfer / sources and detectors are not ModeTransfers
         for f in cls.fidelity_levels:
             assert (name, f) in covered, f"{name} {f} 未測 / not covered"
 

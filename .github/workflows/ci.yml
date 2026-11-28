@@ -67,7 +67,7 @@ jobs:
       - name: pytest physical tiers with QCSOPE_FORBID_IDEAL=1 (spec §24.3)
         run: |
           dirs=""
-          for d in tests/no_ideal_leak tests/physics tests/engines; do
+          for d in tests/no_ideal_leak tests/physics tests/engines tests/backends tests/sensitivity tests/invariants; do
             if [ -d "$d" ]; then dirs="$dirs $d"; fi
           done
           if [ -z "$dirs" ]; then

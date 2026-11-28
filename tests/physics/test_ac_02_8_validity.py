@@ -21,6 +21,7 @@ from qcsope.physics import (
     component_params,
     max_singular_value,
 )
+from qcsope.physics.base import DetectorResponse, SourceEmission
 from qcsope.physics.components.mzi import MZI
 from qcsope.physics.em.waveguide import Waveguide
 from qcsope.provenance.vocabulary import PHYSICAL_EFFECTS, check_discarded, check_effects
@@ -72,7 +73,10 @@ def test_ac_02_8_registry_model_factory_consistent(type_name: str) -> None:
     cls = MODEL_REGISTRY[type_name]
     spec = REGISTRY[type_name]
     assert spec.model_factory == f"{cls.__module__}:{cls.__name__}"
-    assert spec.fidelity_levels == cls.fidelity_levels
+    # 模型層級是註冊表層級的子集（光源／探測器的 L2+ 於 CP5 加入），且至少有 L0、L1
+    # model levels are a subset of the registry's (source/detector L2+ arrive in CP5), incl. L0 and L1
+    assert set(cls.fidelity_levels) <= set(spec.fidelity_levels)
+    assert {"L0", "L1"} <= set(cls.fidelity_levels)
     assert cls.type_name == type_name
 
 
@@ -145,8 +149,9 @@ def test_ac_02_8_example_devices_derive_physical_actions(name: str) -> None:
         model = build_component(rd, cid)
         p = component_params(rd, cid)
         act = model.derive_dynamics(p, NOMINAL_ENVIRONMENT, lam)
-        assert isinstance(act, ModeTransfer)
-        assert max_singular_value(act.matrix) <= 1.0 + 1e-12
+        assert isinstance(act, ModeTransfer | SourceEmission | DetectorResponse)
+        if isinstance(act, ModeTransfer):
+            assert max_singular_value(act.matrix) <= 1.0 + 1e-12
         assert act.effects == model.effects_included()
         assert _codes(model.validity_warnings(p, NOMINAL_ENVIRONMENT, lam)) == [], cid
         built += 1

@@ -34,9 +34,11 @@ from qcsope.provenance.vocabulary import check_effects
 __all__ = [
     "T_REF_K",
     "ComponentAction",
+    "DetectorResponse",
     "ModeTransfer",
     "ParamMap",
     "PhysicalComponent",
+    "SourceEmission",
 ]
 
 ParamMap = Mapping[str, ResolvedParam]
@@ -77,7 +79,84 @@ class ModeTransfer:
             )
 
 
-ComponentAction = ModeTransfer  # CP3/CP4 會加入 SourceEmission、DetectorPOVM 等 / more kinds later
+@dataclass(frozen=True, slots=True)
+class SourceEmission:
+    """光源每個脈衝的光子數分布（spec §7.10、§7.11）/ per-pulse photon-number distribution of a source.
+
+    Attributes:
+        modes_out: 輸出埠，例如 ``("out",)``、``("signal", "idler")`` / output ports.
+        distribution: 各輸出埠光子數 → 機率（總和 = 1 − truncated_weight）/ occupation → probability.
+        polarization: 每個輸出埠的偏振標籤（"H"、"V" 或 ""）/ polarization label per output port.
+        wavelength_m: 中心波長 / centre wavelength.
+        emission_delay_s: 相對於觸發的平均發射延遲 / mean emission delay after the trigger.
+        truncated_weight: 截斷的光子數機率 / probability lost to photon-number truncation.
+        heralded: 以閒置光子預告（SPDC）/ heralded by the idler (SPDC).
+    """
+
+    modes_out: tuple[str, ...]
+    distribution: Mapping[tuple[int, ...], float]
+    polarization: Mapping[str, str]
+    wavelength_m: float
+    emission_delay_s: float
+    component_id: str
+    fidelity: str
+    effects: tuple[str, ...]
+    truncated_weight: float = 0.0
+
+    def __post_init__(self) -> None:
+        total = sum(self.distribution.values())
+        if (
+            any(p < -1e-15 for p in self.distribution.values())
+            or abs(total + self.truncated_weight - 1.0) > 1e-9
+        ):
+            raise PhysicsError(
+                "PHYS-E004",
+                f"光子數分布不合法（總和 {total:.12g} + 截斷 {self.truncated_weight:.3g} ≠ 1）",
+                f"invalid photon-number distribution (sum {total:.12g} + truncated {self.truncated_weight:.3g} != 1)",
+            )
+        for occ in self.distribution:
+            if len(occ) != len(self.modes_out):
+                raise PhysicsError(
+                    "PHYS-E004", "光子數向量長度與輸出埠不符", "occupation length != output ports"
+                )
+
+    def mean_photon_number(self, mode: int = 0) -> float:
+        """⟨n⟩ of one output port."""
+        return float(sum(p * occ[mode] for occ, p in self.distribution.items()))
+
+
+@dataclass(frozen=True, slots=True)
+class DetectorResponse:
+    """門檻式探測器的 POVM 參數（spec §7.12）/ threshold-detector POVM parameters.
+
+    Π_off(n) = (1 − p_d)(1 − η)^n，p_d = R_dc · t_window。
+    """
+
+    efficiency: float
+    dark_count_rate_hz: float
+    jitter_sigma_s: float
+    component_id: str
+    fidelity: str
+    effects: tuple[str, ...]
+    pnr: bool = False
+
+    def dark_probability(self, window_s: float) -> float:
+        """p_d = 1 − exp(−R_dc t)（小 t 時 ≈ R_dc t）/ dark-count probability per window."""
+        return float(-np.expm1(-self.dark_count_rate_hz * max(window_s, 0.0)))
+
+    def click_probability(self, n_photons: int, window_s: float) -> float:
+        """P(click | n) = 1 − (1 − p_d)(1 − η)^n."""
+        return 1.0 - (1.0 - self.dark_probability(window_s)) * (1.0 - self.efficiency) ** n_photons
+
+    def povm_diagonal(self, n_max: int, window_s: float) -> tuple[NDArray[np.float64], NDArray[np.float64]]:
+        """(Π_off, Π_on) 在 Fock 基底 0..n_max 的對角元素 / Fock-diagonal POVM elements."""
+        n = np.arange(n_max + 1, dtype=np.float64)
+        off: NDArray[np.float64] = (1.0 - self.dark_probability(window_s)) * (1.0 - self.efficiency) ** n
+        on: NDArray[np.float64] = 1.0 - off
+        return off, on
+
+
+ComponentAction = ModeTransfer | SourceEmission | DetectorResponse
 
 
 class PhysicalComponent(ABC):
