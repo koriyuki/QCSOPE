@@ -1,0 +1,50 @@
+# Nightly（spec §24.4）：02:00 Asia/Taipei 執行 slow 測試。
+# Nightly (spec §24.4): runs slow tests at 02:00 Asia/Taipei.
+name: nightly
+
+on:
+  schedule:
+    - cron: "0 18 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  slow:
+    name: slow (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 360
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    defaults:
+      run:
+        shell: bash
+    env:
+      PYTHONIOENCODING: utf-8
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: pyproject.toml
+      - name: Install
+        run: python -m pip install --upgrade pip && pip install -e ".[dev]"
+      - name: pytest -m slow
+        # exit code 5 = no tests collected (no slow tests yet) / 尚無 slow 測試時視為通過
+        run: |
+          set +e
+          pytest -m slow -n auto
+          code=$?
+          if [ $code -eq 5 ]; then exit 0; fi
+          exit $code
+      - name: Upload run bundles
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: runs-${{ matrix.os }}
+          path: runs/
+          if-no-files-found: ignore

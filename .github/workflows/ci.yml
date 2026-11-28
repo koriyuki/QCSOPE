@@ -1,0 +1,83 @@
+# CI（spec §24.4）：每次 push 與 PR 在 Windows + Linux、Python 3.11 / 3.12 上執行。
+# CI (spec §24.4): runs on every push and PR on Windows + Linux, Python 3.11 / 3.12.
+name: ci
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  lint:
+    name: lint (ruff, mypy --strict, lint-imports)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: pyproject.toml
+      - name: Install
+        run: python -m pip install --upgrade pip && pip install -e ".[dev]"
+      - name: ruff check
+        run: ruff check .
+      - name: ruff format --check
+        run: ruff format --check .
+      - name: mypy --strict
+        run: mypy
+      - name: lint-imports
+        run: lint-imports
+
+  test:
+    name: test (${{ matrix.os }}, py${{ matrix.python }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+        python: ["3.11", "3.12"]
+    defaults:
+      run:
+        shell: bash
+    env:
+      PYTHONIOENCODING: utf-8
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+          cache: pip
+          cache-dependency-path: pyproject.toml
+      - name: Install (AC-00.1)
+        run: python -m pip install --upgrade pip && pip install -e ".[dev]"
+      - name: Import check (AC-00.1)
+        run: python -c "import qcsope; print('qcsope', qcsope.__version__)"
+      - name: pytest (not slow)
+        run: pytest -m "not slow" -n auto --timeout=600 --cov=qcsope --cov-report=term --cov-report=xml
+      - name: pytest physical tiers with QCSOPE_FORBID_IDEAL=1 (spec §24.3)
+        run: |
+          dirs=""
+          for d in tests/no_ideal_leak tests/physics tests/engines; do
+            if [ -d "$d" ]; then dirs="$dirs $d"; fi
+          done
+          if [ -z "$dirs" ]; then
+            echo "No physical-tier test directories yet (added from CP2) / 尚無物理層測試目錄"
+          else
+            QCSOPE_FORBID_IDEAL=1 pytest $dirs -m "not slow" -n auto --timeout=600
+          fi
+      - name: Upload coverage
+        if: matrix.os == 'ubuntu-latest' && matrix.python == '3.12'
+        uses: actions/upload-artifact@v4
+        with:
+          name: coverage-xml
+          path: coverage.xml
