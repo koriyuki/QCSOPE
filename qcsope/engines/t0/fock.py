@@ -7,9 +7,22 @@ T0 first-quantized photon engine: identical photons, permanents, Sz.-Nagy loss (
 Each photon is an amplitude vector over input modes; n photons form Π_k a†(v_k)|0⟩. The lossy S is
 dilated to a unitary U (§7.9) and environment modes are traced out at the output.
 
-CP3 的限制：所有光子共享同一內部（頻譜／時間）模式；部分可區分性由 CP5 以 Gram–Schmidt 內部模式加入。
-CP3 limitation: all photons share one internal (spectral/temporal) mode; partial distinguishability
-arrives in CP5 via Gram–Schmidt internal modes.
+部分可區分性（CP5）：光子的內部態（頻率／時間波包）以 Gram 矩陣 G_ij = ⟨ξ_i|ξ_j⟩ 給出。
+G = A†A（特徵分解，即 Gram–Schmidt）得到 K_eff 個正交內部模式，光子 j 的內部座標為 A[:, j]；
+擴展模式數 = m × K_eff，光子 = v_j ⊗ c_j，么正 = U ⊗ I_K。偵測時對內部模式求和（探測器不解析）。
+Partial distinguishability (CP5): the photons' internal states enter as the Gram matrix
+G_ij = ⟨ξ_i|ξ_j⟩. G = A†A (eigendecomposition, i.e. Gram–Schmidt) gives K_eff orthonormal
+internal modes; photon j is v_j ⊗ A[:, j] on m × K_eff modes, the unitary is U ⊗ I_K, and
+detection sums over the internal modes.
+
+混合內部態（例如去相位）以「正交雜質」模型處理：光子以機率 x 處於給定波包、以 1 − x 處於與
+所有其他光子正交的私有模式，使 |⟨ξ_a|ξ_b⟩|² 的有效值為 x_a x_b |G_ab|²（Sparrow 2018、
+Shchesnovich 2015）。見 :func:`distinguishability_branches`。
+Mixed internal states (e.g. dephasing) use the orthogonal-impurity model: with probability x a
+photon is in its wavepacket, otherwise in a private mode orthogonal to every other photon.
+
+無損（S 為么正）時不做擴張，只列舉 m 個輸出模式。
+A lossless (unitary) S skips the dilation and enumerates only the m output modes.
 """
 
 from __future__ import annotations
@@ -26,7 +39,14 @@ from qcsope.errors import SimulationError
 from qcsope.kernels import permanent_glynn
 from qcsope.physics.linear import dilate
 
-__all__ = ["FockEngine", "LinearOpticalNetwork", "MixedInput", "occupation_inputs"]
+__all__ = [
+    "FockEngine",
+    "LinearOpticalNetwork",
+    "MixedInput",
+    "distinguishability_branches",
+    "internal_coordinates",
+    "occupation_inputs",
+]
 
 ComplexArray = NDArray[np.complex128]
 
@@ -53,11 +73,52 @@ class LinearOpticalNetwork:
 
 @dataclass(frozen=True)
 class MixedInput:
-    """一個輸入組態：權重與光子（每個光子是輸入模式上的振幅向量）。
-    One input configuration: a weight and its photons (each an amplitude vector over input modes)."""
+    """一個輸入組態：權重、光子（輸入模式上的振幅向量）與內部 Gram 矩陣（None = 全部相同）。
+    One input configuration: a weight, its photons (amplitude vectors over input modes) and the
+    internal Gram matrix (None = identical internal states)."""
 
     weight: float
     photons: tuple[ComplexArray, ...]
+    gram: ComplexArray | None = None
+
+
+def internal_coordinates(gram: ComplexArray, tol: float = 1e-12) -> ComplexArray:
+    """G = A†A 的 A（K_eff × n）：正交化後的內部座標 / internal coordinates after orthonormalization."""
+    g = np.asarray(gram, dtype=np.complex128)
+    g = 0.5 * (g + g.conj().T)
+    lam, q = np.linalg.eigh(g)
+    lam_max = float(np.max(lam))
+    keep = lam > tol * max(lam_max, 1.0)
+    a: ComplexArray = (np.sqrt(lam[keep])[:, None] * q[:, keep].conj().T).astype(np.complex128)
+    return a
+
+
+def distinguishability_branches(inp: MixedInput, purities: Sequence[float]) -> list[MixedInput]:
+    """正交雜質模型：每個光子以機率 x_j 處於其波包、1 − x_j 處於私有正交模式。
+    Orthogonal-impurity model: photon j is in its wavepacket with probability x_j, otherwise in a
+    private mode orthogonal to all other photons. Returns 2^(#impure) weighted configurations."""
+    n = len(inp.photons)
+    base = (
+        np.ones((n, n), dtype=np.complex128)
+        if inp.gram is None
+        else np.asarray(inp.gram, dtype=np.complex128)
+    )
+    impure = [j for j in range(n) if purities[j] < 1.0]
+    out: list[MixedInput] = []
+    for mask in itertools.product((True, False), repeat=len(impure)):
+        w = inp.weight
+        g = base.copy()
+        for j, good in zip(impure, mask, strict=True):
+            if good:
+                w *= purities[j]
+            else:
+                w *= 1.0 - purities[j]
+                g[j, :] = 0.0
+                g[:, j] = 0.0
+                g[j, j] = 1.0
+        if w > 0.0:
+            out.append(MixedInput(w, inp.photons, g))
+    return out
 
 
 class FockEngine:
@@ -73,10 +134,20 @@ class FockEngine:
         self.w_min = w_min
 
     def output_distribution(
-        self, net: LinearOpticalNetwork, photons: Sequence[ComplexArray]
+        self,
+        net: LinearOpticalNetwork,
+        photons: Sequence[ComplexArray],
+        gram: ComplexArray | None = None,
     ) -> dict[tuple[int, ...], float]:
-        """固定光子輸入的系統輸出佔據分布（遺失的光子已 trace out）。
-        System output occupation distribution for a fixed photon input (lost photons traced out)."""
+        """固定光子輸入的系統輸出佔據分布（遺失的光子已 trace out，內部模式已求和）。
+        System output occupation distribution for a fixed photon input (lost photons traced out,
+        internal modes summed).
+
+        Args:
+            net: 光路 / network.
+            photons: 每個光子在輸入模式上的振幅向量 / amplitude vector of each photon.
+            gram: 內部態 Gram 矩陣 ⟨ξ_i|ξ_j⟩；None = 全部相同 / internal Gram matrix.
+        """
         n = len(photons)
         m_out, m_in = net.S.shape
         if n == 0:
@@ -90,23 +161,33 @@ class FockEngine:
                 "raise max_photons or lower the source multi-photon probability",
             )
         v = np.stack([np.asarray(p, dtype=np.complex128).reshape(m_in) for p in photons], axis=1)
-        norm = permanent_glynn(v.conj().T @ v).real
+        if gram is None or np.allclose(gram, 1.0, atol=1e-14):
+            c = np.ones((1, n), dtype=np.complex128)
+        else:
+            c = internal_coordinates(gram)
+        k_eff = c.shape[0]
+        # 擴展光子向量 v_j ⊗ c_j / extended photon vectors
+        vx = (v[:, None, :] * c[None, :, :]).reshape(m_in * k_eff, n)
+        norm = permanent_glynn(vx.conj().T @ vx).real
         if norm <= 0.0:
             raise ValueError("photon state has zero norm / 光子態範數為 0")
-        u = dilate(net.S)
-        m = max(m_out, m_in)
-        w = u[:, :m_in] @ v  # (2m × n)
+        lossless = m_out == m_in and np.allclose(net.S.conj().T @ net.S, np.eye(m_in), atol=1e-12)
+        u = net.S if lossless else dilate(net.S)
+        n_rows = u.shape[0]
+        w = (u[:, :m_in] @ v)[:, None, :] * c[None, :, :]  # (rows, K, n)
+        w = w.reshape(n_rows * k_eff, n)
         out: dict[tuple[int, ...], float] = {}
-        for rows in itertools.combinations_with_replacement(range(2 * m), n):
+        for rows in itertools.combinations_with_replacement(range(n_rows * k_eff), n):
             amp = permanent_glynn(w[list(rows), :])
             if amp == 0:
                 continue
-            counts = np.bincount(np.asarray(rows), minlength=2 * m)
-            denom = math.prod(math.factorial(int(c)) for c in counts) * norm
+            counts = np.bincount(np.asarray(rows), minlength=n_rows * k_eff)
+            denom = math.prod(math.factorial(int(x)) for x in counts if x > 1) * norm
             p = abs(amp) ** 2 / denom
             if p < 1e-300:
                 continue
-            key = tuple(int(c) for c in counts[:m_out])
+            spatial = counts.reshape(n_rows, k_eff).sum(axis=1)
+            key = tuple(int(x) for x in spatial[:m_out])
             out[key] = out.get(key, 0.0) + p
         return out
 
@@ -120,7 +201,7 @@ class FockEngine:
             if inp.weight < self.w_min:
                 truncated += inp.weight
                 continue
-            for occ, p in self.output_distribution(net, inp.photons).items():
+            for occ, p in self.output_distribution(net, inp.photons, inp.gram).items():
                 total[occ] = total.get(occ, 0.0) + inp.weight * p
         return total, truncated
 
