@@ -1,7 +1,7 @@
 # chip_0042 於 2027-03-01 的校正結果（calibration 層）。
 # Calibration results for chip_0042 on 2027-03-01 (calibration layer).
 layer: calibration
-applies_to: {design_hash: "sha256:ade4a60c253329004629377a327200485e7e5c8d3c9266930c3fe64c23d89bef", instance_id: chip_0042}
+applies_to: {design_hash: "sha256:404424963dbcd05ee4a1a9979f0bd928a42b6c12b23cf37f5f02ad27311e4807", instance_id: chip_0042}
 entries:
   wg_003.loss: {value: 0.52, unit: dB/cm, uncertainty: 0.02, calibrated_at: "2027-03-01T09:00:00Z", routine: cutback}
   mzi_q0.internal_phase:

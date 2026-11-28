@@ -9,6 +9,7 @@ from __future__ import annotations
 __all__ = [
     "IdealLeakError",
     "KernelNotFoundError",
+    "PhysicsError",
     "QCSOPEError",
     "QHDLError",
     "QHDLUnitError",
@@ -76,3 +77,13 @@ class IdealLeakError(QCSOPEError):
 
     def __init__(self, message_zh: str, message_en: str, hint_zh: str = "", hint_en: str = "") -> None:
         super().__init__("IdealLeakError", message_zh, message_en, hint_zh, hint_en)
+
+
+class PhysicsError(QCSOPEError):
+    """物理模型無法求值：缺少參數、材料資料或模式（PHYS-E0xx，spec §7）。
+    A physics model cannot be evaluated: missing parameter, material data or mode (PHYS-E0xx, spec §7).
+
+    錯誤碼 / codes: PHYS-E001 缺少參數 missing parameter; PHYS-E002 不支援的材料或精度層級
+    unsupported material or fidelity; PHYS-E003 找不到導模 no guided mode; PHYS-E004 參數值不合理
+    invalid parameter value.
+    """

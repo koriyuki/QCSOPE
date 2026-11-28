@@ -472,8 +472,8 @@ def _check_design_hash(dev: Device, ov: Overlay, diags: DiagnosticList) -> None:
             f"overlay 的 design_hash 與裝置不符（{ov.design_hash[:19]}… ≠ {dev.design_hash()[:19]}…）",
             f"overlay design_hash does not match the device ({ov.design_hash[:19]}… ≠ {dev.design_hash()[:19]}…)",
             ov.source,
-            "以 `qcsope validate <device>` 取得目前的 design hash",
-            "get the current design hash with `qcsope validate <device>`",
+            f"目前的 design hash 為 {dev.design_hash()}",
+            f"the current design hash is {dev.design_hash()}",
         )
 
 

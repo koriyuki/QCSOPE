@@ -8,15 +8,16 @@
 
 ## 狀態 · Status
 
-**[中]** 實作中，依 [spec.md](spec.md) 的 checkpoint 表（§25）分階段進行。目前完成：**CP0 基礎建設**（套件骨架、CI、單位與亂數模組、kernel registry、import-linter 架構合約）、**CP1 QHDL v0.1**（硬體描述語言、五層狀態模型、驗證規則、範例裝置）。
+**[中]** 實作中，依 [spec.md](spec.md) 的 checkpoint 表（§25）分階段進行。目前完成：**CP0 基礎建設**（套件骨架、CI、單位與亂數模組、kernel registry、import-linter 架構合約）、**CP1 QHDL v0.1**（硬體描述語言、五層狀態模型、驗證規則、範例裝置）、**CP2 線性光學物理**（材料色散、模式求解器、波導／耦合器／MZI／相移器／EO／光纖／波片／PBS 模型、損耗擴張）。
 
-**[EN]** Under implementation, checkpoint by checkpoint per [spec.md](spec.md) §25. Done so far: **CP0 Foundations** (package skeleton, CI, units and RNG modules, kernel registry, import-linter architecture contracts) and **CP1 QHDL v0.1** (hardware description language, five-layer state model, validation rules, example devices).
+**[EN]** Under implementation, checkpoint by checkpoint per [spec.md](spec.md) §25. Done so far: **CP0 Foundations** (package skeleton, CI, units and RNG modules, kernel registry, import-linter architecture contracts) **CP1 QHDL v0.1** (hardware description language, five-layer state model, validation rules, example devices) and **CP2 Linear-optics physics** (material dispersion, mode solvers, waveguide / coupler / MZI / shifter / EO / fiber / wave-plate / PBS models, loss dilation).
 
 | CP | 狀態 Status |
 |---|---|
 | CP0 基礎建設 Foundations | ✅ |
 | CP1 QHDL v0.1 | ✅ |
-| CP2 線性光學物理 Linear-optics physics | ⏳ |
+| CP2 線性光學物理 Linear-optics physics | ✅ |
+| CP3 單 qubit MVP Single-qubit MVP | ⏳ |
 
 ## 安裝 · Install
 
