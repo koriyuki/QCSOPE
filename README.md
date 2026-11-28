@@ -23,13 +23,33 @@
 | CP6 糾纏基元與通道萃取 Entangling primitives & channel extraction | ✅ |
 | CP7 後端與 MockLab Backends & MockLab | ✅ |
 | CP8 MBQC 編譯器 + T1 MBQC compiler + T1 | ✅ |
-| CP9 | ⏳ |
+| CP9 Grover（無 QEC）+ noise budget + 儀表板 v1 · Grover, noise budget, dashboard v1 | ✅ |
+| CP10 | ⏳ |
 
 ## 安裝 · Install
 
 ```bash
 pip install -e ".[dev]"          # Python 3.11 / 3.12, Windows or Linux
 python -c "import qcsope; print(qcsope.__version__)"
+```
+
+### 儀表板 · Dashboard
+
+```bash
+pip install -e ".[dashboard]"
+qcsope dashboard --runs runs/     # http://127.0.0.1:8765（只綁定本機 / localhost only）
+```
+
+```python
+from qcsope.algorithms import grover
+from qcsope.analysis import fbqc_report
+from qcsope.backends import VirtualBackend
+from qcsope.dashboard import write_run_bundle
+
+vb = VirtualBackend("devices/photonic/p2_fbqc_small.qhdl.yaml", preset="literature_2026", tier="T1")
+rep = fbqc_report(vb, grover(2, "11"), shots=1000)
+print(rep.show())                  # accepted_fraction、P(success | accepted)、TVD、資源 / resources
+write_run_bundle("runs", rep.result, ideal=rep.ideal, success_keys=rep.success_keys)
 ```
 
 ```python

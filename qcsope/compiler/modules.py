@@ -22,7 +22,7 @@ from __future__ import annotations
 
 import math
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any
 
 import numpy as np
@@ -149,11 +149,19 @@ def _opt(rd: RealizedDevice, path: str, default: float = 0.0) -> float:
         return default
 
 
-def _transmission(rd: RealizedDevice, cid: str, wavelength_m: float, port: int = 0) -> float:
+def _transmission(
+    rd: RealizedDevice,
+    cid: str,
+    wavelength_m: float,
+    port: int = 0,
+    overrides: Mapping[str, float] | None = None,
+) -> float:
     """元件在名義環境下的功率透射 |S_00|² / power transmission of a component."""
-    act = build_component(rd, cid).derive_dynamics(
-        component_params(rd, cid), NOMINAL_ENVIRONMENT, wavelength_m
-    )
+    params = component_params(rd, cid)
+    for k, v in (overrides or {}).items():
+        if k in params:
+            params[k] = replace(params[k], value_si=float(v), source_layer="runtime")
+    act = build_component(rd, cid).derive_dynamics(params, NOMINAL_ENVIRONMENT, wavelength_m)
     assert isinstance(act, ModeTransfer)
     return float(abs(act.matrix[port, port]) ** 2)
 
@@ -165,6 +173,8 @@ class ModuleInstruments:
         rd: 萃取 instrument 的裝置 / device the instruments are extracted from.
         known: 控制合成用的模型（預設 ``rd.known()``）/ model for control synthesis.
         env_points: 晶片溫度內插網格點數（±4σ）/ chip-temperature interpolation grid points (±4σ).
+        overrides: 元件 → 參數 → SI 值，作用在萃取上（noise budget 的理想化）/ per-component SI
+            parameter overrides applied to every extraction (noise-budget idealization).
     """
 
     def __init__(
@@ -173,8 +183,11 @@ class ModuleInstruments:
         known: RealizedDevice | None = None,
         wavelength_m: float = 925e-9,
         env_points: int = 5,
+        overrides: Mapping[str, Mapping[str, float]] | None = None,
     ) -> None:
         self.rd = rd
+        self.overrides = {c: dict(v) for c, v in (overrides or {}).items()}
+        self._ov_key = repr(sorted((c, sorted(v.items())) for c, v in self.overrides.items()))
         self.known = known if known is not None else rd.known()
         self.inv = inventory(rd)
         self.wavelength_m = wavelength_m
@@ -203,8 +216,13 @@ class ModuleInstruments:
         if kind not in self._prep:
             prim = self.inv.generators[kind][0]
             self._prep[kind] = _shared(
-                ("prep", self.rd.hash(), prim, repr(self.wavelength_m)),
-                lambda: extract_preparation(self.rd, P1_PRIMITIVES[prim], wavelength_m=self.wavelength_m),
+                ("prep", self.rd.hash(), prim, repr(self.wavelength_m), self._ov_key),
+                lambda: extract_preparation(
+                    self.rd,
+                    P1_PRIMITIVES[prim],
+                    wavelength_m=self.wavelength_m,
+                    overrides=self.overrides or None,
+                ),
             )
         return self._prep[kind]
 
@@ -214,8 +232,13 @@ class ModuleInstruments:
         if kind not in self._fus:
             prim = self.inv.fusion[kind][0]
             self._fus[kind] = _shared(
-                ("fusion", self.rd.hash(), prim, repr(self.wavelength_m)),
-                lambda: extract_instrument(self.rd, P1_PRIMITIVES[prim], wavelength_m=self.wavelength_m),
+                ("fusion", self.rd.hash(), prim, repr(self.wavelength_m), self._ov_key),
+                lambda: extract_instrument(
+                    self.rd,
+                    P1_PRIMITIVES[prim],
+                    wavelength_m=self.wavelength_m,
+                    overrides=self.overrides or None,
+                ),
             )
         return self._fus[kind]
 
@@ -254,7 +277,10 @@ class ModuleInstruments:
             syn = self._x_basis(mzi, rng)
             ctrl.update({f"{c}.{f}": v for c, f, v, _u in syn.settings})
             if kind == "mx_static":
-                ctrl[f"{prefix}_ps.target_phase"] = math.remainder(-a, 2 * math.pi) % (2 * math.pi)
+                # 以已知模型扣除相移器的靜態相位（傳播相位、晶片溫度）/ subtract the phase shifter's
+                # static phase (propagation, chip temperature) predicted by the known model
+                off = self._static_phase(f"{prefix}_ps", "target_phase")
+                ctrl[f"{prefix}_ps.target_phase"] = math.remainder(-a - off, 2 * math.pi) % (2 * math.pi)
             else:
                 pm = f"{prefix}_pm"
                 v_pi = _opt(self.known, f"{pm}.v_pi", 1.0)
@@ -263,6 +289,21 @@ class ModuleInstruments:
                 ctrl[f"{pm}.voltage"] = phi * v_pi / math.pi
         self._ctrl[key] = ctrl
         return ctrl
+
+    def _static_phase(self, cid: str, control: str) -> float:
+        """已知模型下控制量為 0 時元件的透射相位 / the component's transmission phase at zero control
+        according to the known model."""
+        key = f"static:{cid}"
+        if key not in self._xsyn:
+            params = component_params(self.known, cid)
+            if control in params:
+                params[control] = replace(params[control], value_si=0.0)
+            act = build_component(self.known, cid).derive_dynamics(
+                params, self._env_nominal, self.wavelength_m
+            )
+            assert isinstance(act, ModeTransfer)
+            self._xsyn[key] = float(np.angle(act.matrix[0, 0]))
+        return float(self._xsyn[key])
 
     def _x_basis(self, mzi: str, rng: tuple[float, float]) -> Any:
         """MZI 固定在 X 基底（|+⟩ → bit 0）/ the MZI fixed to the X basis."""
@@ -285,7 +326,9 @@ class ModuleInstruments:
         rt = self.rd.device.runtime_state()
         for k, v in self.controls(kind, angle, copy).items():
             rt.set(k, v, 0.0)
-        return extract_measurement(self.rd, ports, dets, rt, env, self.wavelength_m)
+        return extract_measurement(
+            self.rd, ports, dets, rt, env, self.wavelength_m, overrides=self.overrides or None
+        )
 
     def _temperature_dependent(self, kind: str, copy: int) -> bool:
         if kind == "mz":
@@ -321,10 +364,11 @@ class ModuleInstruments:
         """M-to-1 開關樹每級的功率透射 / power transmission per switch-tree stage."""
         if self.inv.switch is None:
             return 1.0
-        return _transmission(self.rd, self.inv.switch[0], self.wavelength_m)
+        sw = self.inv.switch[0]
+        return _transmission(self.rd, sw, self.wavelength_m, overrides=self.overrides.get(sw))
 
     def delay_transmission(self, component: str) -> float:
-        return _transmission(self.rd, component, self.wavelength_m)
+        return _transmission(self.rd, component, self.wavelength_m, overrides=self.overrides.get(component))
 
     def ff_latency(self, route: str, actuator: str = "eo") -> float:
         """feed-forward 延遲 = 時間標記延遲 + 控制器延遲 + 致動器建立時間 / feed-forward latency.

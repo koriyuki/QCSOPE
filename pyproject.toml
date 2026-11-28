@@ -137,7 +137,9 @@ id = "layers"
 name = "Layered architecture"
 type = "layers"
 layers = [
-    "qcsope.dashboard | qcsope.cli",
+    # CLI 的 `qcsope dashboard` 啟動儀表板，所以 cli 在 dashboard 之上 / the CLI starts the dashboard
+    "qcsope.cli",
+    "qcsope.dashboard",
     "qcsope.algorithms | qcsope.experiment | qcsope.analysis",
     "qcsope.integration",
     "qcsope.backends",

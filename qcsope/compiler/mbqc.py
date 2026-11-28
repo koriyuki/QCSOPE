@@ -31,6 +31,7 @@ from qcsope.compiler.pir import Instruction, LogicalBit, PhysicalIR, StaticSetti
 from qcsope.compiler.plan import (
     CandidatePath,
     CompileContext,
+    CostVector,
     FBQCPathGenerator,
     InstrumentCostModel,
     OpParts,
@@ -238,6 +239,14 @@ def compile_mbqc(
         for p in plan.chosen
     )
     cost = combine_costs(c.cost for c in final)
+    wait = math.prod(sched.wait_transmission.values())
+    if wait < 1.0:
+        # fusion 前等待的延遲線損耗（程式層級）/ program-level loss of fusion photons waiting in delay lines
+        cost = CostVector.of(
+            cost.infidelity, 1.0 - (1.0 - cost.photon_loss) * wait, cost.failure_prob, cost.latency_s,
+            cost.duration_s, cost.resources, cost.uses_ancilla, cost.uncertainty,
+            cost.log_success + math.log(wait) if wait > 0 else -math.inf,
+        )  # fmt: skip
     res = {
         **cost.resources,
         "delay_length_m": math.ceil(sched.delay_length_m),

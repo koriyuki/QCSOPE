@@ -59,6 +59,10 @@ _BEAM = {0: 1, 1: 4, 2: 16, 3: 64}
 
 
 # ------------------------------------------------------------------------------------- cost vector
+def _log1m(x: float) -> float:
+    return -math.inf if x >= 1.0 else math.log1p(-x)
+
+
 @dataclass(frozen=True, slots=True)
 class CostVector:
     """成本向量（spec §10.6）/ cost vector.
@@ -75,6 +79,9 @@ class CostVector:
     resources: Mapping[str, int]
     uses_ancilla: bool
     uncertainty: Mapping[str, float]
+    #: ln P(accepted)（避免 1 − failure 在極小成功率下的相消誤差）/ ln P(accepted), kept in log form so
+    #: tiny program-level success probabilities survive (1 − failure_prob would round to 0).
+    log_success: float = 0.0
 
     @staticmethod
     def of(
@@ -86,20 +93,23 @@ class CostVector:
         resources: Mapping[str, int],
         uses_ancilla: bool,
         uncertainty: Mapping[str, float] | None = None,
+        log_success: float | None = None,
     ) -> CostVector:
         infidelity, photon_loss, failure_prob = (
             min(max(float(x), 0.0), 1.0) for x in (infidelity, photon_loss, failure_prob)
         )
         tf = 1.0 - (1.0 - failure_prob) * (1.0 - photon_loss) * (1.0 - infidelity)
+        if log_success is None:
+            log_success = _log1m(failure_prob) + _log1m(photon_loss)
         return CostVector(
             infidelity, photon_loss, failure_prob, tf, latency_s, duration_s, dict(resources), uses_ancilla,
-            dict(uncertainty or {}),
+            dict(uncertainty or {}), float(log_success),
         )  # fmt: skip
 
     @property
     def success_probability(self) -> float:
         """被接受的機率 (1 − failure)(1 − loss) / probability that the shot is accepted."""
-        return (1.0 - self.failure_prob) * (1.0 - self.photon_loss)
+        return math.exp(self.log_success)
 
     @property
     def fidelity(self) -> float:
@@ -119,6 +129,7 @@ class CostVector:
             "resources": dict(self.resources),
             "uses_ancilla": self.uses_ancilla,
             "uncertainty": dict(self.uncertainty),
+            "success_probability": self.success_probability,
         }
 
 
@@ -132,7 +143,9 @@ def combine_costs(costs: Iterable[CostVector]) -> CostVector:
     res: dict[str, int] = {}
     anc = False
     unc: dict[str, float] = {}
+    log_s = 0.0
     for c in costs:
+        log_s += c.log_success
         s_f *= 1.0 - c.failure_prob
         s_l *= 1.0 - c.photon_loss
         s_i *= 1.0 - c.infidelity
@@ -143,7 +156,7 @@ def combine_costs(costs: Iterable[CostVector]) -> CostVector:
         anc = anc or c.uses_ancilla
         for k, u in c.uncertainty.items():
             unc[k] = math.hypot(unc.get(k, 0.0), u)
-    return CostVector.of(1.0 - s_i, 1.0 - s_l, 1.0 - s_f, lat, dur, res, anc, unc)
+    return CostVector.of(1.0 - s_i, 1.0 - s_l, 1.0 - s_f, lat, dur, res, anc, unc, log_s)
 
 
 # ------------------------------------------------------------------------------------- context
@@ -335,6 +348,7 @@ class InstrumentCostModel(CostModel):
         s_loss *= (1.0 - pe_x) ** op.excess
         latency = 0.0
         delay_m = 0.0
+        no_line = False
         for v in op.nodes:
             node = ctx.pattern.nodes[v]
             ff = needs_feedforward(node)
@@ -350,6 +364,7 @@ class InstrumentCostModel(CostModel):
                     s_loss *= delay_transmission[v]
                 else:
                     length, eta = self.delay_for(ctx, lat)
+                    no_line = no_line or not math.isfinite(length)
                     delay_m += length if math.isfinite(length) else 0.0
                     s_loss *= eta
         for _v in op.outputs:
@@ -371,6 +386,8 @@ class InstrumentCostModel(CostModel):
             f"fusion.{ch.fusion}": op.n_fusions,
             **{k: v for k, v in gens.items() if v},
         }
+        if no_line:
+            res["delay_infeasible"] = 1
         for v in op.nodes:
             mod = ch.ff_module if needs_feedforward(ctx.pattern.nodes[v]) else ch.static_module
             res[f"measurement.{mod}"] = res.get(f"measurement.{mod}", 0) + 1
@@ -380,9 +397,11 @@ class InstrumentCostModel(CostModel):
             res["measurement.mz"] = len(op.outputs)
         slot = 1.0 / float(ctx.device.device.f_rep_hz or 80e6)
         duration = (math.ceil(latency / slot) + 1) * slot if latency > 0 else slot
+        log_s = math.log(s_fail) + math.log(s_loss) if s_fail > 0 and s_loss > 0 else -math.inf
         return CostVector.of(
-            1.0 - s_fid, 1.0 - s_loss, 1.0 - s_fail, latency, duration, res, boosted, {"total_failure": 0.0}
-        )
+            1.0 - s_fid, 1.0 - s_loss, 1.0 - s_fail, latency, duration, res, boosted, {"total_failure": 0.0},
+            log_s,
+        )  # fmt: skip
 
 
 class FBQCPathGenerator(PathGenerator):
@@ -501,7 +520,7 @@ def _violations(c: CostVector, path: CandidatePath, opts: Any) -> list[str]:
         out.append(f"min_fidelity: {c.fidelity:.4g} < {opts.min_fidelity:.4g}")
     if not opts.allow_ancilla and c.uses_ancilla:
         out.append("allow_ancilla=False: path uses ancilla photons")
-    if math.isinf(c.photon_loss) or c.photon_loss >= 1.0:
+    if c.resources.get("delay_infeasible"):
         out.append("COMP-E041: no delay line long enough for the feed-forward chain")
     return out
 

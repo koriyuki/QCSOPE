@@ -37,7 +37,7 @@ jobs:
           cache: pip
           cache-dependency-path: pyproject.toml
       - name: Install
-        run: python -m pip install --upgrade pip && pip install -e ".[dev]"
+        run: python -m pip install --upgrade pip && pip install -e ".[dev,dashboard]"
       - name: pytest -m slow
         # exit code 5 = no tests collected (no slow tests yet) / 尚無 slow 測試時視為通過
         run: |

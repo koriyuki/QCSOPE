@@ -1,0 +1,33 @@
+/* QCSOPE 儀表板 v1 / dashboard v1 */
+:root {
+  --bg: #f7f7f5; --panel: #ffffff; --text: #1d1d1b; --muted: #6b6b66; --line: #e2e1dc;
+  --accent: #2f6db5; --good: #2e8b57; --bad: #c0504d;
+}
+@media (prefers-color-scheme: dark) {
+  :root { --bg: #161615; --panel: #1f1f1d; --text: #ecebe6; --muted: #a09f98; --line: #34332f;
+    --accent: #6ea8ec; --good: #5dbb87; --bad: #e07a76; }
+}
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--bg); color: var(--text);
+  font: 15px/1.5 system-ui, "Segoe UI", "Noto Sans TC", "Microsoft JhengHei", sans-serif; }
+header { display: flex; flex-wrap: wrap; gap: 12px 24px; align-items: center; padding: 12px 16px;
+  background: var(--panel); border-bottom: 1px solid var(--line); }
+.brand { font-weight: 650; }
+.muted { color: var(--muted); font-weight: 400; }
+nav { display: flex; flex-wrap: wrap; gap: 4px; }
+nav a { color: var(--text); text-decoration: none; padding: 6px 10px; border-radius: 6px; }
+nav a.active { background: var(--accent); color: #fff; }
+.run-picker { margin-left: auto; display: flex; gap: 8px; align-items: center; }
+select { font: inherit; padding: 4px 6px; max-width: 60vw; }
+main { padding: 16px; max-width: 1200px; margin: 0 auto; }
+h1 { font-size: 1.25rem; margin: 8px 0 12px; }
+.term, .note { color: var(--muted); font-size: 0.9rem; }
+.note { border-left: 3px solid var(--accent); padding-left: 8px; }
+.cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 8px; margin-bottom: 12px; }
+.card { background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 8px 12px; }
+.card .label { color: var(--muted); font-size: 0.8rem; }
+.card .value { font-size: 1.1rem; font-variant-numeric: tabular-nums; }
+.grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(320px, 1fr)); gap: 12px; }
+.chart { background: var(--panel); border: 1px solid var(--line); border-radius: 8px; min-height: 340px; }
+.status { color: var(--muted); }
+.empty { padding: 24px; color: var(--muted); }
