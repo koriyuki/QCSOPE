@@ -1,0 +1,19 @@
+# Korzh et al., "Demonstration of sub-3 ps temporal resolution with a superconducting nanowire
+# single-photon detector", Nat. Photon. 14, 250 (2020); arXiv:1804.06839
+paper: Korzh2020
+doi: 10.1038/s41566-020-0589-x
+arxiv: "1804.06839"
+data:
+  - key: C7
+    quantity: snspd_timing_jitter_fwhm
+    value: 2.7e-12
+    uncertainty: 0.2e-12
+    tolerance: model reproduces
+    conditions: {wavelength: 400 nm, note: "4.6 ± 0.2 ps at 1550 nm"}
+    source: "abstract (2.7 ± 0.2 ps at 400 nm, 4.6 ± 0.2 ps at 1550 nm)"
+    verified: true
+    verified_by: Claude (arXiv abstract)
+    verified_on: 2026-11-28
+model:
+  from_paper:
+    timing_jitter_fwhm: {value: 2.7, unit: ps}

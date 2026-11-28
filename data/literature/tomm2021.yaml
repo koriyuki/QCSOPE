@@ -1,0 +1,50 @@
+# Tomm et al., "A bright and fast source of coherent single photons", Nat. Nanotechnol. 16, 399 (2021)
+# arXiv:2007.12654（核對於 2026-11-28 / checked 2026-11-28）
+paper: Tomm2021
+doi: 10.1038/s41565-020-00831-x
+arxiv: "2007.12654"
+data:
+  - key: C1
+    quantity: hom_visibility_same_qd
+    value: 0.975
+    uncertainty: null
+    tolerance: 0.01
+    conditions: {delay: 1.5 us, corrected_for: interferometer imperfection, raw: 0.913}
+    source: "Fig. 3c (V = 97.5 %, V_raw = 91.3 %, delay 1.5 µs)"
+    verified: true
+    verified_by: Claude (arXiv full text)
+    verified_on: 2026-11-28
+  - key: C2
+    quantity: g2_zero
+    value: 0.021
+    uncertainty: null
+    tolerance: 0.005
+    conditions: {excitation: detuned pulse filtered by the V-polarised cavity mode, laser_leakage: 0.003}
+    source: "p. 4 and Fig. 3a (g(2)(0) = 2.1 %; laser leakage 0.3 % of the signal)"
+    verified: true
+    verified_by: Claude (arXiv full text)
+    verified_on: 2026-11-28
+  - key: C3
+    quantity: fiber_coupled_efficiency
+    value: 0.57
+    uncertainty: 0.03
+    tolerance: 0.02
+    conditions: {qd: QD6, repetition: 76.3 MHz}
+    source: "abstract (57 %) and p. 4 (53 ± 3 % QD1, 57 ± 3 % QD6); Σ = π·β_H·κ_top/(γ+κ_total)·η_optics"
+    verified: true
+    verified_by: Claude (arXiv full text)
+    verified_on: 2026-11-28
+model:
+  from_paper:
+    radiative_lifetime: {value: 47.5, unit: ps}       # p. 4, on resonance
+    pulse_fwhm: {value: 5.2, unit: ps}                 # Suppl. VIII, t_p
+    beta_factor: 0.86                                  # β_H
+    cavity_outcoupling_efficiency: 0.96                # κ_top/(γ+κ_total)
+    fiber_coupling_efficiency: 0.68                    # η_optics
+    excitation_probability: 0.963                      # π from the paper's own TLS model
+    laser_leakage_fraction: 0.003
+  fitted:
+    # 等效純去相位（使 M = 0.975）/ effective dephasing reproducing M
+    pure_dephasing_rate_0K: {value: 0.2699, unit: 1/ns}
+    # 等效再激發係數（論文的失諧＋腔濾波激發，不是共振高斯 π 脈衝）/ effective re-excitation coefficient
+    reexcitation_coefficient: 0.1370

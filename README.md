@@ -18,7 +18,8 @@
 | CP1 QHDL v0.1 | ✅ |
 | CP2 線性光學物理 Linear-optics physics | ✅ |
 | CP3 單 qubit MVP Single-qubit MVP | ✅ |
-| CP4 光源與探測器 Sources & detectors | ⏳ |
+| CP4 光源與探測器 Sources & detectors | ✅ |
+| CP5 多光子引擎 Multi-photon engine | ⏳ |
 
 ## 安裝 · Install
 

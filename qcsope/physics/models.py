@@ -86,13 +86,15 @@ def _walk_templates(
 
 
 def component_settings(rd: RealizedDevice, component_id: str) -> dict[str, str]:
-    """非數值設定（enum、string）含 template / non-numeric settings including templates."""
+    """非數值設定（enum、string、bool）含 template / non-numeric settings including templates."""
     comp = rd.device.components[component_id]
     out: dict[str, str] = {}
     design = comp.layer("design")
     for fv in design.values():
         if fv.kind in ("enum", "string") and fv.text is not None:
             out[fv.param] = fv.text
+        elif fv.kind == "bool" and fv.flag is not None:  # 布林值存成 "true"/"false" / booleans as text
+            out[fv.param] = "true" if fv.flag else "false"
     for head, _, tmpl in _walk_templates(rd, design, "", 1):
         for tv in tmpl.values.values():
             if tv.kind in ("enum", "string") and tv.text is not None:

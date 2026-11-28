@@ -15,6 +15,18 @@ processes (OU, 1/f) arrive in CP8.
   tabletop (B1) uses the room temperature.
 * ``air_temperature``、``air_pressure``、``co2_ppm``：自由空間 / free space.
 * ``<波片>.angle_error``：``mount`` 旋轉台的量化 + 重複性誤差 / mount quantization + repeatability.
+* ``cryo_temperature``：T = 0 K + ε，取自 ``cryostat_stage`` 元件或 ``environment.cryostat.epsilon``
+  （spec §7.13）/ from the cryostat stage.
+
+CP4 加入共享隨機過程（spec §7.16）：每個 batch 在其起始時間 t_b 取同一條軌跡的值，
+所以批與批之間依過程的相關時間而相關，且同一過程同時作用在所有受影響元件上。
+CP4 adds shared stochastic processes: each batch takes the value of one shared trajectory at its
+start time t_b, so batches are correlated through the process correlation time.
+
+* ``<qd>.frequency_offset``：頻譜擴散 OU（``spectral_diffusion_std`` + ``spectral_diffusion_correlation_time``）
+* ``<qd>.blink_state``：閃爍 telegraph（``blinking.on_rate`` / ``blinking.off_rate``）
+* ``<qd>.pump_power_factor``：``environment.pump_drift {std, correlation_time}``，所有量子點共用一條 /
+  one trajectory shared by every QD on the pump.
 """
 
 from __future__ import annotations
@@ -28,7 +40,13 @@ import numpy as np
 from qcsope.hardware import RealizedDevice, RuntimeState
 from qcsope.physics.base import T_REF_K
 from qcsope.physics.components.waveplate import RotationStage
-from qcsope.physics.environment import EnvironmentSample
+from qcsope.physics.environment import (
+    CryostatStage,
+    EnvironmentProcess,
+    EnvironmentSample,
+    OUProcess,
+    TelegraphProcess,
+)
 from qcsope.units import parse_quantity
 
 __all__ = ["EnvironmentModel"]
@@ -52,12 +70,14 @@ class EnvironmentModel:
         stds: 鍵 → 標準差（高斯）/ key → Gaussian standard deviation.
         stages: 波片 id → (旋轉台模型, runtime 角度路徑) / plate id → (stage, runtime angle path).
         aliases: 與另一個鍵相同的鍵（桌上型的晶片溫度 = 室溫）/ keys equal to another key.
+        processes: 共享隨機過程；鍵 = 過程名稱，``affects`` 為元件 / shared stochastic processes.
     """
 
     means: Mapping[str, float]
     stds: Mapping[str, float] = field(default_factory=dict)
     stages: Mapping[str, tuple[RotationStage, str]] = field(default_factory=dict)
     aliases: Mapping[str, str] = field(default_factory=dict)
+    processes: tuple[EnvironmentProcess, ...] = ()
 
     @classmethod
     def from_device(cls, rd: RealizedDevice) -> EnvironmentModel:
@@ -101,22 +121,50 @@ class EnvironmentModel:
             sigma = _param(rd, f"{fv.text}.repeatability_sigma")
             res = _param(rd, f"{fv.text}.resolution")
             stages[cid] = (RotationStage(sigma or 0.0, res or 0.0), f"{cid}.fast_axis_angle")
-        return cls(means, stds, stages, aliases)
+        cryo = _cryostat(rd, env)
+        if cryo is not None:
+            means["cryo_temperature"] = cryo.temperature_k
+        return cls(means, stds, stages, aliases, _processes(rd, env))
+
+    @property
+    def stochastic(self) -> bool:
+        """是否有任何隨機成分 / whether anything is random."""
+        return bool(self.stds) or bool(self.stages) or bool(self.processes)
+
+    def sample_processes(self, t_s: np.ndarray, rng: np.random.Generator) -> dict[str, np.ndarray]:
+        """所有共享過程在時間點上的軌跡 / trajectories of every shared process on the times."""
+        out: dict[str, np.ndarray] = {}
+        for k, proc in enumerate(self.processes):
+            out[proc.name] = proc.sample_path(t_s, np.random.default_rng(int(rng.integers(0, 2**62)) + k))
+        return out
 
     def nominal(self) -> EnvironmentSample:
-        """設定值（控制系統所知）/ set-points, as known to the control system."""
+        """設定值（控制系統所知；過程取平均值）/ set-points; processes at their means."""
         vals = dict(self.means)
         for k, src in self.aliases.items():
             vals[k] = vals[src]
         return EnvironmentSample.of(vals)
 
-    def sample(self, rng: np.random.Generator, runtime: RuntimeState | None = None) -> EnvironmentSample:
-        """一次聯合抽樣 / one joint draw."""
+    def sample(
+        self,
+        rng: np.random.Generator,
+        runtime: RuntimeState | None = None,
+        processes: Mapping[str, float] | None = None,
+    ) -> EnvironmentSample:
+        """一次聯合抽樣；``processes`` 為共享過程在此時刻的值 / one joint draw.
+
+        Args:
+            rng: 亂數 / generator.
+            runtime: runtime 狀態（旋轉台目標角）/ runtime state.
+            processes: 共享過程在此時刻的值（由 :meth:`sample_processes` 取得）/ process values now.
+        """
         vals = dict(self.means)
+        vals.update(dict(processes or {}))
         for k in sorted(self.stds):
             vals[k] = vals[k] + float(rng.normal(0.0, self.stds[k]))
         for k, src in self.aliases.items():
             vals[k] = vals[src]
+        _fan_out(vals, self.processes)
         for plate in sorted(self.stages):
             stage, path = self.stages[plate]
             target = runtime.get(path) if runtime is not None and runtime.has(path) else 0.0
@@ -125,8 +173,52 @@ class EnvironmentModel:
         return EnvironmentSample.of(vals, seed_key)
 
 
+def _cryostat(rd: RealizedDevice, env: Mapping[str, Any]) -> CryostatStage | None:
+    for cid, comp in rd.device.components.items():
+        if comp.type == "cryostat_stage":
+            eps = _param(rd, f"{cid}.epsilon")
+            if eps is not None:
+                return CryostatStage(eps)
+    node = env.get("cryostat")
+    if isinstance(node, Mapping):
+        eps = _q(node.get("epsilon"), "temperature")
+        if eps is not None:
+            return CryostatStage(eps)
+    return None
+
+
+def _processes(rd: RealizedDevice, env: Mapping[str, Any]) -> tuple[EnvironmentProcess, ...]:
+    procs: list[EnvironmentProcess] = []
+    qds = sorted(cid for cid, c in rd.device.components.items() if c.type == "qd_single_photon_source")
+    for cid in qds:
+        sd = _param(rd, f"{cid}.spectral_diffusion_std")
+        tau = _param(rd, f"{cid}.spectral_diffusion_correlation_time")
+        if sd and tau:
+            procs.append(OUProcess(f"{cid}.frequency_offset", (cid,), 0.0, sd, tau))
+        k_on = _param(rd, f"{cid}.blinking.on_rate")
+        k_off = _param(rd, f"{cid}.blinking.off_rate")
+        if k_off and k_on:
+            procs.append(TelegraphProcess(f"{cid}.blink_state", (cid,), k_on, k_off))
+    drift = env.get("pump_drift")
+    if isinstance(drift, Mapping) and qds:
+        sd = float(drift.get("std", 0.0))
+        tau = _q(drift.get("correlation_time"), "time")
+        if sd > 0 and tau:
+            # 一條軌跡、多個鍵：以第一個量子點的鍵為名，其餘為別名 / one trajectory, aliased keys
+            procs.append(OUProcess("pump_power_factor", tuple(qds), 1.0, sd, tau))
+    return tuple(procs)
+
+
 def _param(rd: RealizedDevice, path: str) -> float | None:
     try:
         return rd.resolve(path).value_si
     except Exception:
         return None
+
+
+def _fan_out(vals: dict[str, float], processes: tuple[EnvironmentProcess, ...]) -> None:
+    """共享過程的值寫到每個受影響元件的鍵 / write a shared process value to each affected key."""
+    for proc in processes:
+        if proc.name == "pump_power_factor" and proc.name in vals:
+            for cid in proc.affects:
+                vals[f"{cid}.pump_power_factor"] = vals[proc.name]

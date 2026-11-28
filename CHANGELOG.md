@@ -5,6 +5,18 @@
 
 ## [Unreleased]
 
+### CP4 — 光源與探測器 · Sources and detectors
+
+- 量子點 L1：γ*(T)、B²(T)（super-ohmic 聲子）、頻譜擴散等效速率、M_ZPL、聲子邊帶濾波、雷射漏光；`properties()`、`hom_visibility()` · QD L1 with temperature, phonons and spectral diffusion
+- 量子點 L2：脈衝激發二能階 Lindblad 主方程式，以量子迴歸定理計算 g2(0) 與不可區分性（`qd_master`）；L1 預設再激發係數 c_re = 0.42 由 L2 推得 · QD L2 master equation; the L1 re-excitation default now comes from L2
+- SPDC L2：一階色散的 JSA、Schmidt 分解、純度、多模式熱分布摺積、heralded g2 · SPDC JSA, Schmidt decomposition, multimode statistics, heralded g2
+- 探測器 L2：PNR POVM、SNSPD reset 恢復、SPAD 非癱瘓／癱瘓 dead time、afterpulse、抖動指數尾、SNSPD 低溫暗計數旋鈕；解析飽和曲線；記憶效應在 `VirtualBackend` 事件抽樣中跨 shot 生效 · detector memory, afterpulsing and saturation curves, active in event sampling
+- 共享隨機過程：`OUProcess`、`TelegraphProcess`、`CryostatStage`；頻譜擴散、閃爍、泵浦漂移由 QHDL 建立並在 batch 之間相關 · shared OU / telegraph processes from QHDL
+- `SourceEmission.internal`：光子內部態摘要（不可區分性、線寬、純度…）供 CP5 使用 · photon internal-state summary for CP5
+- `data/literature/` 與 `qcsope.calibration.literature`：C1–C4、C6、C7 已核對 DOI 與原文數值 · verified literature data
+- 測試 AC-04.1–AC-04.7；L2 無法重現論文激發方式的 g2，以 `xfail(strict=True)` 標示為模型限制 · acceptance tests; L2 g2 limitations marked strict xfail
+- 測試與 CI 每個 xdist worker 只用一條 BLAS 執行緒（小矩陣運算原本慢 10 倍）· one BLAS thread per test worker
+
 ### CP3 — 單 qubit MVP · Single-qubit MVP
 
 - `qcsope.compiler`：layout、MZI／波片控制合成（prepare 與 measure 模式、最低功率解、COMP-W050 近似診斷）、`compile_measurement`、Physical IR v0.1（JSON schema、PIR-E001–E005）· layout, control synthesis, measurement compilation and the PIR
