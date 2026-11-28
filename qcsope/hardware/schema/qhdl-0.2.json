@@ -1,0 +1,90 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/koriyuki/QCSOPE/qcsope/hardware/schema/qhdl-0.2.json",
+  "title": "QHDL 0.2 document (structure only; semantic rules are in qcsope.hardware, spec §6)",
+  "type": "object",
+  "required": ["qhdl_version", "device", "components"],
+  "additionalProperties": false,
+  "properties": {
+    "qhdl_version": {"const": "0.2"},
+    "include": {"type": "array", "items": {"type": "string"}},
+    "overlays": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "fabrication": {"type": "array", "items": {"type": "string"}},
+        "instance": {"type": "array", "items": {"type": "string"}},
+        "calibration": {"type": "array", "items": {"type": "string"}}
+      }
+    },
+    "device": {
+      "type": "object",
+      "required": ["id", "architecture"],
+      "additionalProperties": false,
+      "properties": {
+        "id": {"$ref": "#/$defs/identifier"},
+        "architecture": {"enum": ["photonic", "superconducting", "trapped_ion"]},
+        "encoding": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "primary": {"enum": ["dual_rail", "polarization", "time_bin"]},
+            "secondary": {"type": "array", "items": {"enum": ["dual_rail", "polarization", "time_bin"]}}
+          }
+        },
+        "coordinate_system": {"type": "string"},
+        "description": {"type": "string"},
+        "platform": {"enum": ["P1", "B1", "other"]},
+        "calibration_validity": {"$ref": "#/$defs/quantity"}
+      }
+    },
+    "environment": {"type": "object"},
+    "timing": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "clock_source": {"type": "string"},
+        "f_rep": {"$ref": "#/$defs/quantity"}
+      }
+    },
+    "components": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["id", "type"],
+        "properties": {
+          "id": {"$ref": "#/$defs/identifier"},
+          "type": {"type": "string"}
+        }
+      }
+    },
+    "templates": {
+      "type": "object",
+      "propertyNames": {"$ref": "#/$defs/identifier"},
+      "additionalProperties": {"type": "object", "required": ["type"]}
+    },
+    "connections": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["from", "to"],
+        "additionalProperties": false,
+        "properties": {
+          "from": {"$ref": "#/$defs/endpoint"},
+          "to": {"$ref": "#/$defs/endpoint"},
+          "medium": {"type": "object"}
+        }
+      }
+    },
+    "presets": {"type": "object", "additionalProperties": {"type": "object"}}
+  },
+  "$defs": {
+    "identifier": {"type": "string", "pattern": "^[A-Za-z_][A-Za-z0-9_-]*$"},
+    "endpoint": {"type": "string", "pattern": "^[A-Za-z_][A-Za-z0-9_-]*\\.[A-Za-z_][A-Za-z0-9_]*$"},
+    "quantity": {
+      "type": "object",
+      "required": ["unit"],
+      "properties": {"unit": {"type": "string"}}
+    }
+  }
+}

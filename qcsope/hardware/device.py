@@ -1,0 +1,683 @@
+"""``Device``、``RealizedDevice`` 與五層狀態解析（spec §6.3、§6.6、§4.5）。
+
+``Device``, ``RealizedDevice`` and five-layer state resolution (spec §6.3, §6.6, §4.5).
+
+有效值優先序 / effective-value precedence (spec §6.3)::
+
+    runtime ≻ calibration ≻ instance (measured, or sampled by realize(seed)) ≻ design.nominal
+
+Digital-twin 等級（spec §4.5）/ digital-twin level:
+
+* ``V1``：只有 design（行內 fabrication 視為設計時的公差假設）/ design only (inline fabrication
+  blocks are design-time tolerance assumptions).
+* ``V2``：另有 fabrication overlay 檔（製程或 PDK 資料）/ plus fabrication overlay files.
+* ``V3``：另有量測的 instance 或 calibration 資料 / plus measured instance or calibration data.
+* ``V3-mock``：MockLab 的假裝 V3（``as_mock()``）/ MockLab's pretend V3.
+"""
+
+from __future__ import annotations
+
+import copy
+import datetime as _dt
+import hashlib
+import math
+from collections.abc import Mapping
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any, Literal
+
+from scipy.special import ndtr, ndtri
+
+from qcsope.errors import QHDLError
+from qcsope.hardware.canonical import sha256_of
+from qcsope.hardware.diagnostics import Diagnostic, DiagnosticList, QHDLValidationError
+from qcsope.hardware.fieldparse import parse_layer
+from qcsope.hardware.model import (
+    ComponentDecl,
+    Connection,
+    Distribution,
+    FieldValue,
+    OpticalGraph,
+    TemplateDecl,
+)
+from qcsope.hardware.overlays import Overlay
+from qcsope.hardware.qhdl_parser import (
+    ParsedDocument,
+    check_calibration_staleness,
+    load_document,
+    merge_overlay_entries,
+    parse_document,
+)
+from qcsope.rng import make_generator
+
+__all__ = [
+    "Device",
+    "RealizedDevice",
+    "ResolvedParam",
+    "RuntimeState",
+    "SourceLayer",
+    "TwinLevel",
+    "device_from_mapping",
+    "load_device",
+    "validate_qhdl",
+]
+
+SourceLayer = Literal["design", "fabrication_sampled", "instance_measured", "calibration", "runtime"]
+TwinLevel = Literal["V1", "V2", "V3-mock", "V3"]
+_DESIGN_COMPONENT_KEYS = ("id", "type", "design", "ports", "binding", "description")
+
+
+@dataclass(frozen=True, slots=True)
+class ResolvedParam:
+    """一個參數的有效值與其來源層（spec §6.3）。
+    Effective value of one parameter and the layer it came from (spec §6.3)."""
+
+    path: str
+    value_si: float
+    uncertainty_si: float | None
+    source_layer: SourceLayer
+    source_ref: str
+
+
+def _utcnow() -> _dt.datetime:
+    return _dt.datetime.now(_dt.UTC)
+
+
+def _stable_key(*parts: str) -> int:
+    """由字串得到穩定的 spawn key（與迭代順序無關）/ stable spawn key from strings."""
+    digest = hashlib.sha256("\x1f".join(parts).encode("utf-8")).digest()
+    return int.from_bytes(digest[:4], "little")
+
+
+# ---------------------------------------------------------------------------- RuntimeState
+class RuntimeState:
+    """執行期狀態（spec §6.3 規則 4）：目前溫度、馬達位置、控制設定等。
+    Runtime state (spec §6.3 rule 4): current temperatures, motor positions, control settings.
+
+    以 ``元件.參數`` 為鍵，值為 SI；由模擬器或真實驅動更新。
+    Keyed by ``component.param`` with SI values; updated by the simulator or real drivers.
+    """
+
+    def __init__(self, initial: Mapping[str, float] | None = None) -> None:
+        self._values: dict[str, float] = dict(initial or {})
+        self._times: dict[str, float] = dict.fromkeys(self._values, 0.0)
+
+    def get(self, path: str) -> float:
+        """取得值；不存在時拋出 KeyError / value, KeyError if absent."""
+        return self._values[path]
+
+    def has(self, path: str) -> bool:
+        """是否有此路徑 / whether the path is set."""
+        return path in self._values
+
+    def set(self, path: str, value_si: float, t_s: float) -> None:
+        """設定值與時間戳（秒）/ set a value with its timestamp (s)."""
+        if not math.isfinite(value_si):
+            raise ValueError(f"runtime value for {path} must be finite / runtime 值必須是有限值")
+        self._values[path] = float(value_si)
+        self._times[path] = float(t_s)
+
+    def time_of(self, path: str) -> float:
+        """最後設定時間 / last set time."""
+        return self._times[path]
+
+    def snapshot(self) -> Mapping[str, float]:
+        """不可變快照 / immutable snapshot."""
+        return dict(sorted(self._values.items()))
+
+
+# ---------------------------------------------------------------------------- Device
+class Device:
+    """一份 QHDL 裝置（design + fabrication）/ a QHDL device (design + fabrication).
+
+    以 ``load_device`` 建立。/ Create with ``load_device``.
+    """
+
+    def __init__(
+        self,
+        parsed: ParsedDocument,
+        *,
+        path: Path | None,
+        base_doc: dict[str, Any],
+        preset: str | None,
+        overrides: Mapping[str, Any] | None,
+        diagnostics: tuple[Diagnostic, ...],
+    ) -> None:
+        self._parsed = parsed
+        self._base_doc = base_doc  # include 展開後、preset 前 / after includes, before presets
+        self.path = path
+        self.preset = preset
+        self.overrides: Mapping[str, Any] = dict(overrides or {})
+        self.diagnostics = diagnostics
+        self.reference_time: _dt.datetime | None = None  # 載入時的 now / ``now`` given at load
+        self.id = parsed.device_id
+        self.architecture = parsed.architecture
+        self.components: Mapping[str, ComponentDecl] = parsed.components
+        self.templates: Mapping[str, TemplateDecl] = parsed.templates
+        self.connections: tuple[Connection, ...] = tuple(parsed.connections)
+        self.graph: OpticalGraph = parsed.graph
+        self.f_rep_hz = parsed.f_rep_hz
+        self.calibration_validity_s = parsed.calibration_validity_s
+        self.fabrication_overlays: tuple[Overlay, ...] = tuple(parsed.overlays["fabrication"])
+        self.instance_overlays: tuple[Overlay, ...] = tuple(parsed.overlays["instance"])
+        self.calibration_overlays: tuple[Overlay, ...] = tuple(parsed.overlays["calibration"])
+        # design hash 取自 preset / overrides 之前的文件：它識別「圖紙」，使實體晶片的 overlay
+        # 在 what-if preset 下仍適用；device hash 則反映實際模擬的參數。
+        # The design hash uses the document before presets / overrides: it identifies the drawing,
+        # so a physical chip's overlays still apply under what-if presets; the device hash reflects
+        # the parameters actually simulated.
+        self._design_hash = sha256_of(self._design_view(base_doc))
+        self._hash = sha256_of(self._hash_view())
+
+    # -- hashing ---------------------------------------------------------------------------
+    def _design_view(self, raw: Mapping[str, Any] | None = None) -> dict[str, Any]:
+        raw = self._parsed.raw if raw is None else raw
+        view = {k: copy.deepcopy(v) for k, v in raw.items() if k not in ("overlays", "presets", "include")}
+        comps = []
+        for c in raw.get("components") or []:
+            comps.append({k: copy.deepcopy(c[k]) for k in _DESIGN_COMPONENT_KEYS if k in c})
+        view["components"] = sorted(comps, key=lambda c: str(c.get("id")))
+        view["connections"] = sorted(
+            raw.get("connections") or [], key=lambda e: (str(e.get("from")), str(e.get("to")))
+        )
+        return view
+
+    def _hash_view(self) -> dict[str, Any]:
+        view = self._design_view()
+        by_id = {str(c.get("id")): c for c in self._parsed.raw.get("components") or []}
+        for c in view["components"]:
+            src = by_id[str(c["id"])]
+            c["fidelity"] = src.get("fidelity", "L1")
+            if "fabrication" in src:
+                c["fabrication"] = copy.deepcopy(src["fabrication"])
+        return view
+
+    def design_hash(self) -> str:
+        """只含 design 層與拓樸（preset / overrides 之前）的雜湊；overlay 的
+        ``applies_to.design_hash`` 與此比對。
+        Hash of the design layer and topology only (before presets / overrides); overlays'
+        ``applies_to.design_hash`` match it."""
+        return self._design_hash
+
+    def hash(self) -> str:
+        """design + 精度層級 + fabrication 的 SHA-256（spec §6.6），含 preset / overrides。
+        SHA-256 of design + fidelity levels + fabrication (spec §6.6), including presets / overrides."""
+        return self._hash
+
+    # -- derived views -----------------------------------------------------------------------
+    @property
+    def raw(self) -> Mapping[str, Any]:
+        """套用 preset / overrides / fabrication overlay 後的文件（唯讀複本）。
+        Document after preset / overrides / fabrication overlays (read-only copy)."""
+        return copy.deepcopy(self._parsed.raw)
+
+    def with_overrides(self, overrides: Mapping[str, Any]) -> Device:
+        """回傳套用額外 overrides 的新裝置 / new device with extra overrides."""
+        merged = dict(self.overrides)
+        merged.update(overrides)
+        return _build(copy.deepcopy(self._base_doc), self.path, self.preset, merged, self.reference_time)
+
+    def runtime_state(self) -> RuntimeState:
+        """由 QHDL 中的 runtime 區塊（初始控制設定）建立 RuntimeState。
+        RuntimeState seeded from the QHDL runtime blocks (initial control settings)."""
+        init: dict[str, float] = {}
+        for comp in self.components.values():
+            for fv in comp.layer("runtime").values():
+                if fv.value_si is not None:
+                    init[f"{comp.id}.{fv.param}"] = fv.value_si
+        return RuntimeState(init)
+
+    def component_stub(self) -> dict[str, Any]:
+        """只含元件 id 的最小文件，供 overlay 條目分組用。
+        Minimal document holding only component ids, used to group overlay entries."""
+        return {"components": [{"id": cid} for cid in self.components]}
+
+    def fidelity_levels(self) -> Mapping[str, str]:
+        """元件 id → 精度層級 / component id → fidelity level."""
+        return {cid: c.fidelity for cid, c in sorted(self.components.items())}
+
+    def realize(
+        self, seed: int, instance: Overlay | None = None, *, now: _dt.datetime | None = None
+    ) -> RealizedDevice:
+        """抽樣製程變異得到一個實體（spec §6.3 規則 2）。
+        Sample fabrication variation into one physical instance (spec §6.3 rule 2).
+
+        Args:
+            seed: 決定抽樣的 seed；同 seed 必得同一實體 / same seed → same instance.
+            instance: instance overlay；None 時使用 QHDL 列出的第一個（若有）/ instance overlay;
+                None uses the first one listed in the QHDL file, if any. QHDL 列出的 calibration
+                overlay 只套用到相符的實體 / listed calibration overlays apply only to the matching
+                instance.
+            now: 判斷校正過期的時間；預設為載入時的 ``now``，否則為現在 / time for staleness checks;
+                defaults to the ``now`` given at load time, else the current time.
+        Raises:
+            QHDLValidationError: overlay 與裝置不符（E012、E013、E014）/ overlay mismatch.
+        """
+        diags = DiagnosticList()
+        if instance is None and self.instance_overlays:
+            instance = self.instance_overlays[0]
+        rd = _realize(self, seed, instance, diags)
+        for cal in self.calibration_overlays:
+            # 只套用屬於此實體（或未指定實體）的校正 / only calibrations for this instance (or unspecified)
+            if cal.applies_to_instance in (None, rd.instance_id):
+                rd = rd._with_calibration(cal, now or self.reference_time or _utcnow(), diags)
+        diags.raise_if_errors()
+        rd.diagnostics = (*rd.diagnostics, *diags.items)
+        return rd
+
+
+# ---------------------------------------------------------------------------- RealizedDevice
+class RealizedDevice:
+    """design + fabrication + instance（+ calibration）的具體裝置實體。
+    A concrete device instance: design + fabrication + instance (+ calibration)."""
+
+    def __init__(
+        self,
+        device: Device,
+        seed: int,
+        instance_id: str,
+        instance: Mapping[str, Mapping[str, ResolvedParam]],
+        calibration: Mapping[str, Mapping[str, ResolvedParam]],
+        twin_level: TwinLevel,
+        diagnostics: tuple[Diagnostic, ...],
+        calibration_sources: tuple[str, ...] = (),
+    ) -> None:
+        self.device = device
+        self.seed = seed
+        self.instance_id = instance_id
+        self._instance = instance
+        self._calibration = calibration
+        self.twin_level: TwinLevel = twin_level
+        self.diagnostics = diagnostics
+        self.calibration_sources = calibration_sources
+        self._initial_runtime = device.runtime_state()
+
+    # -- resolution ----------------------------------------------------------------------------
+    def resolve(self, path: str, runtime: RuntimeState | None = None) -> ResolvedParam:
+        """解析參數 ``元件.參數`` 的有效值（runtime ≻ calibration ≻ instance ≻ design）。
+        Resolve the effective value of ``component.param`` (runtime ≻ calibration ≻ instance ≻ design).
+
+        template 參照可穿透：``mzi_q0.coupler_a.gap`` 會讀取 ``coupler_a`` 指向的 template。
+        Template refs are followed: ``mzi_q0.coupler_a.gap`` reads the template ``coupler_a`` names.
+
+        ``runtime`` 為 None 時使用 QHDL 檔中 runtime 區塊的初始值。
+        When ``runtime`` is None, the initial values from the QHDL runtime blocks are used.
+
+        Raises:
+            QHDLError: QHDL-E012，元件或參數不存在 / unknown component or parameter.
+        """
+        cid, _, param = path.partition(".")
+        comp = self.device.components.get(cid)
+        if comp is None or not param:
+            raise QHDLError(
+                "QHDL-E012",
+                f"沒有元件或參數 '{path}'",
+                f"no component or parameter '{path}'",
+                "格式為 <元件 id>.<參數>",
+                "use <component id>.<param>",
+            )
+        rt = runtime if runtime is not None else self._initial_runtime
+        if rt.has(path):
+            ref = "runtime_state" if runtime is not None else "qhdl_runtime_initial"
+            return ResolvedParam(path, rt.get(path), None, "runtime", ref)
+        hit = self._calibration.get(cid, {}).get(param) or self._instance.get(cid, {}).get(param)
+        if hit is not None:
+            return hit
+        design = _design_numeric(comp)
+        if param in design:
+            fv = design[param]
+            assert fv.value_si is not None
+            return ResolvedParam(path, fv.value_si, fv.uncertainty_si, "design", fv.source_ref)
+        through = self._resolve_through_template(comp, param, path)
+        if through is not None:
+            return through
+        raise QHDLError(
+            "QHDL-E012",
+            f"參數 '{path}' 在任何狀態層都沒有值",
+            f"parameter '{path}' has no value in any state layer",
+        )
+
+    def _resolve_through_template(self, comp: ComponentDecl, param: str, path: str) -> ResolvedParam | None:
+        parts = param.split(".")
+        design = comp.layer("design")
+        for i in range(len(parts) - 1, 0, -1):
+            head, rest = ".".join(parts[:i]), ".".join(parts[i:])
+            fv = design.get(head)
+            if fv is None:
+                continue
+            target = fv.meta.get("ref") if fv.kind == "control" else (fv.text if fv.kind == "ref" else None)
+            tmpl = self.device.templates.get(target) if target is not None else None
+            if tmpl is None:
+                continue
+            for tv in tmpl.values.values():
+                if tv.param == rest and tv.value_si is not None:
+                    return ResolvedParam(path, tv.value_si, tv.uncertainty_si, "design", tv.source_ref)
+        return None
+
+    def params(self, component_id: str) -> Mapping[str, ResolvedParam]:
+        """某元件所有數值參數的有效值（不含 runtime）/ all numeric effective values of a component."""
+        comp = self.device.components[component_id]
+        names = set(_design_numeric(comp))
+        names.update(self._instance.get(component_id, {}))
+        names.update(self._calibration.get(component_id, {}))
+        return {n: self.resolve(f"{component_id}.{n}") for n in sorted(names)}
+
+    # -- calibration ---------------------------------------------------------------------------
+    def with_calibration(self, cal: Overlay, now: _dt.datetime | None = None) -> RealizedDevice:
+        """疊加 calibration overlay（spec §6.3）；不符時拋出 E012/E013/E014，過期時加入 W003。
+        Apply a calibration overlay (spec §6.3); raises E012/E013/E014 on mismatch, adds W003 if stale."""
+        diags = DiagnosticList()
+        rd = self._with_calibration(cal, now or _utcnow(), diags)
+        diags.raise_if_errors()
+        rd.diagnostics = (*rd.diagnostics, *diags.items)
+        return rd
+
+    def _with_calibration(self, cal: Overlay, now: _dt.datetime, diags: DiagnosticList) -> RealizedDevice:
+        dev = self.device
+        if cal.layer != "calibration":
+            diags.add(
+                "QHDL-E013", f"overlay 的 layer 是 {cal.layer}", f"overlay layer is {cal.layer}", cal.source
+            )
+            return self
+        _check_design_hash(dev, cal, diags)
+        if cal.applies_to_instance is not None and cal.applies_to_instance != self.instance_id:
+            diags.add(
+                "QHDL-E014",
+                f"calibration 適用於實體 '{cal.applies_to_instance}'，但目前實體為 '{self.instance_id}'",
+                f"calibration applies to instance '{cal.applies_to_instance}', not '{self.instance_id}'",
+                cal.source,
+            )
+        grouped = merge_overlay_entries(dev.component_stub(), cal, diags, into_raw=False)
+        new_cal = {cid: dict(v) for cid, v in self._calibration.items()}
+        for cid, block in grouped.items():
+            comp = dev.components[cid]
+            values = parse_layer(
+                comp.spec, "calibration", block, f"{cal.source}:entries[{cid}]", cal.source, diags
+            )
+            check_calibration_staleness(values, dev.calibration_validity_s, now, cal.source, diags)
+            for fv in values.values():
+                if fv.value_si is not None:
+                    new_cal.setdefault(cid, {})[fv.param] = ResolvedParam(
+                        f"{cid}.{fv.param}", fv.value_si, fv.uncertainty_si, "calibration", fv.source_ref
+                    )
+        level: TwinLevel = "V3-mock" if self.twin_level == "V3-mock" else "V3"
+        return RealizedDevice(
+            dev,
+            self.seed,
+            self.instance_id,
+            self._instance,
+            new_cal,
+            level,
+            self.diagnostics,
+            (*self.calibration_sources, cal.source),
+        )
+
+    # -- identity --------------------------------------------------------------------------------
+    def as_mock(self) -> RealizedDevice:
+        """標示為 MockLab 的假裝 V3（spec §4.5）/ label as MockLab's pretend V3 (spec §4.5)."""
+        return RealizedDevice(
+            self.device,
+            self.seed,
+            self.instance_id,
+            self._instance,
+            self._calibration,
+            "V3-mock",
+            self.diagnostics,
+            self.calibration_sources,
+        )
+
+    def hash(self) -> str:
+        """design + fabrication + instance + calibration 的雜湊 / hash incl. instance and calibration."""
+        payload = {
+            "device": self.device.hash(),
+            "instance_id": self.instance_id,
+            "instance": {
+                cid: {p: [r.value_si, r.source_layer] for p, r in sorted(v.items())}
+                for cid, v in sorted(self._instance.items())
+            },
+            "calibration": {
+                cid: {p: [r.value_si, r.uncertainty_si] for p, r in sorted(v.items())}
+                for cid, v in sorted(self._calibration.items())
+            },
+        }
+        return sha256_of(payload)
+
+    def manifest_fields(self) -> dict[str, Any]:
+        """寫入 run manifest 的裝置欄位（spec §21.1，含 ``twin_level``）。
+        Device fields for the run manifest (spec §21.1, including ``twin_level``)."""
+        return {
+            "device_id": self.device.id,
+            "device_hash": self.device.hash(),
+            "design_hash": self.device.design_hash(),
+            "realized_hash": self.hash(),
+            "instance_id": self.instance_id,
+            "realize_seed": self.seed,
+            "preset": self.device.preset,
+            "twin_level": self.twin_level,
+            "fidelity_levels": dict(self.device.fidelity_levels()),
+            "calibration_sources": list(self.calibration_sources),
+            "model_validity_warnings": [d.code for d in self.diagnostics if d.code == "QHDL-W004"],
+        }
+
+
+# ---------------------------------------------------------------------------- helpers
+def _design_numeric(comp: ComponentDecl) -> dict[str, FieldValue]:
+    return {fv.param: fv for fv in comp.layer("design").values() if fv.value_si is not None}
+
+
+def _check_design_hash(dev: Device, ov: Overlay, diags: DiagnosticList) -> None:
+    if ov.design_hash is not None and ov.design_hash != dev.design_hash():
+        diags.add(
+            "QHDL-E014",
+            f"overlay 的 design_hash 與裝置不符（{ov.design_hash[:19]}… ≠ {dev.design_hash()[:19]}…）",
+            f"overlay design_hash does not match the device ({ov.design_hash[:19]}… ≠ {dev.design_hash()[:19]}…)",
+            ov.source,
+            "以 `qcsope validate <device>` 取得目前的 design hash",
+            "get the current design hash with `qcsope validate <device>`",
+        )
+
+
+def _sample(dist: Distribution, nominal: float, z: float) -> float:
+    """以標準常態變量 z 抽樣（逆 CDF，使相關群組可共用 z）/ sample via inverse CDF of z."""
+    base = nominal if dist.mode == "deviation" else 0.0
+    if dist.kind == "normal":
+        return base + dist.mean + dist.sigma * z
+    if dist.kind == "lognormal":
+        x = dist.median * math.exp(dist.sigma_log * z)
+        return base + x
+    u = float(ndtr(z))
+    if dist.kind == "uniform":
+        return base + dist.low + (dist.high - dist.low) * u
+    if dist.kind == "truncated_normal":
+        if dist.sigma == 0.0:
+            return base + min(max(dist.mean, dist.low), dist.high)
+        a = float(ndtr((dist.low - dist.mean) / dist.sigma))
+        b = float(ndtr((dist.high - dist.mean) / dist.sigma))
+        p = min(max(a + u * (b - a), 1e-300), 1.0 - 1e-16)
+        return base + dist.mean + dist.sigma * float(ndtri(p))
+    # table
+    acc = 0.0
+    for v, p_i in zip(dist.values, dist.probs, strict=True):
+        acc += p_i
+        if u <= acc:
+            return base + v
+    return base + dist.values[-1]
+
+
+def _realize(dev: Device, seed: int, instance: Overlay | None, diags: DiagnosticList) -> RealizedDevice:
+    if seed < 0:
+        raise ValueError("seed must be non-negative / seed 必須為非負整數")
+    measured: dict[str, dict[str, ResolvedParam]] = {}
+    for comp in dev.components.values():
+        for fv in comp.layer("instance").values():
+            if fv.value_si is not None:
+                measured.setdefault(comp.id, {})[fv.param] = ResolvedParam(
+                    f"{comp.id}.{fv.param}",
+                    fv.value_si,
+                    fv.uncertainty_si,
+                    "instance_measured",
+                    fv.source_ref,
+                )
+    instance_id = f"sampled-seed{seed}"
+    if instance is not None:
+        if instance.layer != "instance":
+            diags.add(
+                "QHDL-E013",
+                f"overlay 的 layer 是 {instance.layer}",
+                f"overlay layer is {instance.layer}",
+                instance.source,
+            )
+        _check_design_hash(dev, instance, diags)
+        instance_id = instance.instance_id or instance_id
+        grouped = merge_overlay_entries(dev.component_stub(), instance, diags, into_raw=False)
+        for cid, block in grouped.items():
+            comp = dev.components[cid]
+            values = parse_layer(
+                comp.spec, "instance", block, f"{instance.source}:entries[{cid}]", instance.source, diags
+            )
+            for fv in values.values():
+                if fv.value_si is not None:
+                    measured.setdefault(cid, {})[fv.param] = ResolvedParam(
+                        f"{cid}.{fv.param}",
+                        fv.value_si,
+                        fv.uncertainty_si,
+                        "instance_measured",
+                        fv.source_ref,
+                    )
+    realized: dict[str, dict[str, ResolvedParam]] = {cid: dict(v) for cid, v in measured.items()}
+    group_z: dict[str, float] = {}
+    for comp in dev.components.values():
+        design = _design_numeric(comp)
+        for name, fv in sorted(comp.layer("fabrication").items()):
+            dist = fv.distribution
+            if dist is None or fv.param in measured.get(comp.id, {}):
+                continue
+            z = float(make_generator(seed, (_stable_key("fab", comp.id, name),)).standard_normal())
+            if dist.correlation_group is not None:
+                g = dist.correlation_group
+                if g not in group_z:
+                    group_z[g] = float(make_generator(seed, (_stable_key("corr", g),)).standard_normal())
+                z = math.sqrt(dist.rho) * group_z[g] + math.sqrt(1.0 - dist.rho) * z
+            nom_fv = design.get(fv.param)
+            nominal = nom_fv.value_si if nom_fv is not None and nom_fv.value_si is not None else 0.0
+            value = _sample(dist, nominal, z)
+            realized.setdefault(comp.id, {})[fv.param] = ResolvedParam(
+                f"{comp.id}.{fv.param}", value, None, "fabrication_sampled", f"{fv.source_ref} (seed {seed})"
+            )
+    calibration: dict[str, dict[str, ResolvedParam]] = {}
+    for comp in dev.components.values():
+        for fv in comp.layer("calibration").values():
+            if fv.value_si is not None:
+                calibration.setdefault(comp.id, {})[fv.param] = ResolvedParam(
+                    f"{comp.id}.{fv.param}", fv.value_si, fv.uncertainty_si, "calibration", fv.source_ref
+                )
+    has_measured = bool(measured) or bool(calibration)
+    level: TwinLevel = "V3" if has_measured else ("V2" if dev.fabrication_overlays else "V1")
+    return RealizedDevice(dev, seed, instance_id, realized, calibration, level, dev.diagnostics)
+
+
+# ---------------------------------------------------------------------------- entry points
+def _build(
+    base_doc: dict[str, Any],
+    path: Path | None,
+    preset: str | None,
+    overrides: Mapping[str, Any] | None,
+    now: _dt.datetime | None,
+    diags: DiagnosticList | None = None,
+) -> Device:
+    """解析並建立裝置；有錯誤時拋出 QHDLValidationError（診斷同時留在 ``diags``）。
+    Parse and build a device; raises QHDLValidationError on errors (diagnostics also stay in ``diags``)."""
+    d = diags if diags is not None else DiagnosticList()
+    doc = copy.deepcopy(base_doc)
+    source = str(path) if path is not None else "<memory>"
+    base_dir = path.parent if path is not None else Path.cwd()
+    parsed = parse_document(
+        doc,
+        source=source,
+        base_dir=base_dir,
+        preset=preset,
+        overrides=overrides,
+        now=now or _utcnow(),
+        diags=d,
+    )
+    d.raise_if_errors()
+    dev = Device(
+        parsed, path=path, base_doc=base_doc, preset=preset, overrides=overrides, diagnostics=tuple(d.items)
+    )
+    for ov in dev.fabrication_overlays:
+        _check_design_hash(dev, ov, d)
+    d.raise_if_errors()
+    dev.diagnostics = tuple(d.items)
+    dev.reference_time = now
+    return dev
+
+
+def load_device(
+    path: str | Path,
+    preset: str | None = None,
+    overrides: Mapping[str, Any] | None = None,
+    *,
+    now: _dt.datetime | None = None,
+) -> Device:
+    """載入並驗證 QHDL 裝置（spec §6.6）。有錯誤時拋出 QHDLValidationError；警告存於
+    ``device.diagnostics``。
+    Load and validate a QHDL device (spec §6.6). Raises QHDLValidationError on errors; warnings are
+    kept in ``device.diagnostics``.
+
+    Args:
+        path: ``*.qhdl.yaml`` 路徑 / path.
+        preset: ``presets`` 中的名稱 / name in ``presets``.
+        overrides: 額外的點路徑 overrides / extra dotted-path overrides.
+        now: 判斷校正過期用的時間（預設現在）/ time used for staleness checks (default: now).
+    """
+    p = Path(path)
+    diags = DiagnosticList()
+    base = load_document(p, diags)
+    diags.raise_if_errors()
+    return _build(base, p, preset, overrides, now, diags)
+
+
+def device_from_mapping(
+    doc: Mapping[str, Any],
+    preset: str | None = None,
+    overrides: Mapping[str, Any] | None = None,
+    *,
+    now: _dt.datetime | None = None,
+    base_dir: Path | None = None,
+) -> Device:
+    """由記憶體中的 QHDL 文件建立裝置（測試與程式產生的裝置用）。
+    Build a device from an in-memory QHDL document (for tests and generated devices)."""
+    path = (base_dir / "<memory>.qhdl.yaml") if base_dir is not None else None
+    return _build(copy.deepcopy(dict(doc)), path, preset, overrides, now)
+
+
+def validate_qhdl(path: str | Path, *, now: _dt.datetime | None = None) -> list[Diagnostic]:
+    """回傳 QHDL 檔的全部診斷（不拋出例外），包含 overlay 與 realize(0) 的檢查。
+    Return every diagnostic of a QHDL file (never raises), including overlay and realize(0) checks."""
+    p = Path(path)
+    diags = DiagnosticList()
+    base = load_document(p, diags)
+    if diags.errors:
+        return diags.items
+    try:
+        dev = _build(base, p, None, None, now, diags)
+    except QHDLValidationError:
+        return _dedupe(diags.items)
+    inst = dev.instance_overlays[0] if dev.instance_overlays else None
+    rd = _realize(dev, 0, inst, diags)
+    for cal in dev.calibration_overlays:
+        if cal.applies_to_instance in (None, rd.instance_id):
+            rd = rd._with_calibration(cal, now or _utcnow(), diags)
+    return _dedupe(diags.items)
+
+
+def _dedupe(items: list[Diagnostic]) -> list[Diagnostic]:
+    # 去除重複（device 診斷已在 diags 中）/ de-duplicate
+    seen: set[tuple[str, str, str]] = set()
+    out: list[Diagnostic] = []
+    for d in items:
+        key = (d.code, d.location, d.message_en)
+        if key not in seen:
+            seen.add(key)
+            out.append(d)
+    return out

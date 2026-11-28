@@ -1,0 +1,174 @@
+# B1 桌上型偏振 qubit：SPDC 預告單光子 → HWP/QWP（電動旋轉台）→ PBS → 兩個 SPAD（只有 design 層，V1）。
+# B1 tabletop polarization qubit: heralded SPDC photon → HWP/QWP (motorised mounts) → PBS → two SPADs
+# (design only, V1).
+qhdl_version: "0.2"
+
+device:
+  id: qcsope_b1_polarization
+  architecture: photonic
+  encoding: {primary: polarization}
+  coordinate_system: laboratory_xyz
+  description: "Tabletop polarization qubit with motorised wave plates (B1)"
+  platform: B1
+
+environment:
+  room_temperature: {value: 293.15, unit: K, fluctuation_std: {value: 0.2, unit: K}}
+  air: {pressure: {value: 101325, unit: Pa}, humidity: 0.45, co2_ppm: 420}
+
+timing:
+  clock_source: pump_laser
+  f_rep: {value: 80, unit: MHz}
+
+components:
+  - id: spdc0
+    type: spdc_source
+    fidelity: L1
+    design:
+      pump_wavelength: {value: 405, unit: nm}
+      pump_power: {value: 10, unit: mW}
+      crystal: ppktp
+      crystal_length: {value: 10, unit: mm}
+      poling_period: {value: 10.0, unit: um}   # [verify]
+      phase_matching: type_ii
+      apodization: none
+      filter_bandwidth: {value: 100, unit: GHz}
+    runtime:
+      temperature: {value: 303.15, unit: K}
+    ports: {signal: {kind: optical_out}, idler: {kind: optical_out}}
+
+  - id: path_s
+    type: free_space_path
+    fidelity: L1
+    design:
+      length: {value: 0.30, unit: m}
+      air_index_model: ciddor
+    ports: {in: {kind: optical_in}, out: {kind: optical_out}}
+
+  - id: hwp0
+    type: half_wave_plate
+    fidelity: L1
+    design:
+      material: alpha_quartz
+      thickness: {value: 0.5, unit: mm}       # 多階 / multi-order
+      design_wavelength: {value: 810, unit: nm}
+      mount: rot_hwp0
+    fabrication:
+      thickness_deviation: {distribution: normal, sigma: 0.5, unit: um}
+    runtime:
+      fast_axis_angle: {value: 0, unit: deg}
+    ports: {in: {kind: optical_in}, out: {kind: optical_out}}
+
+  - id: qwp0
+    type: quarter_wave_plate
+    fidelity: L1
+    design:
+      material: alpha_quartz
+      thickness: {value: 0.25, unit: mm}
+      design_wavelength: {value: 810, unit: nm}
+      mount: rot_qwp0
+    fabrication:
+      thickness_deviation: {distribution: normal, sigma: 0.5, unit: um}
+    runtime:
+      fast_axis_angle: {value: 0, unit: deg}
+    ports: {in: {kind: optical_in}, out: {kind: optical_out}}
+
+  - id: rot_hwp0
+    type: rotation_stage
+    fidelity: L1
+    design: &stage
+      resolution: {value: 0.01, unit: deg}
+      repeatability_sigma: {value: 0.02, unit: deg}
+      speed: {value: 20, unit: deg/s}
+    runtime:
+      position: {value: 0, unit: deg}
+
+  - id: rot_qwp0
+    type: rotation_stage
+    fidelity: L1
+    design: *stage
+    runtime:
+      position: {value: 0, unit: deg}
+
+  - id: pbs0
+    type: polarizing_beam_splitter
+    fidelity: L1
+    design:
+      extinction_ratio_t: {value: 30, unit: dB}
+      extinction_ratio_r: {value: 20, unit: dB}
+      insertion_loss: {value: 0.1, unit: dB}
+    ports: {in: {kind: optical_in}, out_t: {kind: optical_out}, out_r: {kind: optical_out}}
+
+  - id: fc_h
+    type: fiber_coupler
+    fidelity: L1
+    design: {mode_overlap_efficiency: 0.85}
+    ports: {in: {kind: optical_in}, out: {kind: optical_out}}
+
+  - id: fc_v
+    type: fiber_coupler
+    fidelity: L1
+    design: {mode_overlap_efficiency: 0.85}
+    ports: {in: {kind: optical_in}, out: {kind: optical_out}}
+
+  - id: fc_herald
+    type: fiber_coupler
+    fidelity: L1
+    design: {mode_overlap_efficiency: 0.85}
+    ports: {in: {kind: optical_in}, out: {kind: optical_out}}
+
+  - id: det_h
+    type: spad
+    fidelity: L1
+    design: &spad
+      system_efficiency: 0.65
+      dark_count_rate: {value: 100, unit: Hz}
+      dead_time: {value: 22, unit: ns}
+      timing_jitter_fwhm: {value: 350, unit: ps}
+      afterpulse_probability: 0.005
+      afterpulse_time_constant: {value: 50, unit: ns}
+    ports: {in: {kind: optical_in}, out: {kind: electrical_out}}
+
+  - id: det_v
+    type: spad
+    fidelity: L1
+    design: *spad
+    ports: {in: {kind: optical_in}, out: {kind: electrical_out}}
+
+  - id: det_herald
+    type: spad
+    fidelity: L1
+    design: *spad
+    ports: {in: {kind: optical_in}, out: {kind: electrical_out}}
+
+  - id: tagger0
+    type: time_tagger
+    fidelity: L1
+    design:
+      resolution: {value: 1, unit: ps}
+      jitter_rms: {value: 8, unit: ps}
+      latency: {value: 100, unit: ns}
+      n_channels: 4
+    ports:
+      ch0: {kind: electrical_in}
+      ch1: {kind: electrical_in}
+      ch2: {kind: electrical_in}
+      out: {kind: electrical_out}
+
+connections:
+  - {from: spdc0.signal, to: path_s.in}
+  - {from: path_s.out, to: hwp0.in}
+  - {from: hwp0.out, to: qwp0.in}
+  - {from: qwp0.out, to: pbs0.in}
+  - {from: pbs0.out_t, to: fc_h.in}
+  - {from: pbs0.out_r, to: fc_v.in}
+  - {from: fc_h.out, to: det_h.in, medium: {type: fiber, length: {value: 2, unit: m}}}
+  - {from: fc_v.out, to: det_v.in, medium: {type: fiber, length: {value: 2, unit: m}}}
+  - {from: spdc0.idler, to: fc_herald.in}
+  - {from: fc_herald.out, to: det_herald.in, medium: {type: fiber, length: {value: 2, unit: m}}}
+  - {from: det_h.out, to: tagger0.ch0}
+  - {from: det_v.out, to: tagger0.ch1}
+  - {from: det_herald.out, to: tagger0.ch2}
+
+presets:
+  ideal: {"*.fidelity": L0}
+  literature_2026: {}

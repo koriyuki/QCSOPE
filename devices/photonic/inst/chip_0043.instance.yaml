@@ -1,0 +1,9 @@
+# 同一設計的第二顆晶片 chip_0043（AC-01.8）。
+# A second chip of the same design, chip_0043 (AC-01.8).
+layer: instance
+instance_id: chip_0043
+applies_to: {design_hash: "sha256:ade4a60c253329004629377a327200485e7e5c8d3c9266930c3fe64c23d89bef"}
+entries:
+  wg_003.measured_length: {value: 9.991, unit: mm, uncertainty: 0.001}
+  wg_003.measured_width: {value: 695, unit: nm, uncertainty: 3}
+  mzi_q0.measured_arm_length_mismatch: {value: -7, unit: nm, uncertainty: 2}

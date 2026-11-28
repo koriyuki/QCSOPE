@@ -1,0 +1,143 @@
+"""狀態層 overlay 檔（spec §6.1、§6.3）：``*.fab.yaml``、``*.instance.yaml``、``*.cal.yaml``。
+
+State-layer overlay files (spec §6.1, §6.3): ``*.fab.yaml``, ``*.instance.yaml``, ``*.cal.yaml``.
+
+格式 / Format::
+
+    layer: calibration                       # fabrication | instance | calibration
+    applies_to: {design_hash: "sha256:…", instance_id: chip_0042}
+    instance_id: chip_0042                   # instance overlays only / 只用於 instance overlay
+    lot: sin_lot_2027A                       # fabrication overlays only (optional)
+    entries:
+      wg_003.loss: {value: 0.52, unit: dB/cm, uncertainty: 0.02,
+                    calibrated_at: "2027-03-01T09:00:00Z", routine: cutback}
+      mzi_q0.internal_phase: {offset: {value: 0.12, unit: rad, uncertainty: 0.01},
+                              calibrated_at: "2027-03-01T09:00:00Z", routine: mzi_fringe}
+
+``entries`` 的鍵為 ``<元件 id>.<欄位路徑>``，值與 QHDL 中該層的寫法相同。
+Entry keys are ``<component id>.<field path>``; values are written exactly as in that layer of a
+QHDL file.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Mapping
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any, Literal
+
+import yaml
+
+from qcsope.hardware.diagnostics import DiagnosticList
+from qcsope.hardware.yamlio import safe_load
+
+__all__ = [
+    "CalibrationOverlay",
+    "FabricationOverlay",
+    "InstanceOverlay",
+    "Overlay",
+    "load_overlay",
+    "overlay_from_mapping",
+]
+
+OverlayLayer = Literal["fabrication", "instance", "calibration"]
+_OVERLAY_KEYS = frozenset(
+    {"qhdl_overlay", "layer", "applies_to", "instance_id", "lot", "entries", "description"}
+)
+
+
+@dataclass(frozen=True, slots=True)
+class Overlay:
+    """一份 overlay 檔 / one overlay file.
+
+    Attributes:
+        layer: 狀態層 / state layer.
+        entries: ``元件.欄位`` → 原始 YAML 值 / ``component.field`` → raw YAML value.
+        design_hash: ``applies_to.design_hash``（可省略）/ optional.
+        applies_to_instance: ``applies_to.instance_id``（可省略）/ optional.
+        instance_id: instance overlay 定義的實體 id / instance id defined by an instance overlay.
+        lot: 製程批次 / process lot.
+        source: 檔案路徑 / file path.
+    """
+
+    layer: OverlayLayer
+    entries: Mapping[str, Any]
+    design_hash: str | None = None
+    applies_to_instance: str | None = None
+    instance_id: str | None = None
+    lot: str | None = None
+    source: str = ""
+    extra: Mapping[str, Any] = field(default_factory=dict)
+
+
+# 型別別名，與 spec §6.3 的名稱一致 / aliases matching spec §6.3 names
+FabricationOverlay = Overlay
+InstanceOverlay = Overlay
+CalibrationOverlay = Overlay
+
+
+def overlay_from_mapping(doc: Any, source: str, diags: DiagnosticList) -> Overlay | None:
+    """由已載入的 YAML 物件建立 overlay；錯誤寫入 ``diags``。
+    Build an overlay from a loaded YAML object; errors go to ``diags``."""
+    if not isinstance(doc, Mapping):
+        diags.add("QHDL-E011", "overlay 檔必須是對應表", "an overlay file must be a mapping", source)
+        return None
+    extra = sorted(set(doc) - _OVERLAY_KEYS)
+    if extra:
+        diags.add("QHDL-E013", f"overlay 含未知鍵 {extra}", f"overlay has unknown keys {extra}", source)
+    layer = doc.get("layer")
+    if layer not in ("fabrication", "instance", "calibration"):
+        diags.add(
+            "QHDL-E011",
+            "overlay 的 layer 必須是 fabrication、instance 或 calibration",
+            "overlay layer must be fabrication, instance or calibration",
+            source,
+        )
+        return None
+    entries = doc.get("entries", {})
+    if not isinstance(entries, Mapping) or not all(isinstance(k, str) and "." in k for k in entries):
+        diags.add(
+            "QHDL-E011",
+            "entries 必須是 {<元件>.<欄位>: 值}",
+            "entries must be {<component>.<field>: value}",
+            source,
+        )
+        return None
+    applies = doc.get("applies_to", {}) or {}
+    if not isinstance(applies, Mapping):
+        diags.add("QHDL-E011", "applies_to 必須是對應表", "applies_to must be a mapping", source)
+        return None
+    instance_id = doc.get("instance_id")
+    if layer == "instance" and not isinstance(instance_id, str):
+        diags.add(
+            "QHDL-E011", "instance overlay 需要 instance_id", "an instance overlay needs instance_id", source
+        )
+        return None
+    dh = applies.get("design_hash")
+    ai = applies.get("instance_id")
+    return Overlay(
+        layer=layer,
+        entries=dict(entries),
+        design_hash=str(dh) if dh is not None else None,
+        applies_to_instance=str(ai) if ai is not None else None,
+        instance_id=str(instance_id) if instance_id is not None else None,
+        lot=str(doc["lot"]) if doc.get("lot") is not None else None,
+        source=source,
+    )
+
+
+def load_overlay(path: str | Path) -> Overlay:
+    """載入 overlay 檔；格式錯誤時拋出 QHDLValidationError。
+    Load an overlay file; raises QHDLValidationError on malformed input."""
+    p = Path(path)
+    diags = DiagnosticList()
+    try:
+        doc = safe_load(p.read_text(encoding="utf-8"))
+    except (OSError, yaml.YAMLError) as exc:
+        diags.add("QHDL-E011", f"無法讀取 overlay：{exc}", f"cannot read overlay: {exc}", str(p))
+        diags.raise_if_errors()
+        raise AssertionError("unreachable") from exc  # pragma: no cover
+    ov = overlay_from_mapping(doc, str(p), diags)
+    diags.raise_if_errors()
+    assert ov is not None
+    return ov

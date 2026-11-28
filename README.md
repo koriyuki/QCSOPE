@@ -8,14 +8,15 @@
 
 ## 狀態 · Status
 
-**[中]** 實作中，依 [spec.md](spec.md) 的 checkpoint 表（§25）分階段進行。目前完成：**CP0 基礎建設**（套件骨架、CI、單位與亂數模組、kernel registry、import-linter 架構合約）。
+**[中]** 實作中，依 [spec.md](spec.md) 的 checkpoint 表（§25）分階段進行。目前完成：**CP0 基礎建設**（套件骨架、CI、單位與亂數模組、kernel registry、import-linter 架構合約）、**CP1 QHDL v0.1**（硬體描述語言、五層狀態模型、驗證規則、範例裝置）。
 
-**[EN]** Under implementation, checkpoint by checkpoint per [spec.md](spec.md) §25. Done so far: **CP0 Foundations** (package skeleton, CI, units and RNG modules, kernel registry, import-linter architecture contracts).
+**[EN]** Under implementation, checkpoint by checkpoint per [spec.md](spec.md) §25. Done so far: **CP0 Foundations** (package skeleton, CI, units and RNG modules, kernel registry, import-linter architecture contracts) and **CP1 QHDL v0.1** (hardware description language, five-layer state model, validation rules, example devices).
 
 | CP | 狀態 Status |
 |---|---|
 | CP0 基礎建設 Foundations | ✅ |
-| CP1 QHDL v0.1 | ⏳ |
+| CP1 QHDL v0.1 | ✅ |
+| CP2 線性光學物理 Linear-optics physics | ⏳ |
 
 ## 安裝 · Install
 
@@ -30,13 +31,25 @@ qs.parse_quantity({"value": 0.5, "unit": "dB/cm"}, "attenuation")   # → 11.51 
 rng = qs.RandomStreams(seed=42).generator()
 ```
 
+```bash
+qcsope validate devices/photonic/p1_small.qhdl.yaml   # QHDL 診斷與雜湊 / diagnostics and hashes
+```
+
+```python
+from qcsope.hardware import load_device
+dev = load_device("devices/photonic/p1_small.qhdl.yaml")       # design + fab/instance/cal overlays
+rd = dev.realize(seed=7)                                       # 一個實體晶片 / one physical chip
+rd.resolve("wg_003.loss")       # ResolvedParam(value_si=11.97…, source_layer="calibration", …)
+rd.manifest_fields()["twin_level"]                             # "V3"
+```
+
 ## 開發 · Development
 
 ```bash
 ruff check . && ruff format --check .   # 風格 style
 mypy                                    # --strict on qcsope/
 lint-imports                            # 架構合約 architecture contracts (spec §23.4)
-pytest -m "not slow" -n auto            # 測試 tests；pytest -k ac_00 只跑 CP0 驗收 / CP0 acceptance only
+pytest -m "not slow" -n auto            # 測試 tests；pytest -k ac_01 只跑 CP1 驗收 / CP1 acceptance only
 ```
 
 **[中]** 貢獻規則（雙語註解、測試命名、合併規則）見 [CONTRIBUTING.md](CONTRIBUTING.md)。

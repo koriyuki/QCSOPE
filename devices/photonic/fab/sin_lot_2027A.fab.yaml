@@ -1,0 +1,9 @@
+# 製程批次 overlay（V2）：SiN 批次 2027A 的 PDK 公差（示意值，待使用者提供真實 PDK，CP17）。
+# Process-lot overlay (V2): SiN lot 2027A tolerances (illustrative; real PDK from the user at CP17).
+layer: fabrication
+lot: sin_lot_2027A
+applies_to: {design_hash: "sha256:ade4a60c253329004629377a327200485e7e5c8d3c9266930c3fe64c23d89bef"}
+entries:
+  wg_003.width_deviation: {distribution: normal, sigma: 8, unit: nm}
+  wg_004.width_deviation: {distribution: normal, sigma: 8, unit: nm}
+  mzi_q0.coupler_gap_deviation: {distribution: normal, sigma: 4, unit: nm, correlation: {group: wafer_gap, rho: 0.6}}

@@ -1,0 +1,207 @@
+# P1 小型 FBQC 機器（spec §6.1 範例的完整版）。
+# Small FBQC machine (the full version of the spec §6.1 example).
+#
+# 參數為文獻典型值，標 [verify] 者待 CP6 文獻校準確認。
+# Parameters are typical literature values; those marked [verify] await CP6 literature calibration.
+qhdl_version: "0.2"
+include: []
+overlays:
+  fabrication: [fab/sin_lot_2027A.fab.yaml]
+  instance: [inst/chip_0042.instance.yaml]
+  calibration: [cal/chip_0042_2027-03-01.cal.yaml]
+
+device:
+  id: qcsope_p1_fbqc_small
+  architecture: photonic
+  encoding:
+    primary: dual_rail
+    secondary: [polarization]
+  coordinate_system: laboratory_xyz
+  description: "Small FBQC machine for CP8-CP13"
+  platform: P1
+  calibration_validity: {value: 86400, unit: s}   # 24 h
+
+environment:
+  room_temperature: {value: 293.15, unit: K, fluctuation_std: {value: 0.2, unit: K}}
+  chip_temperature: {value: 298.15, unit: K, stabilization: tec, residual_std: {value: 1.0, unit: mK}}
+  cryostat:
+    epsilon: {value: 1.5, unit: K}
+  vibration:
+    enabled: true
+    psd_model: one_over_f
+    amplitude_rms: {value: 1.0, unit: nm}
+    band: {min: {value: 1, unit: Hz}, max: {value: 1, unit: kHz}}
+  air: {pressure: {value: 101325, unit: Pa}, humidity: 0.45, co2_ppm: 420}
+
+timing:
+  clock_source: pump_laser
+  f_rep: {value: 80, unit: MHz}
+
+components:
+  - id: qd0
+    type: qd_single_photon_source
+    fidelity: L1
+    design:
+      wavelength: {value: 925.0, unit: nm}
+      radiative_lifetime: {value: 0.15, unit: ns}
+      beta_factor: 0.95
+      pure_dephasing_rate_0K: {value: 0.05, unit: 1/ns}
+      phonon:
+        model: super_ohmic
+        alpha: {value: 0.027, unit: ps^2}   # [verify]
+        omega_c: {value: 2.2, unit: 1/ps}   # [verify]
+      spectral_diffusion_std: {value: 0.1, unit: GHz}
+      cavity_outcoupling_efficiency: 0.80
+      fiber_coupling_efficiency: 0.85
+    runtime:
+      excitation:
+        scheme: resonant_pi_pulse
+        pulse_area: {value: 3.1416, unit: rad}
+        pulse_fwhm: {value: 5, unit: ps}
+      stark_tuning: {value: 0.0, unit: GHz, range: {min: -50, max: 50, unit: GHz}}
+    ports: {out: {kind: optical_out}}
+
+  - id: demux0
+    type: active_demux
+    fidelity: L1
+    design:
+      n_outputs: 2
+      stage_loss: {value: 0.2, unit: dB}
+      switching_time: {value: 5, unit: ns}
+    ports:
+      in: {kind: optical_in}
+      out0: {kind: optical_out}
+      out1: {kind: optical_out}
+
+  - id: wg_003
+    type: waveguide
+    fidelity: L2
+    design:
+      length: {nominal: 10, unit: mm}
+      width: {nominal: 700, unit: nm}
+      cross_section: {ref: wg_sin_925}
+    fabrication:
+      length_deviation: {distribution: normal, sigma: 0.01, unit: mm}
+      width_deviation: {distribution: normal, sigma: 10, unit: nm}
+      loss: {distribution: lognormal, median: 0.5, sigma_log: 0.2, unit: dB/cm}
+    runtime:
+      temperature: {value: 298.15, unit: K, source: chip_tec}
+    ports: {in: {kind: optical_in}, out: {kind: optical_out}}
+
+  - id: wg_004
+    type: waveguide
+    fidelity: L2
+    design:
+      length: {nominal: 10, unit: mm}
+      width: {nominal: 700, unit: nm}
+      cross_section: {ref: wg_sin_925}
+    fabrication:
+      length_deviation: {distribution: normal, sigma: 0.01, unit: mm}
+      loss: {distribution: lognormal, median: 0.5, sigma_log: 0.2, unit: dB/cm}
+    ports: {in: {kind: optical_in}, out: {kind: optical_out}}
+
+  - id: mzi_q0
+    type: mzi
+    fidelity: L2
+    design:
+      platform: sin_on_insulator
+      coupler_a: {ref: dc_default}
+      coupler_b: {ref: dc_default}
+      arm_length: {nominal: 300, unit: um}
+      waveguide: {ref: wg_sin_925}
+      control:
+        internal_phase: {actuator: thermo_optic_phase_shifter, ref: ps_default, range: {min: 0, max: 60, unit: mW}}
+        external_phase: {actuator: thermo_optic_phase_shifter, ref: ps_default, range: {min: 0, max: 60, unit: mW}}
+    fabrication:
+      coupler_gap_deviation: {distribution: normal, sigma: 5, unit: nm, correlation: {group: wafer_gap, rho: 0.5}}
+      arm_length_mismatch: {distribution: normal, sigma: 10, unit: nm}
+    runtime:
+      internal_phase.power: {value: 0, unit: mW}
+      external_phase.power: {value: 0, unit: mW}
+    ports:
+      in0: {kind: optical_in}
+      in1: {kind: optical_in}
+      out0: {kind: optical_out}
+      out1: {kind: optical_out}
+
+  - id: det_q0_r0
+    type: snspd
+    fidelity: L1
+    design:
+      system_efficiency: 0.95
+      dark_count_rate: {value: 1, unit: Hz}
+      reset_time: {value: 20, unit: ns}
+      timing_jitter_fwhm: {value: 15, unit: ps}
+      pnr: false
+    ports: {in: {kind: optical_in}, out: {kind: electrical_out}}
+
+  - id: det_q0_r1
+    type: snspd
+    fidelity: L1
+    design:
+      system_efficiency: 0.95
+      dark_count_rate: {value: 1, unit: Hz}
+      reset_time: {value: 20, unit: ns}
+      timing_jitter_fwhm: {value: 15, unit: ps}
+      pnr: false
+    ports: {in: {kind: optical_in}, out: {kind: electrical_out}}
+
+  - id: tagger0
+    type: time_tagger
+    fidelity: L1
+    design:
+      resolution: {value: 1, unit: ps}
+      jitter_rms: {value: 8, unit: ps}
+      latency: {value: 100, unit: ns}
+      n_channels: 8
+    ports:
+      ch0: {kind: electrical_in}
+      ch1: {kind: electrical_in}
+      out: {kind: electrical_out}
+
+  - id: fpga0
+    type: fpga_controller
+    fidelity: L1
+    design:
+      clock_frequency: {value: 250, unit: MHz}
+      io_latency: {value: 40, unit: ns}
+
+  - id: cryo0
+    type: cryostat_stage
+    fidelity: L1
+    design:
+      epsilon: {value: 1.5, unit: K}
+
+templates:
+  dc_default: {type: directional_coupler, gap: {value: 300, unit: nm}, length: {value: 40, unit: um}}
+  wg_sin_925:
+    type: waveguide
+    length: {value: 1, unit: mm}
+    width: {value: 700, unit: nm}
+    height: {value: 300, unit: nm}
+    core: Si3N4
+    cladding: SiO2
+    loss: {value: 0.5, unit: dB/cm}
+  ps_default:
+    type: thermo_optic_phase_shifter
+    length: {value: 200, unit: um}
+    thermal_resistance: {value: 1.2e4, unit: K/W}
+    time_constant: {value: 10, unit: us}
+
+connections:
+  - {from: qd0.out, to: demux0.in, medium: {type: fiber, length: {value: 1.0, unit: m}}}
+  - {from: demux0.out0, to: wg_003.in}
+  - {from: demux0.out1, to: wg_004.in}
+  - {from: wg_003.out, to: mzi_q0.in0}
+  - {from: wg_004.out, to: mzi_q0.in1}
+  - {from: mzi_q0.out0, to: det_q0_r0.in}
+  - {from: mzi_q0.out1, to: det_q0_r1.in}
+  - {from: det_q0_r0.out, to: tagger0.ch0}
+  - {from: det_q0_r1.out, to: tagger0.ch1}
+
+presets:
+  ideal: {"*.fidelity": L0}
+  literature_2026: {}
+  projected_10x:
+    "wg_sin_925.loss": {value: 0.05, unit: dB/cm}
+    "qd*.design.fiber_coupling_efficiency": 0.98
