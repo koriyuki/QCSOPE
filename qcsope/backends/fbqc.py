@@ -1,0 +1,139 @@
+"""FBQC 程式在 T1 引擎上的執行（spec §8.3、§10.5，CP8）/ running FBQC programs on the T1 engine.
+
+把 :class:`~qcsope.compiler.mbqc.MBQCProgram` 轉成 :class:`~qcsope.engines.t1.ExecutablePattern`：
+instrument 由 **模擬的真實裝置**（``realized``）萃取，控制設定由編譯器以已知模型合成；因此製程誤差、
+損耗與環境漂移都會出現在結果中。
+Turns an MBQCProgram into an ExecutablePattern: instruments come from the **simulated true device**,
+controls were synthesized by the compiler from the known model, so fabrication error, loss and
+environmental drift all show up in the results.
+"""
+
+from __future__ import annotations
+
+import math
+from collections.abc import Mapping
+from typing import Any
+
+import numpy as np
+
+from qcsope.compiler.mbqc import MBQCProgram, _assign_copies
+from qcsope.compiler.modules import ModuleInstruments
+from qcsope.engines.t1 import ExecutablePattern, FuseStep, MeasStep, PrepStep, T1Engine, T1Result
+from qcsope.hardware import RealizedDevice
+from qcsope.physics.env_model import EnvironmentModel
+from qcsope.results.decode import SHOT_CLASSES, DecodedShots
+
+__all__ = ["executable_pattern", "run_t1", "t1_decoded"]
+
+
+def executable_pattern(
+    prog: MBQCProgram,
+    realized: RealizedDevice,
+    mods: ModuleInstruments | None = None,
+    *,
+    sample_env: bool = True,
+    independence_assumption: bool = False,
+) -> tuple[ExecutablePattern, ModuleInstruments]:
+    """建立 T1 可執行程式 / build the T1 executable.
+
+    Args:
+        sample_env: 每條軌跡抽一個 ``EnvironmentSample``（§7.16 規則 3）/ one environment draw per
+            trajectory.
+        independence_assumption: 每個基元各自抽環境（i.i.d. 近似；須記錄於 manifest）/ per-primitive
+            draws (i.i.d. approximation, recorded in the manifest).
+    """
+    mi = mods if mods is not None else ModuleInstruments(realized, known=realized.known())
+    net = prog.network
+    sched = prog.schedule
+    m = prog.multiplexing
+    stages = math.ceil(math.log2(m)) if m > 1 else 0
+    eta_sw = mi.switch_transmission() ** stages if stages else 1.0
+    delay_loss: dict[int, float] = {}
+    for mid, t in sched.delay_transmission.items():
+        delay_loss[net.measurements[mid].qubit] = 1.0 - t
+    copies = _assign_copies(net)
+    steps: list[PrepStep | FuseStep | MeasStep] = []
+    for kind, i in net.steps:
+        if kind == "prep":
+            r = net.resource_states[i]
+            p_h = mi.preparation(r.kind).herald_prob
+            loss = tuple(1.0 - eta_sw * (1.0 - delay_loss.get(q, 0.0)) for q in r.qubits)
+            steps.append(PrepStep(r.qubits, r.kind, 1.0 - (1.0 - p_h) ** r.multiplexing, loss))
+        elif kind == "fuse":
+            f = net.fusions[i]
+            steps.append(FuseStep(f.qubits, f.kind, (f"f{f.id}x", f"f{f.id}z")))
+        else:
+            ms = net.measurements[i]
+            steps.append(
+                MeasStep(
+                    ms.qubit,
+                    ms.module,
+                    ms.basis,
+                    ms.angle,
+                    ms.x_signals,
+                    ms.z_signals,
+                    ms.z_const,
+                    ms.signal,
+                    ms.clbit,
+                    copies[ms.id],
+                )
+            )
+    env_model = EnvironmentModel.from_device(realized)
+    sampler = None
+    if sample_env and env_model.stochastic:
+
+        def sampler(rng: np.random.Generator) -> Any:
+            return env_model.sample(rng)
+
+    exe = ExecutablePattern(
+        tuple(steps),
+        prog.logical_ir.n_clbits,
+        mi.preparation,
+        mi.fusion,
+        mi.measurement,
+        sampler,
+        independence_assumption,
+        prog.logical_ir.name,
+    )
+    return exe, mi
+
+
+def run_t1(
+    prog: MBQCProgram,
+    realized: RealizedDevice,
+    shots: int,
+    seed: int = 0,
+    *,
+    max_live: int = 24,
+    record: bool = False,
+    mods: ModuleInstruments | None = None,
+    sample_env: bool = True,
+    independence_assumption: bool = False,
+) -> T1Result:
+    """在 T1 上執行 / run on T1."""
+    exe, _ = executable_pattern(
+        prog, realized, mods, sample_env=sample_env, independence_assumption=independence_assumption
+    )
+    eng = T1Engine(max_live=max_live, rng=np.random.default_rng(seed))
+    return eng.run_pattern(exe, int(shots), record=record)
+
+
+def t1_decoded(res: T1Result, n_clbits: int) -> DecodedShots:
+    """T1 結果 → DecodedShots（中止的 shot 歸為 aborted_herald 或 erased）/ T1 result → DecodedShots."""
+    cls: list[int] = []
+    rows: list[list[int]] = []
+    for key, n in res.counts.items():
+        cls.extend([0] * n)
+        rows.extend([[int(c) for c in key]] * n)
+    erased_like = {"loss", "false_herald", "fusion_erased", "measurement_erased"}
+    for reason, n in res.aborts.items():
+        c = SHOT_CLASSES.index("erased") if reason in erased_like else SHOT_CLASSES.index("aborted_herald")
+        cls.extend([c] * n)
+        rows.extend([[-1] * n_clbits] * n)
+    bits = np.array(rows, dtype=np.int8).reshape(len(cls), n_clbits)
+    return DecodedShots(np.array(cls, dtype=np.int8), bits)
+
+
+def abort_budget(res: T1Result) -> Mapping[str, float]:
+    """各中止原因的比例 / fraction of shots per abort reason."""
+    return {k: v / res.shots for k, v in sorted(res.aborts.items())}

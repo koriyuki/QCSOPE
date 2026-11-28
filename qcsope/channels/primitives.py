@@ -70,8 +70,11 @@ __all__ = [
     "extract_instrument",
     "extract_instrument_family",
     "extract_preparation",
+    "fusion_quality",
+    "preparation_quality",
     "readout_decoder",
     "twirl_to_pauli_erasure",
+    "xy_measurement_quality",
 ]
 
 ComplexArray = NDArray[np.complex128]
@@ -136,6 +139,14 @@ def _generator(prefix: str, n: int, name: str) -> PrimitiveRef:
     return PrimitiveRef(name, "preparation", (), ancillas, dets, qout, "target", "ghz", "qd_gen", comps)
 
 
+def _generator_h(prefix: str, n: int, name: str) -> PrimitiveRef:
+    """GHZ-n 產生器，qubit 0 的兩軌經耦合器 ``<prefix>_h``；目標態 H_0·GHZ / GHZ-n generator whose
+    qubit 0 passes the coupler ``<prefix>_h``; target H_0·GHZ."""
+    g = _generator(prefix, n, name)
+    qout = ((f"{prefix}_h.out0", f"{prefix}_h.out1"), *g.qubits_out[1:])
+    return replace(g, qubits_out=qout, target="ghz_h0", components=(*g.components, f"{prefix}_h"))
+
+
 P1_PRIMITIVES: dict[str, PrimitiveRef] = {
     "fusion_II": PrimitiveRef(
         "fusion_II",
@@ -170,6 +181,9 @@ P1_PRIMITIVES: dict[str, PrimitiveRef] = {
     ),
     "bell_pair_heralded": _generator("gb", 2, "bell_pair_heralded"),
     "ghz3_heralded": _generator("gz", 3, "ghz3_heralded"),
+    # GHZ-3 後在第 0 個輸出 qubit 的兩軌加 50:50 耦合器（Hadamard 型；FBQC 的「星形」葉）/ GHZ-3 with a
+    # 50:50 coupler on output qubit 0's rails (Hadamard type; the FBQC "star" leaf)
+    "ghz3h_heralded": _generator_h("gh", 3, "ghz3h_heralded"),
     "cz_postselected": PrimitiveRef(
         "cz_postselected",
         "instrument",
@@ -315,10 +329,19 @@ def _local_correction(n: int, swaps: Sequence[int], phases: Sequence[int]) -> Co
 
 def _target_state(name: str, n: int) -> ComplexArray:
     """目標態（標籤語意）/ target state (label semantics)."""
-    if name != "ghz":
+    if name not in ("ghz", "ghz_h0"):
         raise ValueError(f"unknown target {name} / 未知目標態")
     v = np.zeros(2**n, dtype=np.complex128)
     v[0] = v[-1] = _S2
+    if name == "ghz_h0":
+        # (|+⟩|0…0⟩ + |−⟩|1…1⟩)/√2：在 qubit 0 上以 |0⟩→|+⟩、|1⟩→|−⟩ 重新標記（標籤語意）/ relabel
+        # qubit 0 in the X basis (label semantics)
+        half = 2 ** (n - 1)
+        w = np.zeros(2**n, dtype=np.complex128)
+        w[0] = w[half] = 0.5
+        w[half - 1] = 0.5
+        w[-1] = -0.5
+        return w
     return v
 
 
@@ -1163,3 +1186,51 @@ def _load_instrument(path: Path) -> Instrument:
         steps,
         meta["name"],
     )
+
+
+# ------------------------------------------------------------------------------------- quality summaries
+def preparation_quality(prep: PreparationInstrument) -> tuple[float, float, float]:
+    """(預告機率, 假預告比例, 對目標態的保真度) / (herald probability, false-herald fraction, fidelity
+    with the primitive's target state). 目標態為標籤語意 / the target is label semantics."""
+    prim = P1_PRIMITIVES.get(prep.name)
+    target = _target_state(prim.target if prim is not None and prim.target else "ghz", prep.n_qubits)
+    return prep.herald_prob, prep.false_herald_fraction, prep.fidelity(target)
+
+
+def fusion_quality(instr: Instrument) -> tuple[float, float, float]:
+    """fusion 的 (成功機率, erasure 機率, 成功時解碼正確的機率)。
+    (success probability, erasure probability, probability the decoded Bell label is right given
+    success) of a fusion instrument.
+
+    成功與 erasure 機率以最大混合輸入 I/4（GHZ 葉的約化態）計算；正確率以四個 Bell 態輸入的平均計算。
+    Success and erasure use the maximally mixed input I/4 (the reduced state of GHZ leaves); the
+    correctness averages over the four Bell-state inputs.
+    """
+    mixed = np.eye(4, dtype=np.complex128) / 4.0
+    succ = [m for m in instr.outcomes if m.startswith("success")]
+    p_s = sum(instr.probability(m, mixed) for m in succ)
+    p_e = sum(instr.probability(m, mixed) for m in instr.erasure_outcomes if m in instr.outcomes)
+    right = total = 0.0
+    for (xx, zz), b in _BELL.items():
+        rho = np.outer(b, b.conj())
+        for m in succ:
+            p = instr.probability(m, rho)
+            total += p
+            if tuple(instr.classical_bits.get(m, ())) == (xx, zz):
+                right += p
+    return float(p_s), float(p_e), float(right / total) if total > 0 else 0.0
+
+
+def xy_measurement_quality(instr: Instrument, angle: float) -> tuple[float, float]:
+    """XY 平面量測的 (erasure 機率, 點擊時的錯誤率)；本徵態 (|0⟩ ± e^{iθ}|1⟩)/√2 為標籤語意。
+    (erasure probability, error rate given a click) of an XY-plane measurement; the eigenstates are
+    label semantics."""
+    err = tot = p_er = 0.0
+    for bit, sign in ((0, 1.0), (1, -1.0)):
+        v = np.array([1.0, sign * np.exp(1j * angle)], dtype=np.complex128) * _S2
+        rho = np.outer(v, v.conj())
+        p0, p1 = instr.probability("0", rho), instr.probability("1", rho)
+        err += p1 if bit == 0 else p0
+        tot += p0 + p1
+        p_er += 1.0 - p0 - p1
+    return float(p_er / 2.0), float(err / tot) if tot > 0 else 1.0

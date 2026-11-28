@@ -22,7 +22,8 @@
 | CP5 多光子引擎 Multi-photon engine | ✅ |
 | CP6 糾纏基元與通道萃取 Entangling primitives & channel extraction | ✅ |
 | CP7 後端與 MockLab Backends & MockLab | ✅ |
-| CP8 MBQC 編譯器 + T1 MBQC compiler + T1 | ⏳ |
+| CP8 MBQC 編譯器 + T1 MBQC compiler + T1 | ✅ |
+| CP9 | ⏳ |
 
 ## 安裝 · Install
 

@@ -1,0 +1,356 @@
+"""P2 分解：LogicalIR → MBQC 原生指令集 {J(α), CZ, Z 量測}（spec §10.3）。
+
+P2 decomposition: LogicalIR → the MBQC-native set {J(α), CZ, Z-measure} (spec §10.3).
+
+規則以角度表示，不使用矩陣 / rules are angles, not matrices:
+
+* 多 qubit 巨集展開為 {單 qubit 閘, CZ}：CX(c,t) = H_t CZ H_t；CCZ 為 7 個 T/T† + 6 個 CX 的標準分解；
+  CCX = H_t CCZ H_t；SWAP = 3 CX；CSWAP = CX · CCX · CX。
+  Multi-qubit macros expand to {single-qubit gates, CZ}.
+* 同一 wire 上相鄰的單 qubit 閘以四元數合併為一個旋轉 W，再寫成至多三個 J：
+  W = H · Rz(c) Rx(b) Rz(a) = J(c) J(b) J(a)（ZXZ Euler 角，時間順序 [J(a), J(b), J(c)]）。
+  Adjacent single-qubit gates on a wire merge (quaternions) into one rotation W, written as at most
+  three J's via ZXZ Euler angles of H·W.
+* ``rules.yaml`` 的識別式（J(0)J(0) = I、合併 Rz）反覆套用至不動點 / the identities in
+  ``rules.yaml`` are applied to a fixed point.
+
+``prepare_zero=True`` 時每條 wire 由 |+⟩ 開始並先做 J(0)（|0⟩ = H|+⟩），這是 MBQC 圖樣的初始態；
+化簡可把它與電路開頭的 H 消去。
+With ``prepare_zero=True`` every wire starts in |+⟩ followed by J(0) (|0⟩ = H|+⟩), the MBQC initial
+state; simplification may cancel it against a leading H.
+"""
+
+from __future__ import annotations
+
+import math
+import re
+from collections.abc import Sequence
+from dataclasses import dataclass, field
+from functools import lru_cache
+from pathlib import Path
+from typing import Any, Literal
+
+import yaml
+
+from qcsope.compiler.angles import Rotation, rotation_of
+from qcsope.errors import CompileError
+from qcsope.frontend import LogicalIR, QuantumCircuit
+from qcsope.frontend.ir import LogicalOp
+
+__all__ = [
+    "NativeLogicalIR",
+    "NativeOp",
+    "SimplificationRule",
+    "decompose",
+    "expand_macros",
+    "load_rules",
+    "normalize_angle",
+]
+
+_SINGLE = {"h", "x", "y", "z", "s", "sdg", "t", "tdg", "rx", "ry", "rz", "u"}
+_ANGLE_TOL = 1e-12
+_TWO_PI = 2.0 * math.pi
+_H = Rotation.axis_angle(2**-0.5, 0.0, 2**-0.5, math.pi)
+
+
+def normalize_angle(a: float) -> float:
+    """角度化到 (−π, π]，極小值化為 0 / wrap to (−π, π]; tiny values become 0."""
+    x = math.remainder(float(a), _TWO_PI)
+    if abs(x) < _ANGLE_TOL:
+        return 0.0
+    if abs(x + math.pi) < _ANGLE_TOL:
+        return math.pi
+    return x
+
+
+# ------------------------------------------------------------------------------------- data
+@dataclass(frozen=True, slots=True)
+class NativeOp:
+    """一個原生操作 / one native operation.
+
+    Attributes:
+        kind: ``J``（J(α) = H·Rz(α)）、``CZ`` 或 ``MZ``（Z 基底量測）。
+        qubits: 作用的 wire / wires acted on.
+        angle: J 的角度（rad）/ J angle.
+        clbit: ``MZ`` 的古典位元 / classical bit of an ``MZ``.
+        source: 來源邏輯操作的索引（-1 = 初始化）/ index of the originating logical op (-1 = init).
+    """
+
+    kind: Literal["J", "CZ", "MZ"]
+    qubits: tuple[int, ...]
+    angle: float = 0.0
+    clbit: int | None = None
+    source: int = -1
+
+    def to_json(self) -> dict[str, Any]:
+        d: dict[str, Any] = {"kind": self.kind, "qubits": list(self.qubits), "source": self.source}
+        if self.kind == "J":
+            d["angle"] = self.angle
+        if self.clbit is not None:
+            d["clbit"] = self.clbit
+        return d
+
+
+@dataclass(frozen=True)
+class NativeLogicalIR:
+    """P2 的輸出 / output of P2.
+
+    Attributes:
+        prepare_zero: True 表示 wire 由 |+⟩ 開始且已加入 J(0) 使初始態為 |0⟩ / wires start in |+⟩
+            with the leading J(0) included, so the initial state is |0…0⟩.
+        logical_ir: 原始（展開前）的 LogicalIR / the original LogicalIR.
+        rules_applied: 每條規則的套用次數 / how often each rule fired.
+    """
+
+    n_qubits: int
+    n_clbits: int
+    ops: tuple[NativeOp, ...]
+    name: str
+    prepare_zero: bool
+    logical_ir: LogicalIR
+    rules_applied: dict[str, int] = field(default_factory=dict)
+
+    def count(self, kind: str) -> int:
+        return sum(1 for op in self.ops if op.kind == kind)
+
+    def to_json(self) -> dict[str, Any]:
+        return {
+            "schema": "qcsope.native_ir/0.1",
+            "name": self.name,
+            "n_qubits": self.n_qubits,
+            "n_clbits": self.n_clbits,
+            "prepare_zero": self.prepare_zero,
+            "ops": [op.to_json() for op in self.ops],
+            "rules_applied": dict(self.rules_applied),
+        }
+
+
+# ------------------------------------------------------------------------------------- rules
+@dataclass(frozen=True)
+class SimplificationRule:
+    """``rules.yaml`` 的一條規則 / one rule from ``rules.yaml``.
+
+    ``match`` 的每個元素是 ``None``（固定角度 0）或變數名；``replace`` 的每個元素是變數名的元組（其和）。
+    Each ``match`` element is ``None`` (fixed angle 0) or a variable name; each ``replace`` element is
+    a tuple of variable names (summed).
+    """
+
+    name: str
+    match: tuple[str | None, ...]
+    replace: tuple[tuple[str, ...], ...]
+
+    def apply(self, seq: list[float]) -> tuple[list[float], bool]:
+        """在序列中套用一次（最左匹配）/ apply once at the leftmost match."""
+        n = len(self.match)
+        for i in range(len(seq) - n + 1):
+            env: dict[str, float] = {}
+            ok = True
+            for tok, a in zip(self.match, seq[i : i + n], strict=True):
+                if tok is None:
+                    if a != 0.0:
+                        ok = False
+                        break
+                elif tok in env:
+                    if abs(normalize_angle(env[tok] - a)) > 0:
+                        ok = False
+                        break
+                else:
+                    env[tok] = a
+            if ok:
+                new = [normalize_angle(sum(env[v] for v in terms)) for terms in self.replace]
+                return seq[:i] + new + seq[i + n :], True
+        return seq, False
+
+
+_TOKEN = re.compile(r"^J\((?P<arg>[^)]*)\)$")
+
+
+def _parse_token(tok: str) -> str | tuple[str, ...] | None:
+    m = _TOKEN.match(tok.replace(" ", ""))
+    if m is None:
+        raise ValueError(f"bad rule token {tok!r} / 規則記號錯誤")
+    arg = m.group("arg")
+    if arg == "0":
+        return None
+    parts = tuple(arg.split("+"))
+    if not all(p.isidentifier() for p in parts):
+        raise ValueError(f"bad rule token {tok!r} / 規則記號錯誤")
+    return parts[0] if len(parts) == 1 else parts
+
+
+@lru_cache(maxsize=4)
+def load_rules(path: str | None = None) -> tuple[SimplificationRule, ...]:
+    """讀取化簡規則（預設為套件內的 ``rules.yaml``）/ load simplification rules."""
+    p = Path(path) if path is not None else Path(__file__).with_name("rules.yaml")
+    raw = yaml.safe_load(p.read_text(encoding="utf-8"))
+    out = []
+    for r in raw.get("rules", []):
+        match = []
+        for t in r["match"]:
+            v = _parse_token(t)
+            if isinstance(v, tuple):
+                raise ValueError("match tokens take one variable / match 只能有一個變數")
+            match.append(v)
+        repl = []
+        for t in r["replace"]:
+            v = _parse_token(t)
+            repl.append(() if v is None else (v,) if isinstance(v, str) else v)
+        out.append(SimplificationRule(str(r["name"]), tuple(match), tuple(repl)))
+    return tuple(out)
+
+
+def simplify(
+    seq: Sequence[float], rules: Sequence[SimplificationRule], counts: dict[str, int]
+) -> list[float]:
+    """反覆套用規則至不動點 / apply rules until nothing changes."""
+    cur = [normalize_angle(a) for a in seq]
+    changed = True
+    while changed:
+        changed = False
+        for r in rules:
+            cur, hit = r.apply(cur)
+            if hit:
+                counts[r.name] = counts.get(r.name, 0) + 1
+                changed = True
+                break
+    return cur
+
+
+# ------------------------------------------------------------------------------------- macros
+def _op(name: str, *qubits: int, params: tuple[float, ...] = ()) -> LogicalOp:
+    return LogicalOp(name, tuple(qubits), params)
+
+
+def _ccz(a: int, b: int, c: int) -> list[LogicalOp]:
+    """7 T/T† + 6 CX 的標準 CCZ / the standard 7-T, 6-CX CCZ (Nielsen & Chuang Fig. 4.9 without H)."""
+    return [
+        _op("cx", b, c), _op("tdg", c), _op("cx", a, c), _op("t", c), _op("cx", b, c), _op("tdg", c),
+        _op("cx", a, c), _op("t", b), _op("t", c), _op("cx", a, b), _op("t", a), _op("tdg", b),
+        _op("cx", a, b),
+    ]  # fmt: skip
+
+
+def expand_macros(op: LogicalOp) -> list[LogicalOp]:
+    """把一個邏輯操作展開為 {單 qubit 閘, cz, measure} / expand to {1q gates, cz, measure}."""
+    n = op.name
+    q = op.qubits
+    if n in _SINGLE or n in ("cz", "measure", "barrier"):
+        return [op]
+    if n == "cx":
+        c, t = q
+        return [_op("h", t), _op("cz", c, t), _op("h", t)]
+    if n == "swap":
+        a, b = q
+        return [
+            *expand_macros(_op("cx", a, b)),
+            *expand_macros(_op("cx", b, a)),
+            *expand_macros(_op("cx", a, b)),
+        ]
+    if n == "ccz":
+        return [x for o in _ccz(*q) for x in expand_macros(o)]
+    if n == "ccx":
+        a, b, t = q
+        return [_op("h", t), *expand_macros(_op("ccz", a, b, t)), _op("h", t)]
+    if n == "cswap":
+        c, a, b = q
+        return [
+            *expand_macros(_op("cx", b, a)),
+            *expand_macros(_op("ccx", c, a, b)),
+            *expand_macros(_op("cx", b, a)),
+        ]
+    raise CompileError("COMP-E001", f"未知或不支援的邏輯閘 '{n}'", f"unknown or unsupported gate '{n}'")
+
+
+# ------------------------------------------------------------------------------------- rotations
+def _is_identity(r: Rotation) -> bool:
+    return abs(abs(r.w) - 1.0) < 1e-13
+
+
+def rotation_to_j(r: Rotation) -> list[float]:
+    """W → 時間順序的 J 角度（至多 3 個）/ W → J angles in time order (at most three).
+
+    J(c) J(b) J(a) = H Rz(c) Rx(b) Rz(a)，故 V = H·W 的 ZXZ Euler 角給出 (a, b, c)。
+    """
+    if _is_identity(r):
+        return []
+    v = r.then(_H)  # 先 W 後 H：V = H·W / W then H
+    alpha, beta, gamma = v.euler_zyz()  # V = Rz(α) Ry(β) Rz(γ)
+    # Ry(β) = Rz(π/2) Rx(β) Rz(−π/2) ⇒ V = Rz(α + π/2) Rx(β) Rz(γ − π/2)
+    b = normalize_angle(beta)
+    if b == 0.0:
+        return [normalize_angle(alpha + gamma)]
+    return [normalize_angle(gamma - math.pi / 2), b, normalize_angle(alpha + math.pi / 2)]
+
+
+# ------------------------------------------------------------------------------------- P2
+def _frontend(circuit: QuantumCircuit | LogicalIR) -> LogicalIR:
+    return circuit.to_ir() if isinstance(circuit, QuantumCircuit) else circuit
+
+
+def decompose(
+    circuit: QuantumCircuit | LogicalIR,
+    *,
+    prepare_zero: bool = True,
+    rules: Sequence[SimplificationRule] | None = None,
+) -> NativeLogicalIR:
+    """P2：分解為 MBQC 原生指令 / decompose into MBQC-native operations.
+
+    Raises:
+        CompileError: COMP-E001（未知閘）、COMP-E020（量測後還有操作、reset 或量測多次）/ unknown gate;
+            operations after a measurement, reset, or repeated measurement.
+    """
+    ir = _frontend(circuit)
+    rule_set = tuple(rules) if rules is not None else load_rules()
+    counts: dict[str, int] = {}
+    n = ir.n_qubits
+    pending: list[Rotation] = [Rotation() for _ in range(n)]
+    prefix: list[list[float]] = [[0.0] if prepare_zero else [] for _ in range(n)]
+    src: list[int] = [-1] * n
+    measured: dict[int, int] = {}
+    ops: list[NativeOp] = []
+
+    def flush(w: int) -> None:
+        seq = simplify([*prefix[w], *rotation_to_j(pending[w])], rule_set, counts)
+        ops.extend(NativeOp("J", (w,), a, None, src[w]) for a in seq)
+        pending[w] = Rotation()
+        prefix[w] = []
+
+    for idx, lop in enumerate(ir.ops):
+        if lop.name == "reset":
+            raise CompileError(
+                "COMP-E020",
+                "MBQC 路線不支援 reset（CP8）",
+                "reset is not supported on the MBQC route (CP8)",
+            )
+        for op in expand_macros(lop):
+            if op.name == "barrier":
+                continue
+            for w in op.qubits:
+                if w in measured:
+                    raise CompileError(
+                        "COMP-E020",
+                        f"qubit {w} 量測後仍有操作 '{op.name}'；MBQC 路線只支援電路末端的量測",
+                        f"qubit {w} has '{op.name}' after its measurement; the MBQC route supports "
+                        "terminal measurements only",
+                    )
+            if op.name in _SINGLE:
+                w = op.qubits[0]
+                if src[w] < 0 or _is_identity(pending[w]):
+                    src[w] = idx
+                pending[w] = pending[w].then(rotation_of(op))
+            elif op.name == "cz":
+                a, b = op.qubits
+                flush(a)
+                flush(b)
+                ops.append(NativeOp("CZ", (a, b), 0.0, None, idx))
+                src[a] = src[b] = -1
+            elif op.name == "measure":
+                w = op.qubits[0]
+                flush(w)
+                clbit = op.clbits[0] if op.clbits else w
+                measured[w] = clbit
+                ops.append(NativeOp("MZ", (w,), 0.0, clbit, idx))
+    for w in range(n):
+        if w not in measured:
+            flush(w)
+    return NativeLogicalIR(n, ir.n_clbits, tuple(ops), ir.name, prepare_zero, ir, counts)

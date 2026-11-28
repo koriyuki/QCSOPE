@@ -1,0 +1,206 @@
+"""AC-08.3：T1 qubit 軌跡引擎（spec §8.3）。
+
+AC-08.3: the T1 qubit trajectory engine (spec §8.3).
+
+1. 軌跡平均 = 密度矩陣：隨機混合態 + 隨機破壞性 POVM，結果分布與條件態都與密度矩陣計算一致（3σ）。
+   Trajectory average = density matrix: for a random mixed state and random destructive POVMs, the
+   outcome distribution and the conditional state agree with the density-matrix calculation (3σ).
+2. Erasure 傳遞：假預告的 qubit 被標記，後續 instrument 回報 erasure，pattern 中止為 erasure 類。
+   Erasure propagates: falsely heralded qubits are flagged, later instruments report erasure, and the
+   pattern aborts with an erasure reason.
+3. 超過 max_live → SIM-E003（不會悄悄截斷）；非破壞性 instrument → SIM-E004。
+   Exceeding max_live raises SIM-E003 (never silently truncating); a non-destructive instrument
+   raises SIM-E004.
+
+此目錄在 QCSOPE_FORBID_IDEAL=1 下執行：測試只用自己寫的隨機 Kraus 算子，不用理想閘。
+This directory runs under QCSOPE_FORBID_IDEAL=1: the test only uses its own random Kraus operators.
+"""
+
+from __future__ import annotations
+
+import math
+from dataclasses import dataclass, field
+from typing import Any
+
+import numpy as np
+import pytest
+from numpy.typing import NDArray
+
+from qcsope.engines.t1 import ExecutablePattern, FuseStep, MeasStep, PrepStep, T1Engine
+from qcsope.errors import SimulationError
+
+C = NDArray[np.complex128]
+
+
+@dataclass(frozen=True)
+class Prep:
+    herald_prob: float
+    false_herald_fraction: float
+    state_given_herald: C
+
+
+@dataclass(frozen=True)
+class Instr:
+    outcomes: dict[str, tuple[C, ...]]
+    erasure_outcomes: frozenset[str] = frozenset()
+    classical_bits: dict[str, tuple[int, ...]] = field(default_factory=dict)
+
+
+def _random_rho(rng: np.random.Generator, dim: int, rank: int) -> C:
+    a = rng.normal(size=(dim, rank)) + 1j * rng.normal(size=(dim, rank))
+    rho = a @ a.conj().T
+    return np.asarray(rho / np.trace(rho), dtype=np.complex128)
+
+
+def _random_povm(rng: np.random.Generator, n_out: int) -> Instr:
+    """隨機破壞性 POVM：K_i 為 1×2 列向量，Σ K_i†K_i = I / random destructive POVM."""
+    a = rng.normal(size=(2 * n_out, 2)) + 1j * rng.normal(size=(2 * n_out, 2))
+    q, _ = np.linalg.qr(a)  # 欄正交 → 列堆疊構成等距 / orthonormal columns: rows form an isometry
+    rows = [q[i : i + 1, :].astype(np.complex128) for i in range(2 * n_out)]
+    outs = {f"o{j}": (rows[2 * j], rows[2 * j + 1]) for j in range(n_out)}
+    return Instr(outs, classical_bits={f"o{j}": (j % 2,) for j in range(n_out)})
+
+
+def _dm_joint(rho: C, m0: Instr, m1: Instr) -> dict[tuple[str, str], float]:
+    out = {}
+    for a, ka in m0.outcomes.items():
+        for b, kb in m1.outcomes.items():
+            out[(a, b)] = float(
+                sum(np.trace(np.kron(x, y) @ rho @ np.kron(x, y).conj().T).real for x in ka for y in kb)
+            )
+    return out
+
+
+def test_ac_08_3_trajectory_average_equals_density_matrix() -> None:
+    rng = np.random.default_rng(83)
+    rho = _random_rho(rng, 4, 3)
+    m0, m1 = _random_povm(rng, 3), _random_povm(rng, 2)
+    prep = Prep(1.0, 0.0, rho)
+    exact = _dm_joint(rho, m0, m1)
+    assert sum(exact.values()) == pytest.approx(1.0, abs=1e-12)
+    eng = T1Engine(rng=np.random.default_rng(1))
+    n = 20000
+    counts: dict[tuple[str, str], int] = {}
+    # 條件態：量 qubit 0 得 o0 後 qubit 1 的平均密度矩陣 / conditional state of qubit 1 given o0
+    cond_sum = np.zeros((2, 2), dtype=np.complex128)
+    n_cond = 0
+    for _ in range(n):
+        eng.reset()
+        assert eng.prepare((0, 1), prep) == 1
+        a = eng.apply_instrument((0,), m0)
+        if a.label == "o0":
+            v = eng.state.psi.reshape(2)
+            cond_sum += np.outer(v, v.conj())
+            n_cond += 1
+        b = eng.apply_instrument((1,), m1)
+        counts[(a.label, b.label)] = counts.get((a.label, b.label), 0) + 1
+    for k, p in exact.items():
+        sigma = math.sqrt(p * (1 - p) / n)
+        assert abs(counts.get(k, 0) / n - p) < 3 * sigma + 1e-12, (k, counts.get(k, 0) / n, p)
+    # 密度矩陣的條件態 / the density-matrix conditional state
+    m = sum(np.kron(k.conj().T @ k, np.eye(2)) for k in m0.outcomes["o0"])
+    num = sum(
+        np.einsum("ij,jk,kl->il", np.kron(k, np.eye(2)), rho, np.kron(k, np.eye(2)).conj().T)
+        for k in m0.outcomes["o0"]
+    )
+    p0 = float(np.trace(m @ rho).real)
+    cond_exact = num / p0
+    sigma = 1.0 / math.sqrt(n_cond)  # 每個矩陣元的標準差上界 / per-element bound
+    assert np.max(np.abs(cond_sum / n_cond - cond_exact)) < 3 * sigma
+    assert n_cond / n == pytest.approx(p0, abs=3 * math.sqrt(p0 * (1 - p0) / n))
+
+
+def test_ac_08_3_erasure_flags_and_propagates() -> None:
+    eng = T1Engine(rng=np.random.default_rng(2))
+    psi = np.zeros((4, 4), dtype=np.complex128)
+    psi[0, 0] = psi[0, 3] = psi[3, 0] = psi[3, 3] = 0.5
+    assert eng.prepare((0, 1), Prep(1.0, 1.0, psi)) == 1
+    assert eng.state.erased == {0, 1}
+    z = Instr(
+        {"0": (np.array([[1, 0]], dtype=np.complex128),), "1": (np.array([[0, 1]], dtype=np.complex128),)}
+    )
+    out = eng.apply_instrument((0,), z)
+    assert out.erased
+    assert out.label == "erased"
+    assert 0 not in eng.state.labels
+    assert eng.state.labels == [1]
+    # 無預告：不加入任何 qubit / no herald adds nothing
+    eng.reset()
+    assert eng.prepare((5,), Prep(0.0, 0.0, np.eye(2, dtype=np.complex128) / 2)) == 0
+    assert eng.state.n_live == 0
+
+
+def _bell_prep() -> Prep:
+    v = np.zeros(4, dtype=np.complex128)
+    v[0] = v[3] = 1 / math.sqrt(2)
+    return Prep(1.0, 0.0, np.outer(v, v.conj()))
+
+
+def test_ac_08_3_pattern_aborts_on_erasure() -> None:
+    z = Instr(
+        {
+            "0": (np.array([[1, 0]], dtype=np.complex128) * math.sqrt(0.7),),
+            "1": (np.array([[0, 1]], dtype=np.complex128) * math.sqrt(0.7),),
+            "lost": (np.array([[1, 0]], dtype=np.complex128) * math.sqrt(0.3),
+                     np.array([[0, 1]], dtype=np.complex128) * math.sqrt(0.3)),
+        },
+        frozenset({"lost"}),
+        {"0": (0,), "1": (1,)},
+    )  # fmt: skip
+
+    def meas(_module: str, _angle: float, _env: Any, _copy: int) -> Instr:
+        return z
+
+    fuse_erase = Instr({"erased": (np.ones((1, 4), dtype=np.complex128) / 2,)}, frozenset({"erased"}))
+    steps = (
+        PrepStep((0, 1), "bell", 1.0, (0.0, 0.0)),
+        MeasStep(0, "mz", "Z", 0.0, (), (), 0, "m0", 0, 0),
+        MeasStep(1, "mz", "Z", 0.0, (), (), 0, "m1", 1, 0),
+    )
+    pat = ExecutablePattern(steps, 2, lambda _k, _e: _bell_prep(), lambda _k, _e: fuse_erase, meas)
+    n = 4000
+    res = T1Engine(rng=np.random.default_rng(3)).run_pattern(pat, n)
+    p_ok = 0.7 * 0.7
+    assert set(res.counts) <= {"00", "11"}
+    assert res.accepted / n == pytest.approx(p_ok, abs=3 * math.sqrt(p_ok * (1 - p_ok) / n))
+    assert res.aborts["measurement_erased"] == n - res.accepted
+    # fusion erasure / fusion 的 erasure
+    pat2 = ExecutablePattern(
+        (PrepStep((0, 1), "bell", 1.0, (0.0, 0.0)), FuseStep((0, 1), "f", ("fx", "fz"))),
+        0, lambda _k, _e: _bell_prep(), lambda _k, _e: fuse_erase, meas,
+    )  # fmt: skip
+    res2 = T1Engine(rng=np.random.default_rng(4)).run_pattern(pat2, 50)
+    assert res2.aborts == {"fusion_erased": 50}
+    # 預先抽樣的損耗 / pre-sampled loss
+    lossy = ExecutablePattern(
+        (PrepStep((0, 1), "bell", 0.5, (0.2, 0.0)), *steps[1:]), 2, lambda _k, _e: _bell_prep(),
+        lambda _k, _e: fuse_erase, meas,
+    )  # fmt: skip
+    res3 = T1Engine(rng=np.random.default_rng(5)).run_pattern(lossy, n)
+    assert (
+        res3.aborts["herald"] + res3.aborts["loss"] + res3.aborts.get("measurement_erased", 0) + res3.accepted
+        == n
+    )
+    cond = T1Engine(rng=np.random.default_rng(6)).run_pattern(lossy, n, condition_on_heralds=True)
+    assert cond.presurvival == pytest.approx(0.5 * 0.8)
+    assert cond.accepted_fraction == pytest.approx(0.4 * p_ok, abs=4 * cond.accepted_fraction_sigma())
+
+
+def test_ac_08_3_max_live_raises_sim_e003() -> None:
+    eng = T1Engine(max_live=3, rng=np.random.default_rng(0))
+    one = Prep(1.0, 0.0, np.array([[1, 0], [0, 0]], dtype=np.complex128))
+    for q in range(3):
+        eng.prepare((q,), one)
+    with pytest.raises(SimulationError) as exc:
+        eng.prepare((3,), one)
+    assert exc.value.code == "SIM-E003"
+    assert eng.state.n_live == 3
+
+
+def test_ac_08_3_non_destructive_instrument_sim_e004() -> None:
+    eng = T1Engine(rng=np.random.default_rng(0))
+    eng.prepare((0,), Prep(1.0, 0.0, np.eye(2, dtype=np.complex128) / 2))
+    keep = Instr({"id": (np.eye(2, dtype=np.complex128),)})
+    with pytest.raises(SimulationError) as exc:
+        eng.apply_instrument((0,), keep)
+    assert exc.value.code == "SIM-E004"

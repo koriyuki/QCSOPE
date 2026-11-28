@@ -1,0 +1,114 @@
+"""AC-08.2：§10.9 每個編譯器錯誤碼在 MBQC/FBQC 路線上都有觸發測試。
+
+AC-08.2: every compiler error code of §10.9 has a triggering test on the MBQC/FBQC route.
+（直接路線的觸發見 tests/compiler/test_ac_03_1_pir.py 與 tests/no_ideal_leak / direct-route
+triggers live in tests/compiler/test_ac_03_1_pir.py and tests/no_ideal_leak.）
+"""
+
+from __future__ import annotations
+
+from collections.abc import Callable
+from typing import Any
+
+import pytest
+from fbqc_helpers import bell, p2_cached, p2_device, ry_wires
+
+from qcsope.compiler.compile import CompileOptions
+from qcsope.compiler.fusion import build_fusion_network
+from qcsope.compiler.mbqc import compile_mbqc
+from qcsope.compiler.native import decompose
+from qcsope.compiler.pattern import build_pattern
+from qcsope.errors import CompileError
+from qcsope.frontend import LogicalIR, QuantumCircuit
+from qcsope.frontend.ir import LogicalOp
+
+OPTS = CompileOptions(multiplexing=4)
+
+
+def _code(fn: Callable[[], Any]) -> str:
+    with pytest.raises(CompileError) as exc:
+        fn()
+    return exc.value.code
+
+
+def test_ac_08_2_e001_unknown_gate() -> None:
+    ir = LogicalIR(1, 1, (LogicalOp("frobnicate", (0,)),), "bad")
+    assert _code(lambda: decompose(ir)) == "COMP-E001"
+
+
+def test_ac_08_2_e010_encoding() -> None:
+    def polarization(d: dict[str, Any]) -> None:
+        d["device"]["encoding"] = {"primary": "polarization"}
+
+    assert _code(lambda: compile_mbqc(bell(), p2_device(edit=polarization), OPTS)) == "COMP-E010"
+
+
+def test_ac_08_2_e020_no_feasible_route() -> None:
+    def no_fbqc(d: dict[str, Any]) -> None:
+        d.pop("fbqc")
+
+    assert _code(lambda: compile_mbqc(bell(), p2_device(edit=no_fbqc), OPTS)) == "COMP-E020"
+    qc = QuantumCircuit(1, 1)
+    qc.append("reset", (0,))
+    assert _code(lambda: decompose(qc)) == "COMP-E020"
+    qc2 = QuantumCircuit(1, 1)
+    qc2.measure(0, 0)
+    qc2.h(0)
+    assert _code(lambda: decompose(qc2)) == "COMP-E020"
+
+
+def test_ac_08_2_e021_thermo_optic_feedforward() -> None:
+    def no_eo(d: dict[str, Any]) -> None:
+        d["fbqc"]["measurement"].pop("mx_eo")
+
+    assert _code(lambda: compile_mbqc(ry_wires(1), p2_device(edit=no_eo), OPTS)) == "COMP-E021"
+
+
+def test_ac_08_2_e030_insufficient_resources() -> None:
+    def few_generators(d: dict[str, Any]) -> None:
+        for g in d["fbqc"]["generators"].values():
+            g["count"] = 2
+
+    dev = p2_device(edit=few_generators)
+    assert _code(lambda: compile_mbqc(bell(), dev, CompileOptions(multiplexing=64))) == "COMP-E030"
+    # 多工度無法達到目標 / unreachable target success
+    opts = CompileOptions(multiplexing="auto", min_success_probability=0.9999)
+    assert _code(lambda: compile_mbqc(bell(), p2_cached(), opts)) == "COMP-E030"
+    assert (
+        _code(lambda: build_fusion_network(build_pattern(decompose(bell())), multiplexing=0)) == "COMP-E030"
+    )
+
+
+def test_ac_08_2_e040_delay_lines_exhausted() -> None:
+    def one_each(d: dict[str, Any]) -> None:
+        d["fbqc"]["delay_lines"] = [{"component": c, "count": 1} for c in ("dl_20m", "dl_50m", "dl_100m")]
+
+    dev = p2_device(edit=one_each)
+    compile_mbqc(ry_wires(1), dev, OPTS)  # 一條線剛好夠 / one wire just fits
+    assert _code(lambda: compile_mbqc(ry_wires(2), dev, OPTS)) == "COMP-E040"
+
+
+def test_ac_08_2_e041_deadline() -> None:
+    slow = {
+        "fpga0.design.io_latency": {"value": 5, "unit": "us"},
+        "dec0.design.fixed_latency": {"value": 5, "unit": "us"},
+    }
+    assert _code(lambda: compile_mbqc(ry_wires(1), p2_device(overrides=slow), OPTS)) == "COMP-E041"
+
+
+def test_ac_08_2_e050_synthesis() -> None:
+    dead = {"ps_default.dn_dT": {"value": 0, "unit": "1/K"}}
+    assert _code(lambda: compile_mbqc(ry_wires(1), p2_device(overrides=dead), OPTS)) == "COMP-E050"
+
+
+def test_ac_08_2_e060_cost_constraints() -> None:
+    dev = p2_cached()
+    opts = CompileOptions(multiplexing=4, fusion_boosting=True, allow_ancilla=False)
+    assert _code(lambda: compile_mbqc(bell(), dev, opts)) == "COMP-E060"
+    opts = CompileOptions(multiplexing=4, max_latency=1e-9)
+    assert _code(lambda: compile_mbqc(ry_wires(1), dev, opts)) == "COMP-E060"
+    opts = CompileOptions(multiplexing=4, min_success_probability=0.99)
+    with pytest.raises(CompileError) as exc:
+        compile_mbqc(bell(), dev, opts)
+    assert exc.value.code == "COMP-E060"
+    assert "0.99" in str(exc.value)

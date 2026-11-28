@@ -1,0 +1,18 @@
+# P2 角度化簡規則（spec §10.3）/ P2 angle-simplification rules (spec §10.3).
+#
+# 每條規則作用在同一條 wire 上相鄰（中間沒有 CZ）的 J 序列，依時間順序書寫。J(θ) = H·Rz(θ)。
+# Each rule acts on a run of J's on one wire with no CZ in between, written in time order.
+# J(θ) = H·Rz(θ).
+#
+# 記號 / notation: J(0) 為固定角度 0；J(a)、J(b) 為任意角度變數；replace 中可寫變數的和。
+# J(0) is the fixed angle 0; J(a), J(b) are angle variables; replace may sum variables.
+rules:
+  - name: cancel_hadamard_pair
+    # J(0) J(0) = H H = I
+    match: ["J(0)", "J(0)"]
+    replace: []
+  - name: merge_z_rotations
+    # [J(a), J(0)] = Rz(a)；接著 J(b) = H Rz(b) Rz(a) = J(a + b)
+    # [J(a), J(0)] is Rz(a); followed by J(b) it is H Rz(b) Rz(a) = J(a + b)
+    match: ["J(a)", "J(0)", "J(b)"]
+    replace: ["J(a+b)"]

@@ -12,6 +12,7 @@ need the CP8 MBQC compiler and report COMP-E020 for now.
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from typing import Literal
 
@@ -58,11 +59,32 @@ class CompileOptions:
         optimization_level: 保留 / reserved.
         max_synthesis_residual: 可接受的 Bloch 向量殘差（超過則 COMP-E050）/ largest accepted Bloch
             residual (above it COMP-E050).
+        multiplexing: 每個資源態位置的 M；``"auto"`` 解出使預估成功率 ≥ ``min_success_probability``
+            （未設定時 0.5）的最小 M / M per resource-state site, or solve for the smallest M.
+        route: ``direct``（CP3 單 qubit 靜態路徑）、``mbqc``（FBQC）或 ``auto``（裝置有 fbqc 區塊且
+            電路有多 qubit 閘時用 MBQC）/ direct single-qubit path, MBQC, or automatic.
+        其餘欄位見 spec §10.1 / other fields per spec §10.1.
     """
 
     detection_window_s: float = DEFAULT_WINDOW_S
     optimization_level: int = 1
     max_synthesis_residual: float = MAX_RESIDUAL
+    # -- MBQC / FBQC 路線（spec §10.1、§10.5、§10.6；CP8）/ MBQC / FBQC route ---------------------------
+    entangling_route: Literal["fbqc", "postselected_cz", "auto"] = "fbqc"
+    fusion_boosting: bool | Literal["auto"] = "auto"
+    multiplexing: int | Literal["auto"] = "auto"
+    optimization_objective: Literal[
+        "minimize_total_failure", "maximize_fidelity", "minimize_resources", "minimize_latency", "weighted"
+    ] = "minimize_total_failure"
+    weights: Mapping[str, float] | None = None
+    max_photon_loss: float | None = None
+    max_latency: float | None = None
+    min_success_probability: float | None = None
+    min_fidelity: float | None = None
+    max_resources: Mapping[str, int] | None = None
+    allow_ancilla: bool = True
+    cost_model_tier: Literal["analytic", "T0_extracted"] = "T0_extracted"
+    route: Literal["auto", "direct", "mbqc"] = "auto"
 
 
 @dataclass(frozen=True)

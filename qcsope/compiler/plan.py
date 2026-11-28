@@ -1,0 +1,671 @@
+"""P4.5：物理路徑搜尋與成本模型（spec §10.6）/ P4.5: physical path search and cost model.
+
+對每個邏輯操作列舉能實現它的完整物理操作序列（fusion 種類、量測模組、feed-forward 電子路徑），
+以由 T0 萃取的 instrument 計算 :class:`CostVector`，再以束搜尋在整個程式上最佳化目標並滿足硬限制。
+For every logical op, enumerate the full physical operation sequences that realize it (fusion kind,
+measurement module, feed-forward electronics route), compute a :class:`CostVector` from
+T0-extracted instruments, and optimize the objective over the whole program by beam search under
+hard constraints.
+
+候選路徑（光子 FBQC 裝置）/ candidate paths (photonic FBQC device):
+
+* fusion：``II``（type-II，成功 1/2）或 ``II_boosted``（Ewert–van Loock，需要 ancilla 光子）。
+* 需要 feed-forward 的量測：``mx_eo`` + ``fpga``、``mx_eo`` + ``host``（較長的電子鏈）、
+  ``mx_static`` + 熱光（慢速，COMP-E021，永遠被拒絕）。
+  Feed-forward measurements: EO + FPGA, EO + host (longer chain), thermo-optic (slow, COMP-E021,
+  always rejected).
+* 不需 feed-forward 的 XY 量測：``mx_static``（熱光，低損耗）或 ``mx_eo``。
+"""
+
+from __future__ import annotations
+
+import math
+from abc import ABC, abstractmethod
+from collections.abc import Iterable, Mapping, Sequence
+from dataclasses import dataclass, field, replace
+from itertools import product
+from typing import Any, Literal
+
+from qcsope.channels.primitives import (
+    P1_PRIMITIVES,
+    PrimitiveRef,
+    fusion_quality,
+    preparation_quality,
+    xy_measurement_quality,
+)
+from qcsope.compiler.fusion import DETECTORS, FUSION_PRIMITIVE, GENERATOR_PRIMITIVE, PHOTONS, FusionKind
+from qcsope.compiler.modules import FBQCInventory, ModuleInstruments
+from qcsope.compiler.pattern import MeasurementPattern, needs_feedforward
+from qcsope.errors import CompileError
+
+__all__ = [
+    "CandidatePath",
+    "CompileContext",
+    "CostModel",
+    "CostVector",
+    "FBQCPathGenerator",
+    "InstrumentCostModel",
+    "OpParts",
+    "PathGenerator",
+    "PathSelector",
+    "PhysicalPlan",
+    "op_parts",
+]
+
+Objective = Literal[
+    "minimize_total_failure", "maximize_fidelity", "minimize_resources", "minimize_latency", "weighted"
+]
+_BEAM = {0: 1, 1: 4, 2: 16, 3: 64}
+
+
+# ------------------------------------------------------------------------------------- cost vector
+@dataclass(frozen=True, slots=True)
+class CostVector:
+    """成本向量（spec §10.6）/ cost vector.
+
+    ``total_failure = 1 − (1 − failure_prob)(1 − photon_loss)(1 − infidelity)``。
+    """
+
+    infidelity: float
+    photon_loss: float
+    failure_prob: float
+    total_failure: float
+    latency_s: float
+    duration_s: float
+    resources: Mapping[str, int]
+    uses_ancilla: bool
+    uncertainty: Mapping[str, float]
+
+    @staticmethod
+    def of(
+        infidelity: float,
+        photon_loss: float,
+        failure_prob: float,
+        latency_s: float,
+        duration_s: float,
+        resources: Mapping[str, int],
+        uses_ancilla: bool,
+        uncertainty: Mapping[str, float] | None = None,
+    ) -> CostVector:
+        infidelity, photon_loss, failure_prob = (
+            min(max(float(x), 0.0), 1.0) for x in (infidelity, photon_loss, failure_prob)
+        )
+        tf = 1.0 - (1.0 - failure_prob) * (1.0 - photon_loss) * (1.0 - infidelity)
+        return CostVector(
+            infidelity, photon_loss, failure_prob, tf, latency_s, duration_s, dict(resources), uses_ancilla,
+            dict(uncertainty or {}),
+        )  # fmt: skip
+
+    @property
+    def success_probability(self) -> float:
+        """被接受的機率 (1 − failure)(1 − loss) / probability that the shot is accepted."""
+        return (1.0 - self.failure_prob) * (1.0 - self.photon_loss)
+
+    @property
+    def fidelity(self) -> float:
+        return 1.0 - self.infidelity
+
+    def resource_total(self) -> int:
+        return int(self.resources.get("sources", 0) + self.resources.get("detectors", 0))
+
+    def as_dict(self) -> dict[str, Any]:
+        return {
+            "infidelity": self.infidelity,
+            "photon_loss": self.photon_loss,
+            "failure_prob": self.failure_prob,
+            "total_failure": self.total_failure,
+            "latency_s": self.latency_s,
+            "duration_s": self.duration_s,
+            "resources": dict(self.resources),
+            "uses_ancilla": self.uses_ancilla,
+            "uncertainty": dict(self.uncertainty),
+        }
+
+
+ZERO_COST = CostVector.of(0.0, 0.0, 0.0, 0.0, 0.0, {}, False)
+
+
+def combine_costs(costs: Iterable[CostVector]) -> CostVector:
+    """全程式合併：成功率相乘、延遲取最大、資源相加 / whole-program aggregation."""
+    s_f = s_l = s_i = 1.0
+    lat = dur = 0.0
+    res: dict[str, int] = {}
+    anc = False
+    unc: dict[str, float] = {}
+    for c in costs:
+        s_f *= 1.0 - c.failure_prob
+        s_l *= 1.0 - c.photon_loss
+        s_i *= 1.0 - c.infidelity
+        lat = max(lat, c.latency_s)
+        dur = max(dur, c.duration_s)
+        for k, v in c.resources.items():
+            res[k] = res.get(k, 0) + int(v)
+        anc = anc or c.uses_ancilla
+        for k, u in c.uncertainty.items():
+            unc[k] = math.hypot(unc.get(k, 0.0), u)
+    return CostVector.of(1.0 - s_i, 1.0 - s_l, 1.0 - s_f, lat, dur, res, anc, unc)
+
+
+# ------------------------------------------------------------------------------------- context
+@dataclass(frozen=True)
+class OpParts:
+    """一個邏輯操作在圖樣中的組成 / the pattern pieces one logical op owns.
+
+    Attributes:
+        nodes: 由此操作量測的 XY 節點 / XY nodes measured by this op.
+        outputs: 由此操作 Z 量測的輸出節點 / output nodes Z-measured by this op.
+        rs: 資源態 (節點, 種類) / resource states (node, kind).
+        merges: 片段合併 fusion 數 / number of merge fusions.
+        edges: 圖的邊 / graph edges.
+        excess: 多餘葉的 X 量測數 / excess-leaf X measurements.
+    """
+
+    index: int
+    name: str
+    nodes: tuple[int, ...]
+    outputs: tuple[int, ...]
+    rs: tuple[tuple[int, str], ...]
+    merges: int
+    edges: tuple[tuple[int, int], ...]
+    excess: int
+
+    @property
+    def n_fusions(self) -> int:
+        return self.merges + len(self.edges)
+
+    @property
+    def empty(self) -> bool:
+        return not (self.nodes or self.outputs or self.rs or self.edges)
+
+
+def op_parts(p: MeasurementPattern, owner: Mapping[tuple[int, int], int]) -> list[OpParts]:
+    """把圖樣節點、資源態與 fusion 歸屬到邏輯操作（-1 = 初始化）/ attribute pattern pieces to ops."""
+    assert p.native is not None
+    lir = p.native.logical_ir
+    mz_op = {op.qubits[0]: op.source for op in p.native.ops if op.kind == "MZ"}
+    out_owner = {p.outputs[w]: mz_op[w] for w in mz_op}
+    s_count = {v: 0 for v in p.nodes}
+    for _e, s in owner.items():
+        s_count[s] += 1
+
+    def owner_op(v: int) -> int:
+        return out_owner.get(v, p.nodes[v].source)
+
+    idx = sorted({-1, *range(len(lir.ops))})
+    parts = []
+    for i in idx:
+        vs = [v for v in sorted(p.nodes) if owner_op(v) == i]
+        nodes = tuple(v for v in vs if not p.nodes[v].is_output)
+        outs = tuple(v for v in vs if p.nodes[v].is_output and p.nodes[v].plane == "Z")
+        rs: list[tuple[int, str]] = []
+        merges = excess = 0
+        for v in vs:
+            d = p.degree(v)
+            k = max(1, d - 1)
+            rs.extend((v, "ghz3h" if j < s_count[v] else "ghz3") for j in range(k))
+            merges += k - 1
+            excess += k + 1 - d if d < 2 else 0
+        edges = tuple(e for e in sorted(p.edges) if p.edge_source.get(e, -1) == i)
+        name = lir.ops[i].name if i >= 0 else "init"
+        parts.append(OpParts(i, name, nodes, outs, tuple(rs), merges, edges, excess))
+    return parts
+
+
+@dataclass
+class CompileContext:
+    """編譯上下文（spec §10.1）/ compile context."""
+
+    device: Any
+    options: Any
+    pattern: MeasurementPattern
+    mods: ModuleInstruments
+    inv: FBQCInventory
+    multiplexing: int = 1
+    diagnostics: list[str] = field(default_factory=list)
+    calibration: Any = None
+
+
+# ------------------------------------------------------------------------------------- paths
+@dataclass(frozen=True)
+class PathChoice:
+    """一條路徑的離散選擇 / the discrete choices of one path."""
+
+    fusion: FusionKind = "II"
+    ff_module: str = "mx_eo"
+    ff_route: str = "fpga"
+    static_module: str = "mx_static"
+
+
+@dataclass(frozen=True, slots=True)
+class CandidatePath:
+    """候選物理路徑（spec §10.6）/ candidate physical path."""
+
+    id: str
+    logical_op_index: int
+    primitives: tuple[PrimitiveRef, ...]
+    components: tuple[str, ...]
+    feedforward: tuple[str, ...]
+    cost: CostVector
+    choice: PathChoice = PathChoice()
+
+
+class PathGenerator(ABC):
+    """架構相關的候選路徑產生器（光子、超導、離子）/ architecture-specific candidate generator."""
+
+    @abstractmethod
+    def candidates(self, op: OpParts, ctx: CompileContext) -> Iterable[CandidatePath]: ...
+
+
+class CostModel(ABC):
+    @abstractmethod
+    def evaluate(self, path: CandidatePath, op: OpParts, ctx: CompileContext) -> CostVector: ...
+
+    def combine(self, costs: Sequence[CostVector]) -> CostVector:
+        return combine_costs(costs)
+
+
+class InstrumentCostModel(CostModel):
+    """以 T0 萃取的 instrument（或 L1 解析式，``cost_model_tier="analytic"``）計算成本。
+    Costs from T0-extracted instruments (or L1 analytic formulas with ``cost_model_tier="analytic"``).
+    """
+
+    def __init__(self, tier: str = "T0_extracted") -> None:
+        self.tier = tier
+        self._q: dict[Any, Any] = {}
+
+    def _prep(self, ctx: CompileContext, kind: str) -> tuple[float, float, float]:
+        key = ("prep", kind)
+        if key not in self._q:
+            if self.tier == "analytic":
+                self._q[key] = (1.0 / 32.0, 0.0, 1.0)  # 2n 光子 GHZ-3：1/2^{2n−1} / L0 formula
+            else:
+                self._q[key] = preparation_quality(ctx.mods.preparation(kind))
+        return self._q[key]  # type: ignore[no-any-return]
+
+    def _fusion(self, ctx: CompileContext, kind: str) -> tuple[float, float, float]:
+        key = ("fusion", kind)
+        if key not in self._q:
+            if self.tier == "analytic":
+                self._q[key] = (0.75 if kind == "II_boosted" else 0.5, 0.0, 1.0)
+            else:
+                self._q[key] = fusion_quality(ctx.mods.fusion(kind))
+        return self._q[key]  # type: ignore[no-any-return]
+
+    def _meas(self, ctx: CompileContext, kind: str, angle: float) -> tuple[float, float]:
+        key = ("meas", kind, round(angle % (2 * math.pi), 9))
+        if key not in self._q:
+            if self.tier == "analytic":
+                self._q[key] = (0.0, 0.0)
+            elif kind == "mz":
+                ins = ctx.mods.measurement("mz", 0.0)
+                p = ins.probabilities_by_input.get("0", {})
+                self._q[key] = (1.0 - p.get("0", 0.0) - p.get("1", 0.0), p.get("1", 0.0))
+            else:
+                self._q[key] = xy_measurement_quality(ctx.mods.measurement(kind, angle), angle)
+        return self._q[key]  # type: ignore[no-any-return]
+
+    def delay_for(self, ctx: CompileContext, latency: float) -> tuple[float, float]:
+        """所需延遲 → (延遲線長度 m, 透射) / needed delay → (line length, transmission)."""
+        for d in ctx.inv.delay_lines:
+            if d.delay_s + 1e-15 >= latency:
+                return d.length_m, ctx.mods.delay_transmission(d.component)
+        return math.inf, 0.0
+
+    def evaluate(
+        self,
+        path: CandidatePath,
+        op: OpParts,
+        ctx: CompileContext,
+        delay_transmission: Mapping[int, float] | None = None,
+    ) -> CostVector:
+        ch = path.choice
+        m = max(1, int(ctx.multiplexing))
+        stages = math.ceil(math.log2(m)) if m > 1 else 0
+        eta_sw = ctx.mods.switch_transmission() if stages else 1.0
+        s_fail = s_loss = s_fid = 1.0
+        for _v, kind in op.rs:
+            p_h, f, fid = self._prep(ctx, kind)
+            s_fail *= 1.0 - (1.0 - p_h) ** m
+            s_loss *= (1.0 - f) * eta_sw ** (3 * stages)
+            s_fid *= fid
+        p_s, _p_e, f_ok = self._fusion(ctx, ch.fusion)
+        s_fail *= p_s**op.n_fusions
+        s_fid *= f_ok**op.n_fusions
+        pe_x, _ = self._meas(ctx, "mx_static", 0.0)
+        s_loss *= (1.0 - pe_x) ** op.excess
+        latency = 0.0
+        delay_m = 0.0
+        for v in op.nodes:
+            node = ctx.pattern.nodes[v]
+            ff = needs_feedforward(node)
+            mod = ch.ff_module if ff else ch.static_module
+            p_er, err = self._meas(ctx, mod, node.angle)
+            s_loss *= 1.0 - p_er
+            s_fid *= 1.0 - err
+            if ff:
+                actuator = "thermo" if mod == "mx_static" else "eo"
+                lat = ctx.mods.ff_latency(ch.ff_route, actuator)
+                latency = max(latency, lat)
+                if delay_transmission is not None and v in delay_transmission:
+                    s_loss *= delay_transmission[v]
+                else:
+                    length, eta = self.delay_for(ctx, lat)
+                    delay_m += length if math.isfinite(length) else 0.0
+                    s_loss *= eta
+        for _v in op.outputs:
+            p_er, err = self._meas(ctx, "mz", 0.0)
+            s_loss *= 1.0 - p_er
+            s_fid *= 1.0 - err
+        boosted = ch.fusion == "II_boosted" and op.n_fusions > 0
+        fprim = FUSION_PRIMITIVE[ch.fusion]
+        gens = {f"generators.{k}": 0 for k in ("ghz3", "ghz3h")}
+        for _v, kind in op.rs:
+            gens[f"generators.{kind}"] += m
+        n_meas = len(op.nodes) + len(op.outputs) + op.excess
+        res = {
+            "sources": 6 * m * len(op.rs) + PHOTONS[fprim] * op.n_fusions,
+            "detectors": 6 * m * len(op.rs) + DETECTORS[fprim] * op.n_fusions + 2 * n_meas,
+            "switches": len(op.rs) * (m - 1),
+            "delay_length_m": math.ceil(delay_m),
+            "ancilla_photons": PHOTONS[fprim] * op.n_fusions,
+            f"fusion.{ch.fusion}": op.n_fusions,
+            **{k: v for k, v in gens.items() if v},
+        }
+        for v in op.nodes:
+            mod = ch.ff_module if needs_feedforward(ctx.pattern.nodes[v]) else ch.static_module
+            res[f"measurement.{mod}"] = res.get(f"measurement.{mod}", 0) + 1
+        if op.excess:
+            res["measurement.mx_static"] = res.get("measurement.mx_static", 0) + op.excess
+        if op.outputs:
+            res["measurement.mz"] = len(op.outputs)
+        slot = 1.0 / float(ctx.device.device.f_rep_hz or 80e6)
+        duration = (math.ceil(latency / slot) + 1) * slot if latency > 0 else slot
+        return CostVector.of(
+            1.0 - s_fid, 1.0 - s_loss, 1.0 - s_fail, latency, duration, res, boosted, {"total_failure": 0.0}
+        )
+
+
+class FBQCPathGenerator(PathGenerator):
+    """光子 FBQC 裝置的候選路徑 / candidate paths on a photonic FBQC device."""
+
+    def __init__(self, cost_model: CostModel) -> None:
+        self.cost_model = cost_model
+
+    def candidates(self, op: OpParts, ctx: CompileContext) -> Iterable[CandidatePath]:
+        inv = ctx.inv
+        fusions: list[FusionKind] = ["II"]
+        if "II_boosted" in inv.fusion and op.n_fusions:
+            fusions.append("II_boosted")
+        if ctx.options.fusion_boosting is True and "II_boosted" in fusions:
+            fusions = ["II_boosted"]
+        elif ctx.options.fusion_boosting is False:
+            fusions = ["II"]
+        has_ff = any(needs_feedforward(ctx.pattern.nodes[v]) for v in op.nodes)
+        has_static = any(not needs_feedforward(ctx.pattern.nodes[v]) for v in op.nodes)
+        ff_opts: list[tuple[str, str]] = [("mx_eo", "fpga")]
+        if has_ff:
+            ff_opts = []
+            if "mx_eo" in inv.measurement:
+                ff_opts += [("mx_eo", r) for r in ("fpga", "host") if r in inv.feedforward]
+            if "mx_static" in inv.measurement:
+                ff_opts.append(("mx_static", "fpga"))
+        st_opts = [m for m in ("mx_static", "mx_eo") if m in inv.measurement] if has_static else ["mx_static"]
+        for fk, (fm, fr), sm in product(fusions, ff_opts, st_opts):
+            ch = PathChoice(fk, fm, fr, sm)
+            parts = [f"fusion_{fk}"] if op.n_fusions else []
+            if has_ff:
+                parts.append(f"ff_{fm}_{'thermo' if fm == 'mx_static' else fr}")
+            if has_static:
+                parts.append(f"meas_{sm}")
+            pid = "+".join(parts) or "passive"
+            prims = tuple(
+                P1_PRIMITIVES[p]
+                for p in sorted(
+                    {GENERATOR_PRIMITIVE[k] for _v, k in op.rs}
+                    | ({FUSION_PRIMITIVE[fk]} if op.n_fusions else set())
+                )
+            )
+            comps = tuple(sorted({c for pr in prims for c in pr.components}))
+            ff = tuple(f"{fm}:{'thermo' if fm == 'mx_static' else fr}" for _ in range(1) if has_ff)
+            path = CandidatePath(pid, op.index, prims, comps, ff, ZERO_COST, ch)
+            assert isinstance(self.cost_model, InstrumentCostModel)
+            yield replace(path, cost=self.cost_model.evaluate(path, op, ctx))
+
+
+# ------------------------------------------------------------------------------------- plan
+@dataclass(frozen=True)
+class PhysicalPlan:
+    """P4.5 的結果 / result of P4.5.
+
+    Attributes:
+        chosen: 每個邏輯操作選中的路徑（空操作無路徑）/ chosen path per logical op.
+        rejected: (路徑, 理由) / (path, reason).
+        alternatives: 每個操作所有可行的候選 / all feasible candidates per op.
+    """
+
+    chosen: tuple[CandidatePath, ...]
+    rejected: tuple[tuple[CandidatePath, str], ...]
+    program_cost: CostVector
+    pareto_front: tuple[CostVector, ...]
+    alternatives: Mapping[int, tuple[CandidatePath, ...]] = field(default_factory=dict)
+    objective: str = "minimize_total_failure"
+
+    def path_for(self, op_index: int) -> CandidatePath | None:
+        return next((c for c in self.chosen if c.logical_op_index == op_index), None)
+
+    def explain(self, op_index: int) -> str:
+        """說明為何選擇該路徑 / why the chosen path won over the others."""
+        ch = self.path_for(op_index)
+        lines = []
+        if ch is None:
+            return (
+                f"op {op_index}: 無物理實作（已在 P2 化簡中吸收）/ no physical realization (absorbed by P2)"
+            )
+        c = ch.cost
+        lines.append(
+            f"op {op_index}: chosen {ch.id} — total_failure={c.total_failure:.4g}, "
+            f"loss={c.photon_loss:.3g}, fail={c.failure_prob:.3g}, infid={c.infidelity:.3g}, "
+            f"latency={c.latency_s * 1e9:.1f} ns, ancilla={c.uses_ancilla}"
+        )
+        for alt in self.alternatives.get(op_index, ()):
+            if alt.id == ch.id:
+                continue
+            d = alt.cost.total_failure - c.total_failure
+            lines.append(f"  feasible {alt.id}: total_failure={alt.cost.total_failure:.4g} (Δ={d:+.3g})")
+        for path, why in self.rejected:
+            if path.logical_op_index == op_index:
+                lines.append(f"  rejected {path.id}: {why}")
+        return "\n".join(lines)
+
+    def to_json(self) -> dict[str, Any]:
+        return {
+            "objective": self.objective,
+            "chosen": [
+                {"op": c.logical_op_index, "path": c.id, "cost": c.cost.as_dict()} for c in self.chosen
+            ],
+            "rejected": [{"op": p.logical_op_index, "path": p.id, "reason": r} for p, r in self.rejected],
+            "program_cost": self.program_cost.as_dict(),
+            "pareto_front": [c.as_dict() for c in self.pareto_front],
+        }
+
+
+def _violations(c: CostVector, path: CandidatePath, opts: Any) -> list[str]:
+    out = []
+    if path.choice.ff_module == "mx_static" and path.feedforward:
+        out.append("COMP-E021: feed-forward via a slow thermo-optic actuator")
+    if opts.max_photon_loss is not None and c.photon_loss > opts.max_photon_loss:
+        out.append(f"max_photon_loss: {c.photon_loss:.3g} > {opts.max_photon_loss:.3g}")
+    if opts.max_latency is not None and c.latency_s > opts.max_latency:
+        out.append(f"max_latency: {c.latency_s * 1e9:.1f} ns > {opts.max_latency * 1e9:.1f} ns")
+    if opts.min_fidelity is not None and c.fidelity < opts.min_fidelity:
+        out.append(f"min_fidelity: {c.fidelity:.4g} < {opts.min_fidelity:.4g}")
+    if not opts.allow_ancilla and c.uses_ancilla:
+        out.append("allow_ancilla=False: path uses ancilla photons")
+    if math.isinf(c.photon_loss) or c.photon_loss >= 1.0:
+        out.append("COMP-E041: no delay line long enough for the feed-forward chain")
+    return out
+
+
+def _score(c: CostVector, objective: str, weights: Mapping[str, float] | None) -> float:
+    if objective == "maximize_fidelity":
+        return c.infidelity
+    if objective == "minimize_resources":
+        return float(c.resource_total()) + c.total_failure
+    if objective == "minimize_latency":
+        return c.latency_s + 1e-12 * c.total_failure
+    if objective == "weighted":
+        w = dict(weights or {"total_failure": 1.0})
+        return sum(float(getattr(c, k, c.resources.get(k, 0))) * v for k, v in w.items())
+    return c.total_failure
+
+
+def _pareto(costs: Sequence[CostVector]) -> tuple[CostVector, ...]:
+    def key(c: CostVector) -> tuple[float, float, float]:
+        return (c.total_failure, c.latency_s, float(c.resource_total()))
+
+    out: list[CostVector] = []
+    for c in costs:
+        kc = key(c)
+        dominated = any(all(a <= b for a, b in zip(key(o), kc, strict=True)) and key(o) != kc for o in costs)
+        if not dominated and all(key(o) != kc for o in out):
+            out.append(c)
+    return tuple(sorted(out, key=key))
+
+
+class PathSelector:
+    """束搜尋的受限最佳化（spec §10.6）/ constrained optimization by beam search."""
+
+    def __init__(self, inventory: Mapping[str, Mapping[str, int]] | None = None) -> None:
+        self.inventory = inventory or {}
+
+    def _fits(self, res: Mapping[str, int], opts: Any) -> str | None:
+        for k, v in res.items():
+            group, _, kind = k.partition(".")
+            if kind and group in self.inventory:
+                have = self.inventory[group].get(kind, 0)
+                if v > have:
+                    return f"COMP-E030: device resources: {k} needs {v}, device has {have}"
+        for k, lim in dict(opts.max_resources or {}).items():
+            if res.get(k, 0) > lim:
+                return f"max_resources: {k} = {res.get(k, 0)} > {lim}"
+        return None
+
+    def select(
+        self,
+        candidates_per_op: Sequence[Sequence[CandidatePath]],
+        options: Any,
+        check_success: bool = True,
+    ) -> PhysicalPlan:
+        """選擇路徑 / select paths.
+
+        Raises:
+            CompileError: COMP-E021（只剩熱光 feed-forward）、COMP-E030（裝置資源不足）、COMP-E041（截止時間）、
+                COMP-E060（使用者限制下無可行解 / infeasible under user constraints）。
+        """
+        rejected: list[tuple[CandidatePath, str]] = []
+        feasible: list[list[CandidatePath]] = []
+        for cands in candidates_per_op:
+            ok = []
+            for c in cands:
+                why = _violations(c.cost, c, options) + (
+                    [r] if (r := self._fits(c.cost.resources, options)) else []
+                )
+                if why:
+                    rejected.append((c, "; ".join(why)))
+                else:
+                    ok.append(c)
+            if cands and not ok:
+                reasons = [r for p, r in rejected if p.logical_op_index == cands[0].logical_op_index]
+                self._device_limit(cands[0].logical_op_index, reasons)
+                self._infeasible(cands, reasons)
+            feasible.append(
+                sorted(ok, key=lambda c: _score(c.cost, options.optimization_objective, options.weights))
+            )
+        width = _BEAM.get(int(options.optimization_level), 4)
+        beam: list[tuple[tuple[CandidatePath, ...], CostVector]] = [((), ZERO_COST)]
+        for ok in feasible:
+            if not ok:
+                continue
+            nxt = []
+            for chosen, cost in beam:
+                for c in ok:
+                    tot = combine_costs((cost, c.cost))
+                    if self._fits(tot.resources, options) is None:
+                        nxt.append(((*chosen, c), tot))
+            if not nxt:
+                raise CompileError(
+                    "COMP-E060",
+                    "共享資源（模組、延遲線）不足以容納所有操作的路徑",
+                    "shared resources (modules, delay lines) cannot hold the paths of every op",
+                )
+            nxt.sort(key=lambda t: _score(t[1], options.optimization_objective, options.weights))
+            beam = nxt[:width] if width > 1 else nxt[:1]
+        target = options.min_success_probability
+        if check_success and target is not None:
+            good = [b for b in beam if b[1].success_probability >= target]
+            if not good:
+                best = beam[0][1]
+                raise CompileError(
+                    "COMP-E060",
+                    f"預估 shot 成功率 {best.success_probability:.4g} < min_success_probability {target:.4g}",
+                    f"predicted shot success {best.success_probability:.4g} < min_success_probability {target:.4g}",
+                    "提高多工度、放寬限制或改用 multiplexing='auto'",
+                    "raise the multiplexing, relax the constraints or use multiplexing='auto'",
+                )
+            beam = good
+        chosen, cost = beam[0]
+        front = _pareto([b[1] for b in beam])
+        alts = {ok[0].logical_op_index: tuple(ok) for ok in feasible if ok}
+        return PhysicalPlan(chosen, tuple(rejected), cost, front, alts, options.optimization_objective)
+
+    @staticmethod
+    def _device_limit(op_index: int, reasons: Sequence[str]) -> None:
+        """每條候選都被裝置本身擋下時，拋出對應的具體錯誤碼 / when every candidate is blocked by the
+        device itself (not by a user constraint), raise the specific code.
+
+        Raises:
+            CompileError: 全部只能熱光 feed-forward → COMP-E021；有候選卡在截止時間 → COMP-E041；
+                其餘為裝置資源不足 → COMP-E030 / all thermo-optic only → E021; deadline → E041; else
+                device resources → E030.
+        """
+        codes = [{v.split(":", 1)[0] for v in r.split("; ") if v.startswith("COMP-E")} for r in reasons]
+        if not reasons or not all(codes):
+            return
+        flat = set().union(*codes)
+        if all("COMP-E021" in c for c in codes):
+            raise CompileError(
+                "COMP-E021",
+                f"操作 {op_index} 只能以熱光（慢速）致動器做 feed-forward",
+                f"op {op_index} can only do feed-forward with a slow thermo-optic actuator",
+                "裝置需要電光（mx_eo）量測模組",
+                "the device needs electro-optic (mx_eo) measurement modules",
+            )
+        detail = "; ".join(sorted({v for r in reasons for v in r.split("; ") if v.startswith("COMP-E")}))
+        if "COMP-E041" in flat:
+            raise CompileError(
+                "COMP-E041",
+                f"操作 {op_index} 的 feed-forward 截止時間無法滿足（{detail}）",
+                f"the feed-forward deadline of op {op_index} cannot be met ({detail})",
+                "使用較快的 feed-forward 路徑（FPGA）或較長的延遲線",
+                "use a faster feed-forward route (FPGA) or longer delay lines",
+            )
+        raise CompileError(
+            "COMP-E030",
+            f"操作 {op_index} 的裝置資源不足（{detail}）",
+            f"insufficient device resources for op {op_index} ({detail})",
+            "降低多工度或使用資源較多的裝置",
+            "lower the multiplexing or use a device with more resources",
+        )
+
+    @staticmethod
+    def _infeasible(cands: Sequence[CandidatePath], reasons: Sequence[str]) -> None:
+        nearest = min(cands, key=lambda c: c.cost.total_failure)
+        why = next(r for p, r in zip(cands, reasons, strict=False) if p is nearest) if reasons else ""
+        raise CompileError(
+            "COMP-E060",
+            f"操作 {nearest.logical_op_index} 在成本模型限制下沒有可行路徑；最接近的是 {nearest.id}（{why}）",
+            f"op {nearest.logical_op_index} has no feasible path under the cost-model constraints; nearest is "
+            f"{nearest.id} ({why})",
+            "放寬 max_photon_loss / max_latency / min_fidelity，或允許 ancilla",
+            "relax max_photon_loss / max_latency / min_fidelity, or allow ancillas",
+        )

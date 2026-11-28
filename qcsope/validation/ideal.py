@@ -36,6 +36,17 @@ _TWO_QUBIT: dict[str, ComplexMatrix] = {
 }
 
 
+def _three_qubit() -> dict[str, ComplexMatrix]:
+    ccx = np.eye(8, dtype=np.complex128)
+    ccx[[6, 7]] = ccx[[7, 6]]
+    cswap = np.eye(8, dtype=np.complex128)
+    cswap[[5, 6]] = cswap[[6, 5]]
+    return {"ccx": ccx, "ccz": np.diag([1, 1, 1, 1, 1, 1, 1, -1]).astype(np.complex128), "cswap": cswap}
+
+
+_TWO_QUBIT.update(_three_qubit())
+
+
 def _embed(op: ComplexMatrix, qubits: tuple[int, ...], n: int) -> ComplexMatrix:
     """把作用在 qubits 上的矩陣嵌入 n qubit（qubit 0 為最高位）/ embed (qubit 0 = most significant)."""
     k = len(qubits)
