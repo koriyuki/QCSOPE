@@ -137,6 +137,10 @@ class RealBackend:
         if isinstance(program, PhysicalIR):
             n = max((b.clbit for b in program.logical_bits), default=-1) + 1
             return program, n, str(program.metadata.get("circuit", "pir"))
+        if not isinstance(program, (CompiledProgram, QuantumCircuit, LogicalIR)):
+            raise BackendError(
+                "BACK-E003", "RealBackend 尚不支援 MBQC 程式", "RealBackend does not run MBQC programs yet"
+            )
         prog = program if isinstance(program, CompiledProgram) else self.compile(program)
         return prog.physical_ir, prog.logical_ir.n_clbits, prog.logical_ir.name
 

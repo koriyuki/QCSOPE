@@ -1,0 +1,332 @@
+"""MBQC/FBQC 編譯管線（spec §10.1，CP8）/ the MBQC/FBQC compile pipeline (spec §10.1, CP8).
+
+P1 frontend → P2 :func:`~qcsope.compiler.native.decompose` → P3
+:func:`~qcsope.compiler.pattern.build_pattern`（gflow 檢查）→ P4.5 路徑搜尋與多工求解 → P4
+:func:`~qcsope.compiler.fusion.build_fusion_network`（資源檢查 COMP-E030）→ P5 控制合成（模組
+instrument 內）→ P6 :func:`~qcsope.compiler.schedule.schedule_network` → Physical IR。
+
+所有中間表示都保留在 :class:`MBQCProgram` 中供檢視 / every intermediate representation is kept.
+"""
+
+from __future__ import annotations
+
+import json
+import math
+from collections.abc import Mapping
+from dataclasses import dataclass, field, replace
+from typing import Any
+
+from qcsope.compiler.compile import COMPILER_VERSION, CompileOptions
+from qcsope.compiler.fusion import (
+    FusionNetwork,
+    MeasurementSlot,
+    build_fusion_network,
+    check_resources,
+    orient_edges,
+)
+from qcsope.compiler.modules import FBQCInventory, ModuleInstruments
+from qcsope.compiler.native import NativeLogicalIR, decompose
+from qcsope.compiler.pattern import MeasurementPattern, build_pattern, needs_feedforward, pattern_has_gflow
+from qcsope.compiler.pir import Instruction, LogicalBit, PhysicalIR, StaticSetting
+from qcsope.compiler.plan import (
+    CandidatePath,
+    CompileContext,
+    FBQCPathGenerator,
+    InstrumentCostModel,
+    OpParts,
+    PathSelector,
+    PhysicalPlan,
+    combine_costs,
+    op_parts,
+)
+from qcsope.compiler.schedule import Schedule, schedule_network
+from qcsope.errors import CompileError
+from qcsope.frontend import LogicalIR, QuantumCircuit
+from qcsope.hardware import RealizedDevice
+
+__all__ = ["MBQCProgram", "compile_mbqc", "solve_multiplexing"]
+
+
+@dataclass(frozen=True)
+class MBQCProgram:
+    """MBQC/FBQC 編譯結果 / an MBQC/FBQC compilation."""
+
+    logical_ir: LogicalIR
+    native: NativeLogicalIR
+    pattern: MeasurementPattern
+    plan: PhysicalPlan
+    network: FusionNetwork
+    schedule: Schedule
+    physical_ir: PhysicalIR
+    options: CompileOptions
+    multiplexing: int
+    diagnostics: tuple[str, ...] = field(default_factory=tuple)
+
+    @property
+    def predicted_shot_success(self) -> float:
+        return self.network.predicted_shot_success
+
+    @property
+    def cost(self) -> Any:
+        return self.plan.program_cost
+
+    def summary(self) -> dict[str, Any]:
+        return {
+            "circuit": self.logical_ir.name,
+            "native_ops": len(self.native.ops),
+            "pattern_nodes": len(self.pattern.nodes),
+            "pattern_edges": len(self.pattern.edges),
+            "multiplexing": self.multiplexing,
+            "latency_s": self.schedule.latency_s,
+            "delay_lines": dict(self.schedule.lines_used),
+            **self.network.summary(),
+            "program_cost": self.plan.program_cost.as_dict(),
+        }
+
+
+def _frontend(circuit: QuantumCircuit | LogicalIR) -> LogicalIR:
+    return circuit.to_ir() if isinstance(circuit, QuantumCircuit) else circuit
+
+
+def _candidates(
+    parts: list[OpParts], ctx: CompileContext, gen: FBQCPathGenerator
+) -> list[list[CandidatePath]]:
+    return [list(gen.candidates(op, ctx)) for op in parts if not op.empty]
+
+
+def solve_multiplexing(
+    parts: list[OpParts],
+    chosen: tuple[CandidatePath, ...],
+    ctx: CompileContext,
+    model: InstrumentCostModel,
+    target: float,
+) -> tuple[int, float]:
+    """最小的 M 使預估 shot 成功率 ≥ target（開關樹損耗隨 log₂M 增加）/ the smallest M reaching target.
+
+    Raises:
+        CompileError: COMP-E030，裝置的產生器數不足以達到目標 / not enough generators.
+    """
+    by_index = {op.index: op for op in parts}
+    n_kind: dict[str, int] = {}
+    for op in parts:
+        for _v, kind in op.rs:
+            n_kind[kind] = n_kind.get(kind, 0) + 1
+    m_max = min((ctx.inv.generators[k][1] // n for k, n in n_kind.items() if n), default=1)
+    best = (0, -1.0)
+
+    def success(m: int) -> float:
+        c2 = replace(ctx, multiplexing=m)
+        return combine_costs(
+            model.evaluate(p, by_index[p.logical_op_index], c2) for p in chosen
+        ).success_probability
+
+    m = 1
+    while m <= max(m_max, 1):
+        s = success(m)
+        if s > best[1]:
+            best = (m, s)
+        if s >= target:
+            return m, s
+        m = m + 1 if m < 64 else math.ceil(m * 1.05)
+    raise CompileError(
+        "COMP-E030",
+        f"多工度無法達到目標成功率 {target:.3g}：裝置最多允許 M = {m_max}（最佳 M = {best[0]}，"
+        f"預估成功率 {best[1]:.3g}）",
+        f"multiplexing cannot reach the target success {target:.3g}: the device allows at most M = {m_max} "
+        f"(best M = {best[0]}, predicted success {best[1]:.3g})",
+        "降低 min_success_probability、使用 boosted fusion，或增加產生器",
+        "lower min_success_probability, use boosted fusion, or add generators",
+    )
+
+
+def _assign_copies(net: FusionNetwork) -> dict[int, int]:
+    """時間多工的模組副本：同種模組依量測 id 輪流指派 / round-robin module copies per kind."""
+    counter: dict[tuple[str, bool], int] = {}
+    out = {}
+    for m in net.measurements:
+        k = (m.module, m.role == "excess")
+        out[m.id] = counter.get(k, 0)
+        counter[k] = out[m.id] + 1
+    return out
+
+
+def compile_mbqc(
+    circuit: QuantumCircuit | LogicalIR,
+    device: RealizedDevice,
+    options: CompileOptions | None = None,
+) -> MBQCProgram:
+    """以 FBQC 路線編譯 / compile via the FBQC route.
+
+    Raises:
+        CompileError: COMP-E001、E020、E021、E030、E040、E041、E050、E060。
+    """
+    opts = options or CompileOptions()
+    ir = _frontend(circuit)
+    known = device.known()
+    native = decompose(ir)
+    pattern = build_pattern(native)
+    if not pattern_has_gflow(pattern):  # pragma: no cover — P3 只產生有 flow 的圖樣 / P3 always has flow
+        raise CompileError("COMP-E020", "圖樣沒有 gflow", "the pattern has no gflow")
+    mods = ModuleInstruments(known)
+    inv: FBQCInventory = mods.inv
+    owner = orient_edges(pattern)
+    parts = op_parts(pattern, owner)
+    auto = opts.multiplexing == "auto"
+    m0 = 1 if auto else int(opts.multiplexing)
+    ctx = CompileContext(known, opts, pattern, mods, inv, m0)
+    model = InstrumentCostModel(opts.cost_model_tier)
+    gen = FBQCPathGenerator(model)
+    selector = PathSelector(inv.counts())
+    plan = selector.select(_candidates(parts, ctx, gen), opts, check_success=not auto)
+    m = m0
+    if auto:
+        target = opts.min_success_probability if opts.min_success_probability is not None else 0.5
+        m, _ = solve_multiplexing(parts, plan.chosen, ctx, model, target)
+        ctx = replace(ctx, multiplexing=m)
+        plan = selector.select(
+            _candidates(parts, ctx, gen), replace(opts, min_success_probability=target), True
+        )
+        m, _ = solve_multiplexing(parts, plan.chosen, ctx, model, target)
+        ctx = replace(ctx, multiplexing=m)
+    # -- P4 --------------------------------------------------------------------------------------
+    choice = {p.logical_op_index: p.choice for p in plan.chosen}
+    by_op = {op.index: op for op in parts}
+    node_op: dict[int, int] = {}
+    for op in parts:
+        for v in (*op.nodes, *op.outputs):
+            node_op[v] = op.index
+        for v, _k in op.rs:
+            node_op.setdefault(v, op.index)
+    fusion_kind = {
+        e: choice[pattern.edge_source.get(e, -1)].fusion
+        for e in pattern.edges
+        if pattern.edge_source.get(e, -1) in choice
+    }
+    node_module: dict[int, Any] = {}
+    for v, n in pattern.nodes.items():
+        ch = choice.get(node_op.get(v, -1))
+        if ch is not None and not n.is_output:
+            node_module[v] = ch.ff_module if needs_feedforward(n) else ch.static_module
+    merge = {v: choice[node_op[v]].fusion for v in pattern.nodes if node_op.get(v) in choice}
+    net = build_fusion_network(
+        pattern, multiplexing=m, fusion_kind=fusion_kind, merge_kind="II", node_module=node_module,
+        node_merge_kind=merge,
+    )  # fmt: skip
+    check_resources(net, inv.counts())
+    # -- P6 --------------------------------------------------------------------------------------
+    route_of = {
+        ms.id: choice[node_op[ms.node]].ff_route
+        for ms in net.measurements
+        if ms.feedforward and ms.node is not None and node_op.get(ms.node) in choice
+    }
+    slot = 1.0 / float(known.device.f_rep_hz or 80e6)
+    sched = schedule_network(net, inv, mods, route_of, slot)
+    if opts.max_latency is not None and sched.latency_s > opts.max_latency:
+        raise CompileError(
+            "COMP-E060",
+            f"feed-forward 鏈 {sched.latency_s * 1e9:.1f} ns 超過 max_latency {opts.max_latency * 1e9:.1f} ns",
+            f"the feed-forward chain {sched.latency_s * 1e9:.1f} ns exceeds max_latency {opts.max_latency * 1e9:.1f} ns",
+        )
+    # -- 以排程的實際延遲重算成本 / recompute costs with the scheduled delays --------------------------
+    node_delay = {
+        net.measurements[i].node: t
+        for i, t in sched.delay_transmission.items()
+        if net.measurements[i].node is not None
+    }
+    final = tuple(
+        replace(p, cost=model.evaluate(p, by_op[p.logical_op_index], ctx, node_delay))  # type: ignore[arg-type]
+        for p in plan.chosen
+    )
+    cost = combine_costs(c.cost for c in final)
+    cost = replace(cost, latency_s=max(cost.latency_s, sched.latency_s), duration_s=sched.duration_s)
+    plan = replace(plan, chosen=final, program_cost=cost)
+    net = net.with_prediction(cost.success_probability)
+    if (
+        opts.min_success_probability is not None
+        and cost.success_probability < opts.min_success_probability * (1 - 1e-9)
+    ):
+        raise CompileError(
+            "COMP-E060",
+            f"排程後的預估成功率 {cost.success_probability:.4g} < {opts.min_success_probability:.4g}",
+            f"after scheduling the predicted success {cost.success_probability:.4g} < "
+            f"{opts.min_success_probability:.4g}",
+        )
+    copies = _assign_copies(net)
+    pir = _pir(known, ir, net, sched, mods, copies, m, cost.success_probability)
+    return MBQCProgram(ir, native, pattern, plan, net, sched, pir, opts, m, ("COMP-I080: fbqc route",))
+
+
+def _pir(
+    known: RealizedDevice,
+    ir: LogicalIR,
+    net: FusionNetwork,
+    sched: Schedule,
+    mods: ModuleInstruments,
+    copies: Mapping[int, int],
+    m: int,
+    success: float,
+) -> PhysicalIR:
+    """最小的 FBQC Physical IR：模組原型的靜態設定、觸發、偵測視窗、EO 設定與 feed-forward 規則。
+    Minimal FBQC Physical IR: prototype static settings, triggers, windows, EO settings and FF rules.
+    時間多工的模組副本以原型 id 表示，個別量測角度記錄於 metadata / time-multiplexed copies are
+    referred to by prototype id; per-measurement angles are in the metadata."""
+    slot = sched.slot_s
+    settings: dict[tuple[str, str], float] = {}
+    instr: list[Instruction] = [Instruction(0, 0.0, "trigger_source", "qd_gen")]
+    meas_meta = []
+    rule_of = {r.measurement: r for r in sched.ff_rules}
+
+    def add_mzi(ms: MeasurementSlot) -> str:
+        prefix = mods.module_prefix(ms.module, copies[ms.id])
+        if ms.module in ("mx_static", "mx_eo"):
+            for k, v in mods.controls(ms.module, 0.0, copies[ms.id]).items():
+                c, f = k.split(".", 1)
+                if c.endswith("_mzi"):
+                    settings[(c, f)] = v
+        return prefix
+
+    for ms in net.measurements:
+        prefix = add_mzi(ms)
+        t = sched.time_s.get(ms.id, 0.0)
+        k = int(t // slot)
+        for d in (f"{prefix}_d0", f"{prefix}_d1"):
+            instr.append(Instruction(k, t - k * slot, "detect_window", d, None, None, 1e-9))
+        r = rule_of.get(ms.id)
+        if r is not None:
+            instr.append(
+                Instruction(
+                    k, t - k * slot - 1e-9, "set_eo_phase", f"{prefix}_pm", None, "rad", None, f"ff.{r.id}"
+                )
+            )
+        meas_meta.append(
+            {"id": ms.id, "signal": ms.signal, "module": ms.module, "copy": copies[ms.id], "angle": ms.angle,
+             "basis": ms.basis, "delay_line": sched.delay_line.get(ms.id)}
+        )  # fmt: skip
+    lbits = []
+    for ms in net.measurements:
+        if ms.role == "output" and ms.clbit is not None:
+            prefix = mods.module_prefix("mz", copies[ms.id])
+            lbits.append(LogicalBit(ms.clbit, "dual_rail", (f"{prefix}_d0", f"{prefix}_d1")))
+    raw_dev = known.device.raw.get("device") or {}
+    return PhysicalIR(
+        device_hash=known.device.hash(),
+        clock_source=str((known.device.raw.get("timing") or {}).get("clock_source", "pump_laser")),
+        slot_s=slot,
+        static_settings=tuple(StaticSetting(c, f, v, "W") for (c, f), v in sorted(settings.items())),
+        instructions=tuple(instr),
+        logical_bits=tuple(sorted(lbits, key=lambda b: b.clbit)),
+        heralds=(),
+        metadata={
+            "compiler_version": COMPILER_VERSION,
+            "route": "fbqc",
+            "encoding": "dual_rail",
+            "platform": str(raw_dev.get("platform", "")),
+            "circuit": ir.name,
+            "multiplexing": m,
+            "resource_states": len(net.resource_states),
+            "fusions": len(net.fusions),
+            "predicted_shot_success": success,
+            "measurements": json.dumps(meas_meta, sort_keys=True),
+        },
+        feedforward=tuple(r.to_json() for r in sched.ff_rules),
+    )

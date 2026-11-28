@@ -1,0 +1,298 @@
+"""P3：MBQC 量測圖樣（Danos–Kashefi–Panangaden measurement calculus，spec §10.4）。
+
+P3: MBQC measurement patterns (Danos–Kashefi–Panangaden measurement calculus, spec §10.4).
+
+翻譯規則 / translation (J(α) = H·Rz(α))::
+
+    J(α) on wire w (current node i, frame X^{x} Z^{z}):
+        new node j, edge (i, j)
+        measure i in the XY plane at base angle −α; adapted angle (−1)^{⊕x}(−α) + (⊕z)π
+        frame of j: x_j = {i}, z_j = x            (H 把 X 換成 Z / H turns the X byproduct into Z)
+    CZ(a, b): toggle edge (cur_a, cur_b); z_a ⊕= x_b, z_b ⊕= x_a   (CZ X_a CZ = X_a Z_b)
+    MZ on wire w: output node measured in Z; bit = raw ⊕ (⊕x)
+
+Z 依賴只翻轉結果（古典重新標記，不需 feed-forward）；X 依賴在 α ∉ {0, π} 時才需要 feed-forward。
+Z-dependencies only flip outcomes (classical relabelling, no feed-forward); X-dependencies need
+feed-forward only when α ∉ {0, π}.
+
+圖樣以標準形式表示：所有 CZ 先作用，再依 ``measurement_order`` 量測 / patterns are in standard
+form: all CZs first, then measurements in ``measurement_order``.
+"""
+
+from __future__ import annotations
+
+import math
+from collections.abc import Mapping
+from dataclasses import dataclass, field
+from typing import Any, Literal
+
+from qcsope.compiler.native import NativeLogicalIR, normalize_angle
+
+__all__ = [
+    "MeasurementPattern",
+    "PatternNode",
+    "build_pattern",
+    "find_gflow",
+    "needs_feedforward",
+    "pattern_has_gflow",
+]
+
+
+@dataclass(frozen=True, slots=True)
+class PatternNode:
+    """圖樣節點（spec §10.4）/ pattern node.
+
+    Attributes:
+        plane: 量測平面（P3 只產生 XY；輸出節點以 Z 量測時為 ``"Z"``）/ measurement plane; ``"Z"``
+            for output nodes measured in Z.
+        angle: XY 平面的基底角（rad）/ base angle in the XY plane.
+        x_deps, z_deps: signal 依賴（節點 id）/ signal dependencies (node ids).
+        clbit: 輸出節點的古典位元 / classical bit of an output node.
+        source: 來源邏輯操作索引 / originating logical-op index.
+    """
+
+    id: int
+    plane: Literal["XY", "YZ", "XZ", "Z"]
+    angle: float
+    x_deps: frozenset[int]
+    z_deps: frozenset[int]
+    is_input: bool
+    is_output: bool
+    logical_wire: int
+    clbit: int | None = None
+    source: int = -1
+
+    def adapted_angle(self, signals: Mapping[int, int]) -> float:
+        """(−1)^{⊕x} θ + (⊕z) π / the frame-adapted measurement angle."""
+        sx = sum(signals[d] for d in self.x_deps) & 1
+        sz = sum(signals[d] for d in self.z_deps) & 1
+        return normalize_angle((-self.angle if sx else self.angle) + (math.pi if sz else 0.0))
+
+
+@dataclass(frozen=True)
+class MeasurementPattern:
+    """MBQC 量測圖樣（spec §10.4）/ MBQC measurement pattern.
+
+    Attributes:
+        output_frame: wire → (X signals, Z signals) of its output node.
+        outputs: wire → 輸出節點 id / output node of each wire.
+        prepare_zero: True 表示輸入節點以 |+⟩ 製備（沒有開放輸入）/ inputs are prepared in |+⟩.
+    """
+
+    nodes: Mapping[int, PatternNode]
+    edges: frozenset[tuple[int, int]]
+    measurement_order: tuple[int, ...]
+    output_frame: Mapping[int, tuple[frozenset[int], frozenset[int]]]
+    outputs: Mapping[int, int]
+    n_qubits: int
+    n_clbits: int
+    prepare_zero: bool
+    name: str = "pattern"
+    native: NativeLogicalIR | None = field(default=None, compare=False, repr=False)
+    edge_source: Mapping[tuple[int, int], int] = field(default_factory=dict, compare=False)
+
+    @property
+    def inputs(self) -> tuple[int, ...]:
+        return tuple(sorted(i for i, n in self.nodes.items() if n.is_input))
+
+    def neighbours(self, v: int) -> frozenset[int]:
+        return frozenset({b for a, b in self.edges if a == v} | {a for a, b in self.edges if b == v})
+
+    def degree(self, v: int) -> int:
+        return len(self.neighbours(v))
+
+    def to_json(self) -> dict[str, Any]:
+        return {
+            "schema": "qcsope.pattern/0.1",
+            "name": self.name,
+            "n_qubits": self.n_qubits,
+            "prepare_zero": self.prepare_zero,
+            "nodes": [
+                {
+                    "id": n.id,
+                    "plane": n.plane,
+                    "angle": n.angle,
+                    "x_deps": sorted(n.x_deps),
+                    "z_deps": sorted(n.z_deps),
+                    "is_input": n.is_input,
+                    "is_output": n.is_output,
+                    "wire": n.logical_wire,
+                    "clbit": n.clbit,
+                }
+                for n in sorted(self.nodes.values(), key=lambda n: n.id)
+            ],
+            "edges": sorted([list(e) for e in self.edges]),
+            "measurement_order": list(self.measurement_order),
+            "outputs": {str(k): v for k, v in sorted(self.outputs.items())},
+        }
+
+
+def _toggle(s: frozenset[int], t: frozenset[int]) -> frozenset[int]:
+    return s ^ t
+
+
+def build_pattern(native: NativeLogicalIR) -> MeasurementPattern:
+    """P3：原生指令 → 標準形式的量測圖樣 / native ops → a standard-form measurement pattern."""
+    n = native.n_qubits
+    nodes: dict[int, dict[str, Any]] = {}
+    cur: list[int] = []
+    fx: list[frozenset[int]] = []
+    fz: list[frozenset[int]] = []
+    edges: set[tuple[int, int]] = set()
+    edge_source: dict[tuple[int, int], int] = {}
+    order: list[int] = []
+    clbits: dict[int, int] = {}
+    for w in range(n):
+        nodes[w] = {"wire": w, "input": True, "source": -1}
+        cur.append(w)
+        fx.append(frozenset())
+        fz.append(frozenset())
+    nxt = n
+    for op in native.ops:
+        if op.kind == "J":
+            (w,) = op.qubits
+            i, j = cur[w], nxt
+            nxt += 1
+            nodes[i].update(angle=normalize_angle(-op.angle), x=fx[w], z=fz[w], source=op.source)
+            order.append(i)
+            nodes[j] = {"wire": w, "input": False, "source": op.source}
+            edges.add((i, j))
+            edge_source[(i, j)] = op.source
+            fx[w], fz[w] = frozenset({i}), fx[w]
+            cur[w] = j
+        elif op.kind == "CZ":
+            a, b = op.qubits
+            e = (min(cur[a], cur[b]), max(cur[a], cur[b]))
+            edges.symmetric_difference_update({e})
+            edge_source[e] = op.source
+            fz[a], fz[b] = _toggle(fz[a], fx[b]), _toggle(fz[b], fx[a])
+        else:  # MZ
+            (w,) = op.qubits
+            assert op.clbit is not None
+            clbits[w] = op.clbit
+    outputs = {w: cur[w] for w in range(n)}
+    out_ids = set(outputs.values())
+    built: dict[int, PatternNode] = {}
+    for nid, d in nodes.items():
+        is_out = nid in out_ids
+        w = int(d["wire"])
+        built[nid] = PatternNode(
+            nid,
+            ("Z" if w in clbits else "XY") if is_out else "XY",
+            0.0 if is_out else float(d["angle"]),
+            fx[w] if is_out else d["x"],
+            fz[w] if is_out else d["z"],
+            bool(d["input"]) and not native.prepare_zero,
+            is_out,
+            w,
+            clbits.get(w) if is_out else None,
+            int(d["source"]),
+        )
+    frame = {w: (fx[w], fz[w]) for w in range(n)}
+    return MeasurementPattern(
+        built,
+        frozenset(edges),
+        tuple(order),
+        frame,
+        outputs,
+        n,
+        native.n_clbits,
+        native.prepare_zero,
+        native.name,
+        native,
+        {e: edge_source[e] for e in edges},
+    )
+
+
+def needs_feedforward(node: PatternNode) -> bool:
+    """X 依賴且角度不是 0 或 π 時需要 feed-forward / X-deps on a non-Pauli angle need feed-forward."""
+    if node.plane != "XY" or not node.x_deps:
+        return False
+    return normalize_angle(2.0 * node.angle) != 0.0
+
+
+# ------------------------------------------------------------------------------------- gflow
+def _solve_gf2(rows: list[int], ncols: int, target: int) -> int | None:
+    """解 A·x = b（GF(2)）；rows[r] 的 bit c = A[r, c]，target 的 bit r = b[r] / solve over GF(2)."""
+    m = len(rows)
+    aug = [(rows[r], (target >> r) & 1) for r in range(m)]
+    pivots: list[tuple[int, int]] = []
+    r = 0
+    for c in range(ncols):
+        p = next((k for k in range(r, m) if (aug[k][0] >> c) & 1), None)
+        if p is None:
+            continue
+        aug[r], aug[p] = aug[p], aug[r]
+        for k in range(m):
+            if k != r and (aug[k][0] >> c) & 1:
+                aug[k] = (aug[k][0] ^ aug[r][0], aug[k][1] ^ aug[r][1])
+        pivots.append((r, c))
+        r += 1
+    if any(row == 0 and b for row, b in aug[r:]):
+        return None
+    x = 0
+    for pr, pc in pivots:
+        if aug[pr][1]:
+            x |= 1 << pc
+    return x
+
+
+def find_gflow(p: MeasurementPattern) -> tuple[dict[int, frozenset[int]], dict[int, int]] | None:
+    """Mhalla–Perdrix 最大延遲 gflow（XY 平面）/ maximally delayed gflow for XY measurements.
+
+    Returns:
+        (g, layer)：每個量測節點的修正集合與層號（輸出為 0）；不存在時 None / correction sets and
+        layers (outputs are layer 0), or None if no gflow exists.
+    """
+    outputs = {n.id for n in p.nodes.values() if n.is_output}
+    inputs = set(p.inputs)
+    nb = {v: p.neighbours(v) for v in p.nodes}
+    solved = set(outputs)
+    g: dict[int, frozenset[int]] = {}
+    layer = dict.fromkeys(outputs, 0)
+    k = 1
+    while len(solved) < len(p.nodes):
+        cand = sorted(solved - inputs)
+        unsolved = sorted(set(p.nodes) - solved)
+        idx = {v: r for r, v in enumerate(unsolved)}
+        rows = [0] * len(unsolved)
+        for c, v in enumerate(cand):
+            for u in nb[v]:
+                if u in idx:
+                    rows[idx[u]] |= 1 << c
+        new = {}
+        for u in unsolved:
+            if p.nodes[u].plane != "XY":
+                return None
+            x = _solve_gf2(rows, len(cand), 1 << idx[u])
+            if x is not None:
+                new[u] = frozenset(cand[c] for c in range(len(cand)) if (x >> c) & 1)
+        if not new:
+            return None
+        for u, s in new.items():
+            g[u] = s
+            layer[u] = k
+        solved |= set(new)
+        k += 1
+    return g, layer
+
+
+def pattern_has_gflow(p: MeasurementPattern) -> bool:
+    """圖樣是否有 gflow，且 ``measurement_order`` 與其層次相容 / whether a gflow exists and the
+    measurement order is compatible with its layers."""
+    res = find_gflow(p)
+    if res is None:
+        return False
+    g, _layer = res
+    pos = {v: i for i, v in enumerate(p.measurement_order)}
+    end = len(pos)
+    for u, s in g.items():
+        odd: set[int] = set()
+        for v in s:
+            odd ^= set(p.neighbours(v))
+        if u in s or u not in odd:
+            return False
+        for v in (set(s) | odd) - {u}:
+            if pos.get(v, end) <= pos[u]:
+                return False
+    return True

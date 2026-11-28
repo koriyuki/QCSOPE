@@ -95,9 +95,41 @@
         }
       }
     },
+    "fbqc": {
+      "description": "FBQC 模組清單（spec §10.5–§10.8）/ FBQC module inventory: prototype groups and copy counts",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "generators": {"type": "object", "additionalProperties": {"$ref": "#/$defs/fbqc_module"}},
+        "fusion": {"type": "object", "additionalProperties": {"$ref": "#/$defs/fbqc_module"}},
+        "measurement": {"type": "object", "additionalProperties": {"$ref": "#/$defs/fbqc_module"}},
+        "switch": {"$ref": "#/$defs/fbqc_module"},
+        "delay_lines": {"type": "array", "items": {"$ref": "#/$defs/fbqc_module"}},
+        "feedforward": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["tagger", "controller"],
+            "properties": {"tagger": {"type": "string"}, "controller": {"type": "string"}}
+          }
+        }
+      }
+    },
     "presets": {"type": "object", "additionalProperties": {"type": "object"}}
   },
   "$defs": {
+    "fbqc_module": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["count"],
+      "properties": {
+        "primitive": {"type": "string"},
+        "modules": {"type": "array", "items": {"type": "string"}, "minItems": 1},
+        "component": {"type": "string"},
+        "count": {"type": "integer", "minimum": 0}
+      }
+    },
     "identifier": {"type": "string", "pattern": "^[A-Za-z_][A-Za-z0-9_-]*$"},
     "endpoint": {"type": "string", "pattern": "^[A-Za-z_][A-Za-z0-9_-]*\\.[A-Za-z_][A-Za-z0-9_]*$"},
     "quantity": {

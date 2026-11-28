@@ -60,6 +60,7 @@ class Instruction:
     value: float | None = None
     unit: str | None = None
     width_s: float | None = None
+    value_expr: str | None = None
 
     def to_json(self) -> dict[str, Any]:
         out: dict[str, Any] = {
@@ -74,6 +75,8 @@ class Instruction:
             out["unit"] = self.unit
         if self.width_s is not None:
             out["width_s"] = self.width_s
+        if self.value_expr is not None:
+            out["value_expr"] = self.value_expr
         return out
 
 
@@ -101,6 +104,7 @@ class PhysicalIR:
     logical_bits: tuple[LogicalBit, ...]
     heralds: tuple[str, ...] = ()
     metadata: dict[str, str | float | int | bool | None] = field(default_factory=dict)
+    feedforward: tuple[dict[str, Any], ...] = ()
 
     # -- serialization -------------------------------------------------------------------------
     def to_json(self) -> dict[str, Any]:
@@ -112,7 +116,7 @@ class PhysicalIR:
             "clock": {"source": self.clock_source, "slot_s": self.slot_s},
             "static_settings": [s.to_json() for s in self.static_settings],
             "instructions": [i.to_json() for i in self.instructions],
-            "feedforward": [],
+            "feedforward": [dict(r) for r in self.feedforward],
             "decoding": {
                 "logical_bits": [b.to_json() for b in self.logical_bits],
                 "heralds": list(self.heralds),
@@ -169,6 +173,7 @@ class PhysicalIR:
                     float(i["value"]) if "value" in i else None,
                     i.get("unit"),
                     float(i["width_s"]) if "width_s" in i else None,
+                    i.get("value_expr"),
                 )
                 for i in doc["instructions"]
             ),
@@ -178,6 +183,7 @@ class PhysicalIR:
             ),
             heralds=tuple(dec["heralds"]),
             metadata=dict(doc["metadata"]),
+            feedforward=tuple(dict(r) for r in doc.get("feedforward", [])),
         )
 
     @staticmethod
@@ -213,6 +219,7 @@ class PhysicalIR:
             self.logical_bits,
             self.heralds,
             dict(self.metadata),
+            self.feedforward,
         )
 
     def setting(self, component: str, field_: str) -> float:

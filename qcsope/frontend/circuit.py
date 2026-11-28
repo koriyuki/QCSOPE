@@ -140,6 +140,14 @@ class QuantumCircuit:
         """Toffoli."""
         return self.append("ccx", (a, b, t))
 
+    def ccz(self, a: int, b: int, c: int) -> QuantumCircuit:
+        """CCZ."""
+        return self.append("ccz", (a, b, c))
+
+    def cswap(self, c: int, a: int, b: int) -> QuantumCircuit:
+        """Fredkin（受控 SWAP）/ controlled SWAP."""
+        return self.append("cswap", (c, a, b))
+
     def barrier(self, *qubits: int) -> QuantumCircuit:
         """Barrier（無作用，僅排序）/ ordering only."""
         self._ops.append(LogicalOp("barrier", tuple(qubits) or tuple(range(self.n_qubits))))

@@ -42,6 +42,7 @@ from qcsope.backends.executor import (
 from qcsope.channels.extraction import Instrument, extract_measurement
 from qcsope.compiler import CompiledProgram, CompileOptions, compile_circuit, validate_pir_against_device
 from qcsope.compiler.compile import COMPILER_VERSION
+from qcsope.compiler.mbqc import MBQCProgram, compile_mbqc
 from qcsope.compiler.pir import PhysicalIR
 from qcsope.errors import BackendError
 from qcsope.frontend import LogicalIR, QuantumCircuit
@@ -57,7 +58,8 @@ from qcsope.rng import make_generator
 __all__ = ["BackendCapabilities", "Job", "VirtualBackend"]
 
 Program = CompiledProgram | QuantumCircuit | LogicalIR
-Runnable = CompiledProgram | QuantumCircuit | LogicalIR | PhysicalIR
+Runnable = CompiledProgram | QuantumCircuit | LogicalIR | PhysicalIR | MBQCProgram
+_MULTI = {"cx", "cz", "ccx", "ccz", "swap", "cswap"}
 
 
 @dataclass(frozen=True)
@@ -98,7 +100,9 @@ class VirtualBackend:
     Args:
         device: ``Device`` 或 QHDL 路徑 / a ``Device`` or a QHDL path.
         preset: 路徑載入時使用的 preset / preset used when loading from a path.
-        tier: CP3 只有 ``"T0"``（``"auto"`` 亦為 T0）/ only T0 in CP3.
+        tier: ``"T0"``（多光子引擎，單 qubit 靜態路徑）、``"T1"``（MBQC/FBQC 軌跡引擎，CP8）或
+            ``"auto"``（裝置有 fbqc 區塊且電路有多 qubit 閘時用 T1）/ T0 multi-photon engine, T1
+            MBQC trajectories (CP8), or automatic.
         seed: 實體抽樣與執行的根 seed / root seed for realization and runs.
         env_batches: 每次執行的環境抽樣批數 / environment draws per run.
         fabrication: ``"sampled"``（預設）以 ``realize(seed)`` 抽樣製程誤差；``"known"`` 只模擬已知
@@ -118,15 +122,16 @@ class VirtualBackend:
         fabrication: Literal["sampled", "known"] = "sampled",
         calibration: Overlay | Sequence[Overlay] | None = None,
     ) -> None:
-        if tier not in ("auto", "T0"):
+        if tier not in ("auto", "T0", "T1"):
             raise BackendError(
                 "BACK-E003",
-                f"CP3 只提供 T0 引擎（要求 {tier}）",
-                f"CP3 provides only the T0 engine ({tier} requested)",
-                "使用 tier='auto' 或 'T0'",
-                "use tier='auto' or 'T0'",
+                f"目前只提供 T0 與 T1 引擎（要求 {tier}）",
+                f"only the T0 and T1 engines are available so far ({tier} requested)",
+                "使用 tier='auto'、'T0' 或 'T1'",
+                "use tier='auto', 'T0' or 'T1'",
             )
-        self.tier = "T0"
+        self.requested_tier = tier
+        self.tier = "T1" if tier == "T1" else "T0"
         self.seed = int(seed)
         self.env_batches = int(env_batches)
         self.keep_events = keep_events
@@ -206,17 +211,88 @@ class VirtualBackend:
     def capabilities(self) -> BackendCapabilities:
         enc = (self.device.raw.get("device") or {}).get("encoding") or {}
         notes = (f"{B1_LABEL_ZH} / {B1_LABEL_EN}",) if self.platform == "B1" else ()
-        return BackendCapabilities(1, str(enc.get("primary", "")), ("T0",), self.platform, notes)
+        fbqc = isinstance(self.device.raw.get("fbqc"), Mapping)
+        tiers = ("T0", "T1") if fbqc else ("T0",)
+        return BackendCapabilities(1, str(enc.get("primary", "")), tiers, self.platform, notes)
 
     # -- compile & run ---------------------------------------------------------------------------
-    def compile(
-        self, circuit: QuantumCircuit | LogicalIR, options: CompileOptions | None = None
-    ) -> CompiledProgram:
-        """編譯（只用控制系統的模型）/ compile (the control system's model only)."""
+    def _use_mbqc(self, circuit: QuantumCircuit | LogicalIR, options: CompileOptions | None) -> bool:
+        route = options.route if options is not None else "auto"
+        if route == "mbqc" or self.requested_tier == "T1":
+            return True
+        if route == "direct" or self.requested_tier == "T0":
+            return False
+        ir = circuit.to_ir() if isinstance(circuit, QuantumCircuit) else circuit
+        multi = ir.n_qubits > 1 or any(op.name in _MULTI for op in ir.ops)
+        return multi and isinstance(self.device.raw.get("fbqc"), Mapping)
+
+    def compile(self, circuit: QuantumCircuit | LogicalIR, options: CompileOptions | None = None) -> Any:
+        """編譯（只用控制系統的模型）；多 qubit 電路在 FBQC 裝置上走 MBQC 路線（CP8）。
+        Compile (the control system's model only); multi-qubit circuits on FBQC devices take the MBQC
+        route (CP8), returning an :class:`~qcsope.compiler.mbqc.MBQCProgram`."""
+        if self._use_mbqc(circuit, options):
+            return compile_mbqc(circuit, self.model, options)
         return compile_circuit(circuit, self.model, options)
 
+    def run_t1(
+        self,
+        program: MBQCProgram | QuantumCircuit | LogicalIR,
+        shots: int,
+        seed: int | None = None,
+        *,
+        condition_on_heralds: bool = False,
+        record: bool = False,
+        sample_env: bool = True,
+        independence_assumption: bool = False,
+        max_live: int = 24,
+    ) -> Any:
+        """在 T1 上執行並回傳 ``T1Result``（含條件化抽樣等選項）/ run on T1, returning a ``T1Result``."""
+        from qcsope.backends.fbqc import executable_pattern
+        from qcsope.engines.t1 import T1Engine
+
+        prog = program if isinstance(program, MBQCProgram) else compile_mbqc(program, self.model)
+        exe, _ = executable_pattern(
+            prog, self.realized, sample_env=sample_env, independence_assumption=independence_assumption
+        )
+        rng = make_generator(self.seed if seed is None else int(seed), (8,))
+        return T1Engine(max_live, rng).run_pattern(
+            exe, int(shots), record=record, condition_on_heralds=condition_on_heralds
+        )
+
+    def _run_mbqc(self, prog: MBQCProgram, shots: int, seed: int | None, t0: float) -> Job:
+        from qcsope.backends.fbqc import abort_budget, t1_decoded
+
+        run_seed = self.seed if seed is None else int(seed)
+        res = self.run_t1(prog, shots, run_seed)
+        decoded = t1_decoded(res, prog.logical_ir.n_clbits)
+        rd = self.realized
+        pir = prog.physical_ir
+        manifest = {
+            **rd.manifest_fields(),
+            "qcsope_version": qcsope_version(),
+            "compiler_version": COMPILER_VERSION,
+            "tier": "T1",
+            "route": "fbqc",
+            "abstraction_level": "physical",
+            "platform": self.platform,
+            "seed": run_seed,
+            "shots": int(shots),
+            "multiplexing": prog.multiplexing,
+            "predicted_shot_success": prog.predicted_shot_success,
+            "accepted_fraction": res.accepted_fraction,
+            "abort_budget": dict(abort_budget(res)),
+            "max_live_qubits": res.max_live,
+            "independence_assumption": False,
+            "program_cost": prog.plan.program_cost.as_dict(),
+            "circuit": prog.logical_ir.name,
+            "pir_sha256": hashlib.sha256(pir.dumps().encode("utf-8")).hexdigest(),
+            "wall_time_s": time.perf_counter() - t0,
+            "simulated_machine_time_s": int(shots) * prog.schedule.duration_s,
+        }
+        return Job(Result(decoded, manifest, None, pir.to_json()))
+
     def _program(self, program: Program) -> CompiledProgram:
-        return program if isinstance(program, CompiledProgram) else self.compile(program)
+        return program if isinstance(program, CompiledProgram) else compile_circuit(program, self.model)
 
     def physics(
         self,
@@ -288,6 +364,10 @@ class VirtualBackend:
                 f"shots must be a positive integer (got {shots!r})",
             )
         t0 = time.perf_counter()
+        if isinstance(program, MBQCProgram):
+            return self._run_mbqc(program, int(shots), seed, t0)
+        if isinstance(program, QuantumCircuit | LogicalIR) and self._use_mbqc(program, None):
+            return self._run_mbqc(compile_mbqc(program, self.model), int(shots), seed, t0)
         opts = settings or ExecutionSettings(env_batches=self.env_batches)
         if isinstance(program, PhysicalIR):
             pir = program
