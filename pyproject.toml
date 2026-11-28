@@ -122,6 +122,7 @@ source_modules = [
     "qcsope.engines.t0",
     "qcsope.engines.t1",
     "qcsope.channels.extraction",
+    "qcsope.channels.primitives",
     "qcsope.compiler",
     "qcsope.backends",
     "qcsope.results",

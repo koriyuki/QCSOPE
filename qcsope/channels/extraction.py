@@ -17,6 +17,7 @@ Instrument(1→0)，outcome = {"0", "1", "erased", "invalid"}。步驟 / steps (
 
 from __future__ import annotations
 
+import hashlib
 import json
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
@@ -29,10 +30,11 @@ from numpy.typing import NDArray
 from qcsope.engines.t0.detection import click_pattern_distribution, detector_occupations
 from qcsope.engines.t0.fock import FockEngine, MixedInput
 from qcsope.engines.t0.network import NetworkBuilder, PortMode
-from qcsope.hardware import RealizedDevice, RuntimeState
+from qcsope.hardware import RealizedDevice, ResolvedParam, RuntimeState
 from qcsope.hardware.canonical import sha256_of
 from qcsope.physics.base import DetectorResponse
 from qcsope.physics.environment import NOMINAL_ENVIRONMENT, EnvironmentSample
+from qcsope.provenance.trace import ApproximationStep, ProvenanceTrace
 from qcsope.provenance.version import qcsope_version
 from qcsope.results.decode import SHOT_CLASSES, classify_clicks
 
@@ -90,6 +92,54 @@ class Instrument:
     classical_bits: Mapping[str, tuple[int, ...]]
     provenance: Provenance
     probabilities_by_input: Mapping[str, Mapping[str, float]] = field(default_factory=dict)
+    effects_included: tuple[str, ...] = ()
+    params: tuple[ResolvedParam, ...] = ()
+    approximations: tuple[ApproximationStep, ...] = ()
+    name: str = ""
+
+    def choi(self, outcome: str) -> ComplexArray:
+        """J_m = Σ_k vec(K) vec(K)†（列優先 vec，索引 j·d_in + i）/ Choi matrix (row-major vec)."""
+        d = 2 ** (self.n_qubits_in + self.n_qubits_out)
+        out = np.zeros((d, d), dtype=np.complex128)
+        for k in self.outcomes[outcome]:
+            v = np.asarray(k, dtype=np.complex128).reshape(-1)
+            out += np.outer(v, v.conj())
+        return out
+
+    def instrument_hash(self) -> str:
+        """Kraus 決定的 effect／Choi 與 provenance 的 SHA-256 / hash of the Choi matrices and provenance."""
+        h = hashlib.sha256()
+        for m in sorted(self.outcomes):
+            h.update(m.encode())
+            h.update(np.round(self.choi(m), 12).astype(np.complex128).tobytes())
+        h.update(json.dumps(_provenance_json(self.provenance), sort_keys=True).encode())
+        return "sha256:" + h.hexdigest()
+
+    def trace(
+        self,
+        logical_op: str | None = None,
+        logical_op_index: int | None = None,
+        *,
+        twin_level: str = "V1",
+        compiled_path_id: str = "primitive",
+        effects_excluded: tuple[str, ...] = (),
+        independence_assumptions: tuple[str, ...] = (),
+    ) -> ProvenanceTrace:
+        """此 instrument 的 provenance trace（spec §9.5）/ provenance trace of this instrument."""
+        return ProvenanceTrace(
+            logical_op_index,
+            logical_op or self.name or "instrument",
+            self.provenance.component_ids,
+            compiled_path_id,
+            self.params,
+            self.effects_included,
+            effects_excluded,
+            (self.instrument_hash(),),
+            self.approximations,
+            independence_assumptions,
+            twin_level,
+            dict(self.provenance.fidelity_levels),
+        )
 
     def effect(self, outcome: str) -> ComplexArray:
         """E_m = Σ_k K_mk† K_mk."""
@@ -257,20 +307,24 @@ def _measurement_instrument(
     )
 
 
+def _provenance_json(prov: Provenance) -> dict[str, Any]:
+    return {
+        "device_hash": prov.device_hash,
+        "component_ids": list(prov.component_ids),
+        "control": dict(prov.control),
+        "fidelity_levels": dict(prov.fidelity_levels),
+        "model_versions": dict(prov.model_versions),
+        "qcsope_version": prov.qcsope_version,
+        "seed": prov.seed,
+    }
+
+
 def _save_cached(
     path: Path, effects: Mapping[str, ComplexArray], prov: Provenance, probs: Sequence[Mapping[str, float]]
 ) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     meta = {
-        "provenance": {
-            "device_hash": prov.device_hash,
-            "component_ids": list(prov.component_ids),
-            "control": dict(prov.control),
-            "fidelity_levels": dict(prov.fidelity_levels),
-            "model_versions": dict(prov.model_versions),
-            "qcsope_version": prov.qcsope_version,
-            "seed": prov.seed,
-        },
+        "provenance": _provenance_json(prov),
         "probabilities": [dict(p) for p in probs],
     }
     arrays: dict[str, Any] = {

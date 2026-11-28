@@ -22,6 +22,7 @@ f = get_kernel("permanent_glynn", backend="numpy")
 | `sellmeier_n` | `(lam_um: f64[k], B: f64[j], C: f64[j]) -> f64[k]` | CP2 | TBD | k = 0 |
 | `dilate_lossy` | `(S: c128[m,m]) -> c128[2m,2m]` | CP2 | ‖U†U − I‖ < 1e-12 | m = 1, S = 0, S unitary |
 | `permanent_glynn` | `(A: c128[n,n]) -> c128` | CP5 | 1e-10 vs Ryser | n = 0 (→ 1), n = 1 |
+| `permanent_glynn_batch` | `(A: c128[N,n,n]) -> c128[N]` | CP6 | 1e-12 vs `permanent_glynn` | N = 0, n = 0, 1, 2 |
 | `fock_amplitudes` | `(U: c128[M,M], s: i64[M], outs: i64[r,M]) -> c128[r]` | CP5 | TBD | r = 0 |
 | `sv_apply_1q` / `sv_apply_2q` / `sv_measure_project` | §8.6 | CP8 | TBD | n = 1 |
 | `tableau_*`, `frame_*` | §8.6 | CP11 | exact | n = 1 |

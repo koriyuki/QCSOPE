@@ -5,6 +5,17 @@
 
 ## [Unreleased]
 
+### CP6 — 糾纏基元與通道萃取 · Entangling primitives and channel extraction
+
+- `qcsope.engines.t0.amplitudes`：每個正交輸出項的振幅（等距擴張 [S; E]、正交雜質分支分組列舉、環境列合併）；批次 Glynn 永久式 kernel `permanent_glynn_batch` · amplitude layer and batched permanent
+- `qcsope.channels.primitives`：type-II fusion、boosted fusion（Ewert–van Loock，無糾纏輔助，取代 spec 表列的 Bell 對輔助，成功率同為 3/4）、heralded Bell 對與 GHZ-3（2n 單光子，1/8、1/32）、postselected CZ（1/9）；精確 Choi／Kraus 萃取（損耗、光源效率、可區分性、門檻／PNR 讀數與暗計數），解碼表由 L0 名義裝置產生 · multi-photon primitives with exact Choi extraction
+- `PreparationInstrument`、`PauliErasureModel`、`twirl_to_pauli_erasure`（回報 twirl_infidelity）、`InstrumentFamily`／`extract_instrument_family`（環境網格、Choi 多線性內插、內插誤差）· preparations, twirling, environment-conditioned families
+- `qcsope.provenance.trace`：`ApproximationStep`、`ProvenanceTrace`（受控詞彙、連續近似鏈、render／to_json）；`Instrument.trace()`、`instrument_hash()`、`choi()` · provenance traces
+- `devices/photonic/p1_primitives.qhdl.yaml`（由 `tools/gen_p1_primitives.py` 產生）· primitive device
+- 文獻 C8、C9、C11、C12、C13 已核對原文；C12（Chen 2024 GHZ-3 保真度 0.573）模型預測 ≈ 0.90，以 `xfail(strict=True)` 標示模型限制（只含可區分性，不含晶片么正誤差與多光子雜訊）· literature checked; C12 marked as a model limitation
+- L0 探測器保留 PNR 設定；`NetworkBuilder.network(open_outputs=…)` 支援不接探測器的輸出埠 · L0 detectors keep their PNR setting; open output ports
+- 測試 AC-06.1–AC-06.9 · acceptance tests
+
 ### CP5 — 多光子引擎 · Multi-photon engine
 
 - Fock 引擎支援部分可區分光子：內部態 Gram 矩陣 G = A†A（`internal_coordinates`）擴展光子向量，無損時直接用 S、有損時才擴張 · partial distinguishability via the internal Gram matrix

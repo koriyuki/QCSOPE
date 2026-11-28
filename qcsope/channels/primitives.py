@@ -1,0 +1,1165 @@
+"""多光子糾纏基元的通道萃取（spec §9.2–§9.6，CP6）。物理層：不得匯入理想閘。
+
+Channel extraction for multi-photon entangling primitives (spec §9.2–§9.6, CP6). Must not import
+ideal gates.
+
+基元 / primitives (:data:`P1_PRIMITIVES`, device ``devices/photonic/p1_primitives.qhdl.yaml``):
+
+* ``fusion_II`` — type-II fusion（Browne & Rudolph 2005），Instrument(2→0)，成功 1/2。
+* ``fusion_II_boosted`` — Ewert & van Loock 2014：每對模式加一個 Υ1 = (|20⟩+|02⟩)/√2 輔助
+  （由兩個單光子經 HOM 產生），PNR 探測，成功 3/4。spec 表列 Grice 的 Bell 對輔助；這裡改用不需
+  預告的無糾纏輔助，成功率相同。/ unentangled ancillae instead of Grice's Bell pair, same 3/4.
+* ``bell_pair_heralded`` / ``ghz3_heralded`` — 2n 個單光子的 GHZ-n 產生器（Bartolucci et al.
+  2021 Fig. 10、Varnava et al. 2008）：n 個 1-primate 以 n 次「光子減除」fusion 串成環，
+  成功 1/2^{2n−1}（Bell 1/8、GHZ-3 1/32）。PreparationInstrument。
+* ``cz_postselected`` — Ralph et al. 2002：1/3 分光，後選成功 1/9。Instrument(2→2)。
+
+萃取（§9.3）/ extraction:
+
+1. ``NetworkBuilder`` 由裝置組出光路 S（探測器模式 + 開放輸出埠）；光源效率以 √η 縮放該輸入欄
+   （單光子源：與損耗等價，精確）。S 以等距 [S; E] 擴張。
+2. 對每個邏輯基底輸入，以 :func:`amplitude_terms` 求每個正交輸出項的振幅；內部態以正交雜質
+   分支（x = √M）處理。
+3. 探測器讀數 r 的機率 P(r | n)（門檻或 PNR，含效率與暗計數）作用在每一項上；同一 Kraus 指標
+   （探測器與環境的佔據 + 每個輸出 qubit 光子的內部標籤）的輸出 qubit 基底 j 組成一個 Kraus 算符。
+   精確計算 Choi 矩陣 J_m（不需要線性反演）；每個 outcome CP-TNI、總和 TP。
+4. 解碼表（讀數 → outcome 與 Pauli／相位修正）由同一裝置的 L0 名義版本產生：
+   effect 為 Bell 投影 → ``success_xx{a}_zz{b}``；計算基底 → ``fail_z{a}{b}``；L0 不可能的讀數
+   依偵測光子數分為 ``erased``（少）或 ``invalid``（多）。
+   預告產生器：L0 條件態在局部修正（軌交換 X、第二軌相位 0/π/2/π/3π/2）後等於目標態者為預告。
+5. 以全部輸入的 SHA-256 快取（命中時位元相同）。
+
+Twirl（§9.2）：:func:`twirl_to_pauli_erasure` 把量測 instrument 投影到理想基底的 Pauli ⊕ erasure
+模型，並回報 twirl_infidelity = 1 − F(J, J_twirl)（正規化 Choi 的 Uhlmann 保真度）。
+環境條件化（§9.6）：:func:`extract_instrument_family` 在環境網格上萃取，對 Choi 矩陣做多線性內插
+（凸組合保持 CP-TNI 與 TP），以網格中點的直接萃取估計內插誤差。
+"""
+
+from __future__ import annotations
+
+import itertools
+import json
+import math
+from collections.abc import Callable, Mapping, Sequence
+from dataclasses import dataclass, field, replace
+from pathlib import Path
+from typing import Any, Literal
+
+import numpy as np
+from numpy.typing import NDArray
+
+from qcsope.channels.extraction import Instrument, Provenance, _provenance_json
+from qcsope.engines.t0.amplitudes import amplitude_terms, isometry_extension
+from qcsope.engines.t0.fock import internal_coordinates
+from qcsope.engines.t0.network import NetworkBuilder, PortMode
+from qcsope.hardware import RealizedDevice, ResolvedParam, RuntimeState
+from qcsope.hardware.canonical import sha256_of
+from qcsope.physics.base import DetectorResponse, SourceEmission
+from qcsope.physics.environment import NOMINAL_ENVIRONMENT, EnvironmentSample
+from qcsope.provenance.trace import ApproximationStep, ProvenanceTrace
+from qcsope.provenance.version import qcsope_version
+from qcsope.provenance.vocabulary import PHYSICAL_EFFECTS
+
+__all__ = [
+    "P1_PRIMITIVES",
+    "InstrumentFamily",
+    "PauliErasureModel",
+    "PreparationInstrument",
+    "PrimitiveRef",
+    "choi_to_kraus",
+    "extract_instrument",
+    "extract_instrument_family",
+    "extract_preparation",
+    "readout_decoder",
+    "twirl_to_pauli_erasure",
+]
+
+ComplexArray = NDArray[np.complex128]
+_EPS = 1e-12
+
+# 標記 Bell 結果用的態（標籤語意，不是閘）/ states used to *label* Bell outcomes (semantics, not gates)
+_S2 = 2**-0.5
+_BELL: dict[tuple[int, int], ComplexArray] = {
+    (0, 0): np.array([_S2, 0, 0, _S2], dtype=np.complex128),  # Φ+  (XX = +1, ZZ = +1)
+    (1, 0): np.array([_S2, 0, 0, -_S2], dtype=np.complex128),  # Φ−
+    (0, 1): np.array([0, _S2, _S2, 0], dtype=np.complex128),  # Ψ+
+    (1, 1): np.array([0, _S2, -_S2, 0], dtype=np.complex128),  # Ψ−
+}
+
+
+# ------------------------------------------------------------------------------------- definitions
+@dataclass(frozen=True)
+class PrimitiveRef:
+    """一個基元在裝置上的位置與語意 / where a primitive sits on the device and what it means.
+
+    Attributes:
+        name: 基元名稱 / primitive name.
+        kind: ``instrument``（有邏輯輸入）或 ``preparation``（預告產生器）.
+        qubits_in: 每個輸入 qubit 的 (rail 0, rail 1) 輸入埠 / input ports per input qubit.
+        ancillas: 注入一個輔助單光子的輸入埠 / input ports that each receive one ancilla photon.
+        detectors: 讀數探測器 / read-out detectors.
+        qubits_out: 每個輸出 qubit 的 (rail 0, rail 1) 開放輸出埠 / open output ports per output qubit.
+        rule: 解碼規則 ``bell``、``codespace``、``target`` / decoding rule.
+        target: ``target`` 規則的目標態名稱（``ghz``）/ target-state name.
+        source: 提供輔助光子的光源元件（效率、不可區分性）/ source component of the ancilla photons.
+        components: 基元的元件（provenance）/ the primitive's components.
+    """
+
+    name: str
+    kind: Literal["instrument", "preparation"]
+    qubits_in: tuple[tuple[str, str], ...]
+    ancillas: tuple[str, ...]
+    detectors: tuple[str, ...]
+    qubits_out: tuple[tuple[str, str], ...]
+    rule: Literal["bell", "codespace", "target"]
+    target: str | None = None
+    source: str | None = None
+    components: tuple[str, ...] = ()
+
+    @property
+    def n_photons(self) -> int:
+        return len(self.qubits_in) + len(self.ancillas)
+
+
+def _generator(prefix: str, n: int, name: str) -> PrimitiveRef:
+    """2n 光子 GHZ-n 產生器的定義（裝置中的命名規則）/ definition of the 2n-photon GHZ-n generator."""
+    ancillas = tuple(f"{prefix}_p{k}.in{o}" for k in range(n) for o in (0, 1))
+    dets = tuple(f"{prefix}_d{k}{o}" for k in range(n) for o in (0, 1))
+    # qubit k = (mode 2k+1, mode 2k+2 mod 2n) 的保留輸出 / kept outputs of modes 2k+1, 2k+2
+    qout = tuple((f"{prefix}_s{2 * k + 1}.out0", f"{prefix}_s{(2 * k + 2) % (2 * n)}.out0") for k in range(n))
+    comps = (
+        tuple(f"{prefix}_p{k}" for k in range(n))
+        + tuple(f"{prefix}_s{m}" for m in range(2 * n))
+        + tuple(f"{prefix}_f{k}" for k in range(n))
+        + dets
+    )
+    return PrimitiveRef(name, "preparation", (), ancillas, dets, qout, "target", "ghz", "qd_gen", comps)
+
+
+P1_PRIMITIVES: dict[str, PrimitiveRef] = {
+    "fusion_II": PrimitiveRef(
+        "fusion_II",
+        "instrument",
+        (("fz_bs1.in0", "fz_bs2.in1"), ("fz_bs2.in0", "fz_bs1.in1")),
+        (),
+        ("fz_d1a", "fz_d1b", "fz_d2a", "fz_d2b"),
+        (),
+        "bell",
+        components=("fz_bs1", "fz_bs2", "fz_d1a", "fz_d1b", "fz_d2a", "fz_d2b"),
+    ),
+    "fusion_II_boosted": PrimitiveRef(
+        "fusion_II_boosted",
+        "instrument",
+        (("bf_ac.in0", "bf_bd.in0"), ("bf_ac.in1", "bf_bd.in1")),
+        ("bf_u1.in0", "bf_u1.in1", "bf_u2.in0", "bf_u2.in1"),
+        tuple(f"bf_d{k}{o}" for k in range(1, 5) for o in (0, 1)),
+        (),
+        "bell",
+        source="qd_gen",
+        components=(
+            "bf_ac",
+            "bf_bd",
+            "bf_u1",
+            "bf_u2",
+            "bf_m1",
+            "bf_m2",
+            "bf_m3",
+            "bf_m4",
+            *(f"bf_d{k}{o}" for k in range(1, 5) for o in (0, 1)),
+        ),
+    ),
+    "bell_pair_heralded": _generator("gb", 2, "bell_pair_heralded"),
+    "ghz3_heralded": _generator("gz", 3, "ghz3_heralded"),
+    "cz_postselected": PrimitiveRef(
+        "cz_postselected",
+        "instrument",
+        (("cz_ac.in0", "cz_mc.in0"), ("cz_at.in0", "cz_mc.in1")),
+        (),
+        (),
+        (("cz_ac.out0", "cz_mc.out0"), ("cz_at.out0", "cz_mc.out1")),
+        "codespace",
+        components=("cz_ac", "cz_at", "cz_mc"),
+    ),
+}
+
+
+# --------------------------------------------------------------------------------- result types
+@dataclass(frozen=True)
+class PreparationInstrument:
+    """預告態製備（spec §9.2）/ heralded state preparation.
+
+    Attributes:
+        herald_prob: P(預告) / herald probability.
+        state_given_herald: 預告且在 codespace 中的態（已套用修正、正規化）/ codespace state given a
+            herald, corrections applied, normalized.
+        false_herald_fraction: 預告時落在 codespace 之外的權重 / herald weight outside the codespace.
+        herald_patterns: 預告讀數 / herald read-outs.
+        truncated_weight: 被截斷的內部態分支權重 / truncated internal-state branch weight.
+    """
+
+    n_qubits: int
+    herald_prob: float
+    state_given_herald: ComplexArray
+    false_herald_fraction: float
+    provenance: Provenance
+    herald_patterns: tuple[tuple[int, ...], ...] = ()
+    truncated_weight: float = 0.0
+    effects_included: tuple[str, ...] = ()
+    params: tuple[ResolvedParam, ...] = ()
+    approximations: tuple[ApproximationStep, ...] = ()
+    name: str = ""
+
+    def fidelity(self, psi: ComplexArray) -> float:
+        """⟨ψ|ρ|ψ⟩（ρ = 預告且在 codespace 的態）/ fidelity with a pure target."""
+        v = np.asarray(psi, dtype=np.complex128)
+        return float(np.real(v.conj() @ self.state_given_herald @ v))
+
+    def preparation_hash(self) -> str:
+        return sha256_of(
+            {
+                "rho": [[float(x) for x in np.round(self.state_given_herald.real, 12).ravel()]],
+                "rho_im": [[float(x) for x in np.round(self.state_given_herald.imag, 12).ravel()]],
+                "p": round(self.herald_prob, 14),
+                "provenance": _provenance_json(self.provenance),
+            }
+        )
+
+    def trace(self, logical_op: str | None = None, *, twin_level: str = "V1") -> ProvenanceTrace:
+        return ProvenanceTrace(
+            None,
+            logical_op or self.name,
+            self.provenance.component_ids,
+            "primitive",
+            self.params,
+            self.effects_included,
+            (),
+            (self.preparation_hash(),),
+            self.approximations,
+            (),
+            twin_level,
+            dict(self.provenance.fidelity_levels),
+        )
+
+
+@dataclass(frozen=True)
+class PauliErasureModel:
+    """T2 近似：Pauli ⊕ erasure（spec §9.2）/ T2 approximation of an instrument.
+
+    p_x、p_y、p_z 為聯合機率（與 p_erasure、無錯誤機率總和為 1）。對兩位元量測（XX, ZZ）：
+    XX 翻轉 ↔ Z、ZZ 翻轉 ↔ X、兩者 ↔ Y；單位元量測：位元翻轉 ↔ X。
+    Joint probabilities. For a two-bit measurement (XX, ZZ): an XX flip ↔ Z, a ZZ flip ↔ X, both ↔ Y;
+    for a one-bit measurement a flip ↔ X.
+    """
+
+    p_erasure: float
+    p_x: float
+    p_y: float
+    p_z: float
+    twirl_infidelity: float
+    provenance: Provenance
+    approximations: tuple[ApproximationStep, ...] = ()
+
+
+# ------------------------------------------------------------------------------------ utilities
+def choi_to_kraus(choi: ComplexArray, d_out: int, d_in: int, tol: float = 1e-14) -> tuple[ComplexArray, ...]:
+    """J = Σ λ v v† → K = √λ reshape(v, (d_out, d_in))（列優先）/ Kraus operators from a Choi matrix."""
+    j = 0.5 * (choi + choi.conj().T)
+    w, v = np.linalg.eigh(j)
+    out = []
+    for lam, vec in zip(w, v.T, strict=True):
+        if lam > tol:
+            out.append(np.asarray(math.sqrt(lam) * vec.reshape(d_out, d_in), dtype=np.complex128))
+    return tuple(out)
+
+
+def _bits(i: int, n: int) -> tuple[int, ...]:
+    return tuple((i >> (n - 1 - q)) & 1 for q in range(n))
+
+
+def _readout_matrix(resp: DetectorResponse, n_max: int, window_s: float) -> NDArray[np.float64]:
+    """R[r, n] = P(讀數 r | n 光子)：門檻（r ∈ {0,1}）或 PNR / read-out probabilities."""
+    if resp.pnr:
+        return resp.pnr_povm(n_max, window_s)
+    p_d = resp.dark_probability(window_s)
+    n = np.arange(n_max + 1)
+    off = (1.0 - p_d) * (1.0 - resp.efficiency) ** n
+    return np.vstack([off, 1.0 - off])
+
+
+def _readout_distribution(
+    mats: Sequence[NDArray[np.float64]], counts: Sequence[int], tol: float = 1e-18
+) -> dict[tuple[int, ...], float]:
+    """Π_d R_d[r_d, n_d] 的非零讀數 / non-zero read-outs of a product read-out model."""
+    out: dict[tuple[int, ...], float] = {(): 1.0}
+    for r_mat, n_d in zip(mats, counts, strict=True):
+        col = r_mat[:, n_d]
+        nxt: dict[tuple[int, ...], float] = {}
+        for key, p in out.items():
+            for r, q in enumerate(col):
+                pq = p * float(q)
+                if pq > tol:
+                    nxt[(*key, r)] = pq
+        out = nxt
+    return out
+
+
+def _local_correction(n: int, swaps: Sequence[int], phases: Sequence[int]) -> ComplexArray:
+    """⊗_q X^{s_q} 後在第二軌乘 i^{φ_q}（作用在輸出 qubit）/ local correction on output qubits."""
+    c: ComplexArray = np.ones((1, 1), dtype=np.complex128)
+    for q in range(n):
+        x = np.array([[0, 1], [1, 0]], dtype=np.complex128) if swaps[q] else np.eye(2, dtype=np.complex128)
+        ph = np.diag([1.0, 1j ** phases[q]]).astype(np.complex128)
+        c = np.asarray(np.kron(c, ph @ x), dtype=np.complex128)
+    return c
+
+
+def _target_state(name: str, n: int) -> ComplexArray:
+    """目標態（標籤語意）/ target state (label semantics)."""
+    if name != "ghz":
+        raise ValueError(f"unknown target {name} / 未知目標態")
+    v = np.zeros(2**n, dtype=np.complex128)
+    v[0] = v[-1] = _S2
+    return v
+
+
+# --------------------------------------------------------------------------------- simulation core
+@dataclass
+class _Simulation:
+    """一次 T0 模擬的 Choi 累積結果（每個讀數或每個 outcome）/ accumulated Choi blocks of one T0 run."""
+
+    n_in: int  # 邏輯輸入數 / number of logical inputs
+    d_out: int
+    # 探測器光子數樣式 → (codespace Choi (d_out·n_in)², 非 codespace effect n_in²) /
+    # detector photon-number pattern → (codespace Choi, non-codespace effect)
+    patterns: dict[tuple[int, ...], tuple[ComplexArray, ComplexArray]]
+    rmats: list[NDArray[np.float64]]
+    truncated_weight: float
+    network_components: tuple[str, ...]
+    params: tuple[ResolvedParam, ...]
+    fidelity: dict[str, str]
+    model_versions: dict[str, str]
+    effects: tuple[str, ...]
+    multiphoton_bound: float
+
+    def readouts(self, dk: tuple[int, ...]) -> dict[tuple[int, ...], float]:
+        return _readout_distribution(self.rmats, dk, 1e-16)
+
+    def grouped(
+        self, key_of: Callable[[tuple[int, ...]], Any]
+    ) -> dict[Any, tuple[ComplexArray, ComplexArray]]:
+        """Σ_樣式 Σ_r P(r | 樣式)·區塊，依 key_of(r) 分組（None 略過）/ blocks summed per key_of(r)."""
+        out: dict[Any, tuple[ComplexArray, ComplexArray]] = {}
+        for dk, (choi, eff) in self.patterns.items():
+            w: dict[Any, float] = {}
+            for r, p in self.readouts(dk).items():
+                k = key_of(r)
+                if k is not None:
+                    w[k] = w.get(k, 0.0) + p
+            for k, p in w.items():
+                c0, e0 = out.get(k, (np.zeros_like(choi), np.zeros_like(eff)))
+                out[k] = (c0 + p * choi, e0 + p * eff)
+        return out
+
+
+def _all_components(rd: RealizedDevice) -> tuple[str, ...]:
+    return tuple(sorted(rd.device.components))
+
+
+def _simulate(
+    rd: RealizedDevice,
+    prim: PrimitiveRef,
+    runtime: RuntimeState | None,
+    env: EnvironmentSample,
+    wavelength_m: float,
+    overrides: Mapping[str, Mapping[str, float]] | None,
+    fidelity: Mapping[str, str] | None,
+    input_purity: Sequence[float] | None,
+    input_gram: ComplexArray | None,
+    window_s: float,
+    ideal_photons: bool,
+    branch_min_weight: float,
+) -> _Simulation:
+    nb = NetworkBuilder(rd, runtime, env, wavelength_m, overrides, fidelity)
+    nq_in, nq_out = len(prim.qubits_in), len(prim.qubits_out)
+    starts = [PortMode(p) for pair in prim.qubits_in for p in pair] + [PortMode(p) for p in prim.ancillas]
+    det_keys = [(d, "") for d in prim.detectors]
+    out_ports = [p for pair in prim.qubits_out for p in pair]
+    net = nb.network(starts, det_keys + [(p, "") for p in out_ports], open_outputs=out_ports)
+    s = np.array(net.S, dtype=np.complex128)
+
+    # 輔助光子的光源：效率（√η 縮放輸入欄）與純度 x = √M / ancilla source efficiency and purity
+    n_ph = prim.n_photons
+    purity = [1.0] * n_ph
+    if input_purity is not None:
+        for k, x in enumerate(input_purity):
+            purity[k] = float(x)
+    multi = 0.0
+    src_params: list[ResolvedParam] = []
+    if prim.source is not None and prim.ancillas and not ideal_photons:
+        em = nb.action(prim.source)
+        if not isinstance(em, SourceEmission):
+            raise TypeError(f"{prim.source} is not a source / 不是光源")
+        p1 = sum(p for occ, p in em.distribution.items() if sum(occ) >= 1)
+        multi = sum(p for occ, p in em.distribution.items() if sum(occ) >= 2)
+        m_src = float(em.internal.get("indistinguishability", em.internal.get("purity", 1.0)))
+        for a in range(len(prim.ancillas)):
+            col = 2 * nq_in + a
+            s[:, col] *= math.sqrt(max(min(p1, 1.0), 0.0))
+            purity[nq_in + a] = min(purity[nq_in + a], math.sqrt(max(min(m_src, 1.0), 0.0)))
+        src_params = list(nb.params(prim.source).values())
+    u, n_env = isometry_extension(s)
+    n_det, n_outm = len(det_keys), len(out_ports)
+    env_rows = tuple(range(n_det + n_outm, n_det + n_outm + n_env))
+    out_rows = tuple(range(n_det, n_det + n_outm))
+
+    # 邏輯輸入：qubit q 的光子在 2q + bit；輔助光子固定 / logical inputs
+    inputs: list[tuple[int, ...]] = []
+    for i in range(2**nq_in):
+        b = _bits(i, nq_in)
+        inputs.append(
+            tuple(2 * q + b[q] for q in range(nq_in))
+            + tuple(2 * nq_in + a for a in range(len(prim.ancillas)))
+        )
+
+    # 探測器讀數模型 / detector read-out models
+    resp = [nb.action(d) for d in prim.detectors]
+    if not all(isinstance(r, DetectorResponse) for r in resp):
+        raise TypeError("primitive detectors must be detectors / 基元探測器必須是探測器")
+    rmats = [_readout_matrix(r, n_ph, window_s) for r in resp if isinstance(r, DetectorResponse)]
+
+    d_out = 2**nq_out
+    dim = d_out * len(inputs)
+    patterns: dict[tuple[int, ...], tuple[ComplexArray, ComplexArray]] = {}
+    impure = [k for k in range(n_ph) if purity[k] < 1.0 - 1e-15]
+    truncated = 0.0
+    for mask in itertools.product((False, True), repeat=len(impure)):
+        private = {k for k, priv in zip(impure, mask, strict=True) if priv}
+        w = math.prod((1.0 - purity[k]) if k in private else purity[k] for k in impure)
+        if w <= 0.0:
+            continue
+        if w < branch_min_weight:
+            truncated += w
+            continue
+        if input_gram is not None:
+            g = np.ones((n_ph, n_ph), dtype=np.complex128)
+            g[: input_gram.shape[0], : input_gram.shape[1]] = input_gram
+            for k in private:
+                g[k, :] = 0.0
+                g[:, k] = 0.0
+                g[k, k] = 1.0
+            terms = amplitude_terms(u, inputs, coords=internal_coordinates(g))
+        else:
+            labels = [k + 1 if k in private else 0 for k in range(n_ph)]
+            terms = amplitude_terms(u, inputs, labels, merge_rows=env_rows, protect_rows=out_rows)
+        _accumulate(terms, w, n_det, n_outm, nq_out, len(inputs), dim, patterns)
+
+    comps = tuple(sorted(set(prim.components) | set(nb._actions)))
+    params: list[ResolvedParam] = list(src_params)
+    for c in comps:
+        params.extend(nb.params(c).values())
+    effects = sorted(
+        {e for c in comps for e in nb.model(c).effects_included() if e in PHYSICAL_EFFECTS}
+        | ({"source_inefficiency", "multiphoton_emission"} if src_params else set())
+    )
+    return _Simulation(
+        len(inputs),
+        d_out,
+        patterns,
+        rmats,
+        truncated,
+        comps,
+        tuple(params),
+        {c: nb.model(c).fidelity for c in comps},
+        {c: type(nb.model(c)).__name__ for c in comps},
+        tuple(effects),
+        multi * len(prim.ancillas),
+    )
+
+
+def _row_keys(a: NDArray[np.int64]) -> tuple[NDArray[np.int64], NDArray[np.int64]]:
+    """二維整數陣列逐列唯一化（以位元組視圖加速）/ unique rows via a byte view."""
+    a = np.ascontiguousarray(a.astype(np.int8))
+    if a.shape[1] == 0:
+        return np.zeros((1 if a.shape[0] else 0, 0), dtype=np.int64), np.zeros(a.shape[0], dtype=np.int64)
+    view = a.view(np.dtype((np.void, a.shape[1])))
+    _, first, inv = np.unique(view.ravel(), return_index=True, return_inverse=True)
+    return a[first].astype(np.int64), inv.reshape(-1)
+
+
+def _accumulate(
+    terms: Any,
+    weight: float,
+    n_det: int,
+    n_outm: int,
+    nq_out: int,
+    n_inputs: int,
+    dim: int,
+    patterns: dict[tuple[int, ...], tuple[ComplexArray, ComplexArray]],
+) -> None:
+    """依 Kraus 指標分組，按探測器光子數樣式累積 Choi / group by Kraus index, accumulate per pattern.
+
+    Kraus 指標 = 探測器與環境的佔據（含內部標籤）+ 每個輸出 qubit 光子的內部標籤；同一指標下不同
+    輸出基底 j 的項組成同一個 Kraus 算符的各列。/ The Kraus index is the detector and environment
+    occupation (with internal labels) plus the internal label of each output-qubit photon; terms
+    sharing an index form the rows j of one Kraus operator.
+    """
+    occ = terms.occupations  # (T, R, L)
+    amps = terms.amplitudes * math.sqrt(weight)
+    n_t = occ.shape[0]
+    det_counts = occ[:, :n_det, :].sum(axis=2)  # (T, D)
+    out_occ = occ[:, n_det : n_det + n_outm, :]
+    out_sp = out_occ.sum(axis=2)
+    code = np.ones(n_t, dtype=bool)
+    j_idx = np.zeros(n_t, dtype=np.int64)
+    qlab = np.full((n_t, nq_out), -1, dtype=np.int64)
+    for q in range(nq_out):
+        r0, r1 = out_sp[:, 2 * q], out_sp[:, 2 * q + 1]
+        code &= (r0 + r1) == 1
+        j_idx = j_idx * 2 + (r1 == 1)
+        qlab[:, q] = np.argmax(out_occ[:, 2 * q, :] + out_occ[:, 2 * q + 1, :], axis=1)
+    rest = np.concatenate(
+        [occ[:, :n_det, :].reshape(n_t, -1), occ[:, n_det + n_outm :, :].reshape(n_t, -1)], axis=1
+    )
+    zero_c = np.zeros((dim, dim), dtype=np.complex128)
+    zero_e = np.zeros((n_inputs, n_inputs), dtype=np.complex128)
+    idx = np.flatnonzero(code)
+    if idx.size:
+        key_code = np.concatenate([rest[idx], qlab[idx], det_counts[idx]], axis=1)
+        keys, inv = _row_keys(key_code)
+        v = np.zeros((keys.shape[0], dim), dtype=np.complex128)
+        cols = j_idx[idx][:, None] * n_inputs + np.arange(n_inputs)[None, :]
+        np.add.at(v, (np.repeat(inv, n_inputs), cols.reshape(-1)), amps[idx].reshape(-1))
+        dkeys, dinv = _row_keys(keys[:, keys.shape[1] - n_det :])
+        for g in range(dkeys.shape[0]):
+            sel = v[dinv == g]
+            dk = tuple(int(x) for x in dkeys[g])
+            c, e = patterns.get(dk, (zero_c, zero_e))
+            patterns[dk] = (c + sel.T @ sel.conj(), e)  # Σ_k vec(K) vec(K)†
+    idx = np.flatnonzero(~code)
+    if idx.size:
+        dkeys, dinv = _row_keys(det_counts[idx])
+        a = amps[idx]
+        for g in range(dkeys.shape[0]):
+            sel = a[dinv == g]
+            dk = tuple(int(x) for x in dkeys[g])
+            c, e = patterns.get(dk, (zero_c, zero_e))
+            patterns[dk] = (c, e + sel.conj().T @ sel)  # E = Σ K†K
+
+
+# ------------------------------------------------------------------------------------- decoding
+@dataclass(frozen=True)
+class _DecodeTable:
+    labels: Mapping[tuple[int, ...], str]
+    bits: Mapping[str, tuple[int, ...]]
+    min_count: int
+    corrections: Mapping[tuple[int, ...], ComplexArray] = field(default_factory=dict)
+    output_correction: ComplexArray | None = None
+
+
+def _effect_from_blocks(choi: ComplexArray, eff: ComplexArray, d_out: int, n_in: int) -> ComplexArray:
+    """E = Tr_out J（codespace）+ 非 codespace effect / effect from Choi plus non-codespace part."""
+    j4 = choi.reshape(d_out, n_in, d_out, n_in)
+    # J[(j,i),(j',i')] = Σ K[j,i] K*[j',i'] → E[i',i]... E = Σ K†K: E[a,b] = Σ_j K*[j,a] K[j,b] = J[(j,b),(j,a)]
+    e_cs = np.einsum("jbja->ab", j4)
+    out: ComplexArray = e_cs + eff
+    return out
+
+
+def _classify_bell(e: ComplexArray) -> tuple[str, tuple[int, ...]] | None:
+    """L0 effect → (label, bits)；None = 機率為零 / label of an L0 effect, None if it never occurs."""
+    tr = float(np.trace(e).real)
+    if tr < _EPS:
+        return None
+    w, v = np.linalg.eigh(0.5 * (e + e.conj().T))
+    if w[-1] > _EPS and (w[:-1] < 1e-9 * w[-1]).all():
+        vec = v[:, -1]
+        for (xx, zz), b in _BELL.items():
+            if abs(np.vdot(b, vec)) ** 2 > 1 - 1e-9:
+                return f"success_xx{xx}_zz{zz}", (xx, zz)
+        for k in range(4):
+            if abs(vec[k]) ** 2 > 1 - 1e-9:
+                a, b2 = k >> 1, k & 1
+                return f"fail_z{a}{b2}", (a, b2)
+    zzm = np.diag([1.0, -1.0, -1.0, 1.0])
+    if np.allclose(zzm @ e @ zzm, e, atol=1e-9):
+        par = float(np.real(np.trace(zzm @ e))) / tr
+        if abs(par - 1) < 1e-9:
+            return "fail_zz0", (0,)
+        if abs(par + 1) < 1e-9:
+            return "fail_zz1", (1,)
+    return "fail", ()
+
+
+def _best_correction(psi: ComplexArray, target: ComplexArray, n: int) -> tuple[ComplexArray, float]:
+    """在局部修正（X^s、第二軌相位 i^φ）中找最高保真度 / best local correction."""
+    best_c, best_f = np.eye(2**n, dtype=np.complex128), -1.0
+    for swaps in itertools.product((0, 1), repeat=n):
+        for phases in itertools.product(range(4), repeat=n):
+            c = _local_correction(n, swaps, phases)
+            f = float(abs(np.vdot(target, c @ psi)) ** 2)
+            if f > best_f + 1e-12:
+                best_c, best_f = c, f
+    return best_c, best_f
+
+
+def _decode_table(sim0: _Simulation, prim: PrimitiveRef) -> _DecodeTable:
+    """由 L0 名義模擬產生解碼表 / decoding table from the nominal L0 simulation."""
+    labels: dict[tuple[int, ...], str] = {}
+    bits: dict[str, tuple[int, ...]] = {"erased": (), "invalid": ()}
+    corr: dict[tuple[int, ...], ComplexArray] = {}
+    counts = []
+    out_corr: ComplexArray | None = None
+    for r, (choi, eff) in sim0.grouped(lambda r: r).items():
+        e = _effect_from_blocks(choi, eff, sim0.d_out, sim0.n_in)
+        if float(np.trace(e).real) < _EPS:
+            continue
+        counts.append(sum(r))
+        if prim.rule == "bell":
+            got = _classify_bell(e)
+            if got is not None:
+                labels[r] = got[0]
+                bits[got[0]] = got[1]
+        elif prim.rule == "codespace":
+            labels[r] = "success"
+            bits["success"] = ()
+            bits["fail"] = ()
+            # 對角相位修正：使 d00 = d01 = d10 為正實數 / diagonal phase correction
+            ks = choi_to_kraus(choi, sim0.d_out, sim0.n_in)
+            if ks:
+                d = np.diag(ks[0])
+                ph = [0.0] * len(d)
+                if len(d) == 4 and abs(d[0]) > _EPS:
+                    a0 = np.angle(d[0])
+                    beta = a0 - np.angle(d[1])
+                    alpha = a0 - np.angle(d[2])
+                    ph = [-a0, -a0 + beta, -a0 + alpha, -a0 + alpha + beta]
+                out_corr = np.diag(np.exp(1j * np.array(ph))).astype(np.complex128)
+        else:
+            n = len(prim.qubits_out)
+            target = _target_state(prim.target or "ghz", n)
+            ks = choi_to_kraus(choi, sim0.d_out, sim0.n_in)
+            if not ks:
+                labels[r] = "no_herald"
+                continue
+            rho = sum((k @ k.conj().T for k in ks), np.zeros((sim0.d_out, sim0.d_out), dtype=np.complex128))
+            if float(np.trace(rho).real) < 0.999 * float(np.trace(e).real):
+                labels[r] = "no_herald"  # 部分落在 codespace 外 / partly outside the codespace
+                continue
+            w, v = np.linalg.eigh(rho)
+            psi = v[:, -1]
+            c, f = _best_correction(psi, target, n)
+            if f > 1 - 1e-9 and w[-1] > (1 - 1e-9) * float(np.trace(rho).real):
+                labels[r] = "herald"
+                corr[r] = c
+            else:
+                labels[r] = "no_herald"
+    bits.setdefault("fail", ())
+    return _DecodeTable(labels, bits, min(counts) if counts else 0, corr, out_corr)
+
+
+def _label_of(table: _DecodeTable, r: tuple[int, ...], prim: PrimitiveRef) -> str:
+    if r in table.labels:
+        return table.labels[r]
+    if prim.kind == "preparation":
+        return "no_herald"
+    return "erased" if sum(r) < table.min_count else "invalid"
+
+
+# ----------------------------------------------------------------------------------- extraction
+def _runtime(rd: RealizedDevice, control: Mapping[str, float] | None) -> RuntimeState:
+    base = dict(rd.device.runtime_state().snapshot())
+    base.update({k: float(v) for k, v in (control or {}).items()})
+    return RuntimeState(base)
+
+
+def _l0_table(
+    rd: RealizedDevice, prim: PrimitiveRef, control: Mapping[str, float] | None, wavelength_m: float
+) -> _DecodeTable:
+    sim0 = _simulate(
+        rd, prim, _runtime(rd, control), NOMINAL_ENVIRONMENT, wavelength_m, None,
+        dict.fromkeys(_all_components(rd), "L0"), None, None, 1e-9, True, 0.0,
+    )  # fmt: skip
+    return _decode_table(sim0, prim)
+
+
+def readout_decoder(
+    rd: RealizedDevice,
+    primitive: PrimitiveRef | str,
+    control: Mapping[str, float] | None = None,
+    wavelength_m: float = 925e-9,
+) -> Callable[[tuple[int, ...]], str]:
+    """讀數（每個探測器的計數）→ outcome 標籤的解碼器（由 L0 名義裝置產生）。
+    Decoder from read-outs (counts per detector) to outcome labels, built from the nominal L0 device."""
+    prim = P1_PRIMITIVES[primitive] if isinstance(primitive, str) else primitive
+    table = _l0_table(rd, prim, control, wavelength_m)
+    return lambda r: _label_of(table, tuple(int(x) for x in r), prim)
+
+
+def _cache_key(kind: str, rd: RealizedDevice, prim: PrimitiveRef, **kw: Any) -> str:
+    def norm(x: Any) -> Any:
+        if isinstance(x, np.ndarray):
+            return {"re": [float(v) for v in x.real.ravel()], "im": [float(v) for v in x.imag.ravel()]}
+        if isinstance(x, EnvironmentSample):
+            return {k: [float(v) for v in np.ravel(val)] for k, val in sorted(x.values.items())}
+        if isinstance(x, Mapping):
+            return {str(k): norm(v) for k, v in sorted(x.items())}
+        if isinstance(x, list | tuple):
+            return [norm(v) for v in x]
+        return x
+
+    return sha256_of(
+        {
+            "kind": kind,
+            "device": rd.hash(),
+            "fidelity": dict(rd.device.fidelity_levels()),
+            "primitive": prim.name,
+            "version": qcsope_version(),
+            **{k: norm(v) for k, v in kw.items()},
+        }
+    )
+
+
+def _approximations(sim: _Simulation, extra_bound: float = 0.0) -> tuple[ApproximationStep, ...]:
+    bound = sim.truncated_weight + sim.multiphoton_bound + extra_bound
+    return (
+        ApproximationStep(
+            "T0",
+            "T1",
+            "instrument_extraction",
+            ("internal_spectral_modes", "fine_grained_timing_correlations"),
+            bound,
+        ),
+    )
+
+
+def extract_instrument(
+    rd: RealizedDevice,
+    primitive: PrimitiveRef | str,
+    control: Mapping[str, float] | None = None,
+    *,
+    env: EnvironmentSample = NOMINAL_ENVIRONMENT,
+    wavelength_m: float = 925e-9,
+    overrides: Mapping[str, Mapping[str, float]] | None = None,
+    input_purity: Sequence[float] | None = None,
+    input_gram: ComplexArray | None = None,
+    window_s: float = 1e-9,
+    seed: int = 0,
+    cache_dir: str | Path | None = None,
+) -> Instrument:
+    """萃取多光子基元的 instrument（spec §9.3）/ extract a multi-photon primitive's instrument.
+
+    Args:
+        primitive: :data:`P1_PRIMITIVES` 的名稱或定義 / name or definition.
+        control: runtime 控制值（``元件.參數``）/ runtime control values.
+        input_purity: 每個光子的純度 x（正交雜質模型，M = x_a x_b）；順序為輸入 qubit 光子、
+            輔助光子 / per-photon purity x; order: input-qubit photons, then ancillas.
+        input_gram: 輸入光子內部態的 Gram 矩陣（左上角）/ Gram matrix of the input photons.
+        window_s: 暗計數視窗 / dark-count window.
+        cache_dir: 快取目錄（鍵 = 全部輸入的 SHA-256）/ cache directory.
+    """
+    prim = P1_PRIMITIVES[primitive] if isinstance(primitive, str) else primitive
+    if prim.kind != "instrument":
+        raise ValueError(f"{prim.name} is a preparation; use extract_preparation / 請用 extract_preparation")
+    key = _cache_key(
+        "instrument", rd, prim, control=dict(control or {}), env=env, wavelength_m=wavelength_m,
+        overrides={k: dict(v) for k, v in (overrides or {}).items()},
+        input_purity=list(input_purity or []), input_gram=input_gram if input_gram is not None else [],
+        window_s=window_s, seed=seed,
+    )  # fmt: skip
+    cache_file = Path(cache_dir) / f"{key.split(':', 1)[-1]}.npz" if cache_dir is not None else None
+    if cache_file is not None and cache_file.exists():
+        return _load_instrument(cache_file)
+    table = _l0_table(rd, prim, control, wavelength_m)
+    sim = _simulate(
+        rd, prim, _runtime(rd, control), env, wavelength_m, overrides, None,
+        input_purity, input_gram, window_s, False, 0.0,
+    )  # fmt: skip
+    nq_in, nq_out = len(prim.qubits_in), len(prim.qubits_out)
+    d_out, n_in = sim.d_out, sim.n_in
+    chois: dict[str, ComplexArray] = {}
+    fails: dict[str, ComplexArray] = {}
+    for lab, (choi, eff) in sim.grouped(lambda r: _label_of(table, r, prim)).items():
+        if table.output_correction is not None:
+            cfull = np.kron(table.output_correction, np.eye(n_in))
+            choi = cfull @ choi @ cfull.conj().T
+        if lab not in ("erased", "invalid"):
+            chois[lab] = chois.get(lab, 0) + choi
+            if nq_out > 0 and float(np.abs(eff).max(initial=0.0)) > 0:
+                fails["fail"] = fails.get("fail", 0) + eff
+            elif nq_out == 0:
+                chois[lab] = chois[lab] + eff.T  # 2→0：effect 即 Choi（d_out = 1）/ effect is the Choi
+        else:
+            e = _effect_from_blocks(choi, eff, d_out, n_in)
+            fails[lab] = fails.get(lab, 0) + e
+    outcomes: dict[str, tuple[ComplexArray, ...]] = {}
+    labels = sorted(set(table.bits) | set(chois) | set(fails))
+    for lab in labels:
+        ks: list[ComplexArray] = []
+        if lab in chois:
+            ks.extend(choi_to_kraus(np.asarray(chois[lab]), d_out, n_in))
+        if lab in fails:
+            e = np.asarray(fails[lab])
+            w, v = np.linalg.eigh(0.5 * (e + e.conj().T))
+            for lam, vec in zip(w, v.T, strict=True):
+                if lam > 1e-15:
+                    k = np.zeros((d_out, n_in), dtype=np.complex128)
+                    k[0, :] = math.sqrt(lam) * vec.conj()
+                    ks.append(k)
+        outcomes[lab] = tuple(ks)
+    # 預告的 erasure：bell 規則只有 erased；後選 CZ 的失敗（codespace 外）也是 erasure /
+    # heralded erasures: only "erased" for the bell rule; the postselected CZ failure is one too
+    erasure = (
+        frozenset({"erased", "fail"} & set(outcomes)) if prim.rule == "codespace" else frozenset({"erased"})
+    )
+    prov = Provenance(
+        rd.hash(),
+        sim.network_components,
+        {k: float(v) for k, v in (control or {}).items()},
+        sim.fidelity,
+        sim.model_versions,
+        qcsope_version(),
+        seed,
+    )
+    probs = {
+        "".join(map(str, _bits(i, nq_in))): {
+            m: float(sum(np.real(np.vdot(k[:, i], k[:, i])) for k in ks)) for m, ks in outcomes.items()
+        }
+        for i in range(2**nq_in)
+    }
+    instr = Instrument(
+        nq_in,
+        nq_out,
+        outcomes,
+        erasure,
+        {m: table.bits.get(m, ()) for m in outcomes},
+        prov,
+        probs,
+        sim.effects,
+        sim.params,
+        _approximations(sim),
+        prim.name,
+    )
+    if cache_file is not None:
+        _save_instrument(cache_file, instr)
+        return _load_instrument(cache_file)  # 與快取命中位元相同 / bit-identical to a cache hit
+    return instr
+
+
+def extract_preparation(
+    rd: RealizedDevice,
+    generator: PrimitiveRef | str,
+    control: Mapping[str, float] | None = None,
+    *,
+    env: EnvironmentSample = NOMINAL_ENVIRONMENT,
+    wavelength_m: float = 925e-9,
+    overrides: Mapping[str, Mapping[str, float]] | None = None,
+    photon_purity: float | None = None,
+    window_s: float = 1e-9,
+    branch_min_weight: float = 1e-3,
+    seed: int = 0,
+) -> PreparationInstrument:
+    """萃取預告態製備（spec §9.3）/ extract a heralded state preparation.
+
+    Args:
+        photon_purity: 覆寫每個光子的純度 x（預設由光源的不可區分性 √M）/ override purity x.
+        branch_min_weight: 低於此權重的雜質分支被截斷並回報 / impurity branches below this weight
+            are truncated and reported.
+    """
+    prim = P1_PRIMITIVES[generator] if isinstance(generator, str) else generator
+    if prim.kind != "preparation":
+        raise ValueError(f"{prim.name} is not a preparation / 不是製備基元")
+    table = _l0_table(rd, prim, control, wavelength_m)
+    purity = [photon_purity] * prim.n_photons if photon_purity is not None else None
+    sim = _simulate(
+        rd, prim, _runtime(rd, control), env, wavelength_m, overrides, None,
+        purity, None, window_s, False, branch_min_weight,
+    )  # fmt: skip
+    n = len(prim.qubits_out)
+    d = 2**n
+    rho = np.zeros((d, d), dtype=np.complex128)
+    p_herald = 0.0
+    p_code = 0.0
+    patterns = []
+    heralded = sim.grouped(lambda r: r if _label_of(table, r, prim) == "herald" else None)
+    for r, (choi, eff) in heralded.items():
+        patterns.append(r)
+        c = table.corrections[r]
+        rho_r = choi.reshape(d, d)  # n_in = 1：J = Σ K K†（d × d）/ single input
+        rho += c @ rho_r @ c.conj().T
+        tr = float(np.trace(rho_r).real)
+        p_code += tr
+        p_herald += tr + float(np.trace(eff).real)
+    state: ComplexArray = np.asarray(rho / p_code if p_code > 0 else rho, dtype=np.complex128)
+    prov = Provenance(
+        rd.hash(), sim.network_components, {k: float(v) for k, v in (control or {}).items()},
+        sim.fidelity, sim.model_versions, qcsope_version(), seed,
+    )  # fmt: skip
+    return PreparationInstrument(
+        n,
+        p_herald,
+        state,
+        1.0 - p_code / p_herald if p_herald > 0 else 0.0,
+        prov,
+        tuple(sorted(patterns)),
+        sim.truncated_weight,
+        sim.effects,
+        sim.params,
+        _approximations(sim),
+        prim.name,
+    )
+
+
+# ------------------------------------------------------------------------------------- twirling
+def _sqrtm_psd(a: ComplexArray) -> ComplexArray:
+    w, v = np.linalg.eigh(0.5 * (a + a.conj().T))
+    out: ComplexArray = (v * np.sqrt(np.clip(w, 0.0, None))) @ v.conj().T
+    return out
+
+
+def _uhlmann(a: ComplexArray, b: ComplexArray) -> float:
+    """F(ρ, σ) = (Tr √(√ρ σ √ρ))² / Uhlmann fidelity."""
+    sa = _sqrtm_psd(a)
+    m = sa @ b @ sa
+    w = np.linalg.eigvalsh(0.5 * (m + m.conj().T))
+    return float(np.sum(np.sqrt(np.clip(w, 0.0, None))) ** 2)
+
+
+def _ideal_basis(n_bits: int) -> dict[tuple[int, ...], ComplexArray]:
+    if n_bits == 2:
+        return {tuple(k): v for k, v in _BELL.items()}
+    if n_bits == 1:
+        return {(0,): np.array([1, 0], dtype=np.complex128), (1,): np.array([0, 1], dtype=np.complex128)}
+    raise ValueError("twirl supports 1- or 2-bit measurements / 只支援 1 或 2 位元量測")
+
+
+def twirl_to_pauli_erasure(instr: Instrument, ideal_label_map: Mapping[str, str]) -> PauliErasureModel:
+    """把量測 instrument（n_out = 0）投影為 Pauli ⊕ erasure 模型 / Pauli-erasure twirl of a measurement.
+
+    Args:
+        ideal_label_map: outcome → 理想結果位元字串（例如 ``"01"``）或 ``"erased"`` /
+            outcome → ideal result bits (e.g. ``"01"``) or ``"erased"``.
+
+    定義 / definition::
+
+        p(b'|b) = Tr(E_{b'} |b⟩⟨b|)，b 為理想基底（Bell 或計算基底），erasure 類合併
+        p_err(e) = (1/d) Σ_b p(b ⊕ e | b)，p_erasure = (1/d) Σ_b p(erased | b)
+        E'_{b'} = Σ_b p_err(b ⊕ b') |b⟩⟨b|，E'_erased = p_erasure I
+        twirl_infidelity = 1 − F(J/d, J'/d)，J = Σ_m E_mᵀ ⊗ |m⟩⟨m|（依理想標籤合併）
+    """
+    if instr.n_qubits_out != 0:
+        raise ValueError("twirl_to_pauli_erasure needs a measurement (n_out = 0) / 需要量測 instrument")
+    d = 2**instr.n_qubits_in
+    groups: dict[str, ComplexArray] = {}
+    for m in instr.outcomes:
+        lab = ideal_label_map.get(m, "erased")
+        groups[lab] = groups.get(lab, np.zeros((d, d), dtype=np.complex128)) + instr.effect(m)
+    bit_labels = sorted(x for x in groups if x != "erased")
+    n_bits = len(bit_labels[0]) if bit_labels else instr.n_qubits_in
+    basis = _ideal_basis(n_bits)
+    keys = sorted(basis)
+    zero = np.zeros((d, d), dtype=np.complex128)
+    p_err: dict[tuple[int, ...], float] = dict.fromkeys(keys, 0.0)
+    p_erasure = 0.0
+    for b in keys:
+        vb = basis[b]
+        p_erasure += float(np.real(vb.conj() @ groups.get("erased", zero) @ vb)) / d
+        for b2 in keys:
+            e = groups.get("".join(map(str, b2)), zero)
+            flip = tuple(x ^ y for x, y in zip(b, b2, strict=True))
+            p_err[flip] += float(np.real(vb.conj() @ e @ vb)) / d
+    twirled: dict[str, ComplexArray] = {"erased": p_erasure * np.eye(d, dtype=np.complex128)}
+    for b2 in keys:
+        e2 = np.zeros((d, d), dtype=np.complex128)
+        for b in keys:
+            flip = tuple(x ^ y for x, y in zip(b, b2, strict=True))
+            e2 += p_err[flip] * np.outer(basis[b], basis[b].conj())
+        twirled["".join(map(str, b2))] = e2
+    labs = sorted(set(groups) | set(twirled))
+    j1 = np.zeros((d * len(labs), d * len(labs)), dtype=np.complex128)
+    j2 = np.zeros_like(j1)
+    for k, lab in enumerate(labs):
+        sl = slice(k * d, (k + 1) * d)
+        j1[sl, sl] = groups.get(lab, zero).T / d
+        j2[sl, sl] = twirled.get(lab, zero).T / d
+    infid = max(0.0, 1.0 - _uhlmann(j1, j2))
+    if n_bits == 2:
+        px, py, pz = p_err[(0, 1)], p_err[(1, 1)], p_err[(1, 0)]
+    else:
+        px, py, pz = p_err[(1,)], 0.0, 0.0
+    steps = (
+        *instr.approximations,
+        ApproximationStep("T1", "T2", "pauli_twirl", ("coherent_error_components",), infid),
+    )
+    return PauliErasureModel(p_erasure, px, py, pz, infid, instr.provenance, steps)
+
+
+# ------------------------------------------------------------------------- environment families
+@dataclass(frozen=True)
+class InstrumentFamily:
+    """環境條件化的 instrument（spec §9.6）/ environment-conditioned instrument.
+
+    Attributes:
+        axes: 環境鍵 → 網格點（遞增）/ environment key → grid (increasing).
+        grid: 網格上的 instrument（C 順序展平）/ instruments on the grid (flattened, C order).
+        interpolation_error: 中點內插與直接萃取的最大 Choi 差 / max Choi difference at midpoints.
+    """
+
+    axes: Mapping[str, NDArray[np.float64]]
+    grid: tuple[Instrument, ...]
+    interpolation_error: float
+    base_env: EnvironmentSample = NOMINAL_ENVIRONMENT
+
+    def _weights(self, env: EnvironmentSample) -> list[tuple[int, float]]:
+        names = list(self.axes)
+        shape = [len(self.axes[n]) for n in names]
+        per_axis: list[list[tuple[int, float]]] = []
+        for name in names:
+            xs = self.axes[name]
+            x = float(env.scalar(name, float(self.base_env.scalar(name, float(xs[0])))))
+            x = min(max(x, float(xs[0])), float(xs[-1]))
+            k = int(np.clip(np.searchsorted(xs, x, side="right") - 1, 0, len(xs) - 2)) if len(xs) > 1 else 0
+            if len(xs) == 1:
+                per_axis.append([(0, 1.0)])
+                continue
+            t = (x - float(xs[k])) / (float(xs[k + 1]) - float(xs[k]))
+            per_axis.append([(k, 1.0 - t), (k + 1, t)])
+        out = []
+        for combo in itertools.product(*per_axis):
+            idx = int(np.ravel_multi_index([c[0] for c in combo], shape)) if shape else 0
+            w = math.prod(c[1] for c in combo)
+            if w > 0:
+                out.append((idx, w))
+        return out
+
+    def at(self, env: EnvironmentSample, t_s: float = 0.0) -> Instrument:
+        """多線性內插（Choi 的凸組合），重新檢查 CP-TNI／TP / multilinear interpolation."""
+        del t_s  # 慢變環境由 env 給定 / slow variables come in through env
+        ws = self._weights(env)
+        ref = self.grid[0]
+        d_in, d_out = 2**ref.n_qubits_in, 2**ref.n_qubits_out
+        outcomes: dict[str, tuple[ComplexArray, ...]] = {}
+        for m in ref.outcomes:
+            j = sum(
+                (w * self.grid[i].choi(m) for i, w in ws), np.zeros((d_in * d_out,) * 2, dtype=np.complex128)
+            )
+            outcomes[m] = choi_to_kraus(j, d_out, d_in)
+        steps = (
+            *ref.approximations,
+            ApproximationStep(
+                "T1",
+                "T1",
+                "interpolation",
+                ("environment_fast_fluctuations_averaged",),
+                self.interpolation_error,
+            ),
+        )
+        out = replace(ref, outcomes=outcomes, approximations=steps, probabilities_by_input={})
+        if out.tp_error() > 1e-9 or any(out.max_effect_eigenvalue(m) > 1 + 1e-9 for m in outcomes):
+            raise ValueError("interpolated instrument violates CP-TNI/TP / 內插後違反 CP-TNI/TP")
+        return out
+
+
+def extract_instrument_family(
+    rd: RealizedDevice,
+    primitive: PrimitiveRef | str,
+    control: Mapping[str, float] | None,
+    env_axes: Mapping[str, Sequence[float] | NDArray[np.float64]],
+    *,
+    base_env: EnvironmentSample = NOMINAL_ENVIRONMENT,
+    extractor: Callable[..., Instrument] = extract_instrument,
+    **kwargs: Any,
+) -> InstrumentFamily:
+    """在環境網格上萃取並估計內插誤差（spec §9.6）/ extract on an environment grid.
+
+    內插誤差：每個軸相鄰網格點的中點（其他軸取網格點）直接萃取，與內插結果比較 Choi 的最大差。
+    Interpolation error: direct extraction at the midpoints between neighbouring grid points of each
+    axis (other axes on the grid), compared with the interpolation (max Choi difference).
+    """
+    axes = {k: np.asarray(sorted(float(x) for x in v), dtype=np.float64) for k, v in env_axes.items()}
+    names = list(axes)
+
+    def env_at(vals: Mapping[str, float]) -> EnvironmentSample:
+        merged = {k: np.asarray(v) for k, v in base_env.values.items()}
+        merged.update({k: np.asarray(v) for k, v in vals.items()})
+        return EnvironmentSample.of({k: float(np.ravel(v)[0]) for k, v in merged.items()})
+
+    grid = []
+    for combo in itertools.product(*(axes[n] for n in names)):
+        grid.append(
+            extractor(rd, primitive, control, env=env_at(dict(zip(names, combo, strict=True))), **kwargs)
+        )
+    fam = InstrumentFamily(axes, tuple(grid), 0.0, base_env)
+    err = 0.0
+    for a, name in enumerate(names):
+        xs = axes[name]
+        for k in range(len(xs) - 1):
+            others = [axes[n][0] for n in names]
+            others[a] = 0.5 * (xs[k] + xs[k + 1])
+            vals = dict(zip(names, others, strict=True))
+            e = env_at(vals)
+            direct = extractor(rd, primitive, control, env=e, **kwargs)
+            interp = fam.at(e)
+            for m in direct.outcomes:
+                err = max(err, float(np.max(np.abs(direct.choi(m) - interp.choi(m)))))
+    return InstrumentFamily(axes, tuple(grid), err, base_env)
+
+
+# ------------------------------------------------------------------------------------- caching
+def _save_instrument(path: Path, instr: Instrument) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    d_out, d_in = 2**instr.n_qubits_out, 2**instr.n_qubits_in
+    arrays: dict[str, Any] = {f"choi_{m}": instr.choi(m) for m in instr.outcomes}
+    meta = {
+        "n": [instr.n_qubits_in, instr.n_qubits_out, d_out, d_in],
+        "outcomes": sorted(instr.outcomes),
+        "erasure": sorted(instr.erasure_outcomes),
+        "bits": {m: list(b) for m, b in instr.classical_bits.items()},
+        "provenance": _provenance_json(instr.provenance),
+        "probabilities": {k: dict(v) for k, v in instr.probabilities_by_input.items()},
+        "effects": list(instr.effects_included),
+        "params": [
+            [p.path, p.value_si, p.uncertainty_si, p.source_layer, p.source_ref] for p in instr.params
+        ],
+        "approximations": [a.to_json() for a in instr.approximations],
+        "name": instr.name,
+    }
+    arrays["meta"] = np.array(json.dumps(meta, sort_keys=True))
+    tmp = path.with_suffix(".tmp.npz")
+    np.savez(tmp, **arrays)
+    tmp.replace(path)
+
+
+def _load_instrument(path: Path) -> Instrument:
+    with np.load(path, allow_pickle=False) as z:
+        meta = json.loads(str(z["meta"]))
+        chois = {m: np.asarray(z[f"choi_{m}"], dtype=np.complex128) for m in meta["outcomes"]}
+    nq_in, nq_out, d_out, d_in = meta["n"]
+    pv = meta["provenance"]
+    prov = Provenance(
+        pv["device_hash"], tuple(pv["component_ids"]), pv["control"], pv["fidelity_levels"],
+        pv["model_versions"], pv["qcsope_version"], int(pv["seed"]),
+    )  # fmt: skip
+    steps = tuple(
+        ApproximationStep(
+            a["from_tier"],
+            a["to_tier"],
+            a["method"],
+            tuple(a["discarded"]),
+            a["error_bound"],
+            a["justification"],
+        )
+        for a in meta["approximations"]
+    )
+    return Instrument(
+        nq_in,
+        nq_out,
+        {m: choi_to_kraus(c, d_out, d_in) for m, c in chois.items()},
+        frozenset(meta["erasure"]),
+        {m: tuple(b) for m, b in meta["bits"].items()},
+        prov,
+        meta["probabilities"],
+        tuple(meta["effects"]),
+        tuple(ResolvedParam(p[0], p[1], p[2], p[3], p[4]) for p in meta["params"]),
+        steps,
+        meta["name"],
+    )
