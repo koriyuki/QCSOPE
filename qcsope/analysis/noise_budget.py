@@ -65,11 +65,25 @@ _RULES: dict[str, tuple[tuple[str, str, object], ...]] = {
         ("qd_single_photon_source", "fiber_coupling_efficiency", 1.0),
         ("qd_single_photon_source", "filter_efficiency", 1.0),
     ),
-    "source_multiphoton": (("qd_single_photon_source", "reexcitation_coefficient", 0.0),),
+    "source_multiphoton": (
+        ("qd_single_photon_source", "reexcitation_coefficient", 0.0),
+        ("qd_single_photon_source", "laser_leakage_fraction", 0.0),
+    ),
+    "distinguishability": (
+        ("qd_single_photon_source", "pure_dephasing_rate_0K", 0.0),
+        ("qd_single_photon_source", "pure_dephasing_temperature_coefficient", 0.0),
+        ("qd_single_photon_source", "spectral_diffusion_std", 0.0),
+    ),
+    "delay_loss": (("fiber_delay_line", "loss", 0.0),),
     "waveguide_loss": (
         ("waveguide", "loss", 0.0),
         ("waveguide", "cross_section.loss", 0.0),
         ("mzi", "waveguide.loss", 0.0),
+        ("mzi", "coupler_a.excess_loss", 0.0),
+        ("mzi", "coupler_b.excess_loss", 0.0),
+        ("mzi", "coupler_a.waveguide.loss", 0.0),
+        ("mzi", "coupler_b.waveguide.loss", 0.0),
+        ("eo_phase_modulator", "insertion_loss", 0.0),
         ("fiber_coupler", "mode_overlap_efficiency", 1.0),
         ("polarizing_beam_splitter", "insertion_loss", 0.0),
         ("half_wave_plate", "insertion_loss", 0.0),
@@ -163,6 +177,20 @@ class NoiseBudget:
     method: str
     what_if: Mapping[str, Estimate] = field(default_factory=dict)
     note: str = f"{NOTE_ZH} / {NOTE_EN}"
+    #: 每個情境的 accepted_fraction（FBQC 路線）/ accepted fraction per scenario (FBQC route).
+    accepted: Mapping[str, float] = field(default_factory=dict)
+
+    def to_json(self) -> dict[str, object]:
+        return {
+            "metric": self.metric,
+            "method": self.method,
+            "total": self.total.to_json(),
+            "ideal": self.ideal.to_json(),
+            "contributions": {g: e.to_json() for g, e in self.ranked()},
+            "what_if": {k: e.to_json() for k, e in self.what_if.items()},
+            "accepted": dict(self.accepted),
+            "note": self.note,
+        }
 
     def ranked(self) -> list[tuple[str, Estimate]]:
         """依 |Δ| 排序 / sorted by |Δ|."""

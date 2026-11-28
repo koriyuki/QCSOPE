@@ -80,12 +80,21 @@ def test_ac_08_2_e030_insufficient_resources() -> None:
 
 
 def test_ac_08_2_e040_delay_lines_exhausted() -> None:
-    def one_each(d: dict[str, Any]) -> None:
-        d["fbqc"]["delay_lines"] = [{"component": c, "count": 1} for c in ("dl_20m", "dl_50m", "dl_100m")]
+    """同一時槽進入同一種延遲線的光子多於裝置數量 / more photons enter one line type in a slot than exist."""
 
-    dev = p2_device(edit=one_each)
-    compile_mbqc(ry_wires(1), dev, OPTS)  # 一條線剛好夠 / one wire just fits
-    assert _code(lambda: compile_mbqc(ry_wires(2), dev, OPTS)) == "COMP-E040"
+    def lines(n20: int) -> Any:
+        def edit(d: dict[str, Any]) -> None:
+            d["fbqc"]["delay_lines"] = [
+                {"component": "dl_20m", "count": n20},
+                {"component": "dl_50m", "count": 2},
+                {"component": "dl_100m", "count": 2},
+            ]
+
+        return edit
+
+    enough = compile_mbqc(ry_wires(1), p2_device(edit=lines(2)), OPTS)
+    assert enough.schedule.lines_used["dl_20m"] == 2
+    assert _code(lambda: compile_mbqc(ry_wires(1), p2_device(edit=lines(1)), OPTS)) == "COMP-E040"
 
 
 def test_ac_08_2_e041_deadline() -> None:

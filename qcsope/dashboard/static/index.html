@@ -1,0 +1,54 @@
+<!doctype html>
+<html lang="zh-Hant">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>QCSOPE 儀表板 · Dashboard</title>
+  <link rel="icon" href="data:,">
+  <link rel="stylesheet" href="/static/style.css">
+  <script src="/static/vendor/plotly-basic-2.35.2.min.js"></script>
+  <script type="module" src="/static/app.js"></script>
+</head>
+<body>
+  <header>
+    <div class="brand">QCSOPE <span class="muted">儀表板 · dashboard v1</span></div>
+    <nav>
+      <a href="#results" data-page="results">結果 Results</a>
+      <a href="#noise" data-page="noise">雜訊預算 Noise budget</a>
+      <a href="#failures" data-page="failures">失敗率 Failure rates</a>
+    </nav>
+    <label class="run-picker">Run
+      <select id="run-select" aria-label="run"></select>
+    </label>
+  </header>
+  <main>
+    <p class="term">所有結果來自<strong>有效模型（effective model）</strong>，不是完整物理模擬。
+      All results come from an <strong>effective model</strong>, not a complete physical simulation.</p>
+    <section id="page-results" class="page" data-page="results">
+      <h1>結果 · Results</h1>
+      <div id="results-summary" class="cards"></div>
+      <div class="grid">
+        <div id="chart-counts" class="chart"></div>
+        <div id="chart-classes" class="chart"></div>
+      </div>
+    </section>
+    <section id="page-noise" class="page" data-page="noise" hidden>
+      <h1>雜訊預算 · Noise budget</h1>
+      <p id="noise-note" class="note"></p>
+      <div class="grid">
+        <div id="chart-waterfall" class="chart"></div>
+        <div id="chart-accepted" class="chart"></div>
+      </div>
+    </section>
+    <section id="page-failures" class="page" data-page="failures" hidden>
+      <h1>失敗率 · Failure rates</h1>
+      <div id="failures-summary" class="cards"></div>
+      <div class="grid">
+        <div id="chart-primitives" class="chart"></div>
+        <div id="chart-aborts" class="chart"></div>
+      </div>
+    </section>
+    <p id="status" class="status" role="status"></p>
+  </main>
+</body>
+</html>

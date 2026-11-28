@@ -53,16 +53,17 @@ timing:
 fbqc:
   # 資源態產生器：原型前綴 → 可用數量 / resource-state generators: prototype prefix → copies
   generators:
-    ghz3: {primitive: ghz3_heralded, count: 8192}
-    ghz3h: {primitive: ghz3h_heralded, count: 8192}
+    ghz3: {primitive: ghz3_heralded, count: 16384}
+    ghz3h: {primitive: ghz3h_heralded, count: 16384}
+  # 數量足以容納 Grover-3（CP9）/ counts sized for Grover-3 (CP9)
   fusion:
-    II: {primitive: fusion_II, count: 64}
-    II_boosted: {primitive: fusion_II_boosted, count: 16}
+    II: {primitive: fusion_II, count: 256}
+    II_boosted: {primitive: fusion_II_boosted, count: 256}
   measurement:
     # XY 平面量測：mx_static 以熱光 MZI 設定（不可 feed-forward），mx_eo 以 EO 相位調變
     # XY-plane measurement: mx_static set by a thermo-optic MZI (no feed-forward), mx_eo by EO phase
-    mx_static: {modules: [mxt0, mxt1], count: 64}
-    mx_eo: {modules: [mxe0, mxe1], count: 32}
+    mx_static: {modules: [mxt0, mxt1], count: 128}
+    mx_eo: {modules: [mxe0, mxe1], count: 128}
     mz: {modules: [mz0, mz1], count: 64}
   switch: {component: sw_proto, count: 65536}
   delay_lines:
@@ -73,6 +74,9 @@ fbqc:
     - {component: dl_20m, count: 8}
     - {component: dl_50m, count: 8}
     - {component: dl_100m, count: 4}
+    # 較長的線供 fusion 等待夥伴與主機路徑 / longer lines for fusion partners and the host route
+    - {component: dl_200m, count: 8}
+    - {component: dl_500m, count: 4}
   feedforward:
     # 偵測 → 時間標記 → 控制器 → EO 致動器 / detection → time tagger → controller → EO actuator
     fpga: {tagger: tt0, controller: fpga0}
@@ -270,7 +274,7 @@ W("""  # ---- M-to-1 開關樹的 EO 開關原型（每級一個）/ EO switch p
       switching_time: {value: 1, unit: ns}       # [verify]
       v_pi: {value: 2.0, unit: V}
     ports: {in0: {kind: optical_in}, in1: {kind: optical_in}, out0: {kind: optical_out}, out1: {kind: optical_out}, drive: {kind: electrical_in}}""")
-for length in (1, 2, 5, 10, 20, 50, 100):
+for length in (1, 2, 5, 10, 20, 50, 100, 200, 500):
     W(f"""  - id: dl_{length}m
     type: fiber_delay_line
     fidelity: L1

@@ -23,6 +23,7 @@ __all__ = [
     "B1_LABEL_EN",
     "B1_LABEL_ZH",
     "Estimate",
+    "ModelUncertainty",
     "Result",
     "classical_fidelity",
     "total_variation",
@@ -110,6 +111,47 @@ def total_variation(p: Mapping[str, float], q: Mapping[str, float]) -> float:
     return 0.5 * float(sum(abs(p.get(k, 0.0) - q.get(k, 0.0)) for k in keys))
 
 
+@dataclass(frozen=True)
+class ModelUncertainty:
+    """模型不確定度區間（spec §7.17 規則 3），與統計誤差分開 / model-uncertainty band, kept apart from
+    the statistical error.
+
+    以參數不確定度（製程分布）抽樣 ``n_ensemble`` 個裝置實例重跑同一程式：``band`` 為實例間的
+    2.5–97.5 % 分位數，``model_std`` 為實例間標準差，``statistical_std`` 為單次執行的平均統計誤差。
+    The same program re-run on ``n_ensemble`` device instances sampled from the parameter
+    uncertainties (fabrication distributions): ``band`` holds the 2.5–97.5 % quantiles across
+    instances, ``model_std`` their spread, ``statistical_std`` the mean per-run statistical error.
+    """
+
+    metric: str
+    nominal: float
+    values: tuple[float, ...]
+    band: tuple[float, float]
+    model_std: float
+    statistical_std: float
+    n_ensemble: int
+    term: str = "effective model"
+
+    def to_json(self) -> dict[str, Any]:
+        return {
+            "metric": self.metric,
+            "nominal": self.nominal,
+            "values": list(self.values),
+            "band": list(self.band),
+            "model_std": self.model_std,
+            "statistical_std": self.statistical_std,
+            "n_ensemble": self.n_ensemble,
+            "term": self.term,
+        }
+
+    def show(self) -> str:
+        return (
+            f"{self.metric} = {self.nominal:.4g}  (統計 statistical ± {self.statistical_std:.2g}; "
+            f"模型 model band [{self.band[0]:.4g}, {self.band[1]:.4g}], σ_model = {self.model_std:.2g}, "
+            f"n = {self.n_ensemble}; {self.term})"
+        )
+
+
 @dataclass
 class Result:
     """一次執行的結果 / the result of one run.
@@ -126,6 +168,12 @@ class Result:
     events: EventBatch | None = None
     physical_ir_json: dict[str, Any] | None = None
     exact: dict[str, float] | None = field(default=None)
+    #: 重要性抽樣的權重：位元串 → (Σw, Σw²)；None 表示每個 shot 權重相同 / importance weights per
+    #: key (Σw, Σw²); None means unit weights.
+    weights: dict[str, tuple[float, float]] | None = field(default=None)
+    #: 在另一個裝置實例（seed）上重跑同一程式的函式（後端提供）/ re-runs the program on another
+    #: device instance (set by the backend).
+    rerun: Callable[[int], Result] | None = field(default=None, repr=False, compare=False)
 
     # -- counts ----------------------------------------------------------------------------------
     @property
@@ -144,6 +192,8 @@ class Result:
 
     @property
     def accepted_fraction(self) -> float:
+        if self.weights is not None and "accepted_fraction" in self.manifest:
+            return float(self.manifest["accepted_fraction"])
         return self.shot_classes["accepted"] / self.n_shots if self.n_shots else 0.0
 
     @property
@@ -164,11 +214,24 @@ class Result:
                 if name != "accepted":
                     out[name] = v / n
             return out
+        if self.weights is not None:
+            tot = sum(w for w, _ in self.weights.values())
+            return {k: w / tot for k, (w, _) in sorted(self.weights.items())} if tot > 0 else {}
         n_acc = sum(counts.values())
         return {k: v / n_acc for k, v in counts.items()} if n_acc else {}
 
     def success_probability(self, predicate: Callable[[str], bool]) -> Estimate:
-        """accepted shot 中滿足條件的比例（Wilson 95 %）/ fraction of accepted shots satisfying predicate."""
+        """accepted shot 中滿足條件的比例（Wilson 95 %；加權時以比例估計量的 delta 方法）/ fraction of
+        accepted shots satisfying predicate (Wilson 95 %; delta method for weighted results)."""
+        if self.weights is not None:
+            tot = sum(w for w, _ in self.weights.values())
+            if tot <= 0:
+                return Estimate(0.0, 0.0, 1.0, 1.0, 0, "weighted")
+            p = sum(w for k, (w, _) in self.weights.items() if predicate(k)) / tot
+            var = sum(((1.0 if predicate(k) else 0.0) - p) ** 2 * w2 for k, (_, w2) in self.weights.items())
+            se = math.sqrt(max(var, 0.0)) / tot
+            n_eff = int(tot * tot / max(sum(w2 for _, w2 in self.weights.values()), 1e-300))
+            return Estimate(p, max(0.0, p - _Z95 * se), min(1.0, p + _Z95 * se), se, n_eff, "weighted")
         counts = self.counts
         n = sum(counts.values())
         k = sum(v for b, v in counts.items() if predicate(b))
@@ -182,6 +245,12 @@ class Result:
 
     def _bootstrap(self, stat: Callable[[Mapping[str, float]], float]) -> Estimate:
         counts = self.counts
+        if self.weights is not None:
+            probs = self.probabilities()
+            n_eff = sum(w for w, _ in self.weights.values()) ** 2 / max(
+                sum(w2 for _, w2 in self.weights.values()), 1e-300
+            )
+            counts = {k: max(1, round(v * n_eff)) for k, v in probs.items()}
         keys = sorted(counts)
         n = sum(counts.values())
         if n == 0:
@@ -193,6 +262,84 @@ class Result:
         vals = np.array([stat(dict(zip(keys, row, strict=True))) for row in samples])
         lo, hi = np.quantile(vals, [0.025, 0.975])
         return Estimate(float(value), float(lo), float(hi), float(vals.std(ddof=1)), n, "bootstrap")
+
+    # -- model uncertainty (spec §7.17) ---------------------------------------------------------------
+    def model_uncertainty(
+        self,
+        n_ensemble: int = 8,
+        metric: Callable[[Result], float] | None = None,
+        metric_name: str = "metric",
+        seed: int = 1000,
+    ) -> ModelUncertainty:
+        """模型不確定度區間：在 ``n_ensemble`` 個由參數不確定度抽樣的裝置實例上重跑（spec §7.17）。
+        Model-uncertainty band from re-runs on ``n_ensemble`` device instances sampled from the
+        parameter uncertainties (spec §7.17).
+
+        Args:
+            metric: Result → 數值；預設為最常見位元串的機率 / Result → value; defaults to the
+                probability of the most frequent key.
+        Raises:
+            ValueError: 此結果不是由可重跑的後端產生 / the result has no re-run hook.
+        """
+        if self.rerun is None:
+            raise ValueError(
+                "此 Result 沒有重跑函式（只有後端產生的結果可估計模型不確定度）/ this Result has no re-run hook"
+            )
+        if metric is None:
+            probs = self.probabilities()
+            top = max(probs, key=lambda k: probs[k]) if probs else ""
+            metric_name = metric_name if metric_name != "metric" else f"P({top})"
+
+            def metric(r: Result) -> float:
+                return r.probabilities().get(top, 0.0)
+
+        nominal = float(metric(self))
+        vals: list[float] = []
+        stats: list[float] = []
+        for k in range(int(n_ensemble)):
+            r = self.rerun(seed + k)
+            vals.append(float(metric(r)))
+            stats.append(r._stat_error(metric))
+        arr = np.array(vals)
+        lo, hi = (float(x) for x in np.quantile(arr, [0.025, 0.975]))
+        return ModelUncertainty(
+            metric_name,
+            nominal,
+            tuple(vals),
+            (lo, hi),
+            float(arr.std(ddof=1)) if len(arr) > 1 else 0.0,
+            float(np.mean(stats)) if stats else 0.0,
+            int(n_ensemble),
+        )
+
+    def _stat_error(self, metric: Callable[[Result], float]) -> float:
+        """以 bootstrap 估計指標的統計誤差 / bootstrap statistical error of a metric."""
+        probs = self.probabilities()
+        keys = sorted(probs)
+        if not keys:
+            return 0.0
+        n = (
+            max(
+                1,
+                int(
+                    sum(w for w, _ in self.weights.values()) ** 2
+                    / max(sum(w2 for _, w2 in self.weights.values()), 1e-300)
+                ),
+            )
+            if self.weights is not None
+            else max(1, sum(self.counts.values()))
+        )
+        p = np.array([probs[k] for k in keys])
+        rng = np.random.default_rng(0)
+        out = []
+        for row in rng.multinomial(n, p / p.sum(), size=100) / n:
+            fake = Result(
+                self.decoded,
+                self.manifest,
+                weights={k: (float(v), float(v) ** 2) for k, v in zip(keys, row, strict=True)},
+            )
+            out.append(metric(fake))
+        return float(np.std(out, ddof=1))
 
     def fidelity_to(self, reference: Mapping[str, float]) -> Estimate:
         """古典（Bhattacharyya）fidelity，只用 accepted shot / classical fidelity on accepted shots."""

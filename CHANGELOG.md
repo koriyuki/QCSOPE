@@ -5,6 +5,21 @@
 
 ## [Unreleased]
 
+### CP9 — Grover（無 QEC）、noise budget 與儀表板 v1 · Grover, noise budget and dashboard v1
+
+- `qcsope.algorithms.grover`：2／3 qubit Grover（cz／ccz oracle 與 diffusion）、`theoretical_success`（sin²((2k+1)θ)，純數學）· Grover circuits
+- 排程（P6）改為串流（just-in-time）：資源態在第一次使用前才產生，fusion 等待夥伴的光子也佔用延遲線（`wait_line`、`wait_transmission`），COMP-E040 依每個時槽的同時使用數判定；P2 裝置加大產生器／模組數量並新增 200 m、500 m 延遲線，使 Grover-3 可編譯 · streaming schedule
+- 成本模型以 `log_success` 保存極小的成功率（文獻 Grover-3 約 10⁻²⁶⁶）；延遲線不夠長改以旗標判定 COMP-E041，不再因損耗四捨五入成 1 而誤判 · log-domain success
+- T1：`condition_on_fusions=True` 的重要性抽樣只走 fusion 成功、未 erasure 的分支，每條軌跡帶權重 w = Π P(允許結果)，對任何輸入態不偏（加權 accepted_fraction、delta 方法的條件機率與有效樣本數）；Kraus 列堆疊成單次 matmul（約 2 倍快）；SIM-E005 · importance sampling and faster instruments
+- `VirtualBackend(sampling="auto")`：預期接受 shot < 50 時自動改用重要性抽樣，`Result.weights` 帶權重，manifest 記錄 `sampling`、`presurvival`、`effective_samples`、`predicted_log_success`；`Result.rerun` 在其他製程實例上重跑 · automatic importance sampling
+- `Result.model_uncertainty()` → `ModelUncertainty`：在 n 個製程實例上重跑得到模型不確定度區間，與 bootstrap 統計誤差分開回報（§7.17）· model-uncertainty bands
+- `qcsope.analysis.fbqc`：`fbqc_report`（accepted_fraction、P(success | accepted)、TVD、資源、成本與中止預算）、`fbqc_noise_budget`（ablation；只改被模擬裝置的參數或固定環境，所有群組理想時回到理想值）、`fbqc_failure_rates`；`NoiseBudget.accepted` 與 `to_json()`；noise budget 群組補上光源多光子、可區分性、延遲線損耗、MZI 內耦合器損耗與 EO 調變器插入損耗 · FBQC report and budget
+- 修正：`mx_static` 的相移器目標相位現在扣除已知模型預測的靜態相位（L2 晶片溫度造成約 0.17 rad 的系統性量測角誤差）；T1 的延遲線損耗改由被模擬的裝置計算，不再沿用編譯器模型的值 · fixes
+- `qcsope.dashboard` v1：run bundle（`manifest`／`results`／`noise_budget`／`failure_rates` JSON，含 schema）、`RunStore`、FastAPI 伺服器（只綁定 127.0.0.1）、`qcsope dashboard` 指令；前端為原生 ES module + 隨附的 Plotly.js 2.35.2（basic，MIT），三頁 Results（計數 vs 理想、shot 分類、統計誤差與模型不確定度分開顯示）、Noise budget（瀑布圖與不可相加附註）、Failure rates（各基元成功率、中止原因）· dashboard v1
+- 測試 AC-09.1–AC-09.6：L0 Grover-2 四個標記值成功率 1.0、Grover-3 0.9453（CI 一個、nightly 全部八個）；文獻預設報告；ablation 全理想 = 1.0 且各群組貢獻 ≥ −3σ；Playwright 煙霧測試（每頁無 console error、圖表數正確）與 API 合約測試；效能預算（Grover-2 文獻 10⁴ shots 約 70 s；Grover-3 10⁴ shots 約 40 min，nightly）；模型不確定度 · acceptance tests
+- CI：test job 安裝 `[dashboard]`，新增 e2e job 執行 Playwright 煙霧測試；import-linter 分層把 `qcsope.cli` 放在 `qcsope.dashboard` 之上（`qcsope dashboard` 指令需要匯入儀表板）· CI e2e job and layer order
+- 已知限制：模型不確定度目前只來自製程分布（QHDL 設計值的 `uncertainty` 欄位尚未抽樣）；Grover-3 每條軌跡約 0.2 s（最多 21 個同時存活 qubit）· known limitations
+
 ### CP8 — MBQC 編譯器與 T1 引擎 · MBQC compiler and the T1 engine
 
 - P2 `qcsope.compiler.native`：電路 → J(α)/CZ/MZ 原生指令（ZXZ Euler，多 qubit 巨集含 ccx/ccz/cswap），`rules.yaml` 角度化簡規則 · native decomposition with YAML rewrite rules

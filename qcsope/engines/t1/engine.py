@@ -21,7 +21,7 @@ trajectory by weight.
 from __future__ import annotations
 
 import math
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any, Protocol
 
@@ -71,6 +71,9 @@ class Outcome:
     bits: tuple[int, ...]
     probability: float
     erased: bool
+    #: 條件化抽樣時，允許結果的總機率（重要性權重因子）/ total probability of the allowed outcomes
+    #: under conditioned sampling (importance-weight factor); 1 otherwise.
+    weight: float = 1.0
 
 
 @dataclass
@@ -200,6 +203,12 @@ class T1Result:
     max_live: int
     records: tuple[Mapping[str, Any], ...] = ()
     presurvival: float = 1.0
+    #: 重要性權重（``condition_on_fusions``）：位元字串 → Σw；None 表示每條軌跡權重 1 /
+    #: importance weights (``condition_on_fusions``): key → Σw; None means unit weights.
+    weights: Mapping[str, float] | None = None
+    weight_sq_sum: float = 0.0
+    #: 每個位元字串的 Σw²（加權比例的誤差）/ Σw² per key (errors of weighted proportions)
+    weights_sq: Mapping[str, float] | None = None
 
     @property
     def accepted(self) -> int:
@@ -207,25 +216,69 @@ class T1Result:
 
     @property
     def conditioned(self) -> bool:
-        return self.presurvival < 1.0
+        return self.presurvival < 1.0 or self.weights is not None
+
+    @property
+    def weighted(self) -> bool:
+        return self.weights is not None
 
     @property
     def accepted_fraction(self) -> float:
-        """被接受的比例（條件化時乘上 presurvival）/ accepted fraction (times presurvival if conditioned)."""
-        return self.presurvival * self.accepted / self.shots if self.shots else 0.0
-
-    def accepted_fraction_sigma(self) -> float:
-        """二項標準差 / binomial standard error."""
+        """被接受的比例（條件化時乘上 presurvival 與平均權重）/ accepted fraction (times the presurvival
+        and the mean importance weight when conditioned)."""
         if not self.shots:
             return 0.0
-        q = self.accepted / self.shots
-        return self.presurvival * math.sqrt(max(q * (1.0 - q), 1e-300) / self.shots)
+        if self.weights is not None:
+            return self.presurvival * sum(self.weights.values()) / self.shots
+        return self.presurvival * self.accepted / self.shots
+
+    def accepted_fraction_sigma(self) -> float:
+        """標準差（二項，或加權估計的樣本標準差）/ standard error (binomial, or of the weighted mean)."""
+        if not self.shots:
+            return 0.0
+        n = self.shots
+        if self.weights is not None:
+            mean = sum(self.weights.values()) / n
+            var = max(self.weight_sq_sum / n - mean * mean, 0.0)
+            return self.presurvival * math.sqrt(var / n)
+        q = self.accepted / n
+        return self.presurvival * math.sqrt(max(q * (1.0 - q), 1e-300) / n)
+
+    def conditional(self, keys: Iterable[str]) -> tuple[float, float]:
+        """P(key ∈ keys | accepted) 與標準差（加權時用比例估計量的 delta 方法）/ the conditional
+        probability of a key set and its standard error (delta method for the weighted ratio)."""
+        sel = set(keys)
+        if self.weights is None:
+            n = self.accepted
+            if not n:
+                return 0.0, 0.0
+            k = sum(v for key, v in self.counts.items() if key in sel)
+            p = k / n
+            return p, math.sqrt(max(p * (1 - p), 1e-300) / n)
+        tot = sum(self.weights.values())
+        if tot <= 0:
+            return 0.0, 0.0
+        p = sum(v for key, v in self.weights.items() if key in sel) / tot
+        sq = self.weights_sq or {}
+        var = sum(((1.0 if key in sel else 0.0) - p) ** 2 * w2 for key, w2 in sq.items()) / (tot * tot)
+        return p, math.sqrt(max(var, 0.0))
+
+    def effective_samples(self) -> float:
+        """加權估計的有效樣本數 (Σw)²/Σw² / effective sample size of the weighted estimate."""
+        if self.weights is None:
+            return float(self.accepted)
+        tot = sum(self.weights.values())
+        return tot * tot / self.weight_sq_sum if self.weight_sq_sum > 0 else 0.0
 
     @property
     def abort_rate(self) -> float:
         return 1.0 - self.accepted_fraction
 
     def probabilities(self) -> dict[str, float]:
+        """被接受 shot 的條件分布（加權時以權重）/ distribution over accepted shots (weighted if so)."""
+        if self.weights is not None:
+            tot = sum(self.weights.values())
+            return {k: v / tot for k, v in sorted(self.weights.items())} if tot > 0 else {}
         n = self.accepted
         return {k: v / n for k, v in sorted(self.counts.items())} if n else {}
 
@@ -252,6 +305,7 @@ class T1Engine:
         self.state = TrajectoryState()
         self.peak_live = 0
         self._purif: dict[int, tuple[NDArray[np.float64], ComplexArray]] = {}
+        self._stack: dict[int, tuple[Any, list[str], ComplexArray]] = {}
 
     # -- state management ------------------------------------------------------------------------
     def reset(self) -> None:
@@ -309,36 +363,77 @@ class T1Engine:
         out = np.tensordot(kt, st.psi, axes=(list(range(1, n + 1)), axes))
         return np.asarray(out, dtype=np.complex128)
 
-    def apply_instrument(self, qubits: Sequence[int], instr: KrausInstrument) -> Outcome:
-        """依 Kraus 機率抽樣並作用（輸出 qubit 數為 0：破壞性）/ sample and apply a destructive instrument."""
-        st = self.state
-        if any(int(q) in st.erased for q in qubits):
-            for q in qubits:
-                self._drop(int(q))
-            return Outcome("erased", (), 0.0, True)
-        branches: list[tuple[str, ComplexArray, float]] = []
+    def _stacked(self, instr: KrausInstrument, n: int) -> tuple[list[str], ComplexArray]:
+        """把所有 Kraus 列向量堆成一個矩陣（快取）/ stack every Kraus row into one matrix (cached)."""
+        hit = self._stack.get(id(instr))
+        if hit is not None and hit[0] is instr:
+            return hit[1], hit[2]
+        labels: list[str] = []
+        rows: list[ComplexArray] = []
         for label, ks in instr.outcomes.items():
             for k in ks:
-                if k.shape[0] != 1:
+                kr = np.asarray(k, dtype=np.complex128)
+                if kr.shape[0] != 1:
                     raise SimulationError(
                         "SIM-E004",
                         "T1 只支援破壞性 instrument（輸出 0 個 qubit）",
                         "T1 supports destructive instruments only (zero output qubits)",
                     )
-                phi = self._contract(qubits, k)
-                p = float(np.vdot(phi, phi).real)
-                if p > 0.0:
-                    branches.append((label, phi, p))
-        ps = np.array([b[2] for b in branches])
-        total = float(ps.sum())
-        idx = int(self.rng.choice(len(branches), p=ps / total))
-        label, phi, p = branches[idx]
-        prob = sum(b[2] for b in branches if b[0] == label) / total
-        rest = [lab for lab in st.labels if lab not in {int(q) for q in qubits}]
-        st.psi = phi.reshape(phi.shape[1:]) / math.sqrt(p)
-        st.labels = rest
+                labels.append(label)
+                rows.append(kr.reshape(2**n))
+        stack = np.array(rows, dtype=np.complex128)
+        if len(self._stack) > 4096:
+            self._stack.clear()
+        self._stack[id(instr)] = (instr, labels, stack)
+        return labels, stack
+
+    def apply_instrument(
+        self,
+        qubits: Sequence[int],
+        instr: KrausInstrument,
+        allow: Callable[[str], bool] | None = None,
+    ) -> Outcome:
+        """依 Kraus 機率抽樣並作用（輸出 qubit 數為 0：破壞性）/ sample and apply a destructive instrument.
+
+        ``allow`` 給定時只在允許的結果中抽樣，``Outcome.weight`` 為允許結果的總機率（重要性抽樣，
+        對任何輸入態都無偏）。
+        With ``allow`` only allowed outcomes are sampled and ``Outcome.weight`` is their total
+        probability (importance sampling, unbiased for any input state).
+        """
+        st = self.state
+        if any(int(q) in st.erased for q in qubits):
+            for q in qubits:
+                self._drop(int(q))
+            return Outcome("erased", (), 0.0, True)
+        labels, kstack = self._stacked(instr, len(qubits))
+        axes = [st.labels.index(int(q)) for q in qubits]
+        n = len(qubits)
+        rest_shape = tuple(d for i, d in enumerate(st.psi.shape) if i not in axes)
+        mat = np.moveaxis(st.psi, axes, list(range(n))).reshape(2**n, -1)
+        out = kstack @ mat  # (R, rest)
+        probs = np.einsum("ij,ij->i", out.real, out.real) + np.einsum("ij,ij->i", out.imag, out.imag)
+        total = float(probs.sum())
+        weight = 1.0
+        mask = probs > 0.0
+        if allow is not None:
+            ok = np.array([allow(lab) for lab in labels], dtype=bool)
+            mass = float(probs[ok & mask].sum())
+            if mass <= 0.0:
+                for q in qubits:
+                    self._drop(int(q))
+                return Outcome("none_allowed", (), 0.0, True, 0.0)
+            weight = mass / total
+            mask &= ok
+            total = mass
+        ps = np.where(mask, probs, 0.0)
+        idx = int(self.rng.choice(len(ps), p=ps / total))
+        label = labels[idx]
+        p = float(probs[idx])
+        prob = float(sum(ps[j] for j in range(len(ps)) if labels[j] == label)) / total
+        st.psi = out[idx].reshape(rest_shape) / math.sqrt(p)
+        st.labels = [lab for i, lab in enumerate(st.labels) if i not in axes]
         erased = label in instr.erasure_outcomes or label == "invalid"
-        return Outcome(label, tuple(instr.classical_bits.get(label, ())), prob, erased)
+        return Outcome(label, tuple(instr.classical_bits.get(label, ())), prob, erased, weight)
 
     def _drop(self, q: int) -> None:
         """移除一個 erasure qubit（對其求跡：以 Z 基底抽樣投影）/ remove an erased qubit."""
@@ -367,6 +462,7 @@ class T1Engine:
         *,
         record: bool = False,
         condition_on_heralds: bool = False,
+        condition_on_fusions: bool = False,
     ) -> T1Result:
         """執行 shots 條軌跡 / run ``shots`` trajectories.
 
@@ -377,7 +473,21 @@ class T1Engine:
         pre-sampled in vectorized form and only survivors are simulated, which is statistically
         identical. With ``condition_on_heralds=True`` every trajectory is conditioned on those events
         and their probability is recorded analytically as ``presurvival`` (variance reduction).
+
+        ``condition_on_fusions=True``（需搭配 ``condition_on_heralds``）另外只抽樣 fusion 成功與量測未被
+        erasure 的分支，每條軌跡帶重要性權重 w = Π P(允許結果)；被接受比例 = presurvival × 平均 w，
+        條件分布以 w 加權。對任何輸入態都無偏，用於成功率極小（例如 10⁻²⁰）的深電路。
+        ``condition_on_fusions=True`` (with ``condition_on_heralds``) additionally samples only fusion
+        successes and non-erased measurements, giving each trajectory an importance weight
+        w = Π P(allowed); accepted fraction = presurvival × mean w and the conditional distribution is
+        w-weighted. Unbiased for any input state; meant for deep circuits with tiny success rates.
         """
+        if condition_on_fusions and not condition_on_heralds:
+            raise SimulationError(
+                "SIM-E005",
+                "condition_on_fusions 需要 condition_on_heralds=True",
+                "condition_on_fusions requires condition_on_heralds=True",
+            )
         events: list[tuple[str, float]] = []
         for s in pattern.steps:
             if isinstance(s, PrepStep):
@@ -401,22 +511,34 @@ class T1Engine:
                 survive &= ok
             n_sim = int(np.sum(survive))
         counts: dict[str, int] = {}
+        weights: dict[str, float] = {}
+        weights_sq: dict[str, float] = {}
+        w2 = 0.0
         records: list[dict[str, Any]] = []
         for _ in range(n_sim):
             try:
-                bits, rec = self._trajectory(pattern, record)
+                bits, rec = self._trajectory(pattern, record, condition_on_fusions)
             except _Abort as a:
                 aborts[a.reason] = aborts.get(a.reason, 0) + 1
                 continue
             key = "".join(str(b) for b in bits)
             counts[key] = counts.get(key, 0) + 1
+            if condition_on_fusions:
+                w = float(rec["weight"])
+                weights[key] = weights.get(key, 0.0) + w
+                weights_sq[key] = weights_sq.get(key, 0.0) + w * w
+                w2 += w * w
             if record:
                 records.append(rec)
         return T1Result(
-            dict(sorted(counts.items())), int(shots), aborts, self.peak_live, tuple(records), presurvival
-        )
+            dict(sorted(counts.items())), int(shots), aborts, self.peak_live, tuple(records), presurvival,
+            dict(sorted(weights.items())) if condition_on_fusions else None, w2,
+            dict(sorted(weights_sq.items())) if condition_on_fusions else None,
+        )  # fmt: skip
 
-    def _trajectory(self, pattern: ExecutablePattern, record: bool) -> tuple[list[int], dict[str, Any]]:
+    def _trajectory(
+        self, pattern: ExecutablePattern, record: bool, conditioned: bool = False
+    ) -> tuple[list[int], dict[str, Any]]:
         self.reset()
         env = pattern.sample_env(self.rng) if pattern.sample_env is not None else None
 
@@ -428,7 +550,12 @@ class T1Engine:
         raw: dict[str, int] = self.state.frame.raw
         steps_by_signal: dict[str, MeasStep] = {s.signal: s for s in pattern.steps if isinstance(s, MeasStep)}
 
+        resolved: dict[str, int] = {}
+
         def value(name: str) -> int:
+            hit = resolved.get(name)
+            if hit is not None:
+                return hit
             if name not in raw:
                 raise AssertionError(f"signal {name} not yet available / signal 尚未取得")
             s = steps_by_signal.get(name)
@@ -437,7 +564,10 @@ class T1Engine:
                 v ^= s.z_const
                 for z in s.z_signals:
                     v ^= value(z)
+            resolved[name] = v
             return v
+
+        weight = 1.0
 
         bits = [0] * pattern.n_clbits
         rec: dict[str, Any] = {"env": env, "measurements": {}}
@@ -450,7 +580,9 @@ class T1Engine:
                 k = int(self.rng.choice(len(w), p=w)) if len(w) > 1 else 0
                 self._add(s.qubits, v[:, k])
             elif isinstance(s, FuseStep):
-                out = self.apply_instrument(s.qubits, pattern.fusion(s.key, env_for()))
+                fi = pattern.fusion(s.key, env_for())
+                out = self.apply_instrument(s.qubits, fi, _fusion_success(fi) if conditioned else None)
+                weight *= out.weight
                 if out.erased:
                     raise _Abort("fusion_erased")
                 if not out.label.startswith("success"):
@@ -465,7 +597,8 @@ class T1Engine:
                         sx ^= value(x)
                     angle = -s.angle if sx else s.angle
                 instr = pattern.measurement(s.module, angle, env_for(), s.copy)
-                out = self.measure(s.qubit, instr, angle)
+                out = self.apply_instrument((s.qubit,), instr, _not_erased(instr) if conditioned else None)
+                weight *= out.weight
                 if out.erased:
                     raise _Abort("measurement_erased")
                 raw[s.signal] = out.bits[0]
@@ -476,4 +609,15 @@ class T1Engine:
                     for x in s.x_signals:
                         b ^= value(x)
                     bits[s.clbit] = b
+        rec["weight"] = weight
         return bits, rec
+
+
+def _fusion_success(instr: KrausInstrument) -> Callable[[str], bool]:
+    erased = instr.erasure_outcomes
+    return lambda label: label.startswith("success") and label not in erased
+
+
+def _not_erased(instr: KrausInstrument) -> Callable[[str], bool]:
+    erased = instr.erasure_outcomes
+    return lambda label: label not in erased and label != "invalid"

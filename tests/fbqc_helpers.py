@@ -118,3 +118,17 @@ def random_circuit(rng: np.random.Generator, n: int, depth: int, measure: bool =
 
 def binomial_sigma(p: float, n: int) -> float:
     return math.sqrt(max(p * (1.0 - p), 1e-12) / n)
+
+
+def p2_backend(
+    preset: str | None = "ideal",
+    *,
+    overrides: dict[str, Any] | None = None,
+    seed: int = 1,
+    sampling: str = "auto",
+) -> Any:
+    """P2 裝置上的 VirtualBackend（T1）/ a VirtualBackend (T1) on the P2 device."""
+    from qcsope.backends import VirtualBackend
+
+    dev = device_from_mapping(copy.deepcopy(_doc()), preset=preset, overrides=overrides, base_dir=P2.parent)
+    return VirtualBackend(dev, tier="T1", seed=seed, sampling=sampling)  # type: ignore[arg-type]

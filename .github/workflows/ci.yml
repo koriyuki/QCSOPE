@@ -65,7 +65,7 @@ jobs:
           cache: pip
           cache-dependency-path: pyproject.toml
       - name: Install (AC-00.1)
-        run: python -m pip install --upgrade pip && pip install -e ".[dev]"
+        run: python -m pip install --upgrade pip && pip install -e ".[dev,dashboard]"
       - name: Import check (AC-00.1)
         run: python -c "import qcsope; print('qcsope', qcsope.__version__)"
       - name: pytest (not slow)
@@ -89,3 +89,21 @@ jobs:
         with:
           name: coverage-xml
           path: coverage.xml
+
+  e2e:
+    name: e2e (dashboard Playwright smoke, AC-09.4)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: pyproject.toml
+      - name: Install
+        run: python -m pip install --upgrade pip && pip install -e ".[dev,dashboard]" "playwright>=1.45"
+      - name: Install Chromium
+        run: python -m playwright install --with-deps chromium
+      - name: Playwright smoke
+        run: pytest tests/dashboard -p no:xdist --timeout=600 -rs

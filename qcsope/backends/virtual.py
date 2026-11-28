@@ -19,6 +19,7 @@ Jobs run synchronously; checkpoint / resume and multiprocessing arrive in CP10 (
 
 from __future__ import annotations
 
+import copy
 import hashlib
 import time
 import uuid
@@ -60,6 +61,8 @@ __all__ = ["BackendCapabilities", "Job", "VirtualBackend"]
 Program = CompiledProgram | QuantumCircuit | LogicalIR
 Runnable = CompiledProgram | QuantumCircuit | LogicalIR | PhysicalIR | MBQCProgram
 _MULTI = {"cx", "cz", "ccx", "ccz", "swap", "cswap"}
+#: auto 抽樣：預期接受 shot 少於此數時改用重要性抽樣 / auto sampling threshold (expected accepted shots).
+_MIN_EXPECTED_ACCEPTED = 50.0
 
 
 @dataclass(frozen=True)
@@ -109,6 +112,10 @@ class VirtualBackend:
             部分（數位分身）/ ``"sampled"`` draws fabrication error; ``"known"`` simulates the known
             part only (digital twin).
         calibration: 疊加到裝置上的 calibration overlay / calibration overlays to apply.
+        sampling: T1 的抽樣方式：``"direct"`` 直接抽樣；``"fusions"`` 對預告與 fusion 成功做重要性抽樣
+            （結果帶權重）；``"auto"``（預設）在預期接受 shot 數少於 50 時用 ``"fusions"`` / T1
+            sampling: direct, importance sampling of heralds and fusion success (weighted results), or
+            automatic (importance sampling when fewer than 50 accepted shots are expected).
     """
 
     def __init__(
@@ -121,6 +128,7 @@ class VirtualBackend:
         keep_events: bool = True,
         fabrication: Literal["sampled", "known"] = "sampled",
         calibration: Overlay | Sequence[Overlay] | None = None,
+        sampling: Literal["auto", "direct", "fusions"] = "auto",
     ) -> None:
         if tier not in ("auto", "T0", "T1"):
             raise BackendError(
@@ -136,6 +144,7 @@ class VirtualBackend:
         self.env_batches = int(env_batches)
         self.keep_events = keep_events
         self.fabrication = fabrication
+        self.sampling = sampling
         if isinstance(calibration, Overlay):
             calibration = (calibration,)
         self._calibration: tuple[Overlay, ...] = tuple(calibration or ())
@@ -241,6 +250,7 @@ class VirtualBackend:
         seed: int | None = None,
         *,
         condition_on_heralds: bool = False,
+        condition_on_fusions: bool = False,
         record: bool = False,
         sample_env: bool = True,
         independence_assumption: bool = False,
@@ -256,14 +266,21 @@ class VirtualBackend:
         )
         rng = make_generator(self.seed if seed is None else int(seed), (8,))
         return T1Engine(max_live, rng).run_pattern(
-            exe, int(shots), record=record, condition_on_heralds=condition_on_heralds
+            exe,
+            int(shots),
+            record=record,
+            condition_on_heralds=condition_on_heralds or condition_on_fusions,
+            condition_on_fusions=condition_on_fusions,
         )
 
     def _run_mbqc(self, prog: MBQCProgram, shots: int, seed: int | None, t0: float) -> Job:
         from qcsope.backends.fbqc import abort_budget, t1_decoded
 
         run_seed = self.seed if seed is None else int(seed)
-        res = self.run_t1(prog, shots, run_seed)
+        mode = self.sampling
+        if mode == "auto":
+            mode = "fusions" if prog.predicted_shot_success * shots < _MIN_EXPECTED_ACCEPTED else "direct"
+        res = self.run_t1(prog, shots, run_seed, condition_on_fusions=mode == "fusions")
         decoded = t1_decoded(res, prog.logical_ir.n_clbits)
         rd = self.realized
         pir = prog.physical_ir
@@ -277,19 +294,42 @@ class VirtualBackend:
             "platform": self.platform,
             "seed": run_seed,
             "shots": int(shots),
+            "sampling": mode,
+            "presurvival": res.presurvival,
+            "effective_samples": res.effective_samples(),
             "multiplexing": prog.multiplexing,
             "predicted_shot_success": prog.predicted_shot_success,
+            "predicted_log_success": prog.cost.log_success,
             "accepted_fraction": res.accepted_fraction,
+            "accepted_fraction_sigma": res.accepted_fraction_sigma(),
             "abort_budget": dict(abort_budget(res)),
+            "abort_budget_conditioned": res.conditioned,
             "max_live_qubits": res.max_live,
             "independence_assumption": False,
             "program_cost": prog.plan.program_cost.as_dict(),
+            "resources": dict(prog.cost.resources),
             "circuit": prog.logical_ir.name,
             "pir_sha256": hashlib.sha256(pir.dumps().encode("utf-8")).hexdigest(),
             "wall_time_s": time.perf_counter() - t0,
             "simulated_machine_time_s": int(shots) * prog.schedule.duration_s,
         }
-        return Job(Result(decoded, manifest, None, pir.to_json()))
+        weights = None
+        if res.weights is not None:
+            sq = res.weights_sq or {}
+            weights = {k: (float(w), float(sq.get(k, 0.0))) for k, w in res.weights.items()}
+        return Job(Result(decoded, manifest, None, pir.to_json(), weights=weights))
+
+    def _instance(self, seed: int) -> VirtualBackend:
+        """同一裝置的另一個實體（製程抽樣 seed 不同），控制模型不變（供模型不確定度使用）。
+        Another instance of the same device (different fabrication seed) with the same control model
+        (used for model uncertainty)."""
+        other = copy.copy(self)
+        rd = self.device.realize(int(seed))
+        for cal in self._calibration:
+            rd = rd.with_calibration(cal, self.device.reference_time)
+        other._realized = rd.known() if self.fabrication == "known" else rd
+        other.seed = int(seed)
+        return other
 
     def _program(self, program: Program) -> CompiledProgram:
         return program if isinstance(program, CompiledProgram) else compile_circuit(program, self.model)
@@ -351,6 +391,32 @@ class VirtualBackend:
         seed: int | None = None,
         settings: ExecutionSettings | None = None,
     ) -> Job:
+        """執行；結果帶 ``rerun`` 函式，可在其他裝置實體上重跑（``Result.model_uncertainty``）。
+        Run; the result carries a ``rerun`` hook that re-runs on other device instances
+        (``Result.model_uncertainty``).
+
+        Raises:
+            PIRError: PIR-E002/E003/E005（PIR 與裝置不符 / PIR does not match the device）。
+            BackendError: BACK-E002（光路無法組裝）、BACK-E003（shots 不合法 / invalid shots）。
+        """
+        if isinstance(program, QuantumCircuit | LogicalIR):
+            program = self.compile(program)
+        job = self._run_impl(program, shots, seed, settings)
+        prog = program
+
+        def rerun(k: int) -> Result:
+            return self._instance(k)._run_impl(prog, shots, seed, settings).result()
+
+        job.result().rerun = rerun
+        return job
+
+    def _run_impl(
+        self,
+        program: Runnable,
+        shots: int,
+        seed: int | None = None,
+        settings: ExecutionSettings | None = None,
+    ) -> Job:
         """執行 / run.
 
         Raises:
@@ -366,8 +432,6 @@ class VirtualBackend:
         t0 = time.perf_counter()
         if isinstance(program, MBQCProgram):
             return self._run_mbqc(program, int(shots), seed, t0)
-        if isinstance(program, QuantumCircuit | LogicalIR) and self._use_mbqc(program, None):
-            return self._run_mbqc(compile_mbqc(program, self.model), int(shots), seed, t0)
         opts = settings or ExecutionSettings(env_batches=self.env_batches)
         if isinstance(program, PhysicalIR):
             pir = program

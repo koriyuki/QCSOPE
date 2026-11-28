@@ -3,6 +3,7 @@
 Analysis: tomography, noise budget and sensitivity (spec §13.3, §17).
 """
 
+from qcsope.analysis.fbqc import FBQCReport, fbqc_noise_budget, fbqc_report
 from qcsope.analysis.noise_budget import (
     DEFAULT_GROUPS,
     NoiseBudget,
@@ -22,10 +23,13 @@ from qcsope.analysis.tomography import (
 
 __all__ = [
     "DEFAULT_GROUPS",
+    "FBQCReport",
     "NoiseBudget",
     "ProcessTomographyResult",
     "StateTomographyResult",
     "applicable_groups",
+    "fbqc_noise_budget",
+    "fbqc_report",
     "group_overrides",
     "ideal_settings",
     "noise_budget",

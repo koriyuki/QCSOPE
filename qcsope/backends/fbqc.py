@@ -48,9 +48,15 @@ def executable_pattern(
     m = prog.multiplexing
     stages = math.ceil(math.log2(m)) if m > 1 else 0
     eta_sw = mi.switch_transmission() ** stages if stages else 1.0
+    # 延遲線透射由被模擬的裝置（含 overrides）重新計算，不用編譯器模型的值 / delay-line transmissions
+    # are recomputed on the simulated device (with overrides), not taken from the compiler's model.
     delay_loss: dict[int, float] = {}
-    for mid, t in sched.delay_transmission.items():
-        delay_loss[net.measurements[mid].qubit] = 1.0 - t
+    for mid, comp in sched.delay_line.items():
+        if comp is not None:
+            delay_loss[net.measurements[mid].qubit] = 1.0 - mi.delay_transmission(comp)
+    for q, comp in sched.wait_line.items():
+        # fusion 前等待夥伴的延遲 / delay while waiting for a fusion partner
+        delay_loss[q] = 1.0 - (1.0 - delay_loss.get(q, 0.0)) * mi.delay_transmission(comp)
     copies = _assign_copies(net)
     steps: list[PrepStep | FuseStep | MeasStep] = []
     for kind, i in net.steps:
@@ -109,13 +115,24 @@ def run_t1(
     mods: ModuleInstruments | None = None,
     sample_env: bool = True,
     independence_assumption: bool = False,
+    condition_on_heralds: bool = False,
+    condition_on_fusions: bool = False,
 ) -> T1Result:
-    """在 T1 上執行 / run on T1."""
+    """在 T1 上執行 / run on T1.
+
+    ``condition_on_fusions=True`` 隱含 ``condition_on_heralds``（重要性抽樣）/ implies conditioning on
+    heralds (importance sampling)."""
     exe, _ = executable_pattern(
         prog, realized, mods, sample_env=sample_env, independence_assumption=independence_assumption
     )
     eng = T1Engine(max_live=max_live, rng=np.random.default_rng(seed))
-    return eng.run_pattern(exe, int(shots), record=record)
+    return eng.run_pattern(
+        exe,
+        int(shots),
+        record=record,
+        condition_on_heralds=condition_on_heralds or condition_on_fusions,
+        condition_on_fusions=condition_on_fusions,
+    )
 
 
 def t1_decoded(res: T1Result, n_clbits: int) -> DecodedShots:

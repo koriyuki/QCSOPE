@@ -9,7 +9,6 @@ This directory runs under QCSOPE_FORBID_IDEAL=1: expected distributions are writ
 
 from __future__ import annotations
 
-import copy
 import itertools
 import json
 import math
@@ -65,18 +64,9 @@ def test_ac_08_4_l0_counts_and_multiplexed_success(make: Any, keys: tuple[str, s
 
 
 # ------------------------------------------------------------------------------------- AC-08.6
-def _with_long_line(d: dict[str, Any]) -> None:
-    """加入 200 m 延遲線 / add a 200 m delay line."""
-    c = copy.deepcopy(next(x for x in d["components"] if x["id"] == "dl_100m"))
-    c["id"] = "dl_200m"
-    c["design"]["length"] = {"value": 200, "unit": "m"}
-    d["components"].append(c)
-    d["fbqc"]["delay_lines"].append({"component": "dl_200m", "count": 4})
-
-
 def _ff_device(io_latency_ns: float) -> Any:
     ov = {"dl_*.fidelity": "L1", "fpga0.design.io_latency": {"value": io_latency_ns, "unit": "ns"}}
-    return p2_device("ideal", edit=_with_long_line, overrides=ov)
+    return p2_device("ideal", overrides=ov)
 
 
 def test_ac_08_6_longer_feedforward_chain_costs_fidelity() -> None:
@@ -105,7 +95,7 @@ def test_ac_08_6_longer_feedforward_chain_costs_fidelity() -> None:
     assert loss_frac[-1] > loss_frac[0]
     # 違反截止時間 / deadline violation
     with pytest.raises(CompileError) as exc:
-        compile_mbqc(ry_wires(1), _ff_device(600.0), CompileOptions(multiplexing=64))
+        compile_mbqc(ry_wires(1), _ff_device(3000.0), CompileOptions(multiplexing=64))
     assert exc.value.code == "COMP-E041"
 
 
@@ -151,17 +141,8 @@ def test_ac_08_8_a_two_candidates_for_h_and_explain() -> None:
     assert doc["program_cost"]["total_failure"] == pytest.approx(prog.cost.total_failure)
 
 
-def _host_capable(d: dict[str, Any]) -> None:
-    _with_long_line(d)
-    c = copy.deepcopy(next(x for x in d["components"] if x["id"] == "dl_100m"))
-    c["id"] = "dl_500m"
-    c["design"]["length"] = {"value": 500, "unit": "m"}
-    d["components"].append(c)
-    d["fbqc"]["delay_lines"].append({"component": "dl_500m", "count": 4})
-
-
 def test_ac_08_8_b_max_latency_excludes_long_feedforward() -> None:
-    rd = p2_device("ideal", edit=_host_capable)
+    rd = p2_device("ideal")
     free = compile_mbqc(ry_wires(1), rd, CompileOptions(multiplexing=8))
     ids = {c.id for alts in free.plan.alternatives.values() for c in alts}
     assert any("host" in i for i in ids), ids
