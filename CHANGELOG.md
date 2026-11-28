@@ -12,5 +12,5 @@
 - `qcsope.rng`：由單一 `SeedSequence` 衍生的可序列化亂數串流 · serializable random streams derived from one `SeedSequence`
 - `qcsope.kernels.registry`：numpy / cpp / mojo 明確字典註冊表與 `SPEC.md` · explicit-dict kernel registry and `SPEC.md`
 - `qcsope.errors`：附錯誤碼與修正建議的雙語例外 · bilingual exceptions with codes and hints
-- `.importlinter`：§23.4 三個架構合約 · the three §23.4 architecture contracts
+- `pyproject.toml [tool.importlinter]`：§23.4 三個架構合約（放在 TOML 以確保 Windows 以 UTF-8 讀取）· the three §23.4 architecture contracts (in TOML so Windows reads them as UTF-8)
 - GitHub Actions：`ci.yml`（Windows + Linux × Python 3.11 / 3.12）與 `nightly.yml` · CI and nightly workflows

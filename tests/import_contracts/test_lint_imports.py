@@ -2,9 +2,9 @@
 
 AC-00.5: a deliberately violating module makes ``lint-imports`` fail (spec §23.4, §24.3).
 
-做法：把真正的 ``qcsope`` 套件與 ``.importlinter`` 複製到暫存目錄，植入一個違規模組，
+做法：把真正的 ``qcsope`` 套件與 ``pyproject.toml`` 複製到暫存目錄，植入一個違規模組，
 再以 ``PYTHONPATH`` 指向暫存目錄執行 ``lint-imports``。
-Method: copy the real ``qcsope`` package and ``.importlinter`` into a temp dir, plant one violating
+Method: copy the real ``qcsope`` package and ``pyproject.toml`` into a temp dir, plant one violating
 module, and run ``lint-imports`` with ``PYTHONPATH`` pointing at the copy.
 """
 
@@ -36,7 +36,7 @@ def _run_lint(root: Path) -> subprocess.CompletedProcess[str]:
     env["PYTHONPATH"] = str(root)
     env["PYTHONIOENCODING"] = "utf-8"
     return subprocess.run(
-        [_lint_imports_exe(), "--config", str(root / ".importlinter"), "--no-cache"],
+        [_lint_imports_exe(), str(root / "pyproject.toml"), "--no-cache"],
         cwd=root,
         env=env,
         capture_output=True,
@@ -55,7 +55,7 @@ def package_copy(tmp_path: Path, repo_root: Path) -> Path:
         tmp_path / "qcsope",
         ignore=shutil.ignore_patterns("__pycache__", "*.pyc"),
     )
-    shutil.copy(repo_root / ".importlinter", tmp_path / ".importlinter")
+    shutil.copy(repo_root / "pyproject.toml", tmp_path / "pyproject.toml")
     return tmp_path
 
 

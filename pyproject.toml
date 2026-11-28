@@ -54,7 +54,7 @@ Repository = "https://github.com/koriyuki/QCSOPE"
 packages = ["qcsope"]
 
 [tool.hatch.build.targets.sdist]
-include = ["qcsope", "tests", "spec.md", "README.md", "LICENSE", "CHANGELOG.md", "CONTRIBUTING.md", ".importlinter"]
+include = ["qcsope", "tests", "spec.md", "README.md", "LICENSE", "CHANGELOG.md", "CONTRIBUTING.md"]
 
 # ---------------------------------------------------------------- pytest
 [tool.pytest.ini_options]
@@ -98,3 +98,51 @@ branch = true
 [tool.coverage.report]
 show_missing = true
 skip_empty = true
+
+# ---------------------------------------------------------------- import-linter
+# 架構約束（spec §23.4）/ Architectural contracts (spec §23.4), checked by `lint-imports`.
+# 放在 pyproject.toml 以確保 Windows 上以 UTF-8 讀取（INI 檔會用系統編碼讀取而失敗）。
+# Kept in pyproject.toml so it is always read as UTF-8 (an INI file is read with the locale
+# encoding on Windows and fails on the Chinese comments).
+[tool.importlinter]
+root_package = "qcsope"
+include_external_packages = true
+
+[[tool.importlinter.contracts]]
+id = "ideal-isolation"
+name = "Ideal gate matrices only in validation and abstract tiers"
+type = "forbidden"
+source_modules = [
+    "qcsope.physics",
+    "qcsope.engines.t0",
+    "qcsope.engines.t1",
+    "qcsope.channels.extraction",
+    "qcsope.compiler",
+    "qcsope.backends",
+    "qcsope.results",
+]
+forbidden_modules = ["qcsope.gatedefs", "qcsope.validation"]
+
+[[tool.importlinter.contracts]]
+id = "layers"
+name = "Layered architecture"
+type = "layers"
+layers = [
+    "qcsope.dashboard | qcsope.cli",
+    "qcsope.algorithms | qcsope.experiment | qcsope.analysis",
+    "qcsope.integration",
+    "qcsope.backends",
+    "qcsope.compiler | qcsope.qec | qcsope.logical",
+    "qcsope.channels",
+    "qcsope.engines",
+    "qcsope.physics",
+    "qcsope.hardware",
+    "qcsope.kernels | qcsope.units | qcsope.rng",
+]
+
+[[tool.importlinter.contracts]]
+id = "no-reference-deps"
+name = "Core never imports reference packages"
+type = "forbidden"
+source_modules = ["qcsope"]
+forbidden_modules = ["qutip", "stim", "networkx", "qiskit"]
