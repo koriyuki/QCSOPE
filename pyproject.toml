@@ -67,6 +67,7 @@ markers = [
     "slow: test needs > 30 s; run nightly only (spec §24.2) / 超過 30 秒的測試，僅 nightly 執行",
     "platform_b1: applies to the B1 polarization validation bench (spec §5.3.1) / B1 驗證平台",
     "platform_p1: applies to the P1 target architecture (spec §5.3.1) / P1 目標架構",
+    "perf: wall-clock budget (spec §24.6); CI runs it alone, serially, without coverage / 效能預算測試，CI 單獨序列執行、不計覆蓋率",
     "hardware: needs real lab hardware; skipped in CI (spec §24.1) / 需要真實硬體",
 ]
 

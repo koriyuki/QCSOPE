@@ -219,18 +219,19 @@ def test_ac_05_4_two_photon_tritter(r: float) -> None:
 
 
 # ------------------------------------------------------------------------------ AC-05.5
+@pytest.mark.perf
 @pytest.mark.parametrize("loss", [1.0, 0.9])
 def test_ac_05_5_six_photons_twelve_modes_within_30_s(loss: float) -> None:
     """6 光子 12 模式完整輸出分布 ≤ 30 s（無損與有損）/ full distribution within 30 s.
 
-    以本行程 CPU 時間計（測試時 BLAS 單執行緒），避免 xdist 平行工作者爭用 CI 核心而膨脹牆鐘時間。
-    Measured as process CPU time (BLAS is single-threaded under test) so that parallel xdist
-    workers contending for the CI runner's cores do not inflate the measurement.
+    標記 ``perf``：CI 在獨立步驟中序列執行、不計覆蓋率，量到的牆鐘時間才代表 §24.6 預算。
+    Marked ``perf``: CI runs it in its own serial step without coverage, so the wall-clock
+    time reflects the §24.6 budget rather than contention with parallel workers.
     """
     u = unitary_group.rvs(12, random_state=4) * loss
-    t0 = time.process_time()
+    t0 = time.perf_counter()
     dist = FockEngine().output_distribution(_net(u), _ports(6, 12))
-    elapsed = time.process_time() - t0
+    elapsed = time.perf_counter() - t0
     assert elapsed <= 30.0
     assert sum(dist.values()) == pytest.approx(1.0, abs=1e-10)
     n_out = math.comb(12 + 6 - 1, 6)
