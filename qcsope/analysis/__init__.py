@@ -1,6 +1,36 @@
-"""Noise budget 與敏感度分析（spec §17）。
+"""分析：斷層掃描、noise budget 與敏感度（spec §13.3、§17）。
 
-Noise budget and sensitivity analysis (spec §17).
-
-目前為 CP0 骨架。/ CP0 skeleton for now.
+Analysis: tomography, noise budget and sensitivity (spec §13.3, §17).
 """
+
+from qcsope.analysis.noise_budget import (
+    DEFAULT_GROUPS,
+    NoiseBudget,
+    applicable_groups,
+    group_overrides,
+    ideal_settings,
+    noise_budget,
+)
+from qcsope.analysis.tomography import (
+    ProcessTomographyResult,
+    StateTomographyResult,
+    process_fidelity,
+    process_tomography,
+    state_fidelity,
+    state_tomography,
+)
+
+__all__ = [
+    "DEFAULT_GROUPS",
+    "NoiseBudget",
+    "ProcessTomographyResult",
+    "StateTomographyResult",
+    "applicable_groups",
+    "group_overrides",
+    "ideal_settings",
+    "noise_budget",
+    "process_fidelity",
+    "process_tomography",
+    "state_fidelity",
+    "state_tomography",
+]

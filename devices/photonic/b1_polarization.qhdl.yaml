@@ -171,4 +171,6 @@ connections:
 
 presets:
   ideal: {"*.fidelity": L0}
-  literature_2026: {}
+  # 文獻參數；波片與自由空間以 L2（色散、溫度、旋轉台重複性）求值 / literature parameters; plates
+  # and free space at L2 (dispersion, temperature, rotation-stage repeatability)
+  literature_2026: {"hwp0.fidelity": L2, "qwp0.fidelity": L2, "path_s.fidelity": L2}

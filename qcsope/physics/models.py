@@ -23,6 +23,7 @@ from qcsope.errors import PhysicsError, QHDLError
 from qcsope.hardware import RealizedDevice, ResolvedParam, RuntimeState
 from qcsope.hardware.model import FieldValue, TemplateDecl
 from qcsope.physics.base import PhysicalComponent
+from qcsope.physics.components.demux import ActiveDemux
 from qcsope.physics.components.eo import EOPhaseModulator, EOSwitch
 from qcsope.physics.components.fiber import FiberCoupler, FiberDelayLine
 from qcsope.physics.components.free_space import FreeSpacePath
@@ -30,8 +31,10 @@ from qcsope.physics.components.mzi import MZI
 from qcsope.physics.components.pbs import PolarizingBeamSplitter
 from qcsope.physics.components.phase_shifter import ThermoOpticPhaseShifter
 from qcsope.physics.components.waveplate import HalfWavePlate, QuarterWavePlate
+from qcsope.physics.detectors import SNSPD, SPAD
 from qcsope.physics.em.coupler import DirectionalCoupler
 from qcsope.physics.em.waveguide import Waveguide
+from qcsope.physics.sources import QuantumDotSource, SPDCSource
 
 __all__ = ["MODEL_REGISTRY", "build_component", "component_params", "component_settings"]
 
@@ -48,6 +51,11 @@ MODEL_REGISTRY: dict[str, type[PhysicalComponent]] = {
     "half_wave_plate": HalfWavePlate,
     "quarter_wave_plate": QuarterWavePlate,
     "polarizing_beam_splitter": PolarizingBeamSplitter,
+    "active_demux": ActiveDemux,
+    "qd_single_photon_source": QuantumDotSource,
+    "spdc_source": SPDCSource,
+    "snspd": SNSPD,
+    "spad": SPAD,
 }
 
 
@@ -131,7 +139,7 @@ def build_component(rd: RealizedDevice, component_id: str) -> PhysicalComponent:
     if cls is None:
         raise PhysicsError(
             "PHYS-E002",
-            f"型別 '{comp.type}' 尚無物理模型（CP2 只含線性光學元件）",
-            f"type '{comp.type}' has no physics model yet (CP2 covers linear-optics components)",
+            f"型別 '{comp.type}' 尚無物理模型（尚未建模）",
+            f"type '{comp.type}' has no physics model yet (not modelled yet)",
         )
     return cls(component_id, comp.fidelity, component_settings(rd, component_id))

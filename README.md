@@ -17,7 +17,8 @@
 | CP0 基礎建設 Foundations | ✅ |
 | CP1 QHDL v0.1 | ✅ |
 | CP2 線性光學物理 Linear-optics physics | ✅ |
-| CP3 單 qubit MVP Single-qubit MVP | ⏳ |
+| CP3 單 qubit MVP Single-qubit MVP | ✅ |
+| CP4 光源與探測器 Sources & detectors | ⏳ |
 
 ## 安裝 · Install
 

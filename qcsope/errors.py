@@ -7,12 +7,17 @@ QCSOPE exception classes: every error carries an error code, a bilingual message
 from __future__ import annotations
 
 __all__ = [
+    "BackendError",
+    "CircuitError",
+    "CompileError",
     "IdealLeakError",
     "KernelNotFoundError",
+    "PIRError",
     "PhysicsError",
     "QCSOPEError",
     "QHDLError",
     "QHDLUnitError",
+    "SimulationError",
 ]
 
 
@@ -86,4 +91,40 @@ class PhysicsError(QCSOPEError):
     錯誤碼 / codes: PHYS-E001 缺少參數 missing parameter; PHYS-E002 不支援的材料或精度層級
     unsupported material or fidelity; PHYS-E003 找不到導模 no guided mode; PHYS-E004 參數值不合理
     invalid parameter value.
+    """
+
+
+class CircuitError(QCSOPEError):
+    """電路建構錯誤（qubit 索引、參數數目）/ circuit construction error (CIRC-E0xx).
+
+    錯誤碼 / codes: CIRC-E001 qubit 或 clbit 索引超出範圍 index out of range; CIRC-E002 參數錯誤
+    wrong parameters.
+    """
+
+
+class CompileError(QCSOPEError):
+    """編譯錯誤（spec §10.9 的 COMP-E0xx）/ compile error (spec §10.9 COMP-E0xx codes)."""
+
+
+class PIRError(QCSOPEError):
+    """Physical IR 錯誤（spec §11、附錄 B）/ Physical IR error.
+
+    錯誤碼 / codes: PIR-E001 不符合 schema schema violation; PIR-E002 目標不存在 target missing;
+    PIR-E003 超出致動器範圍 actuator out of range; PIR-E004 版本不符 version mismatch;
+    PIR-E005 device hash 不符 device hash mismatch.
+    """
+
+
+class SimulationError(QCSOPEError):
+    """模擬引擎錯誤（SIM-E0xx，附錄 B）/ simulation-engine error.
+
+    錯誤碼 / codes: SIM-E001 T0 光子數或模式數超出上限 photon/mode limit exceeded.
+    """
+
+
+class BackendError(QCSOPEError):
+    """後端執行錯誤（BACK-E0xx）/ backend execution error.
+
+    錯誤碼 / codes（PIR 與裝置不符見 ``PIRError`` / PIR mismatches use ``PIRError``）: BACK-E002 光路無法組裝
+    optical network cannot be assembled; BACK-E003 執行參數錯誤 invalid run arguments.
     """

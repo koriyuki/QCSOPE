@@ -1,0 +1,96 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://qcsope.dev/schema/pir-0.1.json",
+  "title": "QCSOPE Physical IR 0.1",
+  "description": "元件控制量、時序、偵測視窗、feed-forward 與解碼；不含量子態或矩陣 / controls, timing, windows, feed-forward and decoding; never states or matrices (spec §11).",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema", "pir_version", "device_hash", "clock", "static_settings", "instructions", "feedforward", "decoding", "metadata"],
+  "properties": {
+    "schema": {"const": "qcsope.pir/0.1"},
+    "pir_version": {"const": "0.1"},
+    "device_hash": {"type": "string", "pattern": "^sha256:[0-9a-f]{64}$"},
+    "clock": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["source", "slot_s"],
+      "properties": {"source": {"type": "string"}, "slot_s": {"type": "number", "exclusiveMinimum": 0}}
+    },
+    "static_settings": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["component", "field", "value", "unit"],
+        "properties": {
+          "component": {"type": "string", "minLength": 1},
+          "field": {"type": "string", "minLength": 1},
+          "value": {"type": "number"},
+          "unit": {"type": "string"}
+        }
+      }
+    },
+    "instructions": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["slot", "offset_s", "op", "target"],
+        "properties": {
+          "slot": {"type": "integer", "minimum": 0},
+          "offset_s": {"type": "number"},
+          "op": {"enum": ["trigger_source", "set_switch", "detect_window", "set_eo_phase"]},
+          "target": {"type": "string", "minLength": 1},
+          "value": {"type": "number"},
+          "value_expr": {"type": "string"},
+          "unit": {"type": "string"},
+          "width_s": {"type": "number", "exclusiveMinimum": 0}
+        }
+      }
+    },
+    "feedforward": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["id", "inputs", "logic", "latency_budget_s"],
+        "properties": {
+          "id": {"type": "string"},
+          "inputs": {"type": "array", "items": {"type": "string"}},
+          "logic": {"type": "object", "additionalProperties": {"type": ["string", "number", "array"], "items": {"type": "string"}}},
+          "latency_budget_s": {"type": "number", "minimum": 0}
+        }
+      }
+    },
+    "decoding": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["logical_bits", "heralds"],
+      "properties": {
+        "logical_bits": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["clbit", "kind", "rails"],
+            "properties": {
+              "clbit": {"type": "integer", "minimum": 0},
+              "kind": {"enum": ["dual_rail", "polarization"]},
+              "rails": {"type": "array", "items": {"type": "string"}, "minItems": 2, "maxItems": 2},
+              "frame": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {"x": {"type": "array", "items": {"type": "string"}}, "z": {"type": "array", "items": {"type": "string"}}}
+              }
+            }
+          }
+        },
+        "heralds": {"type": "array", "items": {"type": "string"}}
+      }
+    },
+    "metadata": {
+      "type": "object",
+      "additionalProperties": {"type": ["string", "number", "integer", "boolean", "null"]}
+    }
+  }
+}

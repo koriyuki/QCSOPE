@@ -18,13 +18,21 @@ try:
 except PackageNotFoundError:  # pragma: no cover - source tree without install / 未安裝時
     __version__ = "0.0.0+unknown"
 
+# 使用者 API（spec §19.1）/ user API
+from qcsope.backends import VirtualBackend
+from qcsope.frontend import QuantumCircuit
+from qcsope.hardware import load_device
+
 __all__ = [
     "QCSOPEError",
     "QHDLError",
     "QHDLUnitError",
+    "QuantumCircuit",
     "RandomStreams",
+    "VirtualBackend",
     "__version__",
     "format_quantity",
+    "load_device",
     "make_generator",
     "parse_quantity",
 ]

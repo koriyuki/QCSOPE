@@ -1,0 +1,289 @@
+"""虛擬後端（spec §12.1、§12.2 的 CP3 版本）/ the virtual backend (CP3 version of spec §12.1, §12.2).
+
+``VirtualBackend`` 把 QHDL 裝置抽樣成一個實體（``realize(seed)``），編譯器只看到它的已知部分，
+執行器則以完整實體（含未知製程誤差）與環境樣本做 T0 模擬。
+``VirtualBackend`` realizes the QHDL device into one instance; the compiler sees only its known part
+while the executor simulates the full instance (incl. unknown fabrication error) with T0.
+
+CP3 的 ``Job`` 為同步執行；長時間執行的 checkpoint / resume 與多工於 CP7 加入。
+CP3 jobs run synchronously; checkpoint / resume and multiprocessing arrive in CP7.
+"""
+
+from __future__ import annotations
+
+import time
+import uuid
+from collections.abc import Mapping
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Literal
+
+import numpy as np
+
+from qcsope.backends.executor import (
+    BatchPhysics,
+    ExecutionSettings,
+    batch_physics,
+    environment_samples,
+    exact_outcomes,
+    pir_runtime,
+    sample_events,
+    shot_period,
+    wavelength_of,
+)
+from qcsope.channels.extraction import Instrument, extract_measurement
+from qcsope.compiler import CompiledProgram, CompileOptions, compile_circuit, validate_pir_against_device
+from qcsope.compiler.compile import COMPILER_VERSION
+from qcsope.errors import BackendError
+from qcsope.frontend import LogicalIR, QuantumCircuit
+from qcsope.hardware import Device, RealizedDevice, load_device
+from qcsope.physics.env_model import EnvironmentModel
+from qcsope.physics.environment import EnvironmentSample
+from qcsope.provenance.version import qcsope_version
+from qcsope.results import B1_LABEL_EN, B1_LABEL_ZH, EventBatch, Result
+from qcsope.results.decode import decode_events
+from qcsope.rng import make_generator
+
+__all__ = ["BackendCapabilities", "Job", "VirtualBackend"]
+
+Program = CompiledProgram | QuantumCircuit | LogicalIR
+
+
+@dataclass(frozen=True)
+class BackendCapabilities:
+    """後端能力 / backend capabilities."""
+
+    n_qubits: int
+    encoding: str
+    tiers: tuple[str, ...]
+    platform: str
+    notes: tuple[str, ...] = field(default_factory=tuple)
+
+
+class Job:
+    """一次執行（CP3：同步完成）/ one run (synchronous in CP3)."""
+
+    def __init__(self, result: Result) -> None:
+        self.id = uuid.UUID(int=int(make_generator(0).integers(0, 2**63)) ^ id(result)).hex
+        self._result = result
+
+    def status(self) -> Literal["queued", "running", "done", "failed", "cancelled"]:
+        return "done"
+
+    def progress(self) -> float:
+        return 1.0
+
+    def result(self, timeout_s: float | None = None) -> Result:
+        del timeout_s
+        return self._result
+
+    def cancel(self) -> None:
+        """已完成的工作無法取消 / a finished job cannot be cancelled."""
+
+
+class VirtualBackend:
+    """虛擬（模擬）量子電腦 / the virtual (simulated) quantum computer.
+
+    Args:
+        device: ``Device`` 或 QHDL 路徑 / a ``Device`` or a QHDL path.
+        preset: 路徑載入時使用的 preset / preset used when loading from a path.
+        tier: CP3 只有 ``"T0"``（``"auto"`` 亦為 T0）/ only T0 in CP3.
+        seed: 實體抽樣與執行的根 seed / root seed for realization and runs.
+        env_batches: 每次執行的環境抽樣批數 / environment draws per run.
+    """
+
+    def __init__(
+        self,
+        device: Device | str | Path | None = None,
+        preset: str | None = "literature_2026",
+        tier: Literal["auto", "T0", "T1", "T2", "T3"] = "auto",
+        seed: int = 0,
+        env_batches: int = 16,
+        keep_events: bool = True,
+    ) -> None:
+        if tier not in ("auto", "T0"):
+            raise BackendError(
+                "BACK-E003",
+                f"CP3 只提供 T0 引擎（要求 {tier}）",
+                f"CP3 provides only the T0 engine ({tier} requested)",
+                "使用 tier='auto' 或 'T0'",
+                "use tier='auto' or 'T0'",
+            )
+        self.tier = "T0"
+        self.seed = int(seed)
+        self.env_batches = int(env_batches)
+        self.keep_events = keep_events
+        self._device: Device | None = None
+        self._realized: RealizedDevice | None = None
+        if device is not None:
+            self.configure(device, preset)
+
+    # -- configuration ---------------------------------------------------------------------------
+    def configure(self, device: Device | str | Path, preset: str | None = None) -> None:
+        """設定裝置並抽樣實體 / set the device and realize its instance."""
+        self._device = device if isinstance(device, Device) else load_device(device, preset=preset)
+        self._realized = self._device.realize(self.seed)
+
+    @property
+    def device(self) -> Device:
+        if self._device is None:
+            raise BackendError(
+                "BACK-E003",
+                "後端尚未設定裝置",
+                "the backend has no device",
+                "呼叫 configure()",
+                "call configure()",
+            )
+        return self._device
+
+    @property
+    def realized(self) -> RealizedDevice:
+        """模擬用的完整實體 / the full instance being simulated."""
+        if self._realized is None:
+            raise BackendError(
+                "BACK-E003",
+                "後端尚未設定裝置",
+                "the backend has no device",
+                "呼叫 configure()",
+                "call configure()",
+            )
+        return self._realized
+
+    @property
+    def platform(self) -> str:
+        return str((self.device.raw.get("device") or {}).get("platform", ""))
+
+    @property
+    def capabilities(self) -> BackendCapabilities:
+        enc = (self.device.raw.get("device") or {}).get("encoding") or {}
+        notes = (f"{B1_LABEL_ZH} / {B1_LABEL_EN}",) if self.platform == "B1" else ()
+        return BackendCapabilities(1, str(enc.get("primary", "")), ("T0",), self.platform, notes)
+
+    # -- compile & run ---------------------------------------------------------------------------
+    def compile(
+        self, circuit: QuantumCircuit | LogicalIR, options: CompileOptions | None = None
+    ) -> CompiledProgram:
+        """編譯（只用已知裝置）/ compile (known device only)."""
+        return compile_circuit(circuit, self.realized, options)
+
+    def _program(self, program: Program) -> CompiledProgram:
+        return program if isinstance(program, CompiledProgram) else self.compile(program)
+
+    def physics(
+        self,
+        program: Program,
+        settings: ExecutionSettings | None = None,
+        env: EnvironmentSample | None = None,
+    ) -> BatchPhysics:
+        """單一環境樣本下的物理結果（預設為設定值）/ physics for one environment sample (set-points)."""
+        prog = self._program(program)
+        rd = self.realized
+        e = env if env is not None else EnvironmentModel.from_device(rd).nominal()
+        return batch_physics(rd, prog.physical_ir, e, settings)
+
+    def exact(
+        self,
+        program: Program,
+        settings: ExecutionSettings | None = None,
+        env: EnvironmentSample | None = None,
+    ) -> dict[str, float]:
+        """精確結果機率（固定環境）/ exact outcome probabilities (fixed environment)."""
+        prog = self._program(program)
+        phys = self.physics(prog, settings, env)
+        pir = prog.physical_ir
+        lbits = [(b.clbit, (b.rails[0], b.rails[1])) for b in pir.logical_bits]
+        return exact_outcomes(phys, lbits, pir.heralds, prog.logical_ir.n_clbits)
+
+    def extract_measurement(
+        self,
+        program: Program,
+        env: EnvironmentSample | None = None,
+        overrides: Mapping[str, Mapping[str, float]] | None = None,
+        cache_dir: str | Path | None = None,
+    ) -> Instrument:
+        """萃取程式的量測模組 instrument（dr_measure / pol_measure，spec §9.4）。
+        Extract the instrument of the program's measurement module."""
+        prog = self._program(program)
+        rd = self.realized
+        pir = prog.physical_ir
+        return extract_measurement(
+            rd,
+            prog.layout.rail_ports,
+            prog.layout.detectors,
+            pir_runtime(rd, pir),
+            env if env is not None else EnvironmentModel.from_device(rd).nominal(),
+            wavelength_of(pir),
+            pir.windows(),
+            overrides,
+            self.seed,
+            cache_dir=cache_dir,
+        )
+
+    def run(
+        self,
+        program: Program,
+        shots: int,
+        seed: int | None = None,
+        settings: ExecutionSettings | None = None,
+    ) -> Job:
+        """執行 / run.
+
+        Raises:
+            PIRError: PIR-E002/E003/E005（PIR 與裝置不符 / PIR does not match the device）。
+            BackendError: BACK-E002（光路無法組裝）、BACK-E003（shots 不合法 / invalid shots）。
+        """
+        if not isinstance(shots, int | np.integer) or shots <= 0:
+            raise BackendError(
+                "BACK-E003",
+                f"shots 必須為正整數（得到 {shots!r}）",
+                f"shots must be a positive integer (got {shots!r})",
+            )
+        t0 = time.perf_counter()
+        opts = settings or ExecutionSettings(env_batches=self.env_batches)
+        prog = self._program(program)
+        pir = prog.physical_ir
+        rd = self.realized
+        validate_pir_against_device(pir, rd.device)
+        run_seed = self.seed if seed is None else int(seed)
+        period = shot_period(pir)
+        batches: list[EventBatch] = []
+        trunc = 0.0
+        effects: set[str] = set()
+        envs = environment_samples(rd, pir, int(shots), run_seed, opts)
+        for b, (n_b, env) in enumerate(envs):
+            phys = batch_physics(rd, pir, env, opts)
+            trunc = max(trunc, phys.truncated_weight)
+            effects |= set(phys.effects)
+            batches.append(sample_events(phys, n_b, make_generator(run_seed, (2, b)), period))
+        events = EventBatch.concatenate(batches)
+        lbits = [(lb.clbit, (lb.rails[0], lb.rails[1])) for lb in pir.logical_bits]
+        decoded = decode_events(events, lbits, pir.heralds, pir.windows(), prog.logical_ir.n_clbits)
+        manifest = {
+            **rd.manifest_fields(),
+            "qcsope_version": qcsope_version(),
+            "compiler_version": COMPILER_VERSION,
+            "tier": self.tier,
+            "abstraction_level": "physical",
+            "platform": self.platform,
+            "platform_label": f"{B1_LABEL_ZH} / {B1_LABEL_EN}" if self.platform == "B1" else None,
+            "seed": run_seed,
+            "shots": int(shots),
+            "shot_period_s": period,
+            "env_batches": len(envs),
+            "truncated_weight": trunc,
+            "effects": sorted(effects),
+            "overrides": {k: dict(v) for k, v in opts.overrides.items()},
+            "fidelity_overrides": dict(opts.fidelity),
+            "circuit": prog.logical_ir.name,
+            "wall_time_s": time.perf_counter() - t0,
+            "simulated_machine_time_s": int(shots) * period,
+        }
+        res = Result(decoded, manifest, events if self.keep_events else None, pir.to_json())
+        return Job(res)
+
+    def get_results(self, job: Job) -> Result:
+        return job.result()
+
+    def with_settings(self, overrides: Mapping[str, Mapping[str, float]]) -> ExecutionSettings:
+        """方便函式：建立帶 overrides 的執行設定 / helper: execution settings with overrides."""
+        return ExecutionSettings(overrides=overrides, env_batches=self.env_batches)

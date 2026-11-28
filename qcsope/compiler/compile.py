@@ -1,0 +1,285 @@
+"""編譯管線（spec §10.1）的 CP3 版本：單 qubit 電路 → Physical IR。
+
+CP3 version of the compile pipeline (spec §10.1): single-qubit circuit → Physical IR.
+
+P1 frontend（驗證）→ P2 分解（以四元數合併為一個旋轉）→ P4.5 物理路徑（dual-rail 或偏振）→
+P5 控制合成（MZI 加熱功率或波片角度）→ P6 排程（觸發、開關、偵測視窗）。多 qubit 電路需要 CP8 的
+MBQC 編譯器，目前回報 COMP-E020。
+P1 frontend → P2 decomposition (merged into one rotation with quaternions) → P4.5 physical path →
+P5 control synthesis (MZI heater powers or wave-plate angles) → P6 scheduling. Multi-qubit circuits
+need the CP8 MBQC compiler and report COMP-E020 for now.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from typing import Literal
+
+from qcsope.compiler.angles import Rotation, rotation_of
+from qcsope.compiler.layout import QubitLayout, find_layout
+from qcsope.compiler.pir import Instruction, LogicalBit, PhysicalIR, StaticSetting
+from qcsope.compiler.synthesis import (
+    MAX_RESIDUAL,
+    TOLERANCE,
+    SynthesisResult,
+    synthesize_mzi,
+    synthesize_waveplates,
+)
+from qcsope.engines.t0.network import NetworkBuilder, PortMode
+from qcsope.errors import CompileError
+from qcsope.frontend import LogicalIR, QuantumCircuit
+from qcsope.frontend.ir import LogicalOp
+from qcsope.hardware import RealizedDevice
+from qcsope.physics import NOMINAL_ENVIRONMENT, build_component, component_params
+from qcsope.physics.base import DetectorResponse, SourceEmission
+from qcsope.physics.env_model import EnvironmentModel
+
+__all__ = [
+    "COMPILER_VERSION",
+    "CompileOptions",
+    "CompiledProgram",
+    "compile_circuit",
+    "compile_measurement",
+    "source_wavelength",
+]
+
+COMPILER_VERSION = "0.3.0"
+DEFAULT_WINDOW_S = 1e-9
+_SINGLE = {"h", "x", "y", "z", "s", "sdg", "t", "tdg", "rx", "ry", "rz", "u"}
+_MULTI = {"cx", "cz", "ccx", "ccz", "swap", "cswap"}
+
+
+@dataclass(frozen=True)
+class CompileOptions:
+    """編譯選項（spec §10.1 的子集）/ compile options (subset of spec §10.1).
+
+    Attributes:
+        detection_window_s: 偵測視窗寬度下限 / minimum detection-window width.
+        optimization_level: 保留 / reserved.
+        max_synthesis_residual: 可接受的 Bloch 向量殘差（超過則 COMP-E050）/ largest accepted Bloch
+            residual (above it COMP-E050).
+    """
+
+    detection_window_s: float = DEFAULT_WINDOW_S
+    optimization_level: int = 1
+    max_synthesis_residual: float = MAX_RESIDUAL
+
+
+@dataclass(frozen=True)
+class CompiledProgram:
+    """保留所有中間表示供檢視 / holds every intermediate representation for inspection."""
+
+    logical_ir: LogicalIR
+    rotation: Rotation
+    target: tuple[float, float]
+    layout: QubitLayout
+    synthesis: SynthesisResult
+    physical_ir: PhysicalIR
+    diagnostics: tuple[str, ...] = field(default_factory=tuple)
+
+    def with_setting(self, component: str, field_: str, value: float) -> CompiledProgram:
+        """修改一個靜態控制設定（測試 A）/ change one static control setting (Test A)."""
+        return CompiledProgram(
+            self.logical_ir,
+            self.rotation,
+            self.target,
+            self.layout,
+            self.synthesis,
+            self.physical_ir.with_setting(component, field_, value),
+            self.diagnostics,
+        )
+
+
+def _frontend(circuit: QuantumCircuit | LogicalIR) -> LogicalIR:
+    """P1：驗證 / validate."""
+    ir = circuit.to_ir() if isinstance(circuit, QuantumCircuit) else circuit
+    measured: set[int] = set()
+    for op in ir.ops:
+        if op.name in _MULTI:
+            raise CompileError(
+                "COMP-E020",
+                f"{op.name} 需要多 qubit 的 MBQC 編譯器（CP8）；目前只支援單 qubit 電路",
+                f"{op.name} needs the multi-qubit MBQC compiler (CP8); only single-qubit circuits are supported now",
+            )
+        if op.name not in _SINGLE | {"measure", "barrier"}:
+            raise CompileError(
+                "COMP-E001", f"未知或不支援的邏輯閘 '{op.name}'", f"unknown or unsupported gate '{op.name}'"
+            )
+        if op.name in _SINGLE and op.qubits[0] in measured:
+            raise CompileError(
+                "COMP-E041",
+                "量測後的閘需要 feed-forward（CP8）",
+                "gates after a measurement need feed-forward (CP8)",
+            )
+        if op.name == "measure":
+            measured.add(op.qubits[0])
+    if ir.n_qubits != 1:
+        raise CompileError(
+            "COMP-E030",
+            f"CP3 的裝置只有一個 qubit（電路有 {ir.n_qubits} 個）",
+            f"CP3 devices hold one qubit (circuit has {ir.n_qubits})",
+        )
+    if not measured:
+        ir = LogicalIR(
+            ir.n_qubits, max(ir.n_clbits, 1), (*ir.ops, LogicalOp("measure", (0,), (), (0,))), ir.name
+        )
+    return ir
+
+
+def _decompose(ir: LogicalIR) -> Rotation:
+    """P2：合併所有單 qubit 閘為一個旋轉 / merge all single-qubit gates into one rotation."""
+    r = Rotation()
+    for op in ir.ops:
+        if op.name in _SINGLE:
+            r = r.then(rotation_of(op))
+    return r
+
+
+def source_wavelength(rd: RealizedDevice, source: str) -> float:
+    """光源中心波長 / source centre wavelength."""
+    model = build_component(rd, source)
+    act = model.derive_dynamics(component_params(rd, source), NOMINAL_ENVIRONMENT, 925e-9)
+    assert isinstance(act, SourceEmission)
+    return act.wavelength_m
+
+
+def _control_range(rd: RealizedDevice, mzi: str) -> tuple[float, float]:
+    fv = rd.device.components[mzi].layer("design").get("control.internal_phase")
+    if fv is not None and fv.range_si is not None:
+        return fv.range_si
+    return (0.0, 0.1)
+
+
+def compile_circuit(
+    circuit: QuantumCircuit | LogicalIR, device: RealizedDevice, options: CompileOptions | None = None
+) -> CompiledProgram:
+    """編譯單 qubit 電路 / compile a single-qubit circuit.
+
+    Args:
+        circuit: 電路 / circuit.
+        device: 實際裝置；編譯器只使用它的已知部分（``device.known()``）/ the device; the compiler
+            uses only its known part.
+
+    Raises:
+        CompileError: COMP-E001、E010、E020、E030、E041、E050。
+    """
+    ir = _frontend(circuit)
+    rot = _decompose(ir)
+    theta, phi = rot.bloch_of_zero()
+    return _compile(ir, rot, theta, phi, "prepare", device, options or CompileOptions())
+
+
+def compile_measurement(
+    device: RealizedDevice, theta: float, phi: float, options: CompileOptions | None = None
+) -> CompiledProgram:
+    """量測基元 dr_measure / pol_measure(θ, φ)：bit 0 對應輸入態 |ψ(θ, φ)⟩（spec §9.4）。
+    Measurement primitive: bit 0 corresponds to the input state |ψ(θ, φ)⟩.
+
+    合成的是完整的 W†|0⟩ = |ψ⟩（而非只有 W|0⟩），因此可萃取量測 instrument；作為電路執行時等同
+    ``u(θ, φ, 0)†`` 後量測。
+    Synthesizes W†|0⟩ = |ψ⟩ (not only W|0⟩), so the measurement instrument can be extracted; run as a
+    circuit it equals ``u(θ, φ, 0)†`` followed by a measurement.
+    """
+    ir = LogicalIR(
+        1,
+        1,
+        (LogicalOp("u", (0,), (-theta, 0.0, -phi)), LogicalOp("measure", (0,), (), (0,))),
+        "measure_basis",
+    )
+    return _compile(ir, _decompose(ir), theta, phi, "measure", device, options or CompileOptions())
+
+
+def _compile(
+    ir: LogicalIR,
+    rot: Rotation,
+    theta: float,
+    phi: float,
+    mode: Literal["prepare", "measure"],
+    device: RealizedDevice,
+    opts: CompileOptions,
+) -> CompiledProgram:
+    known = device.known()
+    env = EnvironmentModel.from_device(known).nominal()  # 設定值 / set-points
+    layout = find_layout(known)
+    lam = source_wavelength(known, layout.source)
+    if layout.encoding == "dual_rail":
+        syn = synthesize_mzi(
+            known,
+            layout.rotator[0],
+            theta,
+            phi,
+            lam,
+            _control_range(known, layout.rotator[0]),
+            env,
+            mode,
+            opts.max_synthesis_residual,
+        )
+    else:
+        syn = synthesize_waveplates(
+            known, layout.rotator, layout.source_pol, theta, phi, lam, env, mode, opts.max_synthesis_residual
+        )
+    settings = tuple(StaticSetting(c, f, v, u) for c, f, v, u in syn.settings)
+
+    # -- P6 schedule -------------------------------------------------------------------------------
+    runtime = known.device.runtime_state()
+    for s in settings:
+        runtime.set(f"{s.component}.{s.field}", s.value, 0.0)
+    instr: list[Instruction] = [Instruction(0, 0.0, "trigger_source", layout.source)]
+    if layout.demux is not None and layout.routes is not None:
+        instr.append(Instruction(0, 0.0, "set_switch", layout.demux, float(layout.routes[0])))
+        runtime.set(f"{layout.demux}.route", float(layout.routes[0]), 0.0)
+    nb = NetworkBuilder(known, runtime, env, lam)
+    emission = nb.action(layout.source)
+    assert isinstance(emission, SourceEmission)
+    starts = [PortMode(f"{layout.source}.{m}", emission.polarization.get(m, "")) for m in emission.modes_out]
+    net = nb.network(starts)
+    arrival: dict[str, float] = {}
+    for label, d in zip(net.modes_out, net.delays_s, strict=True):
+        arrival.setdefault(label.split(":", 1)[0], float(d))
+    slot_s = 1.0 / known.device.f_rep_hz if known.device.f_rep_hz else 12.5e-9
+    for det in (*layout.detectors, *layout.heralds):
+        resp = nb.action(det)
+        assert isinstance(resp, DetectorResponse)
+        width = max(opts.detection_window_s, 10.0 * resp.jitter_sigma_s)
+        t_arr = emission.emission_delay_s + arrival.get(det, 0.0)
+        slot = int(t_arr // slot_s)
+        instr.append(
+            Instruction(slot, t_arr - slot * slot_s - width / 2.0, "detect_window", det, None, None, width)
+        )
+    raw_dev = known.device.raw.get("device") or {}
+    a, b, g = rot.euler_zyz()
+    pir = PhysicalIR(
+        device_hash=known.device.hash(),
+        clock_source=str((known.device.raw.get("timing") or {}).get("clock_source", "pump_laser")),
+        slot_s=slot_s,
+        static_settings=settings,
+        instructions=tuple(instr),
+        logical_bits=tuple(
+            LogicalBit(op.clbits[0], layout.encoding, layout.detectors)
+            for op in ir.ops
+            if op.name == "measure"
+        ),
+        heralds=layout.heralds,
+        metadata={
+            "compiler_version": COMPILER_VERSION,
+            "encoding": layout.encoding,
+            "platform": str(raw_dev.get("platform", "")),
+            "logical_ops": len(ir.ops),
+            "synthesis_mode": mode,
+            "target_theta": theta,
+            "target_phi": phi,
+            "euler_zyz_alpha": a,
+            "euler_zyz_beta": b,
+            "euler_zyz_gamma": g,
+            "predicted_p1": syn.predicted_p1,
+            "synthesis_residual": syn.residual,
+            "wavelength_m": lam,
+        },
+    )
+    diags: tuple[str, ...] = ()
+    if syn.residual > TOLERANCE:
+        diags = (
+            f"COMP-W050: 目標態只能近似達到（Bloch 殘差 {syn.residual:.3g}，元件物理極限）/ the target is "
+            f"only approximately reachable (Bloch residual {syn.residual:.3g}, a physical limit of the parts)",
+        )
+    return CompiledProgram(ir, rot, (theta, phi), layout, syn, pir, diags)

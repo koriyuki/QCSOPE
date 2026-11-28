@@ -426,6 +426,28 @@ class RealizedDevice:
             self.calibration_sources,
         )
 
+    def known(self) -> RealizedDevice:
+        """控制系統「知道」的裝置：移除虛擬抽樣的製程值，保留量測（instance）與校正。
+        The device as the control system knows it: virtual fabrication samples are removed, measured
+        (instance) and calibrated values are kept. 編譯器用它反解控制量，模擬則用完整實體，
+        兩者之差就是真實機器上的未知製程誤差。The compiler inverts controls on this view while the
+        simulation uses the full instance; the gap is the unknown fabrication error of a real machine.
+        """
+        kept = {
+            cid: {p: r for p, r in v.items() if r.source_layer != "fabrication_sampled"}
+            for cid, v in self._instance.items()
+        }
+        return RealizedDevice(
+            self.device,
+            self.seed,
+            f"{self.instance_id}:known",
+            {cid: v for cid, v in kept.items() if v},
+            self._calibration,
+            self.twin_level,
+            self.diagnostics,
+            self.calibration_sources,
+        )
+
     def hash(self) -> str:
         """design + fabrication + instance + calibration 的雜湊 / hash incl. instance and calibration."""
         payload = {

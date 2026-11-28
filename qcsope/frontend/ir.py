@@ -1,0 +1,69 @@
+"""Logical IR（spec §10.2）：電路的邏輯操作序列，只含閘名、qubit 與角度。
+
+Logical IR (spec §10.2): the circuit's logical operations, holding only gate names, qubits and
+angles — never matrices.
+"""
+
+from __future__ import annotations
+
+import json
+from dataclasses import dataclass, field
+from typing import Any, Literal
+
+__all__ = ["GATE_ARITY", "LogicalIR", "LogicalOp", "OpName"]
+
+OpName = Literal[
+    "h", "x", "y", "z", "s", "sdg", "t", "tdg", "rx", "ry", "rz", "u",
+    "cx", "cz", "ccx", "ccz", "swap", "cswap", "measure", "reset", "barrier",
+]  # fmt: skip
+
+# (qubit 數, 參數數) / (number of qubits, number of parameters)
+GATE_ARITY: dict[str, tuple[int, int]] = {
+    "h": (1, 0), "x": (1, 0), "y": (1, 0), "z": (1, 0), "s": (1, 0), "sdg": (1, 0),
+    "t": (1, 0), "tdg": (1, 0), "rx": (1, 1), "ry": (1, 1), "rz": (1, 1), "u": (1, 3),
+    "cx": (2, 0), "cz": (2, 0), "swap": (2, 0), "ccx": (3, 0), "ccz": (3, 0), "cswap": (3, 0),
+    "measure": (1, 0), "reset": (1, 0),
+}  # fmt: skip
+
+
+@dataclass(frozen=True, slots=True)
+class LogicalOp:
+    """一個邏輯操作 / one logical operation."""
+
+    name: str
+    qubits: tuple[int, ...]
+    params: tuple[float, ...] = ()
+    clbits: tuple[int, ...] = ()
+
+    def to_json(self) -> dict[str, Any]:
+        """JSON 表示 / JSON form."""
+        return {
+            "name": self.name,
+            "qubits": list(self.qubits),
+            "params": list(self.params),
+            "clbits": list(self.clbits),
+        }
+
+
+@dataclass(frozen=True, slots=True)
+class LogicalIR:
+    """邏輯電路 / logical circuit."""
+
+    n_qubits: int
+    n_clbits: int
+    ops: tuple[LogicalOp, ...] = field(default_factory=tuple)
+    name: str = "circuit"
+
+    def to_json(self) -> dict[str, Any]:
+        """JSON 表示（run bundle 的 circuit.json）/ JSON form (run-bundle ``circuit.json``)."""
+        return {
+            "schema": "qcsope.logical_ir/0.1",
+            "name": self.name,
+            "n_qubits": self.n_qubits,
+            "n_clbits": self.n_clbits,
+            "ops": [op.to_json() for op in self.ops],
+        }
+
+    def dumps(self) -> str:
+        """穩定的 JSON 字串 / stable JSON string."""
+        return json.dumps(self.to_json(), sort_keys=True, separators=(",", ":"))

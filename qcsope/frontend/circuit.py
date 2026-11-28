@@ -1,0 +1,186 @@
+"""``QuantumCircuit``：Qiskit 風格的流暢 API，不依賴 Qiskit（spec §19.1）。
+
+``QuantumCircuit``: a Qiskit-style fluent API without depending on Qiskit (spec §19.1).
+
+::
+
+    qc = QuantumCircuit(1)
+    qc.h(0).measure(0)
+"""
+
+from __future__ import annotations
+
+import math
+
+from qcsope.errors import CircuitError
+from qcsope.frontend.ir import GATE_ARITY, LogicalIR, LogicalOp
+
+__all__ = ["QuantumCircuit"]
+
+
+class QuantumCircuit:
+    """量子電路 / quantum circuit.
+
+    Args:
+        n_qubits: qubit 數 / number of qubits.
+        n_clbits: 古典位元數；預設等於 qubit 數 / classical bits (default: same as qubits).
+        name: 名稱 / name.
+    """
+
+    def __init__(self, n_qubits: int, n_clbits: int | None = None, name: str = "circuit") -> None:
+        if n_qubits < 1:
+            raise CircuitError("CIRC-E001", "qubit 數必須 ≥ 1", "need at least one qubit")
+        self.n_qubits = int(n_qubits)
+        self.n_clbits = int(n_qubits if n_clbits is None else n_clbits)
+        self.name = name
+        self._ops: list[LogicalOp] = []
+
+    # -- generic -------------------------------------------------------------------------------
+    def append(
+        self, name: str, qubits: tuple[int, ...], params: tuple[float, ...] = (), clbits: tuple[int, ...] = ()
+    ) -> QuantumCircuit:
+        """加入一個操作 / append one operation.
+
+        Raises:
+            CircuitError: CIRC-E001 索引超出範圍、CIRC-E002 參數數目或數值錯誤。
+        """
+        arity = GATE_ARITY.get(name)
+        if name != "barrier" and arity is None:
+            raise CircuitError("CIRC-E002", f"未知操作 '{name}'", f"unknown operation '{name}'")
+        if arity is not None:
+            n_q, n_p = arity
+            if len(qubits) != n_q or len(params) != n_p:
+                raise CircuitError(
+                    "CIRC-E002",
+                    f"{name} 需要 {n_q} 個 qubit 與 {n_p} 個參數",
+                    f"{name} takes {n_q} qubit(s) and {n_p} parameter(s)",
+                )
+        for q in qubits:
+            if not (0 <= q < self.n_qubits):
+                raise CircuitError("CIRC-E001", f"qubit {q} 超出範圍", f"qubit {q} out of range")
+        if len(set(qubits)) != len(qubits):
+            raise CircuitError(
+                "CIRC-E001", "同一操作的 qubit 不可重複", "qubits of one operation must differ"
+            )
+        for c in clbits:
+            if not (0 <= c < self.n_clbits):
+                raise CircuitError("CIRC-E001", f"clbit {c} 超出範圍", f"clbit {c} out of range")
+        for p in params:
+            if not math.isfinite(p):
+                raise CircuitError("CIRC-E002", "角度必須是有限實數", "angles must be finite reals")
+        self._ops.append(
+            LogicalOp(name, tuple(int(q) for q in qubits), tuple(float(p) for p in params), tuple(clbits))
+        )
+        return self
+
+    # -- gates (Qiskit names) --------------------------------------------------------------------
+    def h(self, q: int) -> QuantumCircuit:
+        """Hadamard."""
+        return self.append("h", (q,))
+
+    def x(self, q: int) -> QuantumCircuit:
+        """Pauli X."""
+        return self.append("x", (q,))
+
+    def y(self, q: int) -> QuantumCircuit:
+        """Pauli Y."""
+        return self.append("y", (q,))
+
+    def z(self, q: int) -> QuantumCircuit:
+        """Pauli Z."""
+        return self.append("z", (q,))
+
+    def s(self, q: int) -> QuantumCircuit:
+        """S = √Z."""
+        return self.append("s", (q,))
+
+    def sdg(self, q: int) -> QuantumCircuit:
+        """S†."""
+        return self.append("sdg", (q,))
+
+    def t(self, q: int) -> QuantumCircuit:
+        """T = Z^{1/4}."""
+        return self.append("t", (q,))
+
+    def tdg(self, q: int) -> QuantumCircuit:
+        """T†."""
+        return self.append("tdg", (q,))
+
+    def rx(self, theta: float, q: int) -> QuantumCircuit:
+        """Rx(θ)."""
+        return self.append("rx", (q,), (theta,))
+
+    def ry(self, theta: float, q: int) -> QuantumCircuit:
+        """Ry(θ)."""
+        return self.append("ry", (q,), (theta,))
+
+    def rz(self, theta: float, q: int) -> QuantumCircuit:
+        """Rz(θ)."""
+        return self.append("rz", (q,), (theta,))
+
+    def u(self, theta: float, phi: float, lam: float, q: int) -> QuantumCircuit:
+        """U3(θ, φ, λ)（OpenQASM 慣例）/ U3 in the OpenQASM convention."""
+        return self.append("u", (q,), (theta, phi, lam))
+
+    u3 = u
+
+    def cx(self, c: int, t: int) -> QuantumCircuit:
+        """CNOT."""
+        return self.append("cx", (c, t))
+
+    def cz(self, a: int, b: int) -> QuantumCircuit:
+        """CZ."""
+        return self.append("cz", (a, b))
+
+    def swap(self, a: int, b: int) -> QuantumCircuit:
+        """SWAP."""
+        return self.append("swap", (a, b))
+
+    def ccx(self, a: int, b: int, t: int) -> QuantumCircuit:
+        """Toffoli."""
+        return self.append("ccx", (a, b, t))
+
+    def barrier(self, *qubits: int) -> QuantumCircuit:
+        """Barrier（無作用，僅排序）/ ordering only."""
+        self._ops.append(LogicalOp("barrier", tuple(qubits) or tuple(range(self.n_qubits))))
+        return self
+
+    def measure(self, q: int, c: int | None = None) -> QuantumCircuit:
+        """Z 基底量測 qubit q 到 clbit c（預設 c = q）/ Z measurement of q into clbit c."""
+        return self.append("measure", (q,), (), (q if c is None else c,))
+
+    def measure_all(self) -> QuantumCircuit:
+        """量測所有 qubit / measure every qubit."""
+        for q in range(self.n_qubits):
+            self.measure(q, q)
+        return self
+
+    # -- views ---------------------------------------------------------------------------------
+    @property
+    def ops(self) -> tuple[LogicalOp, ...]:
+        """操作序列 / operations."""
+        return tuple(self._ops)
+
+    def copy(self, name: str | None = None) -> QuantumCircuit:
+        """複本 / copy."""
+        qc = QuantumCircuit(self.n_qubits, self.n_clbits, name or self.name)
+        qc._ops = list(self._ops)
+        return qc
+
+    def compose(self, other: QuantumCircuit) -> QuantumCircuit:
+        """回傳 self 之後接 other 的新電路 / new circuit: self followed by other."""
+        if other.n_qubits != self.n_qubits:
+            raise CircuitError("CIRC-E001", "qubit 數不同", "qubit counts differ")
+        qc = self.copy()
+        qc._ops.extend(other._ops)
+        return qc
+
+    def to_ir(self) -> LogicalIR:
+        """轉為 LogicalIR / convert to LogicalIR."""
+        return LogicalIR(self.n_qubits, self.n_clbits, tuple(self._ops), self.name)
+
+    def __len__(self) -> int:
+        return len(self._ops)
+
+    def __repr__(self) -> str:
+        return f"QuantumCircuit({self.n_qubits}, name={self.name!r}, ops={len(self._ops)})"

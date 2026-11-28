@@ -150,4 +150,6 @@ connections:
 
 presets:
   ideal: {"*.fidelity": L0}
-  literature_2026: {}
+  # 文獻參數；核心光路以 L2（Sellmeier + 有效折射率法、溫度相依）求值 / literature parameters; the
+  # core optical path is evaluated at L2 (Sellmeier + effective-index method, temperature dependent)
+  literature_2026: {"mzi_q0.fidelity": L2, "rail0.fidelity": L2, "rail1.fidelity": L2}

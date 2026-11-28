@@ -1,0 +1,78 @@
+"""永久式 kernel：Glynn（Gray code，O(n 2^n)）與 Ryser 交叉驗證（spec §8.1）。
+
+Permanent kernels: Glynn with Gray-code ordering, O(n 2^n), cross-checked against Ryser.
+
+純函式、只吃 complex128 陣列、不配置隨機數（spec §23.5）。n = 0 時回傳 1。
+Pure functions over complex128 arrays (spec §23.5); n = 0 returns 1.
+"""
+
+from __future__ import annotations
+
+import itertools
+from functools import cache
+
+import numpy as np
+from numpy.typing import NDArray
+
+__all__ = ["permanent_glynn", "permanent_ryser"]
+
+_VECTOR_MAX_N = 12  # 以下以 δ 矩陣向量化 / up to this size the δ matrix is vectorized
+
+
+@cache
+def _glynn_deltas(n: int) -> tuple[NDArray[np.float64], NDArray[np.float64]]:
+    """所有 δ（δ_1 = +1）與其符號 Π δ_k / all δ vectors (δ_1 = +1) and their signs."""
+    k = np.arange(2 ** (n - 1), dtype=np.int64)
+    bits = (k[:, None] >> np.arange(n - 1)[None, :]) & 1
+    delta = np.ones((k.size, n))
+    delta[:, 1:] = 1.0 - 2.0 * bits
+    sign = np.prod(delta, axis=1)
+    delta.setflags(write=False)
+    sign.setflags(write=False)
+    return delta, sign
+
+
+def permanent_glynn(a: NDArray[np.complex128]) -> complex:
+    """Glynn 公式：perm(A) = 2^{1−n} Σ_δ (Π_k δ_k) Π_j Σ_i δ_i a_ij，δ_1 = +1，Gray code 走訪。
+    Glynn formula with δ_1 = +1 and Gray-code ordering."""
+    a = np.asarray(a, dtype=np.complex128)
+    n = a.shape[0]
+    if a.shape != (n, n):
+        raise ValueError("permanent needs a square matrix / 永久式需要方陣")
+    if n == 0:
+        return 1.0 + 0j
+    if n == 1:
+        return complex(a[0, 0])
+    if n == 2:
+        return complex(a[0, 0] * a[1, 1] + a[0, 1] * a[1, 0])
+    if n <= _VECTOR_MAX_N:
+        # 與 Gray code 走訪相同的和，一次以矩陣乘法求出 / same sum as the Gray-code walk, as one product
+        delta, sign = _glynn_deltas(n)
+        return complex(np.dot(sign, np.prod(delta @ a, axis=1)) / 2 ** (n - 1))
+    row_sum = a.sum(axis=0)  # δ = (+1, …, +1)
+    sgn = 1.0
+    dvec = np.ones(n)
+    total = complex(np.prod(row_sum))
+    gray_prev = 0
+    for k in range(1, 2 ** (n - 1)):
+        gray = k ^ (k >> 1)
+        j = (gray ^ gray_prev).bit_length()  # 翻轉的位元（1..n−1）/ flipped bit
+        gray_prev = gray
+        dvec[j] = -dvec[j]
+        row_sum = row_sum + 2.0 * dvec[j] * a[j, :]
+        sgn = -sgn
+        total += sgn * complex(np.prod(row_sum))
+    return complex(total / 2 ** (n - 1))
+
+
+def permanent_ryser(a: NDArray[np.complex128]) -> complex:
+    """Ryser 公式（參考實作，O(2^n n²)）/ Ryser formula (reference)."""
+    a = np.asarray(a, dtype=np.complex128)
+    n = a.shape[0]
+    if n == 0:
+        return 1.0 + 0j
+    total = 0j
+    for r in range(1, n + 1):
+        for cols in itertools.combinations(range(n), r):
+            total += (-1) ** r * complex(np.prod(a[:, list(cols)].sum(axis=1)))
+    return complex((-1) ** n * total)

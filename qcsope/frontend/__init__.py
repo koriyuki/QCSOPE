@@ -1,6 +1,9 @@
-"""使用者電路介面 QuantumCircuit（spec §19，CP3）。
+"""使用者電路介面 QuantumCircuit 與 Logical IR（spec §10.2、§19）。
 
-User circuit front end, QuantumCircuit (spec §19, CP3).
-
-目前為 CP0 骨架。/ CP0 skeleton for now.
+User circuit front end, ``QuantumCircuit``, and the Logical IR (spec §10.2, §19).
 """
+
+from qcsope.frontend.circuit import QuantumCircuit
+from qcsope.frontend.ir import LogicalIR, LogicalOp
+
+__all__ = ["LogicalIR", "LogicalOp", "QuantumCircuit"]

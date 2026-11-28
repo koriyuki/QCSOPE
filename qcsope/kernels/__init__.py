@@ -7,6 +7,7 @@ Each kernel has a NumPy reference; future C++ (pybind11) and Mojo versions are v
 same conformance vectors. Kernel 規格見 / kernel specs live in ``qcsope/kernels/SPEC.md``.
 """
 
+from qcsope.kernels.permanent import permanent_glynn, permanent_ryser
 from qcsope.kernels.registry import (
     BACKENDS,
     KernelRegistry,
@@ -15,4 +16,15 @@ from qcsope.kernels.registry import (
     get_kernel,
 )
 
-__all__ = ["BACKENDS", "KernelRegistry", "available_backends", "default_registry", "get_kernel"]
+default_registry.register("permanent_glynn", "numpy", permanent_glynn)
+default_registry.register("permanent_ryser", "numpy", permanent_ryser)
+
+__all__ = [
+    "BACKENDS",
+    "KernelRegistry",
+    "available_backends",
+    "default_registry",
+    "get_kernel",
+    "permanent_glynn",
+    "permanent_ryser",
+]
