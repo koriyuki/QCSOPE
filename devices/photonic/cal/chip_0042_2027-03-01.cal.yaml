@@ -1,0 +1,13 @@
+# chip_0042 於 2027-03-01 的校正結果（calibration 層）。
+# Calibration results for chip_0042 on 2027-03-01 (calibration layer).
+layer: calibration
+applies_to: {design_hash: "sha256:ade4a60c253329004629377a327200485e7e5c8d3c9266930c3fe64c23d89bef", instance_id: chip_0042}
+entries:
+  wg_003.loss: {value: 0.52, unit: dB/cm, uncertainty: 0.02, calibrated_at: "2027-03-01T09:00:00Z", routine: cutback}
+  mzi_q0.internal_phase:
+    offset: {value: 0.12, unit: rad, uncertainty: 0.01}
+    power_per_pi: {value: 29.4, unit: mW, uncertainty: 0.3}
+    calibrated_at: "2027-03-01T09:00:00Z"
+    routine: mzi_fringe
+    chip_temperature: {value: 298.15, unit: K}
+  det_q0_r0.system_efficiency: {value: 0.93, uncertainty: 0.01, calibrated_at: "2027-03-01T09:30:00Z", routine: snspd_efficiency}

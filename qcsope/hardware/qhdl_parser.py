@@ -1,0 +1,640 @@
+"""QHDL 載入與驗證（spec §6.1、§6.6）。
+
+QHDL loading and validation (spec §6.1, §6.6).
+
+流程 / Pipeline: 讀 YAML → 合併 ``include`` → 套用 preset 與 overrides → JSON Schema 結構檢查 →
+逐元件解析各狀態層 → 參照、連線、overlay 檢查 → ``Device``。
+read YAML → merge ``include`` → apply preset and overrides → JSON Schema structure check → parse
+every component's state layers → reference, connection and overlay checks → ``Device``.
+"""
+
+from __future__ import annotations
+
+import copy
+import datetime as _dt
+import fnmatch
+import json
+from collections.abc import Mapping, MutableMapping
+from importlib.resources import files
+from pathlib import Path
+from typing import Any
+
+import jsonschema
+import yaml
+
+from qcsope.errors import QHDLUnitError
+from qcsope.hardware.diagnostics import DiagnosticList
+from qcsope.hardware.fieldparse import parse_layer, parse_layer_into
+from qcsope.hardware.model import ComponentDecl, Connection, FieldValue, OpticalGraph, TemplateDecl
+from qcsope.hardware.overlays import Overlay, overlay_from_mapping
+from qcsope.hardware.registry import LAYERS, Layer, PortSpec, get_spec
+from qcsope.hardware.yamlio import safe_load
+from qcsope.units import parse_quantity
+
+__all__ = [
+    "DEFAULT_CALIBRATION_VALIDITY_S",
+    "ParsedDocument",
+    "apply_overrides",
+    "check_calibration_staleness",
+    "load_document",
+    "merge_overlay_entries",
+    "parse_document",
+    "set_dotted",
+]
+
+DEFAULT_CALIBRATION_VALIDITY_S = 24 * 3600.0  # spec §6.3 rule 3: default 24 h
+_COMPONENT_KEYS = frozenset({"id", "type", "fidelity", "ports", "binding", "description", *LAYERS})
+_FIDELITY = ("L0", "L1", "L2", "L3")
+_PORT_KINDS = (
+    "optical_in",
+    "optical_out",
+    "electrical_in",
+    "electrical_out",
+    "microwave_in",
+    "microwave_out",
+)
+
+
+def _schema() -> Mapping[str, Any]:
+    text = files("qcsope.hardware").joinpath("schema/qhdl-0.2.json").read_text(encoding="utf-8")
+    schema: Mapping[str, Any] = json.loads(text)
+    return schema
+
+
+# ---------------------------------------------------------------------------- YAML + include
+def _read_yaml(path: Path, diags: DiagnosticList) -> Any:
+    try:
+        return safe_load(path.read_text(encoding="utf-8"))
+    except OSError as exc:
+        diags.add("QHDL-E011", f"無法讀取檔案：{exc}", f"cannot read file: {exc}", str(path))
+    except yaml.YAMLError as exc:
+        diags.add("QHDL-E011", f"YAML 語法錯誤：{exc}", f"YAML syntax error: {exc}", str(path))
+    return None
+
+
+def _merge_include(base: dict[str, Any], inc: Mapping[str, Any]) -> None:
+    """把 include 的內容併入 base：清單串接、對應表補缺；presets 後者覆蓋。
+    Merge an included document: lists concatenate, mappings fill gaps; later presets win."""
+    for key, val in inc.items():
+        if key in ("include", "qhdl_version"):
+            continue
+        if key in ("components", "connections"):
+            base.setdefault(key, [])
+            base[key] = list(val or []) + list(base[key] or [])
+        elif key == "templates":
+            merged = dict(val or {})
+            for tid, t in (base.get("templates") or {}).items():
+                merged[tid] = t
+            base["templates"] = merged
+        elif key == "presets":
+            merged = dict(val or {})
+            merged.update(base.get("presets") or {})
+            base["presets"] = merged
+        elif key not in base:
+            base[key] = copy.deepcopy(val)
+
+
+def load_document(path: str | Path, diags: DiagnosticList, _stack: tuple[Path, ...] = ()) -> dict[str, Any]:
+    """載入 QHDL 檔並展開 include（偵測循環 QHDL-E008）。
+    Load a QHDL file and expand includes (detects cycles, QHDL-E008).
+
+    重複的元件 id 在合併後由 ``parse_document`` 以 QHDL-E002 回報。
+    Duplicate component ids after merging are reported by ``parse_document`` as QHDL-E002.
+    """
+    p = Path(path).resolve()
+    if p in _stack:
+        chain = " → ".join(s.name for s in (*_stack, p))
+        diags.add("QHDL-E008", f"include 循環：{chain}", f"include cycle: {chain}", str(p))
+        return {}
+    doc = _read_yaml(p, diags)
+    if doc is None:
+        return {}
+    if not isinstance(doc, dict):
+        diags.add(
+            "QHDL-E011", "QHDL 檔的頂層必須是對應表", "the top level of a QHDL file must be a mapping", str(p)
+        )
+        return {}
+    includes = doc.get("include") or []
+    if not isinstance(includes, list):
+        diags.add("QHDL-E011", "include 必須是清單", "include must be a list", str(p))
+        includes = []
+    # include 依序合併：較早者先，後者的 presets 覆蓋 / merged in order; later presets win
+    merged_includes: dict[str, Any] = {}
+    for inc in includes:
+        sub = load_document(p.parent / str(inc), diags, (*_stack, p))
+        _merge_include(sub, merged_includes)
+        merged_includes = sub
+    result = dict(doc)
+    result.pop("include", None)
+    _merge_include(result, merged_includes)
+    return result
+
+
+# ---------------------------------------------------------------------------- presets / overrides
+def set_dotted(mapping: MutableMapping[str, Any], dotted: str, value: Any) -> None:
+    """以點路徑設定巢狀值；若已有同名的扁平鍵（例如 ``internal_phase.power``）則取代它。
+    Set a nested value by dotted path; replaces an existing flat dotted key if present."""
+    if dotted in mapping:
+        mapping[dotted] = value
+        return
+    head, _, rest = dotted.partition(".")
+    if not rest:
+        mapping[dotted] = value
+        return
+    # 尋找最長的扁平前綴鍵 / longest existing flat-key prefix
+    parts = dotted.split(".")
+    for i in range(len(parts) - 1, 0, -1):
+        key = ".".join(parts[:i])
+        sub = mapping.get(key)
+        if isinstance(sub, MutableMapping):
+            set_dotted(sub, ".".join(parts[i:]), value)
+            return
+    sub = mapping.setdefault(head, {})
+    if not isinstance(sub, MutableMapping):
+        sub = {}
+        mapping[head] = sub
+    set_dotted(sub, rest, value)
+
+
+def apply_overrides(
+    doc: dict[str, Any], overrides: Mapping[str, Any], origin: str, diags: DiagnosticList
+) -> None:
+    """套用 preset 或 overrides（spec §6.1 ``presets``）。路徑形式：
+    Apply a preset or overrides (spec §6.1 ``presets``). Path forms:
+
+    * ``<id-glob>.fidelity``
+    * ``<id-glob>.<layer>.<field>``（明確層 / explicit layer）
+    * ``<id-glob>.<field>``（design 層 / design layer）
+    * ``<template-id-glob>.<field>``（template 參數 / template parameter）
+
+    沒有任何目標的路徑為 QHDL-E009。/ A path matching nothing is QHDL-E009.
+    """
+    components = [c for c in (doc.get("components") or []) if isinstance(c, dict)]
+    templates = doc.get("templates") or {}
+    for path, value in overrides.items():
+        head, _, rest = str(path).partition(".")
+        if not rest:
+            diags.add(
+                "QHDL-E009",
+                f"override 路徑 '{path}' 缺少欄位",
+                f"override path '{path}' has no field",
+                origin,
+            )
+            continue
+        hits = 0
+        for comp in components:
+            if not fnmatch.fnmatchcase(str(comp.get("id", "")), head):
+                continue
+            hits += 1
+            first, _, tail = rest.partition(".")
+            if rest == "fidelity":
+                comp["fidelity"] = value
+            elif first in LAYERS and tail:
+                layer_block = comp.setdefault(first, {})
+                if isinstance(layer_block, MutableMapping):
+                    set_dotted(layer_block, tail, copy.deepcopy(value))
+            else:
+                block = comp.setdefault("design", {})
+                if isinstance(block, MutableMapping):
+                    set_dotted(block, rest, copy.deepcopy(value))
+        if isinstance(templates, MutableMapping):
+            for tid, tmpl in templates.items():
+                if (
+                    fnmatch.fnmatchcase(str(tid), head)
+                    and isinstance(tmpl, MutableMapping)
+                    and rest != "fidelity"
+                ):
+                    hits += 1
+                    set_dotted(tmpl, rest, copy.deepcopy(value))
+        if hits == 0:
+            diags.add(
+                "QHDL-E009",
+                f"override 路徑 '{path}' 沒有對應的元件或 template",
+                f"override path '{path}' matches no component or template",
+                origin,
+            )
+
+
+def merge_overlay_entries(
+    doc: dict[str, Any], overlay: Overlay, diags: DiagnosticList, *, into_raw: bool = True
+) -> dict[str, dict[str, Any]]:
+    """把 overlay 條目依元件分組為巢狀的層區塊；``into_raw`` 時同時寫入 doc 的元件。
+    Group overlay entries per component as nested layer blocks; with ``into_raw`` also write them
+    into the document's components. Unknown components → QHDL-E012."""
+    by_id = {str(c.get("id")): c for c in (doc.get("components") or []) if isinstance(c, dict)}
+    grouped: dict[str, dict[str, Any]] = {}
+    for key, value in overlay.entries.items():
+        cid, _, field_path = key.partition(".")
+        if cid not in by_id:
+            diags.add(
+                "QHDL-E012",
+                f"overlay 條目 '{key}' 指向不存在的元件 '{cid}'",
+                f"overlay entry '{key}' targets unknown component '{cid}'",
+                overlay.source,
+            )
+            continue
+        block = grouped.setdefault(cid, {})
+        set_dotted(block, field_path, copy.deepcopy(value))
+        if into_raw:
+            layer_block = by_id[cid].setdefault(overlay.layer, {})
+            if isinstance(layer_block, MutableMapping):
+                set_dotted(layer_block, field_path, copy.deepcopy(value))
+    return grouped
+
+
+# ---------------------------------------------------------------------------- parsed document
+class ParsedDocument:
+    """``parse_document`` 的結果（供 ``Device`` 使用）/ result of ``parse_document`` (used by ``Device``)."""
+
+    def __init__(self) -> None:
+        self.raw: dict[str, Any] = {}
+        self.components: dict[str, ComponentDecl] = {}
+        self.templates: dict[str, TemplateDecl] = {}
+        self.connections: list[Connection] = []
+        self.graph = OpticalGraph((), ())
+        self.overlays: dict[str, list[Overlay]] = {"fabrication": [], "instance": [], "calibration": []}
+        self.f_rep_hz: float | None = None
+        self.calibration_validity_s = DEFAULT_CALIBRATION_VALIDITY_S
+        self.device_id = ""
+        self.architecture = ""
+
+
+def _schema_diagnostics(doc: Mapping[str, Any], source: str, diags: DiagnosticList) -> None:
+    validator = jsonschema.Draft202012Validator(_schema())
+    for err in sorted(validator.iter_errors(doc), key=lambda e: list(e.absolute_path)):
+        where = "/".join(str(p) for p in err.absolute_path)
+        loc = f"{source}:{where}" if where else source
+        code = "QHDL-E013" if err.validator == "additionalProperties" else "QHDL-E011"
+        diags.add(code, f"結構錯誤：{err.message}", f"structure error: {err.message}", loc)
+
+
+def _parse_component(
+    raw: Mapping[str, Any], index: int, source: str, diags: DiagnosticList
+) -> ComponentDecl | None:
+    cid = str(raw.get("id", f"#{index}"))
+    loc = f"components[{cid}]"
+    type_name = raw.get("type")
+    spec = get_spec(str(type_name)) if isinstance(type_name, str) else None
+    if spec is None:
+        diags.add(
+            "QHDL-E001",
+            f"未知的 component type '{type_name}'",
+            f"unknown component type '{type_name}'",
+            f"{source}:{loc}",
+            "可用型別見 qcsope.hardware.registry.REGISTRY",
+            "see qcsope.hardware.registry.REGISTRY for known types",
+        )
+        return None
+    for key in raw:
+        if key not in _COMPONENT_KEYS:
+            other = next((lay for lay in LAYERS if str(key) in spec.layer_fields(lay)), None)
+            hint = f" (belongs in the {other}: block / 應放在 {other}: 區塊)" if other else ""
+            diags.add(
+                "QHDL-E013",
+                f"元件鍵 '{key}' 不在任何狀態層區塊中",
+                f"component key '{key}' is not inside a state-layer block{hint}",
+                f"{source}:{loc}",
+            )
+    fidelity = str(raw.get("fidelity", "L1"))
+    if fidelity not in _FIDELITY or fidelity not in spec.fidelity_levels:
+        diags.add(
+            "QHDL-E007",
+            f"型別 '{spec.type_name}' 不支援精度層級 '{fidelity}'（支援 {list(spec.fidelity_levels)}）",
+            f"type '{spec.type_name}' does not support fidelity '{fidelity}' (supports {list(spec.fidelity_levels)})",
+            f"{source}:{loc}",
+        )
+    values: dict[Layer, dict[str, FieldValue]] = {}
+    for layer in LAYERS:
+        values[layer] = parse_layer(spec, layer, raw.get(layer), f"{source}:{loc}", source, diags)
+    for name, fs in spec.design_fields.items():
+        if fs.required and name not in values["design"]:
+            diags.add(
+                "QHDL-E011",
+                f"缺少必要的 design 欄位 '{name}'",
+                f"missing required design field '{name}'",
+                f"{source}:{loc}.design",
+            )
+    ports = list(spec.ports)
+    declared = raw.get("ports") or {}
+    if isinstance(declared, Mapping):
+        for pname, pdef in declared.items():
+            kind = pdef.get("kind") if isinstance(pdef, Mapping) else None
+            existing = spec.port(str(pname))
+            if existing is not None:
+                if kind is not None and kind != existing.kind:
+                    diags.add(
+                        "QHDL-E004",
+                        f"埠 '{pname}' 的種類應為 {existing.kind}，寫成 {kind}",
+                        f"port '{pname}' must be {existing.kind}, declared {kind}",
+                        f"{source}:{loc}.ports",
+                    )
+            elif kind in _PORT_KINDS and kind in spec.extra_port_kinds:
+                ports.append(PortSpec(str(pname), kind))
+            else:
+                diags.add(
+                    "QHDL-E004",
+                    f"型別 '{spec.type_name}' 不能宣告埠 '{pname}'（{kind}）",
+                    f"type '{spec.type_name}' cannot declare port '{pname}' ({kind})",
+                    f"{source}:{loc}.ports",
+                )
+    else:
+        diags.add(
+            "QHDL-E011",
+            "ports 必須是 {埠名: {kind: ...}}",
+            "ports must be {port name: {kind: ...}}",
+            f"{source}:{loc}.ports",
+        )
+    return ComponentDecl(cid, spec.type_name, fidelity, spec, values, tuple(ports), source)
+
+
+def _parse_template(tid: str, raw: Any, source: str, diags: DiagnosticList) -> TemplateDecl | None:
+    loc = f"{source}:templates[{tid}]"
+    if not isinstance(raw, Mapping) or not isinstance(raw.get("type"), str):
+        diags.add("QHDL-E011", "template 需要 type", "a template needs a type", loc)
+        return None
+    spec = get_spec(raw["type"])
+    if spec is None:
+        diags.add(
+            "QHDL-E001",
+            f"未知的 template type '{raw['type']}'",
+            f"unknown template type '{raw['type']}'",
+            loc,
+        )
+        return None
+    body = {k: v for k, v in raw.items() if k != "type"}
+    values = parse_layer(spec, "design", body, loc, source, diags)
+    return TemplateDecl(tid, spec.type_name, values, source)
+
+
+def _check_refs(pd: ParsedDocument, diags: DiagnosticList) -> None:
+    def check(owner_loc: str, fv: FieldValue, expected_type: str | None) -> None:
+        target = fv.meta.get("ref") if fv.kind == "control" else fv.text
+        if target is None:
+            return
+        tmpl = pd.templates.get(target)
+        if tmpl is None:
+            diags.add(
+                "QHDL-E009",
+                f"'{fv.field}' 參照不存在的 template '{target}'",
+                f"'{fv.field}' references missing template '{target}'",
+                owner_loc,
+            )
+        elif expected_type is not None and tmpl.type != expected_type:
+            diags.add(
+                "QHDL-E009",
+                f"'{fv.field}' 需要 {expected_type} template，'{target}' 是 {tmpl.type}",
+                f"'{fv.field}' needs a {expected_type} template; '{target}' is {tmpl.type}",
+                owner_loc,
+            )
+
+    for comp in pd.components.values():
+        for layer in LAYERS:
+            for fv in comp.layer(layer).values():
+                loc = f"{comp.source}:components[{comp.id}].{layer}.{fv.field}"
+                if fv.kind == "ref":
+                    check(loc, fv, comp.spec.layer_fields(layer)[fv.field].ref_type)
+                elif fv.kind == "control":
+                    check(loc, fv, fv.meta.get("actuator"))
+                elif fv.kind == "component_ref" and fv.text not in pd.components:
+                    diags.add(
+                        "QHDL-E009",
+                        f"'{fv.field}' 參照不存在的元件 '{fv.text}'",
+                        f"'{fv.field}' references missing component '{fv.text}'",
+                        loc,
+                    )
+    for tmpl in pd.templates.values():
+        spec = get_spec(tmpl.type)
+        assert spec is not None
+        for fv in tmpl.values.values():
+            if fv.kind == "ref":
+                check(
+                    f"{tmpl.source}:templates[{tmpl.id}].{fv.field}",
+                    fv,
+                    spec.design_fields[fv.field].ref_type,
+                )
+
+
+def _parse_connections(pd: ParsedDocument, raw_list: Any, source: str, diags: DiagnosticList) -> None:
+    inputs_used: dict[str, int] = {}
+    for i, raw in enumerate(raw_list or []):
+        loc = f"{source}:connections[{i}]"
+        if (
+            not isinstance(raw, Mapping)
+            or not isinstance(raw.get("from"), str)
+            or not isinstance(raw.get("to"), str)
+        ):
+            diags.add("QHDL-E011", "連線需要 from 與 to", "a connection needs from and to", loc)
+            continue
+        ends: list[PortSpec | None] = []
+        for end in (raw["from"], raw["to"]):
+            cid, _, pname = end.partition(".")
+            comp = pd.components.get(cid)
+            port = comp.port(pname) if comp is not None else None
+            if port is None:
+                diags.add(
+                    "QHDL-E003",
+                    f"連線端點 '{end}' 不存在",
+                    f"connection endpoint '{end}' does not exist",
+                    loc,
+                    "格式為 <元件 id>.<埠名>",
+                    "use <component id>.<port name>",
+                )
+            ends.append(port)
+        src, dst = ends
+        if src is None or dst is None:
+            continue
+        s_family, s_dir = src.kind.rsplit("_", 1)
+        d_family, d_dir = dst.kind.rsplit("_", 1)
+        if s_dir != "out" or d_dir != "in" or s_family != d_family:
+            diags.add(
+                "QHDL-E004",
+                f"連線 {raw['from']}（{src.kind}）→ {raw['to']}（{dst.kind}）方向或種類不符",
+                f"connection {raw['from']} ({src.kind}) → {raw['to']} ({dst.kind}) has a direction/kind mismatch",
+                loc,
+                "連線必須由 *_out 到同種類的 *_in",
+                "connections must go from *_out to *_in of the same kind",
+            )
+            continue
+        inputs_used[raw["to"]] = inputs_used.get(raw["to"], 0) + 1
+        if inputs_used[raw["to"]] > 1:
+            diags.add(
+                "QHDL-E005",
+                f"輸入埠 '{raw['to']}' 有多於一條連線",
+                f"input port '{raw['to']}' has more than one connection",
+                loc,
+            )
+        medium = raw.get("medium")
+        mtype: str | None = None
+        length: float | None = None
+        if isinstance(medium, Mapping):
+            mtype = str(medium.get("type")) if medium.get("type") is not None else None
+            if "length" in medium:
+                try:
+                    length = parse_quantity(medium["length"], "length")
+                except QHDLUnitError as exc:
+                    diags.add("QHDL-E010", exc.message_zh, exc.message_en, loc)
+                if length is not None and length < 0:
+                    diags.add("QHDL-E006", "介質長度為負", "negative medium length", loc)
+        elif medium is not None:
+            diags.add("QHDL-E011", "medium 必須是對應表", "medium must be a mapping", loc)
+        pd.connections.append(Connection(raw["from"], raw["to"], mtype, length))
+    nodes = sorted(f"{c.id}.{p.name}" for c in pd.components.values() for p in c.ports)
+    pd.graph = OpticalGraph(tuple(nodes), tuple(pd.connections))
+    connected_out = {c.src for c in pd.connections}
+    for comp in pd.components.values():
+        for p in comp.ports:
+            if p.kind == "optical_out" and f"{comp.id}.{p.name}" not in connected_out:
+                diags.add(
+                    "QHDL-W001",
+                    f"光學輸出埠 '{comp.id}.{p.name}' 未連線，視為被吸收",
+                    f"optical output '{comp.id}.{p.name}' is unconnected and treated as absorbed",
+                    f"{comp.source}:components[{comp.id}]",
+                )
+
+
+def check_calibration_staleness(
+    values: Mapping[str, FieldValue],
+    validity_s: float,
+    now: _dt.datetime,
+    location: str,
+    diags: DiagnosticList,
+) -> None:
+    """校正值過期時發出 QHDL-W003（spec §6.3 規則 3）/ QHDL-W003 for stale calibration values."""
+    for fv in values.values():
+        stamp = fv.meta.get("calibrated_at")
+        if stamp is None:
+            continue
+        when = _dt.datetime.fromisoformat(stamp.replace("Z", "+00:00"))
+        age = (now - when).total_seconds()
+        if age > validity_s:
+            diags.add(
+                "QHDL-W003",
+                f"校正值 '{fv.field}' 已過期（{age / 3600:.1f} h > {validity_s / 3600:.1f} h）",
+                f"calibration value '{fv.field}' is stale ({age / 3600:.1f} h > {validity_s / 3600:.1f} h)",
+                location,
+                "重新執行校正流程",
+                "re-run the calibration routine",
+            )
+
+
+def parse_document(
+    doc: dict[str, Any],
+    *,
+    source: str,
+    base_dir: Path,
+    preset: str | None,
+    overrides: Mapping[str, Any] | None,
+    now: _dt.datetime | None,
+    diags: DiagnosticList,
+) -> ParsedDocument:
+    """解析已展開 include 的文件（會就地修改 doc：preset、overrides、fab overlay）。
+    Parse an include-expanded document (mutates doc: preset, overrides, fab overlays)."""
+    pd = ParsedDocument()
+    presets = doc.get("presets") or {}
+    if preset is not None:
+        if not isinstance(presets, Mapping) or preset not in presets:
+            names = sorted(presets) if isinstance(presets, Mapping) else []
+            diags.add(
+                "QHDL-E009",
+                f"未定義的 preset '{preset}'（可用：{names}）",
+                f"undefined preset '{preset}' ({names})",
+                source,
+            )
+        elif isinstance(presets[preset], Mapping):
+            apply_overrides(doc, presets[preset], f"{source}:presets[{preset}]", diags)
+    if overrides:
+        apply_overrides(doc, overrides, f"{source}:overrides", diags)
+    pd.raw = copy.deepcopy(doc)
+    _schema_diagnostics(doc, source, diags)
+    if diags.errors:
+        return pd
+    device = doc.get("device") or {}
+    pd.device_id = str(device.get("id", ""))
+    pd.architecture = str(device.get("architecture", ""))
+    if "calibration_validity" in device:
+        try:
+            pd.calibration_validity_s = parse_quantity(device["calibration_validity"], "time")
+        except QHDLUnitError as exc:
+            diags.add("QHDL-E010", exc.message_zh, exc.message_en, f"{source}:device.calibration_validity")
+    timing = doc.get("timing") or {}
+    if "f_rep" in timing:
+        try:
+            pd.f_rep_hz = parse_quantity(timing["f_rep"], "frequency")
+        except QHDLUnitError as exc:
+            diags.add("QHDL-E010", exc.message_zh, exc.message_en, f"{source}:timing.f_rep")
+        if pd.f_rep_hz is not None and pd.f_rep_hz <= 0:
+            diags.add("QHDL-E006", "f_rep 必須為正", "f_rep must be positive", f"{source}:timing.f_rep")
+
+    # overlays 檔 / overlay files
+    overlay_lists = doc.get("overlays") or {}
+    for layer in ("fabrication", "instance", "calibration"):
+        for rel in overlay_lists.get(layer, []) or []:
+            p = (base_dir / str(rel)).resolve()
+            sub = DiagnosticList()
+            raw_ov = _read_yaml(p, sub)
+            ov = overlay_from_mapping(raw_ov, str(p), sub) if raw_ov is not None else None
+            diags.extend(sub.items)
+            if ov is None:
+                continue
+            if ov.layer != layer:
+                diags.add(
+                    "QHDL-E013",
+                    f"overlay 檔的 layer 是 '{ov.layer}'，卻列在 overlays.{layer}",
+                    f"overlay file has layer '{ov.layer}' but is listed under overlays.{layer}",
+                    str(p),
+                )
+                continue
+            pd.overlays[layer].append(ov)
+
+    # 元件與 template / components and templates
+    for i, raw in enumerate(doc.get("components") or []):
+        comp = _parse_component(raw, i, source, diags)
+        if comp is None:
+            continue
+        if comp.id in pd.components:
+            diags.add(
+                "QHDL-E002", f"重複的元件 id '{comp.id}'", f"duplicate component id '{comp.id}'", source
+            )
+            continue
+        pd.components[comp.id] = comp
+    for tid, raw in (doc.get("templates") or {}).items():
+        if str(tid) in pd.components:
+            diags.add(
+                "QHDL-E002",
+                f"template id '{tid}' 與元件重複",
+                f"template id '{tid}' duplicates a component id",
+                source,
+            )
+            continue
+        tmpl = _parse_template(str(tid), raw, source, diags)
+        if tmpl is not None:
+            pd.templates[tmpl.id] = tmpl
+    _check_refs(pd, diags)
+    _parse_connections(pd, doc.get("connections"), source, diags)
+
+    # fabrication overlays 併入元件 / merge fabrication overlays into components
+    for ov in pd.overlays["fabrication"]:
+        grouped = merge_overlay_entries(pd.raw, ov, diags)
+        for cid, block in grouped.items():
+            comp = pd.components.get(cid)
+            if comp is None:
+                continue
+            fab = dict(comp.layer("fabrication"))
+            parse_layer_into(
+                fab, comp.spec, "fabrication", block, f"{ov.source}:entries[{cid}]", ov.source, diags
+            )
+            new_values = dict(comp.values)
+            new_values["fabrication"] = fab
+            pd.components[cid] = ComponentDecl(
+                comp.id, comp.type, comp.fidelity, comp.spec, new_values, comp.ports, comp.source
+            )
+    if now is not None:
+        for comp in pd.components.values():
+            check_calibration_staleness(
+                comp.layer("calibration"),
+                pd.calibration_validity_s,
+                now,
+                f"{source}:components[{comp.id}]",
+                diags,
+            )
+    return pd

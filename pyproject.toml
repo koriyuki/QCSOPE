@@ -41,6 +41,8 @@ dev = [
     "mypy>=1.10",
     "import-linter>=2.0",
     "types-PyYAML",
+    "types-jsonschema",
+    "scipy-stubs; python_version >= \"3.11\"",
     "httpx>=0.27",
 ]
 
@@ -78,7 +80,8 @@ extend-exclude = ["*.md"]
 select = ["E", "F", "W", "I", "B", "UP", "N", "SIM", "RUF", "PT"]
 # RUF001-003: allow CJK / Greek / fullwidth punctuation in bilingual docs (spec §23.3)
 # RUF001-003：允許雙語文件中的中文、希臘字母與全形標點
-ignore = ["RUF001", "RUF002", "RUF003"]
+# E501：格式化器負責行長；雙語訊息字串無法再斷行 / the formatter owns line length; bilingual strings cannot wrap
+ignore = ["RUF001", "RUF002", "RUF003", "E501"]
 
 [tool.ruff.lint.per-file-ignores]
 "tests/**" = ["N802", "N806"]

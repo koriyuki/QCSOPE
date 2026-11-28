@@ -1,0 +1,152 @@
+# P1 單一 dual-rail qubit：QD 光源 → 主動解多工 → 兩條軌 → MZI → 兩個 SNSPD（只有 design 層，V1）。
+# P1 single dual-rail qubit: QD source → active demux → two rails → MZI → two SNSPDs (design only, V1).
+#
+# 行內 fabrication 區塊是設計時的公差假設，供 realize(seed) 抽樣。
+# Inline fabrication blocks are design-time tolerance assumptions sampled by realize(seed).
+qhdl_version: "0.2"
+
+device:
+  id: qcsope_p1_single_qubit
+  architecture: photonic
+  encoding: {primary: dual_rail}
+  description: "One dual-rail qubit on a SiN chip: state preparation, one MZI, two detectors"
+  platform: P1
+
+environment:
+  chip_temperature: {value: 298.15, unit: K, stabilization: tec, residual_std: {value: 1.0, unit: mK}}
+  cryostat:
+    epsilon: {value: 1.5, unit: K}
+
+timing:
+  clock_source: pump_laser   # 激發雷射由 qd0.runtime.excitation 描述 / excitation described by qd0 runtime
+  f_rep: {value: 80, unit: MHz}
+
+components:
+  - id: qd0
+    type: qd_single_photon_source
+    fidelity: L1
+    design:
+      wavelength: {value: 925.0, unit: nm}
+      radiative_lifetime: {value: 0.15, unit: ns}
+      beta_factor: 0.95
+      pure_dephasing_rate_0K: {value: 0.05, unit: 1/ns}
+      phonon:
+        model: super_ohmic
+        alpha: {value: 0.027, unit: ps^2}   # [verify]
+        omega_c: {value: 2.2, unit: 1/ps}   # [verify]
+      spectral_diffusion_std: {value: 0.1, unit: GHz}
+      cavity_outcoupling_efficiency: 0.80
+      fiber_coupling_efficiency: 0.85
+    fabrication:
+      wavelength_deviation: {distribution: normal, sigma: 0.5, unit: nm}
+    ports: {out: {kind: optical_out}}
+
+  - id: demux0
+    type: active_demux
+    fidelity: L1
+    design:
+      n_outputs: 2
+      stage_loss: {value: 0.2, unit: dB}
+      switching_time: {value: 5, unit: ns}
+    ports:
+      in: {kind: optical_in}
+      out0: {kind: optical_out}
+      out1: {kind: optical_out}
+
+  - id: rail0
+    type: waveguide
+    fidelity: L1
+    design:
+      length: {nominal: 5, unit: mm}
+      cross_section: {ref: wg_sin_925}
+    fabrication:
+      length_deviation: {distribution: normal, sigma: 5, unit: um}
+      loss: {distribution: lognormal, median: 0.5, sigma_log: 0.2, unit: dB/cm}
+    ports: {in: {kind: optical_in}, out: {kind: optical_out}}
+
+  - id: rail1
+    type: waveguide
+    fidelity: L1
+    design:
+      length: {nominal: 5, unit: mm}
+      cross_section: {ref: wg_sin_925}
+    fabrication:
+      length_deviation: {distribution: normal, sigma: 5, unit: um}
+      loss: {distribution: lognormal, median: 0.5, sigma_log: 0.2, unit: dB/cm}
+    ports: {in: {kind: optical_in}, out: {kind: optical_out}}
+
+  - id: mzi_q0
+    type: mzi
+    fidelity: L1
+    design:
+      platform: sin_on_insulator
+      coupler_a: {ref: dc_default}
+      coupler_b: {ref: dc_default}
+      arm_length: {nominal: 300, unit: um}
+      waveguide: {ref: wg_sin_925}
+      control:
+        internal_phase: {actuator: thermo_optic_phase_shifter, ref: ps_default, range: {min: 0, max: 60, unit: mW}}
+        external_phase: {actuator: thermo_optic_phase_shifter, ref: ps_default, range: {min: 0, max: 60, unit: mW}}
+    fabrication:
+      coupler_gap_deviation: {distribution: normal, sigma: 5, unit: nm}
+      arm_length_mismatch: {distribution: normal, sigma: 10, unit: nm}
+    runtime:
+      internal_phase.power: {value: 0, unit: mW}
+      external_phase.power: {value: 0, unit: mW}
+    ports:
+      in0: {kind: optical_in}
+      in1: {kind: optical_in}
+      out0: {kind: optical_out}
+      out1: {kind: optical_out}
+
+  - id: det_r0
+    type: snspd
+    fidelity: L1
+    design: &snspd_design
+      system_efficiency: 0.95
+      dark_count_rate: {value: 1, unit: Hz}
+      reset_time: {value: 20, unit: ns}
+      timing_jitter_fwhm: {value: 15, unit: ps}
+      pnr: false
+    ports: {in: {kind: optical_in}, out: {kind: electrical_out}}
+
+  - id: det_r1
+    type: snspd
+    fidelity: L1
+    design: *snspd_design
+    ports: {in: {kind: optical_in}, out: {kind: electrical_out}}
+
+  - id: cryo0
+    type: cryostat_stage
+    fidelity: L1
+    design:
+      epsilon: {value: 1.5, unit: K}
+
+templates:
+  dc_default: {type: directional_coupler, gap: {value: 300, unit: nm}, length: {value: 40, unit: um}}
+  wg_sin_925:
+    type: waveguide
+    length: {value: 1, unit: mm}
+    width: {value: 700, unit: nm}
+    height: {value: 300, unit: nm}
+    core: Si3N4
+    cladding: SiO2
+    loss: {value: 0.5, unit: dB/cm}
+  ps_default:
+    type: thermo_optic_phase_shifter
+    length: {value: 200, unit: um}
+    thermal_resistance: {value: 1.2e4, unit: K/W}
+    time_constant: {value: 10, unit: us}
+
+connections:
+  - {from: qd0.out, to: demux0.in, medium: {type: fiber, length: {value: 1.0, unit: m}}}
+  - {from: demux0.out0, to: rail0.in}
+  - {from: demux0.out1, to: rail1.in}
+  - {from: rail0.out, to: mzi_q0.in0}
+  - {from: rail1.out, to: mzi_q0.in1}
+  - {from: mzi_q0.out0, to: det_r0.in}
+  - {from: mzi_q0.out1, to: det_r1.in}
+
+presets:
+  ideal: {"*.fidelity": L0}
+  literature_2026: {}
