@@ -59,12 +59,16 @@ class LinearOpticalNetwork:
         S: complex128[m_out, m_in]，σ_max ≤ 1。
         modes_in / modes_out: 模式標籤 / mode labels.
         delays_s: 每個輸出模式的群延遲 / group delay per output mode.
+        input_delays_s: 每個輸入模式到輸出的平均群延遲（|S|² 加權）/ mean group delay from each input
+            mode to the outputs (|S|²-weighted); 決定不同光源光子到達干涉點的時間差 / sets the
+            arrival-time difference of photons from different sources.
     """
 
     S: ComplexArray
     modes_in: tuple[str, ...]
     modes_out: tuple[str, ...]
     delays_s: NDArray[np.float64] = field(default_factory=lambda: np.zeros(0))
+    input_delays_s: NDArray[np.float64] = field(default_factory=lambda: np.zeros(0))
 
     def __post_init__(self) -> None:
         if self.S.shape != (len(self.modes_out), len(self.modes_in)):

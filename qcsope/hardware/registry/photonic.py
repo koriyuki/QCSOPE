@@ -221,6 +221,8 @@ _SPECS: list[ComponentSpec] = [
             "filter_efficiency": frac(),
             # L1 g2(0) ≈ c_re · t_pulse / τ_rad（spec §7.10）[verify]
             "reexcitation_coefficient": num(phys=(0.0, 10.0)),
+            # 量子侷限 Stark 效應的線性化係數（Δν = k V）[verify] / linearised QCSE coefficient
+            "stark_tuning_coefficient": q("Hz/V"),
         },
         fabrication={
             "wavelength_deviation": dev("length", "wavelength"),
@@ -240,6 +242,8 @@ _SPECS: list[ComponentSpec] = [
             "excitation.pulse_area": q("angle", phys=NON_NEG),
             "excitation.pulse_fwhm": q("time", phys=POS),
             "stark_tuning": q("frequency"),
+            # 調諧電壓（Δν = k V，k 取校正或設計值）/ tuning voltage (Δν = k V)
+            "stark_voltage": q("voltage"),
             **_RT_TEMP,
         },
         principle_zh="微腔中的 InAs/GaAs 量子點：共振 π 脈衝激發單一激子，Purcell 增強的自發輻射產生單光子。",
@@ -447,6 +451,9 @@ _SPECS: list[ComponentSpec] = [
             "external_phase.offset": q("angle"),
             "external_phase.power_per_pi": q("power", phys=POS),
             "visibility": frac(),
+            # 條紋擬合得到的耦合角（取代 CMT 推導）/ coupling angles from a fringe fit (replace CMT)
+            "coupler_a.coupling_angle": q("angle"),
+            "coupler_b.coupling_angle": q("angle"),
         },
         runtime={
             "internal_phase.power": q("power", phys=NON_NEG),
@@ -758,7 +765,11 @@ _SPECS: list[ComponentSpec] = [
             "length": q("length", req=True, phys=NON_NEG, typ=(0.0, 100.0)),
             "air_index_model": enum("ciddor", "vacuum"),
         },
-        runtime=dict(_RT_TEMP),
+        fabrication={"length_deviation": dev("length", "length")},
+        # HOM 校正量得的實際長度 / the actual length measured by HOM calibration
+        calibration={"length": q("length", phys=NON_NEG)},
+        # 電動平移台增加的光程（掃描 HOM 延遲）/ extra path length from a motorised stage (HOM delay scan)
+        runtime={"delay_stage": q("length"), **_RT_TEMP},
         principle_zh="自由空間傳播：相位 2π n_air L/λ，n_air 依 Ciddor 公式；振動造成相位雜訊。",
         principle_en=(
             "Free-space propagation: phase 2π n_air L/λ with n_air from Ciddor; vibration adds phase noise."

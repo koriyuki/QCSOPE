@@ -1,0 +1,256 @@
+# P1 校正平台（spec §12.5）：每個校正流程各有一組獨立的光路。
+# P1 calibration bench (spec §12.5): one independent optical path per calibration routine.
+#
+#   A. thermal_crosstalk / mzi_fringe：qd_a → mzi_a → det_a0/det_a1；qd_b → mzi_b → det_b0/det_b1，
+#      兩個 MZI 的內部加熱器彼此熱串擾（thermal 區塊）/ the two internal heaters heat each other.
+#   B. eo_vpi：qd_e → dc_e1 →（eo_e ‖ wg_e）→ dc_e2 → det_e0/det_e1（離散元件組成的 EO MZI）。
+#   C. hom_dip / source_tuning：qd_h1 → path_h1（電動延遲台）、qd_h2 → path_h2 → dc_h → det_h0/det_h1。
+#      兩個量子點的中心頻率因製程而不同，需以 qd_h2 的 Stark 電壓對齊 / the two dots differ in
+#      frequency (fabrication) and are aligned with qd_h2's Stark voltage.
+#
+# 只觸發 PIR 指定的光源；其他光路不參與該次模擬 / only the sources a PIR triggers take part.
+qhdl_version: "0.2"
+
+device:
+  id: qcsope_p1_calibration_bench
+  architecture: photonic
+  encoding: {primary: dual_rail}
+  description: "Calibration bench: two coupled MZIs, an EO MZI and a two-dot HOM interferometer"
+  platform: P1
+
+environment:
+  chip_temperature: {value: 298.15, unit: K, stabilization: tec, residual_std: {value: 0.1, unit: mK}}
+  cryostat:
+    epsilon: {value: 1.5, unit: K}
+
+timing:
+  clock_source: pump_laser
+  f_rep: {value: 80, unit: MHz}
+
+# 相鄰 MZI 內部加熱器的互熱阻，約為自身 R_th（1.2e4 K/W）的 5 %（[model]，Harris 2014 量級）。
+# Mutual thermal resistance of neighbouring heaters, ~5 % of the self R_th ([model], Harris 2014 scale).
+thermal:
+  crosstalk:
+    - {heater: mzi_a.internal_phase, target: mzi_b.internal_phase, r_th: {value: 600, unit: K/W}}
+    - {heater: mzi_b.internal_phase, target: mzi_a.internal_phase, r_th: {value: 600, unit: K/W}}
+
+components:
+  # ------------------------------------------------------------------ A. coupled MZIs
+  - id: qd_a
+    type: qd_single_photon_source
+    fidelity: L1
+    design: &qd
+      wavelength: {value: 925.0, unit: nm}
+      radiative_lifetime: {value: 0.15, unit: ns}
+      beta_factor: 0.95
+      pure_dephasing_rate_0K: {value: 0.05, unit: 1/ns}
+      cavity_outcoupling_efficiency: 0.80
+      fiber_coupling_efficiency: 0.85
+    runtime: &qd_rt
+      excitation: {scheme: resonant_pi_pulse, pulse_area: {value: 3.1416, unit: rad}, pulse_fwhm: {value: 5, unit: ps}}
+    ports: {out: {kind: optical_out}}
+
+  - id: qd_b
+    type: qd_single_photon_source
+    fidelity: L1
+    design: *qd
+    runtime: *qd_rt
+    ports: {out: {kind: optical_out}}
+
+  - id: mzi_a
+    type: mzi
+    fidelity: L1
+    design: &mzi
+      platform: sin_on_insulator
+      coupler_a: {ref: dc_default}
+      coupler_b: {ref: dc_default}
+      arm_length: {nominal: 300, unit: um}
+      waveguide: {ref: wg_sin_925}
+      control:
+        internal_phase: {actuator: thermo_optic_phase_shifter, ref: ps_default, range: {min: 0, max: 60, unit: mW}}
+        external_phase: {actuator: thermo_optic_phase_shifter, ref: ps_default, range: {min: 0, max: 60, unit: mW}}
+    fabrication: &mzi_fab
+      coupler_gap_deviation: {distribution: normal, sigma: 5, unit: nm}
+      arm_length_mismatch: {distribution: normal, sigma: 10, unit: nm}
+    runtime: &mzi_rt
+      internal_phase.power: {value: 0, unit: mW}
+      external_phase.power: {value: 0, unit: mW}
+    ports: &p2x2
+      in0: {kind: optical_in}
+      in1: {kind: optical_in}
+      out0: {kind: optical_out}
+      out1: {kind: optical_out}
+
+  - id: mzi_b
+    type: mzi
+    fidelity: L1
+    design: *mzi
+    fabrication: *mzi_fab
+    runtime: *mzi_rt
+    ports: *p2x2
+
+  - id: det_a0
+    type: snspd
+    fidelity: L1
+    design: &snspd
+      system_efficiency: 0.95
+      dark_count_rate: {value: 1, unit: Hz}
+      reset_time: {value: 20, unit: ns}
+      timing_jitter_fwhm: {value: 15, unit: ps}
+      pnr: false
+    ports: &det_ports {in: {kind: optical_in}, out: {kind: electrical_out}}
+  - {id: det_a1, type: snspd, fidelity: L1, design: *snspd, ports: *det_ports}
+  - {id: det_b0, type: snspd, fidelity: L1, design: *snspd, ports: *det_ports}
+  - {id: det_b1, type: snspd, fidelity: L1, design: *snspd, ports: *det_ports}
+
+  # ------------------------------------------------------------------ B. EO MZI
+  - id: qd_e
+    type: qd_single_photon_source
+    fidelity: L1
+    design: *qd
+    runtime: *qd_rt
+    ports: {out: {kind: optical_out}}
+
+  - id: dc_e1
+    type: directional_coupler
+    fidelity: L1
+    design: &dc {gap: {value: 300, unit: nm}, length: {value: 27.78, unit: um}, waveguide: {ref: wg_sin_925}, excess_loss: {value: 0.02, unit: dB}}
+    fabrication: &dc_fab
+      gap_deviation: {distribution: normal, sigma: 5, unit: nm}
+    ports: *p2x2
+
+  - id: eo_e
+    type: eo_phase_modulator
+    fidelity: L1
+    design:
+      v_pi: {value: 2.0, unit: V}              # 薄膜 LiNbO₃ / thin-film LiNbO3 (WangC2018) [verify]
+      insertion_loss: {value: 0.5, unit: dB}
+      rise_time: {value: 50, unit: ps}
+    runtime:
+      voltage: {value: 0, unit: V}
+    ports: {in: {kind: optical_in}, out: {kind: optical_out}, drive: {kind: electrical_in}}
+
+  - id: wg_e
+    type: waveguide
+    fidelity: L1
+    design:
+      length: {nominal: 2, unit: mm}
+      cross_section: {ref: wg_sin_925}
+    fabrication:
+      length_deviation: {distribution: normal, sigma: 5, unit: um}
+      loss: {distribution: lognormal, median: 0.5, sigma_log: 0.2, unit: dB/cm}
+    ports: {in: {kind: optical_in}, out: {kind: optical_out}}
+
+  - id: dc_e2
+    type: directional_coupler
+    fidelity: L1
+    design: *dc
+    fabrication: *dc_fab
+    ports: *p2x2
+
+  - {id: det_e0, type: snspd, fidelity: L1, design: *snspd, ports: *det_ports}
+  - {id: det_e1, type: snspd, fidelity: L1, design: *snspd, ports: *det_ports}
+
+  # ------------------------------------------------------------------ C. two-dot HOM
+  - id: qd_h1
+    type: qd_single_photon_source
+    fidelity: L1
+    design: &qd_h
+      wavelength: {value: 925.0, unit: nm}
+      radiative_lifetime: {value: 0.15, unit: ns}
+      beta_factor: 0.95
+      pure_dephasing_rate_0K: {value: 0.05, unit: 1/ns}
+      cavity_outcoupling_efficiency: 0.80
+      fiber_coupling_efficiency: 0.85
+      # 量子侷限 Stark 效應的線性化係數（Zhai 2022 量級）[verify] / linearised QCSE coefficient
+      stark_tuning_coefficient: {value: 20, unit: GHz/V}
+    # 不同量子點的中心波長差約數十 GHz（這裡 σ = 0.03 nm ≈ 10 GHz）/ dots differ by tens of GHz
+    fabrication: &qd_h_fab
+      wavelength_deviation: {distribution: normal, sigma: 0.03, unit: nm}
+    runtime: &qd_h_rt
+      excitation: {scheme: resonant_pi_pulse, pulse_area: {value: 3.1416, unit: rad}, pulse_fwhm: {value: 5, unit: ps}}
+      stark_voltage: {value: 0, unit: V}
+    ports: {out: {kind: optical_out}}
+
+  - id: qd_h2
+    type: qd_single_photon_source
+    fidelity: L1
+    design: *qd_h
+    fabrication: *qd_h_fab
+    runtime: *qd_h_rt
+    ports: {out: {kind: optical_out}}
+
+  - id: path_h1
+    type: free_space_path
+    fidelity: L1
+    design: &path {length: {value: 0.10, unit: m}, air_index_model: ciddor}
+    fabrication: &path_fab
+      length_deviation: {distribution: normal, sigma: 1, unit: mm}
+    runtime:
+      delay_stage: {value: 0, unit: mm}
+    ports: {in: {kind: optical_in}, out: {kind: optical_out}}
+
+  - id: path_h2
+    type: free_space_path
+    fidelity: L1
+    design: *path
+    fabrication: *path_fab
+    ports: {in: {kind: optical_in}, out: {kind: optical_out}}
+
+  - id: dc_h
+    type: directional_coupler
+    fidelity: L1
+    design: *dc
+    fabrication: *dc_fab
+    ports: *p2x2
+
+  - {id: det_h0, type: snspd, fidelity: L1, design: *snspd, ports: *det_ports}
+  - {id: det_h1, type: snspd, fidelity: L1, design: *snspd, ports: *det_ports}
+
+  - id: cryo0
+    type: cryostat_stage
+    fidelity: L1
+    design:
+      epsilon: {value: 1.5, unit: K}
+
+templates:
+  dc_default: {type: directional_coupler, gap: {value: 300, unit: nm}, length: {value: 27.78, unit: um}}
+  wg_sin_925:
+    type: waveguide
+    length: {value: 1, unit: mm}
+    width: {value: 700, unit: nm}
+    height: {value: 300, unit: nm}
+    core: Si3N4
+    cladding: SiO2
+    loss: {value: 0.5, unit: dB/cm}
+  ps_default:
+    type: thermo_optic_phase_shifter
+    length: {value: 200, unit: um}
+    thermal_resistance: {value: 1.2e4, unit: K/W}
+    time_constant: {value: 10, unit: us}
+
+connections:
+  - {from: qd_a.out, to: mzi_a.in0, medium: {type: fiber, length: {value: 1.0, unit: m}}}
+  - {from: mzi_a.out0, to: det_a0.in}
+  - {from: mzi_a.out1, to: det_a1.in}
+  - {from: qd_b.out, to: mzi_b.in0, medium: {type: fiber, length: {value: 1.0, unit: m}}}
+  - {from: mzi_b.out0, to: det_b0.in}
+  - {from: mzi_b.out1, to: det_b1.in}
+  - {from: qd_e.out, to: dc_e1.in0, medium: {type: fiber, length: {value: 1.0, unit: m}}}
+  - {from: dc_e1.out0, to: eo_e.in}
+  - {from: dc_e1.out1, to: wg_e.in}
+  - {from: eo_e.out, to: dc_e2.in0}
+  - {from: wg_e.out, to: dc_e2.in1}
+  - {from: dc_e2.out0, to: det_e0.in}
+  - {from: dc_e2.out1, to: det_e1.in}
+  - {from: qd_h1.out, to: path_h1.in}
+  - {from: qd_h2.out, to: path_h2.in}
+  - {from: path_h1.out, to: dc_h.in0}
+  - {from: path_h2.out, to: dc_h.in1}
+  - {from: dc_h.out0, to: det_h0.in}
+  - {from: dc_h.out1, to: det_h1.in}
+
+presets:
+  ideal: {"*.fidelity": L0}
+  # MZI 以 L2 求值（溫度漂移與熱串擾）/ MZIs at L2 (temperature drift and thermal crosstalk)
+  literature_2026: {"mzi_a.fidelity": L2, "mzi_b.fidelity": L2}

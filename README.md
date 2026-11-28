@@ -21,7 +21,8 @@
 | CP4 光源與探測器 Sources & detectors | ✅ |
 | CP5 多光子引擎 Multi-photon engine | ✅ |
 | CP6 糾纏基元與通道萃取 Entangling primitives & channel extraction | ✅ |
-| CP7 後端與 MockLab Backends & MockLab | ⏳ |
+| CP7 後端與 MockLab Backends & MockLab | ✅ |
+| CP8 MBQC 編譯器 + T1 MBQC compiler + T1 | ⏳ |
 
 ## 安裝 · Install
 

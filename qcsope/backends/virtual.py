@@ -5,18 +5,27 @@
 ``VirtualBackend`` realizes the QHDL device into one instance; the compiler sees only its known part
 while the executor simulates the full instance (incl. unknown fabrication error) with T0.
 
-CP3 的 ``Job`` 為同步執行；長時間執行的 checkpoint / resume 與多工於 CP7 加入。
-CP3 jobs run synchronously; checkpoint / resume and multiprocessing arrive in CP7.
+``fabrication="known"`` 建立數位分身：模擬對象就是控制系統所知的裝置（設計 + 量測 + 校正），
+用於與 MockLab／真實機器比對（測試 C，spec §12.5）。``calibrate()`` 在模擬的實體上執行 §12.5 的
+校正流程，結果只進入控制系統的模型（編譯器），不改變被模擬的物理。
+``fabrication="known"`` builds a digital twin: the simulated object is the device as the control
+system knows it (design + measurements + calibration), used for comparisons with MockLab or a real
+machine (Test C, spec §12.5). ``calibrate()`` runs the §12.5 routines on the simulated instance; the
+results enter only the control system's model (the compiler), never the simulated physics.
+
+``Job`` 為同步執行；checkpoint / resume 與多工於 CP10 加入（AC-10.6）。
+Jobs run synchronously; checkpoint / resume and multiprocessing arrive in CP10 (AC-10.6).
 """
 
 from __future__ import annotations
 
+import hashlib
 import time
 import uuid
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Literal
+from typing import Any, Literal
 
 import numpy as np
 
@@ -24,29 +33,31 @@ from qcsope.backends.executor import (
     BatchPhysics,
     ExecutionSettings,
     batch_physics,
-    environment_samples,
     exact_outcomes,
     pir_runtime,
-    sample_events,
     shot_period,
+    simulate_events,
     wavelength_of,
 )
 from qcsope.channels.extraction import Instrument, extract_measurement
 from qcsope.compiler import CompiledProgram, CompileOptions, compile_circuit, validate_pir_against_device
 from qcsope.compiler.compile import COMPILER_VERSION
+from qcsope.compiler.pir import PhysicalIR
 from qcsope.errors import BackendError
 from qcsope.frontend import LogicalIR, QuantumCircuit
 from qcsope.hardware import Device, RealizedDevice, load_device
+from qcsope.hardware.overlays import Overlay
 from qcsope.physics.env_model import EnvironmentModel
 from qcsope.physics.environment import EnvironmentSample
 from qcsope.provenance.version import qcsope_version
-from qcsope.results import B1_LABEL_EN, B1_LABEL_ZH, EventBatch, Result
+from qcsope.results import B1_LABEL_EN, B1_LABEL_ZH, Result
 from qcsope.results.decode import decode_events
 from qcsope.rng import make_generator
 
 __all__ = ["BackendCapabilities", "Job", "VirtualBackend"]
 
 Program = CompiledProgram | QuantumCircuit | LogicalIR
+Runnable = CompiledProgram | QuantumCircuit | LogicalIR | PhysicalIR
 
 
 @dataclass(frozen=True)
@@ -90,6 +101,10 @@ class VirtualBackend:
         tier: CP3 只有 ``"T0"``（``"auto"`` 亦為 T0）/ only T0 in CP3.
         seed: 實體抽樣與執行的根 seed / root seed for realization and runs.
         env_batches: 每次執行的環境抽樣批數 / environment draws per run.
+        fabrication: ``"sampled"``（預設）以 ``realize(seed)`` 抽樣製程誤差；``"known"`` 只模擬已知
+            部分（數位分身）/ ``"sampled"`` draws fabrication error; ``"known"`` simulates the known
+            part only (digital twin).
+        calibration: 疊加到裝置上的 calibration overlay / calibration overlays to apply.
     """
 
     def __init__(
@@ -100,6 +115,8 @@ class VirtualBackend:
         seed: int = 0,
         env_batches: int = 16,
         keep_events: bool = True,
+        fabrication: Literal["sampled", "known"] = "sampled",
+        calibration: Overlay | Sequence[Overlay] | None = None,
     ) -> None:
         if tier not in ("auto", "T0"):
             raise BackendError(
@@ -113,6 +130,11 @@ class VirtualBackend:
         self.seed = int(seed)
         self.env_batches = int(env_batches)
         self.keep_events = keep_events
+        self.fabrication = fabrication
+        if isinstance(calibration, Overlay):
+            calibration = (calibration,)
+        self._calibration: tuple[Overlay, ...] = tuple(calibration or ())
+        self._model_calibration: tuple[Overlay, ...] = ()
         self._device: Device | None = None
         self._realized: RealizedDevice | None = None
         if device is not None:
@@ -122,7 +144,34 @@ class VirtualBackend:
     def configure(self, device: Device | str | Path, preset: str | None = None) -> None:
         """設定裝置並抽樣實體 / set the device and realize its instance."""
         self._device = device if isinstance(device, Device) else load_device(device, preset=preset)
-        self._realized = self._device.realize(self.seed)
+        rd = self._device.realize(self.seed)
+        for cal in self._calibration:
+            rd = rd.with_calibration(cal, self._device.reference_time)
+        self._realized = rd.known() if self.fabrication == "known" else rd
+        self._model_calibration = ()
+
+    @property
+    def model(self) -> RealizedDevice:
+        """控制系統的模型：已知部分 + ``calibrate()`` 的結果（編譯器使用）。
+        The control system's model: the known part plus ``calibrate()`` results (used by the compiler)."""
+        rd = self.realized.known()
+        for cal in self._model_calibration:
+            rd = rd.with_calibration(cal, self.device.reference_time)
+        return rd
+
+    def calibrate(self, routines: Sequence[str] | Literal["all"] = "all", **options: Any) -> Any:
+        """在模擬的實體上執行 §12.5 校正流程，結果進入控制系統模型 / run the §12.5 routines.
+
+        Returns:
+            ``qcsope.calibration.CalibrationSet``。
+        """
+        from qcsope.backends.lab import SimulatedLab
+        from qcsope.calibration import run_calibration
+
+        lab = SimulatedLab(self.realized, seed=self.seed + 1)
+        cal = run_calibration(lab.drivers, self.model, routines, seed=self.seed, **options)
+        self._model_calibration = (*self._model_calibration, cal.to_overlay(self.model))
+        return cal
 
     @property
     def device(self) -> Device:
@@ -163,8 +212,8 @@ class VirtualBackend:
     def compile(
         self, circuit: QuantumCircuit | LogicalIR, options: CompileOptions | None = None
     ) -> CompiledProgram:
-        """編譯（只用已知裝置）/ compile (known device only)."""
-        return compile_circuit(circuit, self.realized, options)
+        """編譯（只用控制系統的模型）/ compile (the control system's model only)."""
+        return compile_circuit(circuit, self.model, options)
 
     def _program(self, program: Program) -> CompiledProgram:
         return program if isinstance(program, CompiledProgram) else self.compile(program)
@@ -221,7 +270,7 @@ class VirtualBackend:
 
     def run(
         self,
-        program: Program,
+        program: Runnable,
         shots: int,
         seed: int | None = None,
         settings: ExecutionSettings | None = None,
@@ -240,24 +289,22 @@ class VirtualBackend:
             )
         t0 = time.perf_counter()
         opts = settings or ExecutionSettings(env_batches=self.env_batches)
-        prog = self._program(program)
-        pir = prog.physical_ir
+        if isinstance(program, PhysicalIR):
+            pir = program
+            n_clbits = max((b.clbit for b in pir.logical_bits), default=-1) + 1
+            name = str(pir.metadata.get("circuit", "pir"))
+        else:
+            prog = self._program(program)
+            pir = prog.physical_ir
+            n_clbits = prog.logical_ir.n_clbits
+            name = prog.logical_ir.name
         rd = self.realized
         validate_pir_against_device(pir, rd.device)
         run_seed = self.seed if seed is None else int(seed)
         period = shot_period(pir)
-        batches: list[EventBatch] = []
-        trunc = 0.0
-        effects: set[str] = set()
-        envs = environment_samples(rd, pir, int(shots), run_seed, opts)
-        for b, (n_b, env) in enumerate(envs):
-            phys = batch_physics(rd, pir, env, opts)
-            trunc = max(trunc, phys.truncated_weight)
-            effects |= set(phys.effects)
-            batches.append(sample_events(phys, n_b, make_generator(run_seed, (2, b)), period))
-        events = EventBatch.concatenate(batches)
+        events, trunc, effects, n_env = simulate_events(rd, pir, int(shots), run_seed, opts)
         lbits = [(lb.clbit, (lb.rails[0], lb.rails[1])) for lb in pir.logical_bits]
-        decoded = decode_events(events, lbits, pir.heralds, pir.windows(), prog.logical_ir.n_clbits)
+        decoded = decode_events(events, lbits, pir.heralds, pir.windows(), n_clbits)
         manifest = {
             **rd.manifest_fields(),
             "qcsope_version": qcsope_version(),
@@ -269,12 +316,13 @@ class VirtualBackend:
             "seed": run_seed,
             "shots": int(shots),
             "shot_period_s": period,
-            "env_batches": len(envs),
+            "env_batches": n_env,
             "truncated_weight": trunc,
-            "effects": sorted(effects),
+            "effects": list(effects),
             "overrides": {k: dict(v) for k, v in opts.overrides.items()},
             "fidelity_overrides": dict(opts.fidelity),
-            "circuit": prog.logical_ir.name,
+            "circuit": name,
+            "pir_sha256": hashlib.sha256(pir.dumps().encode("utf-8")).hexdigest(),
             "wall_time_s": time.perf_counter() - t0,
             "simulated_machine_time_s": int(shots) * period,
         }

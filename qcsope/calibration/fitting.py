@@ -1,0 +1,184 @@
+"""計數資料的擬合（最小 Pearson χ²）/ fitting of count data (minimum Pearson χ²).
+
+每個資料點是 N 個 shot 中 k 個「事件」（點擊、符合計數）；模型給出每個 shot 的機率 p(x; θ)。
+Each data point is k events (clicks, coincidences) out of N shots; the model gives the per-shot
+probability p(x; θ)::
+
+    r_i = (k_i − N_i p_i) / √(N_i p_i (1 − p_i))          （Pearson 殘差 / residuals）
+    Cov(θ) = (Jᵀ J)⁻¹ · max(1, χ²/ν)                       （J 以固定權重的中央差分求得）
+
+χ²/ν > 1 時（例如實驗室的環境雜訊在點之間造成額外散佈）以 χ²/ν 放大協方差，使報告的不確定度
+仍然誠實。When χ²/ν > 1 (e.g. lab environment noise scattering the points) the covariance is scaled by
+χ²/ν so the reported uncertainties stay honest.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Callable, Sequence
+from dataclasses import dataclass
+
+import numpy as np
+from numpy.typing import NDArray
+from scipy.optimize import least_squares
+
+from qcsope.errors import QCSOPEError
+
+__all__ = ["CountFit", "FitError", "fit_counts", "multinomial_fit"]
+
+Model = Callable[[NDArray[np.float64]], NDArray[np.float64]]
+_P_FLOOR = 1e-12
+
+
+class FitError(QCSOPEError):
+    """擬合失敗（CAL-E001）/ a fit failed (CAL-E001)."""
+
+
+@dataclass(frozen=True)
+class CountFit:
+    """擬合結果 / fit result.
+
+    Attributes:
+        names: 參數名 / parameter names.
+        values: 最佳值 / best values.
+        cov: 協方差（已依 χ²/ν 放大）/ covariance (scaled by χ²/ν).
+        chi2: χ²；dof: 自由度 / degrees of freedom.
+    """
+
+    names: tuple[str, ...]
+    values: NDArray[np.float64]
+    cov: NDArray[np.float64]
+    chi2: float
+    dof: int
+
+    @property
+    def chi2_red(self) -> float:
+        return self.chi2 / self.dof if self.dof > 0 else 0.0
+
+    def __getitem__(self, name: str) -> float:
+        return float(self.values[self.names.index(name)])
+
+    def sigma(self, name: str) -> float:
+        i = self.names.index(name)
+        return float(np.sqrt(max(self.cov[i, i], 0.0)))
+
+    def propagate(self, fn: Callable[[NDArray[np.float64]], float], h: float = 1e-6) -> tuple[float, float]:
+        """衍生量與其標準差（delta 法）/ a derived quantity and its σ (delta method)."""
+        v = fn(self.values)
+        g = np.zeros(self.values.size)
+        for i in range(self.values.size):
+            step = h * max(1.0, abs(self.values[i]))
+            up, dn = self.values.copy(), self.values.copy()
+            up[i] += step
+            dn[i] -= step
+            g[i] = (fn(up) - fn(dn)) / (2 * step)
+        return float(v), float(np.sqrt(max(g @ self.cov @ g, 0.0)))
+
+
+def _jacobian(fn: Model, x: NDArray[np.float64], w: NDArray[np.float64], h: float) -> NDArray[np.float64]:
+    cols = []
+    for i in range(x.size):
+        step = h * max(1.0, abs(x[i]))
+        up, dn = x.copy(), x.copy()
+        up[i] += step
+        dn[i] -= step
+        cols.append((fn(up) - fn(dn)) * w / (2 * step))
+    return np.stack(cols, axis=1)
+
+
+def _finish(
+    names: Sequence[str],
+    x: NDArray[np.float64],
+    expected: Model,
+    w: NDArray[np.float64],
+    chi2: float,
+    dof: int,
+) -> CountFit:
+    jac = _jacobian(expected, x, w, 1e-6)
+    info = jac.T @ jac
+    try:
+        cov = np.linalg.inv(info)
+    except np.linalg.LinAlgError as exc:
+        raise FitError(
+            "CAL-E001",
+            "擬合的 Fisher 矩陣奇異（參數不可辨識）",
+            "singular Fisher matrix (unidentifiable parameters)",
+        ) from exc
+    scale = max(1.0, chi2 / dof) if dof > 0 else 1.0
+    return CountFit(tuple(names), x, cov * scale, float(chi2), int(dof))
+
+
+def fit_counts(
+    names: Sequence[str],
+    prob: Model,
+    k: NDArray[np.float64],
+    n: NDArray[np.float64],
+    x0: Sequence[float] | NDArray[np.float64],
+    bounds: tuple[Sequence[float], Sequence[float]] | None = None,
+) -> CountFit:
+    """以二項計數擬合 p(θ)（每列獨立）/ fit p(θ) to independent binomial counts.
+
+    Args:
+        prob: θ → 每個資料點的機率 / θ → per-point probabilities.
+        k, n: 事件數與 shot 數 / events and shots.
+
+    Raises:
+        FitError: CAL-E001，最佳化失敗 / optimisation failed.
+    """
+    k = np.asarray(k, dtype=float)
+    n = np.asarray(n, dtype=float)
+
+    def resid(theta: NDArray[np.float64]) -> NDArray[np.float64]:
+        p = np.clip(prob(theta), _P_FLOOR, 1.0 - _P_FLOOR)
+        return np.asarray((k - n * p) / np.sqrt(n * p * (1.0 - p)))
+
+    lo, hi = bounds if bounds is not None else ([-np.inf] * len(x0), [np.inf] * len(x0))
+    sol = least_squares(resid, np.asarray(x0, dtype=float), bounds=(lo, hi), x_scale="jac", method="trf")
+    if not sol.success:
+        raise FitError("CAL-E001", f"擬合失敗：{sol.message}", f"fit failed: {sol.message}")
+    x = np.asarray(sol.x, dtype=float)
+    p = np.clip(prob(x), _P_FLOOR, 1.0 - _P_FLOOR)
+    w = 1.0 / np.sqrt(n * p * (1.0 - p))
+    chi2 = float(np.sum(resid(x) ** 2))
+
+    def expected(theta: NDArray[np.float64]) -> NDArray[np.float64]:
+        return np.asarray(n * np.clip(prob(theta), _P_FLOOR, 1.0 - _P_FLOOR))
+
+    return _finish(names, x, expected, w, chi2, k.size - x.size)
+
+
+def multinomial_fit(
+    names: Sequence[str],
+    cells: Model,
+    k: NDArray[np.float64],
+    n_total: float,
+    x0: Sequence[float] | NDArray[np.float64],
+    bounds: tuple[Sequence[float], Sequence[float]] | None = None,
+    groups: int = 1,
+) -> CountFit:
+    """多項分布格子計數的擬合（含所有格子）/ fit multinomial cell counts (all cells included).
+
+    ``groups`` 個獨立的多項分布可攤平成一個向量：``cells(θ)`` 回傳每格的期望計數 / ``n_total``。
+    ``groups`` independent multinomials may be flattened into one vector: ``cells(θ)`` returns each
+    cell's expected count divided by ``n_total``.
+
+    Raises:
+        FitError: CAL-E001。
+    """
+    k = np.asarray(k, dtype=float)
+
+    def resid(theta: NDArray[np.float64]) -> NDArray[np.float64]:
+        p = np.clip(cells(theta), _P_FLOOR, 1.0)
+        return np.asarray((k - n_total * p) / np.sqrt(n_total * p))
+
+    lo, hi = bounds if bounds is not None else ([-np.inf] * len(x0), [np.inf] * len(x0))
+    sol = least_squares(resid, np.asarray(x0, dtype=float), bounds=(lo, hi), x_scale="jac", method="trf")
+    if not sol.success:
+        raise FitError("CAL-E001", f"擬合失敗：{sol.message}", f"fit failed: {sol.message}")
+    x = np.asarray(sol.x, dtype=float)
+    w = 1.0 / np.sqrt(n_total * np.clip(cells(x), _P_FLOOR, 1.0))
+    chi2 = float(np.sum(resid(x) ** 2))
+
+    def expected(theta: NDArray[np.float64]) -> NDArray[np.float64]:
+        return np.asarray(n_total * np.clip(cells(theta), _P_FLOOR, 1.0))
+
+    return _finish(names, x, expected, w, chi2, k.size - groups - x.size)

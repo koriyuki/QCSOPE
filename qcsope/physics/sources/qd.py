@@ -43,8 +43,9 @@ from typing import ClassVar
 import numpy as np
 from scipy.special import erfcx
 
+from qcsope.errors import PhysicsError
 from qcsope.hardware.registry import ValidityDomain
-from qcsope.physics.base import ParamMap, PhysicalComponent, SourceEmission
+from qcsope.physics.base import C_LIGHT, ParamMap, PhysicalComponent, SourceEmission
 from qcsope.physics.environment import EnvironmentSample
 from qcsope.physics.sources.qd_master import QDMasterResult, solve_pulsed_two_level
 
@@ -301,6 +302,34 @@ class QuantumDotSource(PhysicalComponent):
         """M（不含 g2 修正 / without the g2 correction）."""
         return self.properties(params, env, delay_s).indistinguishability
 
+    def stark_shift(self, params: ParamMap) -> float:
+        """Stark 頻移（Hz）：``stark_tuning``（頻率指令）+ k · ``stark_voltage`` / Stark shift in Hz."""
+        shift = self._opt(params, "stark_tuning") or 0.0
+        volts = self._opt(params, "stark_voltage")
+        if volts:
+            k = self._opt(params, "stark_tuning_coefficient")
+            if k is None:
+                raise PhysicsError(
+                    "PHYS-E001",
+                    f"{self.id} 有 stark_voltage 但沒有 stark_tuning_coefficient",
+                    f"{self.id} has stark_voltage but no stark_tuning_coefficient",
+                )
+            shift += k * volts
+        return shift
+
+    def center_frequency(self, params: ParamMap, wavelength_m: float) -> float:
+        """光子中心頻率 ν = c/λ + 校正偏移 + Stark 頻移（Hz）/ photon centre frequency.
+
+        λ 含製程抽樣的偏差：不同量子點的中心頻率不同，必須以 Stark 調諧對齊（spec §7.10）。
+        λ includes the sampled fabrication deviation: different dots differ and must be aligned with
+        Stark tuning (spec §7.10).
+        """
+        return (
+            C_LIGHT / wavelength_m
+            + (self._opt(params, "center_frequency_offset") or 0.0)
+            + self.stark_shift(params)
+        )
+
     def hom_visibility(
         self, params: ParamMap, env: EnvironmentSample | None = None, delay_s: float | None = None
     ) -> float:
@@ -336,6 +365,7 @@ class QuantumDotSource(PhysicalComponent):
             "zpl_fraction": p.zpl_fraction,
             "linewidth_hz": (p.gamma + 2.0 * p.pure_dephasing) / (2.0 * math.pi),
             "frequency_offset_hz": env.scalar(f"{self.id}.frequency_offset", 0.0),
+            "center_frequency_hz": self.center_frequency(params, lam),
         }
         return SourceEmission(
             ("out",),

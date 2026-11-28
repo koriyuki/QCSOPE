@@ -1,0 +1,234 @@
+"""真實（抽象）後端（spec §12.3，CP7）/ the real (abstract) backend (spec §12.3, CP7).
+
+``RealBackend`` 透過 :class:`~qcsope.backends.drivers.DriverSet` 操作實驗室——真實機器或
+:class:`~qcsope.backends.mocklab.MockLab`，兩者對它而言沒有差別。它只知道控制系統的模型
+（QHDL 設計 + 已知量測 + 校正 overlay），從不讀取隱藏的真實參數（AC-07.4；import-linter 合約
+``real-backend-isolation`` 禁止本模組匯入 mocklab）。
+``RealBackend`` operates a lab — a real machine or a :class:`~qcsope.backends.mocklab.MockLab`, which
+it cannot tell apart — through a :class:`~qcsope.backends.drivers.DriverSet`. It knows only the
+control system's model (QHDL design + known measurements + calibration overlays) and never reads
+hidden true parameters (AC-07.4; the import-linter contract ``real-backend-isolation`` forbids this
+module from importing mocklab).
+
+流程 / flow::
+
+    backend = RealBackend(device, lab.drivers)
+    backend.calibrate("all")                 # §12.5 校正 → 模型 / calibration → model
+    job = backend.run(circuit, shots=10_000) # 編譯 → apply_pir → trigger → 時間標記 → 解碼
+    twin = backend.twin()                    # 同一模型的 VirtualBackend（測試 C）/ digital twin
+"""
+
+from __future__ import annotations
+
+import hashlib
+import time
+from collections.abc import Mapping, Sequence
+from pathlib import Path
+from typing import Any, Literal
+
+import numpy as np
+
+from qcsope.backends.drivers import DriverSet, TimeTagStream, apply_pir
+from qcsope.backends.executor import shot_period
+from qcsope.backends.virtual import BackendCapabilities, Job, Program, Runnable, VirtualBackend
+from qcsope.compiler import CompiledProgram, CompileOptions, compile_circuit, validate_pir_against_device
+from qcsope.compiler.compile import COMPILER_VERSION
+from qcsope.compiler.pir import PhysicalIR
+from qcsope.errors import BackendError
+from qcsope.frontend import LogicalIR, QuantumCircuit
+from qcsope.hardware import Device, RealizedDevice, load_device
+from qcsope.hardware.overlays import Overlay
+from qcsope.provenance.version import qcsope_version
+from qcsope.results import B1_LABEL_EN, B1_LABEL_ZH, Result
+from qcsope.results.decode import DecodedShots, decode_events
+
+__all__ = ["RealBackend"]
+
+
+class RealBackend:
+    """經由驅動操作的量子電腦 / a quantum computer operated through drivers.
+
+    Args:
+        device: ``Device`` 或 QHDL 路徑（設計；可含 instance 量測）/ the design (may carry instance data).
+        drivers: 實驗室驅動 / the lab drivers.
+        preset: 路徑載入時使用的 preset / preset used when loading from a path.
+        calibration: 既有的 calibration overlay（例如先前寫出的 ``*.cal.yaml``）/ existing overlays.
+        seed: 校正流程與分身的根 seed / root seed for calibration routines and the twin.
+    """
+
+    def __init__(
+        self,
+        device: Device | str | Path,
+        drivers: DriverSet,
+        preset: str | None = "literature_2026",
+        calibration: Overlay | Sequence[Overlay] | None = None,
+        seed: int = 0,
+    ) -> None:
+        self.device = device if isinstance(device, Device) else load_device(device, preset=preset)
+        self.drivers = drivers
+        self.seed = int(seed)
+        if isinstance(calibration, Overlay):
+            calibration = (calibration,)
+        self._overlays: tuple[Overlay, ...] = tuple(calibration or ())
+        self._last_pir: PhysicalIR | None = None
+
+    # -- model -----------------------------------------------------------------------------------
+    @property
+    def calibration(self) -> tuple[Overlay, ...]:
+        """目前的 calibration overlay（依套用順序）/ calibration overlays in application order."""
+        return self._overlays
+
+    @property
+    def model(self) -> RealizedDevice:
+        """控制系統的模型 = 已知部分 + calibration overlay / the control system's model."""
+        rd = self.device.realize(0).known()
+        for ov in self._overlays:
+            rd = rd.with_calibration(ov, self.device.reference_time)
+        return rd
+
+    def calibrate(self, routines: Sequence[str] | Literal["all"] = "all", **options: Any) -> Any:
+        """在實驗室上執行 §12.5 校正流程；結果加入模型 / run the §12.5 routines on the lab.
+
+        Returns:
+            ``qcsope.calibration.CalibrationSet``。
+        """
+        from qcsope.calibration import run_calibration
+
+        model = self.model
+        cal = run_calibration(self.drivers, model, routines, seed=self.seed, **options)
+        self._overlays = (*self._overlays, cal.to_overlay(model))
+        return cal
+
+    def twin(self, env_batches: int = 16) -> VirtualBackend:
+        """數位分身：模擬控制系統所知的裝置（測試 C）/ digital twin of the modelled device (Test C)."""
+        return VirtualBackend(
+            self.device,
+            seed=self.seed,
+            env_batches=env_batches,
+            fabrication="known",
+            calibration=self._overlays,
+        )
+
+    # -- identity --------------------------------------------------------------------------------
+    @property
+    def identity(self) -> dict[str, str]:
+        """實驗室自報的身分（``twin_level`` 等）/ the lab's self-reported identity."""
+        return {str(k): str(v) for k, v in self.drivers.timing.identify().items()}
+
+    @property
+    def platform(self) -> str:
+        return str((self.device.raw.get("device") or {}).get("platform", ""))
+
+    @property
+    def capabilities(self) -> BackendCapabilities:
+        enc = (self.device.raw.get("device") or {}).get("encoding") or {}
+        notes = (f"{B1_LABEL_ZH} / {B1_LABEL_EN}",) if self.platform == "B1" else ()
+        level = self.identity.get("twin_level", "real")
+        return BackendCapabilities(1, str(enc.get("primary", "")), (level,), self.platform, notes)
+
+    # -- compile ---------------------------------------------------------------------------------
+    def compile(
+        self, circuit: QuantumCircuit | LogicalIR, options: CompileOptions | None = None
+    ) -> CompiledProgram:
+        """以控制系統的模型編譯 / compile with the control system's model."""
+        return compile_circuit(circuit, self.model, options)
+
+    def _pir(self, program: Runnable) -> tuple[PhysicalIR, int, str]:
+        if isinstance(program, PhysicalIR):
+            n = max((b.clbit for b in program.logical_bits), default=-1) + 1
+            return program, n, str(program.metadata.get("circuit", "pir"))
+        prog = program if isinstance(program, CompiledProgram) else self.compile(program)
+        return prog.physical_ir, prog.logical_ir.n_clbits, prog.logical_ir.name
+
+    # -- low-level lab control (spec §12.3) ------------------------------------------------------
+    def load(self, pir: PhysicalIR) -> None:
+        """驗證並把 PIR 交給實驗室 / validate and hand a PIR to the lab."""
+        validate_pir_against_device(pir, self.device)
+        apply_pir(self.drivers, pir)
+        self._last_pir = pir
+
+    def start(self) -> None:
+        self.drivers.detectors.start()
+
+    def trigger(self, shots: int) -> None:
+        self.drivers.timing.trigger(int(shots))
+
+    def stop(self) -> None:
+        self.drivers.detectors.stop()
+
+    def get_timestamps(self) -> TimeTagStream:
+        return self.drivers.detectors.get_timestamps()
+
+    def decode(
+        self, stream: TimeTagStream, pir: PhysicalIR | None = None, n_clbits: int | None = None
+    ) -> DecodedShots:
+        """時間標記 → 邏輯位元（依 PIR 的偵測視窗）/ time tags → logical bits (PIR windows)."""
+        p = pir if pir is not None else self._last_pir
+        if p is None:
+            raise BackendError(
+                "BACK-E003",
+                "沒有已載入的 PIR",
+                "no PIR has been loaded",
+                "先呼叫 load()",
+                "call load() first",
+            )
+        n = n_clbits if n_clbits is not None else max((b.clbit for b in p.logical_bits), default=-1) + 1
+        lbits = [(lb.clbit, (lb.rails[0], lb.rails[1])) for lb in p.logical_bits]
+        return decode_events(stream, lbits, p.heralds, p.windows(), n)
+
+    # -- run -------------------------------------------------------------------------------------
+    def run(self, program: Runnable, shots: int, seed: int | None = None) -> Job:
+        """在實驗室上執行（電路、已編譯程式或 PIR）/ run on the lab (circuit, compiled program or PIR).
+
+        ``seed`` 只記錄在 manifest；真實機器的雜訊不受控制 / recorded only — a real lab's noise is not
+        seeded.
+
+        Raises:
+            PIRError: PIR 與裝置不符 / the PIR does not match the device.
+            BackendError: BACK-E003（shots 不合法）、BACK-E004（驅動不支援的控制）。
+        """
+        if not isinstance(shots, int | np.integer) or shots <= 0:
+            raise BackendError(
+                "BACK-E003",
+                f"shots 必須為正整數（得到 {shots!r}）",
+                f"shots must be a positive integer (got {shots!r})",
+            )
+        t0 = time.perf_counter()
+        pir, n_clbits, name = self._pir(program)
+        self.load(pir)
+        self.start()
+        self.trigger(int(shots))
+        self.stop()
+        stream = self.get_timestamps()
+        decoded = self.decode(stream, pir, n_clbits)
+        model = self.model
+        ident = self.identity
+        manifest: dict[str, Any] = {
+            **model.manifest_fields(),
+            "qcsope_version": qcsope_version(),
+            "compiler_version": COMPILER_VERSION,
+            "tier": "lab",
+            "abstraction_level": "physical",
+            "twin_level": ident.get("twin_level", "real"),
+            "lab": ident,
+            "platform": self.platform,
+            "platform_label": f"{B1_LABEL_ZH} / {B1_LABEL_EN}" if self.platform == "B1" else None,
+            "seed": seed,
+            "shots": int(shots),
+            "shot_period_s": shot_period(pir),
+            "calibration_overlays": [ov.source for ov in self._overlays],
+            "circuit": name,
+            "pir_sha256": hashlib.sha256(pir.dumps().encode("utf-8")).hexdigest(),
+            "wall_time_s": time.perf_counter() - t0,
+        }
+        return Job(Result(decoded, manifest, stream, pir.to_json()))
+
+    def get_results(self, job: Job) -> Result:
+        return job.result()
+
+    def exact_model(self, program: Program) -> Mapping[str, float]:
+        """模型（分身）預測的精確機率 / the model's (twin's) exact outcome probabilities."""
+        return self.twin().exact(self._program(program))
+
+    def _program(self, program: Program) -> CompiledProgram:
+        return program if isinstance(program, CompiledProgram) else self.compile(program)

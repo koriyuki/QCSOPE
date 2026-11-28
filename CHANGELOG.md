@@ -5,6 +5,19 @@
 
 ## [Unreleased]
 
+### CP7 — 後端、MockLab 與校正 · Backends, MockLab and calibration
+
+- `qcsope.backends.drivers`：驅動抽象介面（加熱器、開關、波片、EO、光源調諧、延遲台、探測器、時序控制器）、`DriverSet`、`apply_control`、`apply_pir`（BACK-E004）· driver interfaces and PIR hand-off
+- `SimulatedLab`：以 T0 執行器實作驅動；實驗室只執行 PIR 的時序指令，靜態控制只來自驅動呼叫；加熱器 5τ 穩定、旋轉台速度、自由計數暗計數、實驗室時鐘 · a simulated lab behind the drivers
+- `MockLab`：隱藏真值（MZI 相位 offset、P_π、V_π、探測器效率與暗計數、波片偏移、Stark 係數、熱串擾、量子點耦合，另以不同 seed 抽樣製程誤差）＋相位漂移；`twin_level = "V3-mock"`；`reveal(lab)` 只給測試 · MockLab with hidden truth and drift
+- `RealBackend`：只透過驅動與控制系統模型運作（load → start → trigger → stop → get_timestamps → decode）、`calibrate()`、`twin()`；import-linter 合約 `real-backend-isolation` 禁止 real 與 calibration 匯入 mocklab · the real (abstract) backend
+- `VirtualBackend`：`fabrication="known"` 數位分身、`calibration=` overlay、`model` 屬性、`calibrate()`（結果只進入編譯器的模型）、可直接執行 PIR · digital twin and calibration
+- `qcsope.calibration`：最小 Pearson χ² 計數擬合（協方差依 χ²/ν 放大）、`LabSession`（以模型產生量測 PIR、量測後還原控制量）、七個 §12.5 流程：`mzi_fringe`、`thermal_crosstalk`、`eo_vpi`、`source_tuning`、`hom_dip`（不對稱指數 dip）、`waveplate_offset`（Jones 模型 + 模型 PBS）、`detector_efficiency`（廣義 Klyshko，兩種波片設定 + 自由計數暗計數）；`CalibrationSet.to_overlay()`／`to_yaml()` · count fitting and the seven routines
+- 物理補充：QHDL `thermal.crosstalk` 區塊（R_th，L2 起生效，可由 calibration 覆蓋）、量子點 Stark 調諧與中心頻率、自由空間延遲台與長度製程誤差、各光源到達時間進入波包、MZI 校正耦合角取代 CMT · thermal crosstalk, Stark tuning, delay stages, arrival-time wavepackets
+- `devices/photonic/p1_calibration_bench.qhdl.yaml`：兩個相鄰 MZI（熱串擾）、EO 干涉儀、遠端量子點 HOM（延遲台 + Stark）· calibration bench device
+- 測試 AC-07.1–AC-07.5：同一 PIR 兩後端位元相同；測試 C 在 p1_single_qubit 的 10 個 ry 電路、1e5 shots 下校正前平均 TVD 0.18／0.42、校正後最大 < 0.004；每個流程在 3σ 內回收隱藏參數（與其他未知量簡併者比較有效組合）；隱藏參數無法經 API 取得；manifest 為 V3-mock · acceptance tests
+- 已知限制：MZI 兩個耦合角只能由 X = cos2a cos2b、Y = sin2a sin2b 決定到 a ↔ b 對調，且在 X + Y ≈ 1 附近條件不佳；單軌輸入的強度不受影響 · known limitation: coupler angles are fixed only up to a ↔ b and are ill-conditioned near X + Y = 1
+
 ### CP6 — 糾纏基元與通道萃取 · Entangling primitives and channel extraction
 
 - `qcsope.engines.t0.amplitudes`：每個正交輸出項的振幅（等距擴張 [S; E]、正交雜質分支分組列舉、環境列合併）；批次 Glynn 永久式 kernel `permanent_glynn_batch` · amplitude layer and batched permanent

@@ -13,6 +13,10 @@ State-layer overlay files (spec §6.1, §6.3): ``*.fab.yaml``, ``*.instance.yaml
                     calibrated_at: "2027-03-01T09:00:00Z", routine: cutback}
       mzi_q0.internal_phase: {offset: {value: 0.12, unit: rad, uncertainty: 0.01},
                               calibrated_at: "2027-03-01T09:00:00Z", routine: mzi_fringe}
+    thermal:                                 # calibration overlays only / 只用於 calibration overlay
+      crosstalk:
+        - {heater: mzi_a.internal_phase, target: mzi_b.internal_phase,
+           r_th: {value: 410, unit: K/W, uncertainty: 12}}
 
 ``entries`` 的鍵為 ``<元件 id>.<欄位路徑>``，值與 QHDL 中該層的寫法相同。
 Entry keys are ``<component id>.<field path>``; values are written exactly as in that layer of a
@@ -42,7 +46,7 @@ __all__ = [
 
 OverlayLayer = Literal["fabrication", "instance", "calibration"]
 _OVERLAY_KEYS = frozenset(
-    {"qhdl_overlay", "layer", "applies_to", "instance_id", "lot", "entries", "description"}
+    {"qhdl_overlay", "layer", "applies_to", "instance_id", "lot", "entries", "description", "thermal"}
 )
 
 
@@ -123,6 +127,7 @@ def overlay_from_mapping(doc: Any, source: str, diags: DiagnosticList) -> Overla
         instance_id=str(instance_id) if instance_id is not None else None,
         lot=str(doc["lot"]) if doc.get("lot") is not None else None,
         source=source,
+        extra={"thermal": doc["thermal"]} if doc.get("thermal") is not None else {},
     )
 
 

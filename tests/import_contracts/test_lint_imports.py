@@ -62,7 +62,7 @@ def package_copy(tmp_path: Path, repo_root: Path) -> Path:
 def test_ac_00_5_real_tree_keeps_all_contracts(package_copy: Path) -> None:
     out = _run_lint(package_copy)
     assert out.returncode == 0, out.stdout + out.stderr
-    assert "3 kept, 0 broken" in out.stdout
+    assert "4 kept, 0 broken" in out.stdout
 
 
 # (違規模組路徑, 程式碼, 被破壞的合約名稱) / (module path, source, contract expected to break)
@@ -91,6 +91,11 @@ VIOLATIONS = [
         "qcsope/kernels/_bad_layer.py",
         "import qcsope.engines\n",
         "Layered architecture",
+    ),
+    (
+        "qcsope/calibration/_bad_hidden.py",
+        "from qcsope.backends import mocklab\n",
+        "RealBackend and calibration never import MockLab (hidden truth)",
     ),
     (
         "qcsope/units_bad.py",

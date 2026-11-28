@@ -1,0 +1,272 @@
+"""儀器驅動介面（spec §12.3）/ instrument driver interfaces (spec §12.3).
+
+``RealBackend`` 只透過這些介面接觸實驗室；``MockLab`` 與真實儀器都實作它們。
+``RealBackend`` touches a lab only through these interfaces; ``MockLab`` and real instruments both
+implement them.
+
+通道名稱 / channel names::
+
+    加熱器 heater            "<mzi>.internal_phase" | "<mzi>.external_phase" | "<shifter>"
+    開關 switch              "<demux>"
+    電光 EO                  "<eo_phase_modulator>"
+    Stark 調諧 tuning        "<qd>"
+    延遲台 delay stage       "<free_space_path>"
+    探測器 detector          "<detector>"
+
+spec §12.3 之外的擴充（以 [ext] 標示）：``EODriver``、``SourceTuningDriver``、``DelayStageDriver``
+給 §12.5 的 eo_vpi、source_tuning、hom_dip 流程使用；``TimingController.trigger`` 接受 shot 數，
+``wait`` 讓實驗室時鐘前進（暗計數量測），``identify`` 回報儀器身分（含 ``twin_level``）。
+Extensions beyond spec §12.3 (marked [ext]): ``EODriver``, ``SourceTuningDriver`` and
+``DelayStageDriver`` serve the §12.5 eo_vpi, source_tuning and hom_dip routines;
+``TimingController.trigger`` takes a shot count, ``wait`` advances the lab clock (dark-count runs) and
+``identify`` reports the instrument identity (incl. ``twin_level``).
+"""
+
+from __future__ import annotations
+
+from abc import ABC, abstractmethod
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass, field
+
+import numpy as np
+from numpy.typing import NDArray
+
+from qcsope.compiler.pir import PhysicalIR
+from qcsope.errors import BackendError
+from qcsope.results.events import EventBatch
+
+__all__ = [
+    "DelayStageDriver",
+    "DriverSet",
+    "EODriver",
+    "FFRule",
+    "HeaterDriver",
+    "PhotonDetectorDriver",
+    "SourceTuningDriver",
+    "SwitchDriver",
+    "TimeTagStream",
+    "TimingController",
+    "WaveplateDriver",
+    "apply_control",
+    "apply_pir",
+]
+
+TimeTagStream = EventBatch
+"""時間標記串流：每個事件的 shot、探測器、時間戳 / time-tag stream (shot, detector, timestamp)."""
+
+
+@dataclass(frozen=True, slots=True)
+class FFRule:
+    """feed-forward 規則（CP10 使用）/ a feed-forward rule (used from CP10)."""
+
+    condition: str
+    action: str
+
+
+class HeaterDriver(ABC):
+    """熱光相移器的電流源 / current source of thermo-optic shifters."""
+
+    @abstractmethod
+    def connect(self, address: str) -> None: ...
+
+    @abstractmethod
+    def set_power(self, channel: str, watts: float) -> None: ...
+
+    @abstractmethod
+    def get_power(self, channel: str) -> float: ...
+
+
+class SwitchDriver(ABC):
+    """主動開關（解多工）的時序 / timing of active switches (demux)."""
+
+    @abstractmethod
+    def load_sequence(self, channel: str, slots: NDArray[np.int64], states: NDArray[np.float64]) -> None: ...
+
+
+class WaveplateDriver(ABC):
+    """一個電動旋轉台 / one motorised rotation mount."""
+
+    @abstractmethod
+    def connect(self, port: str) -> None: ...
+
+    @abstractmethod
+    def set_angle(self, rad: float) -> None: ...
+
+    @abstractmethod
+    def get_angle(self) -> float: ...
+
+    @abstractmethod
+    def move_to(self, rad: float) -> None: ...
+
+    @abstractmethod
+    def wait_until_ready(self, timeout_s: float) -> None: ...
+
+
+class EODriver(ABC):
+    """[ext] 電光調變器的電壓源 / voltage source of EO modulators."""
+
+    @abstractmethod
+    def set_voltage(self, channel: str, volts: float) -> None: ...
+
+    @abstractmethod
+    def get_voltage(self, channel: str) -> float: ...
+
+
+class SourceTuningDriver(ABC):
+    """[ext] 量子點 Stark 調諧電壓 / quantum-dot Stark tuning voltage."""
+
+    @abstractmethod
+    def set_voltage(self, channel: str, volts: float) -> None: ...
+
+    @abstractmethod
+    def get_voltage(self, channel: str) -> float: ...
+
+
+class DelayStageDriver(ABC):
+    """[ext] 電動延遲平移台（光程，m）/ motorised delay stage (path length in m)."""
+
+    @abstractmethod
+    def set_position(self, channel: str, meters: float) -> None: ...
+
+    @abstractmethod
+    def get_position(self, channel: str) -> float: ...
+
+
+class PhotonDetectorDriver(ABC):
+    """時間標記器 + 探測器 / time tagger and detectors."""
+
+    @abstractmethod
+    def start(self) -> None: ...
+
+    @abstractmethod
+    def stop(self) -> None: ...
+
+    @abstractmethod
+    def get_counts(self) -> Mapping[str, int]: ...
+
+    @abstractmethod
+    def get_timestamps(self) -> TimeTagStream: ...
+
+
+class TimingController(ABC):
+    """主時鐘與序列器（FPGA）/ master clock and sequencer (FPGA)."""
+
+    @abstractmethod
+    def configure_sequence(self, pir: PhysicalIR) -> None: ...
+
+    @abstractmethod
+    def load_feedforward(self, rules: Sequence[FFRule]) -> None: ...
+
+    @abstractmethod
+    def trigger(self, n_shots: int = 1) -> None: ...
+
+    @abstractmethod
+    def synchronize(self) -> None: ...
+
+    @abstractmethod
+    def wait(self, seconds: float) -> None:
+        """[ext] 讓時間經過（不觸發）/ let time pass without triggering."""
+
+    @abstractmethod
+    def identify(self) -> Mapping[str, str]:
+        """[ext] 儀器身分；MockLab 回報 ``twin_level = "V3-mock"`` / identity (MockLab: V3-mock)."""
+
+
+@dataclass(frozen=True)
+class DriverSet:
+    """一組實驗室驅動 / the drivers of one lab.
+
+    Attributes:
+        timing: 序列器（必要）/ sequencer (required).
+        detectors: 探測器（必要）/ detectors (required).
+        heater, switch, eo, tuning, delay: 其餘驅動，可省略 / optional drivers.
+        waveplates: 波片 id → 旋轉台驅動 / wave-plate id → mount driver.
+    """
+
+    timing: TimingController
+    detectors: PhotonDetectorDriver
+    heater: HeaterDriver | None = None
+    switch: SwitchDriver | None = None
+    eo: EODriver | None = None
+    tuning: SourceTuningDriver | None = None
+    delay: DelayStageDriver | None = None
+    waveplates: Mapping[str, WaveplateDriver] = field(default_factory=dict)
+
+
+def _need(driver: object | None, kind: str, path: str) -> object:
+    if driver is None:
+        raise BackendError(
+            "BACK-E004",
+            f"設定 '{path}' 需要 {kind} 驅動，但實驗室沒有提供",
+            f"setting '{path}' needs a {kind} driver, which the lab does not provide",
+        )
+    return driver
+
+
+def apply_control(drivers: DriverSet, path: str, value: float) -> None:
+    """把一個靜態控制量（``元件.欄位``，SI 值）交給對應的驅動 / route one static control to its driver.
+
+    Raises:
+        BackendError: BACK-E004，沒有對應的驅動或不支援的欄位 / no driver or unsupported field.
+    """
+    cid, _, fld = path.partition(".")
+    if fld in ("internal_phase.power", "external_phase.power"):
+        heater = _need(drivers.heater, "heater", path)
+        assert isinstance(heater, HeaterDriver)
+        heater.set_power(f"{cid}.{fld.split('.', 1)[0]}", value)
+    elif fld == "power":
+        heater = _need(drivers.heater, "heater", path)
+        assert isinstance(heater, HeaterDriver)
+        heater.set_power(cid, value)
+    elif fld == "voltage":
+        eo = _need(drivers.eo, "EO", path)
+        assert isinstance(eo, EODriver)
+        eo.set_voltage(cid, value)
+    elif fld == "stark_voltage":
+        tuning = _need(drivers.tuning, "source-tuning", path)
+        assert isinstance(tuning, SourceTuningDriver)
+        tuning.set_voltage(cid, value)
+    elif fld == "delay_stage":
+        delay = _need(drivers.delay, "delay-stage", path)
+        assert isinstance(delay, DelayStageDriver)
+        delay.set_position(cid, value)
+    elif fld == "fast_axis_angle":
+        mount = drivers.waveplates.get(cid)
+        if mount is None:
+            raise BackendError("BACK-E004", f"'{cid}' 沒有旋轉台驅動", f"'{cid}' has no mount driver")
+        mount.set_angle(value)
+    else:
+        raise BackendError(
+            "BACK-E004",
+            f"沒有驅動能執行靜態設定 '{path}'",
+            f"no driver can apply the static setting '{path}'",
+            "真實機器只能設定致動器量（功率、電壓、角度、位置）",
+            "a real machine can only set actuator quantities (power, voltage, angle, position)",
+        )
+
+
+def apply_pir(drivers: DriverSet, pir: PhysicalIR) -> None:
+    """把 PIR 交給實驗室：靜態設定 → 慢速驅動；開關時序 → SwitchDriver；整份 → 序列器。
+    Hand a PIR to the lab: static settings → slow drivers; switch timing → SwitchDriver; the whole
+    program → the sequencer.
+
+    Raises:
+        BackendError: BACK-E004。
+    """
+    for st in pir.static_settings:
+        apply_control(drivers, f"{st.component}.{st.field}", st.value)
+    switch: dict[str, tuple[list[int], list[float]]] = {}
+    for ins in pir.instructions:
+        if ins.op == "set_switch" and ins.value is not None:
+            slots, states = switch.setdefault(ins.target, ([], []))
+            slots.append(ins.slot)
+            states.append(float(ins.value))
+        elif ins.op not in ("trigger_source", "detect_window", "set_eo_phase"):
+            raise BackendError(
+                "BACK-E004", f"序列器不支援指令 '{ins.op}'", f"the sequencer does not support '{ins.op}'"
+            )
+    for ch, (slots, states) in switch.items():
+        sw = _need(drivers.switch, "switch", ch)
+        assert isinstance(sw, SwitchDriver)
+        sw.load_sequence(ch, np.asarray(slots, dtype=np.int64), np.asarray(states, dtype=float))
+    drivers.timing.configure_sequence(pir)

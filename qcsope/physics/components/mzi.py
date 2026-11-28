@@ -13,9 +13,9 @@
 * L2：Sellmeier + EIM 超模耦合器、溫度漂移、熱串擾 / Sellmeier + EIM supermodes, drift, crosstalk.
 * L3：同 L2，波導 n_eff 以 2D 有限差分求得 / as L2 with 2D finite-difference n_eff.
 
-校正值（``internal_phase.offset``、``internal_phase.power_per_pi``）存在時取代對應的物理推導
-（calibration ≻ design，spec §6.3）。耦合器誤差限制消光比：ER = 1/tan²(2δθ)（AC-02.6）。
-Calibrated offset / P_π replace the corresponding physics derivation. Coupler errors limit the
+校正值（``internal_phase.offset``、``internal_phase.power_per_pi``、``coupler_a.coupling_angle``、
+``coupler_b.coupling_angle``）存在時取代對應的物理推導（calibration ≻ design，spec §6.3）。耦合器誤差限制消光比：ER = 1/tan²(2δθ)（AC-02.6）。
+Calibrated offset / P_π / coupling angles replace the corresponding physics derivation. Coupler errors limit the
 extinction ratio to ER = 1/tan²(2δθ).
 """
 
@@ -142,6 +142,10 @@ class MZI(PhysicalComponent):
         dgap = self._opt(params, "coupler_gap_deviation") or 0.0
         out = []
         for c in ("coupler_a", "coupler_b"):
+            cal = params.get(f"{c}.coupling_angle")
+            if cal is not None:
+                out.append(cal.value_si)  # 校正 ≻ 物理推導 / calibration beats physics
+                continue
             geom = self._geometry(params, f"{c}.waveguide.") or self._geometry(params, "waveguide.")
             out.append(
                 coupler_theta(
