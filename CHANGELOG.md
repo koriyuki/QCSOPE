@@ -5,6 +5,19 @@
 
 ## [Unreleased]
 
+### CP10 — Shor-15（無 QEC）· Shor-15 without QEC
+
+- `qcsope.algorithms.revsynth`：transformation-based synthesis（Miller, Maslov & Dueck 2003）把排列 y ↦ a·y mod N 合成為 MCT 網路；`append_mct`／`append_mcz`（≥ 3 個控制的多控制 Z 以相位多項式 cx 鏈 + rz 分解，Clifford + T 等級）· reversible synthesis
+- `qcsope.algorithms.shor`：`shor_circuit` 三種變體 —— `textbook`（3 計數 + 4 工作 qubit，相干逆 QFT）、`iterative`（Kitaev 迭代相位估計，1 個控制 qubit 每輪換新光子，半古典 QFT 的相位修正以 `rz_if` 古典控制）、`compiled`（利用已知週期，`compiled_with_known_answer = True`）；`shor_postprocess`（連分數、驗證 a^r ≡ 1、gcd）；`shor_factor` 與 `FactorReport`（含 `p_success_per_shot` 與是否為條件化抽樣）；`shor_success_keys`；`grover_circuit(n, marked: int)`（spec §16.1 介面）· Shor-15 circuits and post-processing
+- 中途量測與古典控制：`QuantumCircuit.rz_if(θ, q, clbit)` = Rz(θ·b)；MBQC 路線降為帶古典項的 J（`NativeOp.cond` → `PatternNode.c_terms`），feed-forward 規則在 PIR 中帶 `classical_terms`（AC-10.7）；T1 以已量得的位元調整量測角；`LogicalIR.metadata` 與 `LogicalIR.from_json`；validation 的理想分布支援分支模擬 · mid-circuit measurement and classical control
+- 編譯器擴充到約 580 個邏輯閘：gflow 先以 O(E) 的 causal-flow 憑證判定（`find_causal_flow`），stabilizer tableau 快取 GF(2) 基底，編譯時間由 > 10 分鐘降到數秒；模組在時槽間重複使用，資源檢查改為每個時槽的同時使用峰值（`Schedule.peak_modules`，成本資源 `peak.*`）；fusion 等待超過最長延遲線時串接多條（光纖迴圈記憶，損耗相乘）；最短的合適延遲線已滿時改用較長的 · compiler scaling
+- 節點度上限：`decompose(max_node_degree=…)` 在 CZ 過多的節點插入 J(0)·J(0)（= H·H = I）；`CompileOptions.max_node_degree="auto"` 從 4 往下試，直到 fusion 網路的串流寬度（`FusionNetwork.stream_width`）≤ `max_stream_width`（24），使完整的 iterative／textbook Shor 能在 T1 上以約 21 個同時存活的光子 qubit 模擬（約 10 秒／軌跡）· node-degree cap
+- 可中斷續跑（AC-10.6）：`qcsope.backends.run_resumable`／`resume`、`qcsope resume <bundle>`；shots 分成固定區塊，區塊 c 使用 `SeedSequence(seed, spawn_key=(8, 1, c))`，進度以原子寫入 `progress.json`，`job.json` 保存重建工作所需的裝置文件、preset、電路與編譯選項，續跑時以 PIR sha256 確認程式相同；續跑結果與一次跑完位元相同；`VirtualBackend(checkpoint_every_s=600)` · resumable runs
+- P2 裝置：新增 `projected_10x` 預設（**假設的**改善：波導損耗 0.05 dB/cm、QD 光纖耦合 0.98、純去相位率 /10，不是文獻值）；200 m／500 m 延遲線增為 16／32 條 · projected preset and longer memory
+- 儀表板：`compiled_with_known_answer` 的結果在 Results 頁顯示警示（AC-10.4）· known-answer warning
+- 測試 AC-10.1–AC-10.7：六個底數 × 三個 k 的 TBS 排列與 validation 電路驗證；理想分布（r = 4 → x ∈ {0,2,4,6}，r = 2 → x ∈ {0,4}）；L0 textbook／iterative 只出現理想的四個鍵、P(r 正確) = 0.5（nightly，5σ）；postprocess 對所有 a；`literature_2026`／`projected_10x` 報告與 noise budget；續跑位元相同與 CLI；PIR 的 classical_terms；causal flow、節點度上限保持么正、rz_if 降階、tableau 快取 · acceptance tests
+- 已知限制：沒有 QEC 時每個 fusion 都必須成功，即使 L0 的 shot 成功率也約 10⁻²⁸⁶，所以 Shor 的計數是「所有 fusion 成功」條件下的重要性抽樣（`FactorReport.conditioned`）；在實際機器上直接執行需要 CP11–CP12 的容錯 · known limitations: without QEC every fusion must succeed
+
 ### CP9 — Grover（無 QEC）、noise budget 與儀表板 v1 · Grover, noise budget and dashboard v1
 
 - `qcsope.algorithms.grover`：2／3 qubit Grover（cz／ccz oracle 與 diffusion）、`theoretical_success`（sin²((2k+1)θ)，純數學）· Grover circuits

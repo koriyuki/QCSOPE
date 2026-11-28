@@ -56,6 +56,7 @@ function cards(id, items) {
 
 async function renderResults(run) {
   const [res, man] = await Promise.all([getDoc(run, "results"), getDoc(run, "manifest")]);
+  $("#known-answer").hidden = !(man && man.compiled_with_known_answer);
   if (!res) { empty("chart-counts", "沒有結果 / no results"); empty("chart-classes", ""); return; }
   const keys = Object.keys(res.estimates).sort();
   const p = keys.map((k) => res.estimates[k].value);

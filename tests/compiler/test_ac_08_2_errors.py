@@ -82,19 +82,23 @@ def test_ac_08_2_e030_insufficient_resources() -> None:
 def test_ac_08_2_e040_delay_lines_exhausted() -> None:
     """同一時槽進入同一種延遲線的光子多於裝置數量 / more photons enter one line type in a slot than exist."""
 
-    def lines(n20: int) -> Any:
+    def lines(n20: int, n_long: int) -> Any:
         def edit(d: dict[str, Any]) -> None:
             d["fbqc"]["delay_lines"] = [
                 {"component": "dl_20m", "count": n20},
-                {"component": "dl_50m", "count": 2},
-                {"component": "dl_100m", "count": 2},
+                {"component": "dl_50m", "count": n_long},
+                {"component": "dl_100m", "count": n_long},
             ]
 
         return edit
 
-    enough = compile_mbqc(ry_wires(1), p2_device(edit=lines(2)), OPTS)
+    enough = compile_mbqc(ry_wires(1), p2_device(edit=lines(2, 2)), OPTS)
     assert enough.schedule.lines_used["dl_20m"] == 2
-    assert _code(lambda: compile_mbqc(ry_wires(1), p2_device(edit=lines(1)), OPTS)) == "COMP-E040"
+    # 最短的線已滿時改用較長的線（CP10）/ a full shortest line falls back to a longer one (CP10)
+    spill = compile_mbqc(ry_wires(1), p2_device(edit=lines(1, 2)), OPTS)
+    assert spill.schedule.lines_used["dl_20m"] == 1
+    assert spill.schedule.lines_used.get("dl_50m", 0) >= 1
+    assert _code(lambda: compile_mbqc(ry_wires(1), p2_device(edit=lines(1, 0)), OPTS)) == "COMP-E040"
 
 
 def test_ac_08_2_e041_deadline() -> None:

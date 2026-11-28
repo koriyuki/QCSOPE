@@ -8,6 +8,7 @@ the simulated lab and MockLab (a lab with hidden true parameters, CP7).
 from qcsope.backends.drivers import DriverSet, apply_control, apply_pir
 from qcsope.backends.executor import BatchPhysics, ExecutionSettings, batch_physics, exact_outcomes
 from qcsope.backends.lab import SimulatedLab
+from qcsope.backends.longrun import resume, run_resumable
 from qcsope.backends.mocklab import HiddenSpec, MockLab
 from qcsope.backends.real import RealBackend
 from qcsope.backends.virtual import BackendCapabilities, Job, VirtualBackend
@@ -27,4 +28,6 @@ __all__ = [
     "apply_pir",
     "batch_physics",
     "exact_outcomes",
+    "resume",
+    "run_resumable",
 ]

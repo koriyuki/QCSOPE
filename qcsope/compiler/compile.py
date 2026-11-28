@@ -63,6 +63,11 @@ class CompileOptions:
             （未設定時 0.5）的最小 M / M per resource-state site, or solve for the smallest M.
         route: ``direct``（CP3 單 qubit 靜態路徑）、``mbqc``（FBQC）或 ``auto``（裝置有 fbqc 區塊且
             電路有多 qubit 閘時用 MBQC）/ direct single-qubit path, MBQC, or automatic.
+        max_node_degree: 每個圖樣節點最多的 CZ 數（見 :func:`~qcsope.compiler.native.decompose`）；
+            ``"auto"`` 從 4 往下試，直到 fusion 網路的串流寬度 ≤ ``max_stream_width``（CP10）/ CZs per
+            pattern node, or try 4, 3, 2, 1 until the network's stream width fits ``max_stream_width``.
+        max_stream_width: ``"auto"`` 的目標：同時活著的光子 qubit 數（T1 的 max_live）/ the target of
+            ``"auto"``: photonic qubits alive at once (T1's max_live).
         其餘欄位見 spec §10.1 / other fields per spec §10.1.
     """
 
@@ -85,6 +90,8 @@ class CompileOptions:
     allow_ancilla: bool = True
     cost_model_tier: Literal["analytic", "T0_extracted"] = "T0_extracted"
     route: Literal["auto", "direct", "mbqc"] = "auto"
+    max_node_degree: int | Literal["auto"] | None = "auto"
+    max_stream_width: int = 24
 
 
 @dataclass(frozen=True)

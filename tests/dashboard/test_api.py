@@ -46,7 +46,7 @@ def test_jsonable_and_invalid_ids(tmp_path: Path) -> None:
 
 def test_store_lists_runs(runs_dir: Path) -> None:
     runs = RunStore(runs_dir).list_runs()
-    assert {r["id"] for r in runs} == {"bell-full", "bell-bare"}
+    assert {r["id"] for r in runs} == {"bell-full", "bell-bare", "shor-compiled"}
     full = next(r for r in runs if r["id"] == "bell-full")
     assert full["has"] == sorted(SCHEMAS)
     assert set(full) >= {"id", "name", "created", "kind", "status"}
@@ -62,7 +62,10 @@ def test_http_contract(runs_dir: Path) -> None:
     c = TestClient(create_app(runs_dir))
     r = c.get("/api/runs")
     assert r.status_code == 200
-    assert {x["id"] for x in r.json()} == {"bell-full", "bell-bare"}
+    assert {x["id"] for x in r.json()} == {"bell-full", "bell-bare", "shor-compiled"}
+    # AC-10.4：已知答案編譯的標示隨 manifest 提供 / the known-answer label travels in the manifest
+    assert c.get("/api/runs/shor-compiled/manifest").json()["compiled_with_known_answer"] is True
+    assert c.get("/api/runs/bell-full/manifest").json()["compiled_with_known_answer"] is False
     for kind, schema in SCHEMAS.items():
         r = c.get(f"/api/runs/bell-full/{kind}")
         assert r.status_code == 200, kind

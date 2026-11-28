@@ -31,3 +31,5 @@ h1 { font-size: 1.25rem; margin: 8px 0 12px; }
 .chart { background: var(--panel); border: 1px solid var(--line); border-radius: 8px; min-height: 340px; }
 .status { color: var(--muted); }
 .empty { padding: 24px; color: var(--muted); }
+.warning { background: color-mix(in srgb, var(--bad) 14%, var(--panel)); border: 1px solid var(--bad);
+  border-radius: 8px; padding: 8px 12px; }

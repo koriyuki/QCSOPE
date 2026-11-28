@@ -52,8 +52,8 @@ fbqc:
     - {component: dl_50m, count: 8}
     - {component: dl_100m, count: 4}
     # 較長的線供 fusion 等待夥伴與主機路徑 / longer lines for fusion partners and the host route
-    - {component: dl_200m, count: 8}
-    - {component: dl_500m, count: 4}
+    - {component: dl_200m, count: 16}
+    - {component: dl_500m, count: 32}
   feedforward:
     # 偵測 → 時間標記 → 控制器 → EO 致動器 / detection → time tagger → controller → EO actuator
     fpga: {tagger: tt0, controller: fpga0}
@@ -803,3 +803,13 @@ presets:
   ideal: {"*.fidelity": L0}
   # 文獻參數；量測模組的 MZI 以 L2（晶片溫度相依的熱光相位）求值 / measurement MZIs at L2
   literature_2026: {"mxt*_mzi.fidelity": L2, "mxt*_ps.fidelity": L2, "mxe*_mzi.fidelity": L2}
+  # 假設的 10 倍改善（CP10 AC-10.5）：波導損耗 /10、QD 光纖耦合 0.98、純去相位率 /10；不是文獻值
+  # hypothetical 10x improvement (CP10 AC-10.5): waveguide loss /10, QD fiber coupling 0.98,
+  # pure dephasing /10; not literature values
+  projected_10x:
+    "mxt*_mzi.fidelity": L2
+    "mxt*_ps.fidelity": L2
+    "mxe*_mzi.fidelity": L2
+    "wg_sin_925.loss": {value: 0.05, unit: dB/cm}
+    "qd*.fiber_coupling_efficiency": 0.98
+    "qd*.pure_dephasing_rate_0K": {value: 0.005, unit: 1/ns}

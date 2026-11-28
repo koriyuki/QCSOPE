@@ -52,6 +52,8 @@ class FFRule:
     route: str
     latency_s: float
     latency_budget_s: float
+    #: 古典項 (clbit, θ)：角度 = (−1)^{⊕x}(base + Σ θ·b_clbit) / classical terms.
+    classical_terms: tuple[tuple[int, float], ...] = ()
 
     def to_json(self) -> dict[str, Any]:
         return {
@@ -61,6 +63,7 @@ class FFRule:
                 "kind": "parity_angle",
                 "base_angle": self.base_angle,
                 "x_signals": list(self.x_signals),
+                "classical_terms": [[c, th] for c, th in self.classical_terms],
                 "route": self.route,
             },
             "latency_budget_s": self.latency_budget_s,
@@ -78,7 +81,11 @@ class Schedule:
         wait_transmission: qubit → fusion 前等待夥伴的延遲線透射 / transmission of a fusion photon that
             waited for its partner.
         birth_s: 資源態 id → 產生時間 / resource-state id → generation time.
-        wait_line: qubit → fusion 前等待用的延遲線元件 / delay line a waiting fusion photon used.
+        wait_line: qubit → fusion 前等待用的延遲線元件（可串接多次）/ delay lines a waiting fusion photon
+            used (possibly several passes).
+        peak_modules: 每種模組在同一時槽的最大同時使用數（``generators.<kind>``、``fusion.<kind>``、
+            ``measurement.<kind>``、``switch.switch``）；模組在不同時槽間重複使用 / peak per-slot use of
+            each module kind; modules are reused from slot to slot.
         lines_used: 每種延遲線同一時槽的最大同時使用數 / peak per-slot use of each line type.
         latency_s: 最長的 feed-forward 鏈 / longest feed-forward chain.
         duration_s: 執行時間（時槽數 × t_slot）/ execution time.
@@ -95,17 +102,26 @@ class Schedule:
     delay_length_m: float = 0.0
     wait_transmission: Mapping[int, float] = field(default_factory=dict)
     birth_s: Mapping[int, float] = field(default_factory=dict)
-    wait_line: Mapping[int, str] = field(default_factory=dict)
+    wait_line: Mapping[int, tuple[str, ...]] = field(default_factory=dict)
+    peak_modules: Mapping[str, int] = field(default_factory=dict)
 
     @property
     def n_delay_lines(self) -> int:
         return int(sum(self.lines_used.values()))
 
 
-def _closure(m: MeasurementSlot, by_signal: Mapping[str, MeasurementSlot]) -> set[str]:
-    """計算 ⊕ x_signals 所需的全部原始 signal / every raw signal needed to evaluate the X parity."""
+def _closure(
+    m: MeasurementSlot,
+    by_signal: Mapping[str, MeasurementSlot],
+    by_clbit: Mapping[int, MeasurementSlot] | None = None,
+) -> set[str]:
+    """計算 ⊕ x_signals 與古典項所需的全部原始 signal / every raw signal needed to evaluate the X
+    parity and the classical terms (an output bit is its raw outcome ⊕ its X signals)."""
     need: set[str] = set()
     stack = list(m.x_signals)
+    for c, _th in m.c_terms:
+        out = (by_clbit or {})[c]
+        stack.extend((out.signal, *out.x_signals))
     while stack:
         s = stack.pop()
         if s in need:
@@ -115,6 +131,53 @@ def _closure(m: MeasurementSlot, by_signal: Mapping[str, MeasurementSlot]) -> se
         if src is not None and src.basis != "Z":
             stack.extend(src.z_signals)
     return need
+
+
+def _peak_modules(
+    net: FusionNetwork,
+    birth: Mapping[int, float],
+    fusion_t: Mapping[int, float],
+    time_s: Mapping[int, float],
+    slot_s: float,
+) -> dict[str, int]:
+    """每種模組每個時槽的同時使用數的最大值 / peak per-slot use of each module kind."""
+    per: dict[tuple[str, int], int] = {}
+
+    def add(key: str, t: float, n: int) -> None:
+        k = (key, round(t / slot_s))
+        per[k] = per.get(k, 0) + n
+
+    for r in net.resource_states:
+        t = birth.get(r.id, 0.0)
+        add(f"generators.{r.kind}", t, r.multiplexing)
+        add("switch.switch", t, max(r.multiplexing - 1, 0))
+    for f in net.fusions:
+        add(f"fusion.{f.kind}", fusion_t.get(f.id, 0.0), 1)
+    for m in net.measurements:
+        add(f"measurement.{m.module}", time_s.get(m.id, 0.0), 1)
+    peak: dict[str, int] = {}
+    for (key, _slot), n in per.items():
+        peak[key] = max(peak.get(key, 0), n)
+    return dict(sorted(peak.items()))
+
+
+def _check_peak(peak: Mapping[str, int], inv: FBQCInventory) -> None:
+    """同一時槽需要的模組多於裝置數量 → COMP-E030 / more modules in one slot than exist → COMP-E030."""
+    have = inv.counts()
+    short = []
+    for key, n in peak.items():
+        group, _, kind = key.partition(".")
+        h = have.get(group, {}).get(kind, 0)
+        if n > h:
+            short.append(f"{key}: need {n} per slot, have {h}")
+    if short:
+        raise CompileError(
+            "COMP-E030",
+            "裝置資源不足（同一時槽）：" + "；".join(short),
+            "insufficient device resources (per slot): " + "; ".join(short),
+            "降低多工度 M、選擇較少資源的路徑，或使用更大的裝置",
+            "lower the multiplexing M, choose leaner paths, or use a larger device",
+        )
 
 
 def schedule_network(
@@ -135,6 +198,7 @@ def schedule_network(
     """
     route_of = dict(route_of or {})
     by_signal = {m.signal: m for m in net.measurements}
+    by_clbit = {m.clbit: m for m in net.measurements if m.role == "output" and m.clbit is not None}
     lines = list(inv.delay_lines)
     caps = {d.component: d.count for d in lines}
     lat_default = mods.ff_latency("fpga", "eo") if "fpga" in inv.feedforward else 0.0
@@ -156,6 +220,9 @@ def schedule_network(
             "縮短電子延遲鏈（time tagger、控制器、致動器）或加入更長的延遲線",
             "shorten the electronics chain (tagger, controller, actuator) or add a longer delay line",
         )
+
+    def free(d: Any, t_in: float) -> bool:
+        return slot_of.get((d.component, round(t_in / slot_s)), 0) < caps[d.component]
 
     def occupy(d: Any, t_in: float, what: str) -> None:
         key = (d.component, round(t_in / slot_s))
@@ -182,7 +249,7 @@ def schedule_network(
     line_of: dict[int, str | None] = {}
     trans: dict[int, float] = {}
     wait_t: dict[int, float] = {}
-    wait_line: dict[int, str] = {}
+    wait_line: dict[int, tuple[str, ...]] = {}
     rules: list[FFRule] = []
     frontier = 0.0
     latency = 0.0
@@ -194,6 +261,7 @@ def schedule_network(
             birth[r] = max(0.0, frontier - d_ff)
         return birth[r]
 
+    fusion_t: dict[int, float] = {}
     for kind, i in net.steps:
         if kind == "prep":
             continue  # 延後到第一次使用時才產生 / generated lazily at first use
@@ -202,13 +270,33 @@ def schedule_network(
             ta, tb = (born(owner_of[q]) for q in f.qubits)
             t_f = max(ta, tb)
             early = f.qubits[0] if ta < tb else f.qubits[1]
-            d = line_for(abs(ta - tb), f"fusion f{f.id}")
-            if d is not None:
-                occupy(d, min(ta, tb), f"fusion f{f.id}")
-                wait_t[early] = mods.delay_transmission(d.component)
-                wait_line[early] = d.component
+            # 等待超過最長的線時串接多次（光纖迴圈記憶，損耗相乘）/ waits longer than the longest
+            # line chain several passes (a fiber-loop memory; losses multiply)
+            remaining, t_in, chain = abs(ta - tb), min(ta, tb), []
+            while lines and remaining > lines[-1].delay_s + 1e-15:
+                chain.append(lines[-1])
+                remaining -= lines[-1].delay_s
+            last = line_for(remaining, f"fusion f{f.id}")
+            if last is not None:
+                # 最短的合適線在該時槽已滿時改用較長的線（多等的時間只是讓早到的光子晚一點到）
+                # if the shortest fitting line is full in that slot, take a longer one
+                t_last = t_in + sum(d.delay_s for d in chain)
+                for d in lines:
+                    if d.delay_s >= last.delay_s and free(d, t_last):
+                        last = d
+                        break
+                chain.append(last)
+            if chain:
+                tr = 1.0
+                for d in chain:
+                    occupy(d, t_in, f"fusion f{f.id}")
+                    t_in += d.delay_s
+                    tr *= mods.delay_transmission(d.component)
+                wait_t[early] = tr
+                wait_line[early] = tuple(d.component for d in chain)
             for s in (f"f{f.id}x", f"f{f.id}z"):
                 sig_t[s] = t_f
+            fusion_t[f.id] = t_f
             frontier = max(frontier, t_f)
         else:
             m = net.measurements[i]
@@ -231,7 +319,7 @@ def schedule_network(
                 )
             route = route_of.get(i, "fpga")
             lat = mods.ff_latency(route, "eo")
-            inputs = _closure(m, by_signal)
+            inputs = _closure(m, by_signal, by_clbit)
             ready = max((sig_t.get(s, 0.0) for s in inputs), default=0.0)
             need = max(ready + lat, b)
             d = line_for(need - b, f"{m.signal} 的 feed-forward / feed-forward for {m.signal}")
@@ -255,8 +343,11 @@ def schedule_network(
                     route,
                     lat,
                     t_m - ready,
+                    m.c_terms,
                 )
             )
+    peak = _peak_modules(net, birth, fusion_t, time_s, slot_s)
+    _check_peak(peak, inv)
     used: dict[str, int] = {}
     for (comp, _slot), n in slot_of.items():
         used[comp] = max(used.get(comp, 0), n)
@@ -277,4 +368,5 @@ def schedule_network(
         wait_t,
         birth,
         wait_line,
+        peak,
     )

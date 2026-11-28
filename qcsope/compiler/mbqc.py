@@ -21,7 +21,6 @@ from qcsope.compiler.fusion import (
     FusionNetwork,
     MeasurementSlot,
     build_fusion_network,
-    check_resources,
     orient_edges,
 )
 from qcsope.compiler.modules import FBQCInventory, ModuleInstruments
@@ -164,8 +163,7 @@ def compile_mbqc(
     opts = options or CompileOptions()
     ir = _frontend(circuit)
     known = device.known()
-    native = decompose(ir)
-    pattern = build_pattern(native)
+    native, pattern = _native_pattern(ir, opts)
     if not pattern_has_gflow(pattern):  # pragma: no cover — P3 只產生有 flow 的圖樣 / P3 always has flow
         raise CompileError("COMP-E020", "圖樣沒有 gflow", "the pattern has no gflow")
     mods = ModuleInstruments(known)
@@ -213,7 +211,8 @@ def compile_mbqc(
         pattern, multiplexing=m, fusion_kind=fusion_kind, merge_kind="II", node_module=node_module,
         node_merge_kind=merge,
     )  # fmt: skip
-    check_resources(net, inv.counts())
+    # 模組在時槽間重複使用：資源檢查在排程後依每個時槽的同時使用數進行（P6，COMP-E030）/ modules are
+    # reused from slot to slot: resources are checked per slot after scheduling (P6, COMP-E030)
     # -- P6 --------------------------------------------------------------------------------------
     route_of = {
         ms.id: choice[node_op[ms.node]].ff_route
@@ -251,6 +250,8 @@ def compile_mbqc(
         **cost.resources,
         "delay_length_m": math.ceil(sched.delay_length_m),
         "delay_lines": sched.n_delay_lines,
+        # 每個時槽的同時使用峰值（實際需要的硬體數）/ per-slot peaks (the hardware actually needed)
+        **{f"peak.{k}": v for k, v in sched.peak_modules.items()},
     }
     cost = replace(
         cost, latency_s=max(cost.latency_s, sched.latency_s), duration_s=sched.duration_s, resources=res
@@ -270,6 +271,27 @@ def compile_mbqc(
     copies = _assign_copies(net)
     pir = _pir(known, ir, net, sched, mods, copies, m, cost.success_probability)
     return MBQCProgram(ir, native, pattern, plan, net, sched, pir, opts, m, ("COMP-I080: fbqc route",))
+
+
+def _native_pattern(ir: LogicalIR, opts: CompileOptions) -> tuple[NativeLogicalIR, MeasurementPattern]:
+    """P2–P3，並選擇節點度上限 / P2–P3 with the node-degree cap.
+
+    ``"auto"``：從 4 往下試，直到（預設 kind 的）fusion 網路串流寬度 ≤ ``max_stream_width``；寬度只
+    取決於圖樣的結構，與 fusion kind 及 M 無關。都不行時用最小的上限，留給模擬器回報 SIM-E003。
+    ``"auto"`` tries 4, 3, 2, 1 until the stream width of the (default-kind) fusion network fits; the
+    width depends only on the pattern's structure, not on fusion kinds or M. If none fits the smallest
+    cap is used and the simulator reports SIM-E003.
+    """
+    cap = opts.max_node_degree
+    if cap != "auto":
+        native = decompose(ir, max_node_degree=cap)
+        return native, build_pattern(native)
+    for c in (4, 3, 2, 1):
+        native = decompose(ir, max_node_degree=c)
+        pattern = build_pattern(native)
+        if c == 1 or build_fusion_network(pattern).stream_width <= opts.max_stream_width:
+            return native, pattern
+    raise AssertionError("unreachable")  # pragma: no cover
 
 
 def _pir(

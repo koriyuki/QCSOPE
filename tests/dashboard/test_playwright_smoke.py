@@ -97,3 +97,18 @@ def test_ac_09_4_navigation_and_missing_documents(server: str, browser: Any) -> 
     assert page.locator("section[data-page='failures'] .empty").count() >= 1
     assert errors == []
     page.close()
+
+
+def test_ac_10_4_known_answer_warning(server: str, browser: Any) -> None:
+    """compiled_with_known_answer 的結果顯示警示；一般結果不顯示 / the warning shows only for
+    known-answer runs."""
+    page, errors = _open(browser, f"{server}/?run=shor-compiled#results")
+    page.wait_for_selector("body[data-ready='results']", timeout=20000)
+    warn = page.locator("#known-answer")
+    assert warn.is_visible()
+    assert "compiled_with_known_answer" in warn.inner_text()
+    page.goto(f"{server}/?run=bell-full#results")
+    page.wait_for_selector("body[data-ready='results']", timeout=20000)
+    assert not page.locator("#known-answer").is_visible()
+    assert errors == []
+    page.close()

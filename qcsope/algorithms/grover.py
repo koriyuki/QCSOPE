@@ -15,7 +15,7 @@ import math
 
 from qcsope.frontend import QuantumCircuit
 
-__all__ = ["grover", "optimal_iterations", "theoretical_success"]
+__all__ = ["grover", "grover_circuit", "optimal_iterations", "theoretical_success"]
 
 
 def optimal_iterations(n_qubits: int) -> int:
@@ -77,3 +77,15 @@ def grover(n_qubits: int, marked: str, iterations: int | None = None) -> Quantum
     for q in range(n_qubits):
         qc.measure(q, q)
     return qc
+
+
+def grover_circuit(n_qubits: int, marked: int, iterations: int | None = None) -> QuantumCircuit:
+    """spec §16.1 的介面：``marked`` 為整數，位元 i 是 qubit i / spec §16.1 signature with an integer
+    ``marked`` whose bit i is qubit i (``marked = Σ b_i 2^i``).
+
+    Raises:
+        ValueError: ``marked`` 超出範圍 / ``marked`` out of range.
+    """
+    if not 0 <= int(marked) < 2**n_qubits:
+        raise ValueError(f"marked 必須在 [0, {2**n_qubits}) / marked must be in [0, {2**n_qubits})")
+    return grover(n_qubits, "".join(str((int(marked) >> i) & 1) for i in range(n_qubits)), iterations)

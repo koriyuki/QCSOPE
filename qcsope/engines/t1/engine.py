@@ -152,6 +152,8 @@ class MeasStep:
     signal: str
     clbit: int | None = None
     copy: int = 0
+    #: 古典項 (clbit, θ)：角度 = (−1)^{⊕x}(angle + Σ θ·b_clbit)（PIR feed-forward）/ classical terms.
+    c_terms: tuple[tuple[int, float], ...] = ()
 
 
 InstrumentProvider = Callable[[str, float, Any, int], KrausInstrument]
@@ -570,6 +572,7 @@ class T1Engine:
         weight = 1.0
 
         bits = [0] * pattern.n_clbits
+        known: set[int] = set()
         rec: dict[str, Any] = {"env": env, "measurements": {}}
         for s in pattern.steps:
             if isinstance(s, PrepStep):
@@ -595,7 +598,12 @@ class T1Engine:
                     sx = 0
                     for x in s.x_signals:
                         sx ^= value(x)
-                    angle = -s.angle if sx else s.angle
+                    base = s.angle
+                    for c, th in s.c_terms:
+                        if c not in known:
+                            raise AssertionError(f"clbit {c} not yet measured / clbit 尚未量測")
+                        base += th * bits[c]
+                    angle = -base if sx else base
                 instr = pattern.measurement(s.module, angle, env_for(), s.copy)
                 out = self.apply_instrument((s.qubit,), instr, _not_erased(instr) if conditioned else None)
                 weight *= out.weight
@@ -609,6 +617,7 @@ class T1Engine:
                     for x in s.x_signals:
                         b ^= value(x)
                     bits[s.clbit] = b
+                    known.add(s.clbit)
         rec["weight"] = weight
         return bits, rec
 

@@ -24,7 +24,8 @@
 | CP7 後端與 MockLab Backends & MockLab | ✅ |
 | CP8 MBQC 編譯器 + T1 MBQC compiler + T1 | ✅ |
 | CP9 Grover（無 QEC）+ noise budget + 儀表板 v1 · Grover, noise budget, dashboard v1 | ✅ |
-| CP10 | ⏳ |
+| CP10 Shor-15（無 QEC，含續跑）· Shor-15 without QEC, resumable runs | ✅ |
+| CP11 | ⏳ |
 
 ## 安裝 · Install
 
@@ -51,6 +52,22 @@ rep = fbqc_report(vb, grover(2, "11"), shots=1000)
 print(rep.show())                  # accepted_fraction、P(success | accepted)、TVD、資源 / resources
 write_run_bundle("runs", rep.result, ideal=rep.ideal, success_keys=rep.success_keys)
 ```
+
+### Shor-15
+
+```python
+from qcsope.algorithms import shor_circuit, shor_factor, shor_success_keys
+from qcsope.backends import VirtualBackend, run_resumable
+
+vb = VirtualBackend("devices/photonic/p2_fbqc_small.qhdl.yaml", preset="literature_2026", tier="T1")
+rep = shor_factor(vb, N=15, a=7, variant="iterative")   # textbook / iterative / compiled
+print(rep.factors, rep.p_success_per_shot, rep.conditioned)
+# 一整晚的執行：可中斷，之後 `qcsope resume runs/shor` 繼續 / overnight run, resumable
+res = run_resumable(vb, shor_circuit(15, 7, "iterative"), 2000, "runs/shor", seed=1)
+```
+
+**[中]** 沒有 QEC 時每個 fusion 都必須成功（shot 成功率極小），所以計數是「所有 fusion 成功」條件下的重要性抽樣，報告會明確標示；`compiled` 變體使用已知答案，只供對照。
+**[EN]** Without QEC every fusion must succeed (a vanishing shot success rate), so counts are importance-sampled conditional on fusion success and the report says so; the `compiled` variant uses the known answer and is for comparison only.
 
 ```python
 import qcsope as qs

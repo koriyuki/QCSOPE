@@ -557,10 +557,12 @@ class PathSelector:
     def __init__(self, inventory: Mapping[str, Mapping[str, int]] | None = None) -> None:
         self.inventory = inventory or {}
 
-    def _fits(self, res: Mapping[str, int], opts: Any) -> str | None:
+    def _fits(self, res: Mapping[str, int], opts: Any, modules: bool = True) -> str | None:
+        """``modules=False``：不檢查模組數量（模組在時槽間重複使用，合計值由 P6 依時槽檢查）。
+        ``modules=False`` skips module counts (modules are reused across slots; P6 checks per slot)."""
         for k, v in res.items():
             group, _, kind = k.partition(".")
-            if kind and group in self.inventory:
+            if modules and kind and group in self.inventory:
                 have = self.inventory[group].get(kind, 0)
                 if v > have:
                     return f"COMP-E030: device resources: {k} needs {v}, device has {have}"
@@ -609,7 +611,7 @@ class PathSelector:
             for chosen, cost in beam:
                 for c in ok:
                     tot = combine_costs((cost, c.cost))
-                    if self._fits(tot.resources, options) is None:
+                    if self._fits(tot.resources, options, modules=False) is None:
                         nxt.append(((*chosen, c), tot))
             if not nxt:
                 raise CompileError(
