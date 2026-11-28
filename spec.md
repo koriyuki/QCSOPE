@@ -4,7 +4,7 @@
 
 | 欄位 Field | 值 Value |
 |---|---|
-| 文件版本 Document version | 0.1.0 (draft for review) |
+| 文件版本 Document version | 0.2.0 (revised after review 1, see §27.G) |
 | 日期 Date | 2026-11-28 |
 | 狀態 Status | 待審核 Under review |
 | 授權 License | MIT |
@@ -82,18 +82,18 @@
 ### 1.2 非目標 · Non-Goals
 
 **[中]**
-- NG1：不連接任何真實硬體。Real backend 只保留抽象介面與一個模擬實驗室（MockLab）實作。
+- NG1（僅短期）：CP16 之前不連接任何真實硬體；Real backend 只有抽象介面與 MockLab，L4 校正使用 MockLab 的量測結果。**這只是短期範圍，不是永久的非目標**：CP17–CP19（§12.6、§25）會加入對應現實元件的功能（實際晶片版圖與製程參數、BOM 與型號規格、真實雷射/調變器/馬達/探測器 Driver、由真實量測資料建立 Digital Twin、真實與虛擬硬體的閉環校正），並以 plugin 方式設計，以快速對接最新的元件標準。
 - NG2：不模擬低溫系統本身。低溫只以「0 K + ε」表示，ε 由使用者旋鈕調整。
 - NG3：不追求原子尺度或全 FDTD 精度；採多精度（multi-fidelity）模型。
-- NG4：不保證元件參數對應特定商品型號，但每個元件必須是有文獻依據、物理上可實現的概念。
+- NG4（僅短期）：CP17 之前不保證元件參數對應特定商品型號，但每個元件必須是有文獻依據、物理上可實現的概念。CP17 起，任何元件都可以透過零件目錄（§12.6.2）綁定到真實型號。
 - NG5：不把 Unity / Unreal / Godot 等遊戲引擎用於物理核心。
 - NG6：OpenQASM 3 為選配，不是第一優先。
 
 **[EN]**
-- NG1: No real hardware is connected. The real backend keeps only abstract interfaces plus one simulated-lab (MockLab) implementation.
+- NG1 (short-term only): Up to and including CP16 no real hardware is connected; the real backend has abstract interfaces plus MockLab, and L4 calibration uses MockLab measurements. **This is a short-term scope, not a permanent non-goal**: CP17–CP19 (§12.6, §25) add real-component mapping (chip layout and process data, BOM and part numbers, real instrument drivers, digital twins built from real measurement data, and closed-loop real ↔ virtual calibration), designed as plug-ins so that new component standards can be adopted quickly.
 - NG2: The cryogenic system itself is not simulated. Cryogenics is represented only as "0 K + ε", with ε a user knob.
 - NG3: No atomistic or full-FDTD accuracy; a multi-fidelity model ladder is used instead.
-- NG4: Component parameters need not match specific commercial part numbers, but every component MUST be a physically realizable concept backed by literature.
+- NG4 (short-term only): Until CP17, component parameters need not match specific commercial part numbers, but every component MUST be a physically realizable concept backed by literature. From CP17 on, any component MAY be bound to a real part through the part catalog (§12.6.2).
 - NG5: Game engines (Unity / Unreal / Godot) are not used for the physics core.
 - NG6: OpenQASM 3 is optional, not a first priority.
 
@@ -122,6 +122,11 @@
 | D17 | CI | 每個 checkpoint 皆有自動測試，GitHub Actions 跑 Windows + Linux · Automated tests per checkpoint on GitHub Actions, Windows + Linux |
 | D18 | 文件 Docs | Spec 與程式註解中英並列；MIT 開源 · Spec and code comments bilingual zh-TW + EN; MIT open source |
 | D19 | 視覺化 Visualization | 網頁 3D（Three.js）+ Plotly，本機瀏覽器執行（§20）· Web 3D (Three.js) + Plotly in a local browser (§20) |
+| D20 | 真實硬體路線 Real-hardware roadmap | 短期 MockLab；CP17–CP19 加入版圖/製程、BOM/型號、真實 Driver、真實資料 Digital Twin、閉環校正，皆以 plugin 設計（§12.6）· MockLab short-term; CP17–CP19 add layout/process, BOM/parts, real drivers, real-data digital twin, closed-loop calibration, all as plug-ins (§12.6) |
+| D21 | Digital Twin 等級 Levels | V1 概念模型 / V2 具體硬體 / V3 真實校正（§4.5）· V1 concept / V2 concrete hardware / V3 calibrated-to-real (§4.5) |
+| D22 | 物理溯源 Provenance | 每個邏輯操作都有 Physical Provenance Trace，記錄元件、物理效應、近似與被丟棄的資訊（§9.5）· every logical op carries a Physical Provenance Trace (§9.5) |
+| D23 | QHDL 狀態分層 State layers | design / fabrication / instance / calibration / runtime 五層分開（§6.1）· five separate layers (§6.1) |
+| D24 | 編譯器 Compiler | 硬體感知的物理路徑搜尋與成本模型（§10.6）· hardware-aware physical path search with a cost model (§10.6) |
 
 ---
 
@@ -178,6 +183,24 @@
 **[中]** 結果必須同時回報：被丟棄（heralded abort）的 shot 比例、被接受 shot 的成功率、以及使用的抽象層級。例如以現今文獻參數若 QEC 仍在閾值之上，系統必須如實顯示「目前參數下 QEC 無法降低錯誤率」，並同時顯示需要改善哪些參數才會低於閾值。任何「編譯捷徑」（如已知答案的 Shor 編譯版）必須明確標示。
 
 **[EN]** Results MUST report: the fraction of discarded (heralded-abort) shots, the success rate among accepted shots, and the abstraction level used. If, with today's literature parameters, QEC is still above threshold, the system MUST say plainly "QEC does not reduce the error rate at these parameters" and show which parameters must improve to go below threshold. Any compilation shortcut (such as a Shor circuit compiled using the known answer) MUST be labelled as such.
+
+### P9. 近似必須可追溯 · Approximations must be traceable
+
+**[中]** 本系統並非「所有物理效應在每一層都由底層統一推導」：T0 → T1 → T2 → T3 每升一層都會壓縮資訊（例如 T2 不再知道光子在波導中的頻率相位）。這是刻意的工程取捨，但必須公開：每個結果都附 Physical Provenance Trace（§9.5），列出決定該結果的物理元件、納入的物理效應、使用的 instrument、每一步近似及其丟棄的資訊。使用者介面 MUST NOT 讓 T2/T3 的結果看起來像保留了全部微觀物理。
+
+**[EN]** The system does not derive every physical effect at every tier from the bottom: each step T0 → T1 → T2 → T3 compresses information (e.g. T2 no longer knows the spectral phase a photon picked up in a waveguide). This is a deliberate engineering trade-off, but it MUST be visible: every result carries a Physical Provenance Trace (§9.5) listing the components that determined it, the physical effects included, the instruments used, each approximation step and the information it discarded. The UI MUST NOT present T2/T3 results as if they kept all microscopic physics.
+
+### P10. 雜訊不得預設為獨立 · Noise is not assumed independent
+
+**[中]** 共同的環境過程（晶片溫度、振動、雷射功率漂移、量子點頻譜擴散、探測器 dead time）會在不同元件與不同時間之間產生相關錯誤與記憶效應。模型 MUST 以共享隨機過程表示它們（§7.16），並把相關性傳到上層（§9.6、§14.2）。任何把雜訊視為 i.i.d. 的簡化必須明確宣告、附理由，並記錄在 provenance trace 中。
+
+**[EN]** Shared environmental processes (chip temperature, vibration, laser power drift, QD spectral diffusion, detector dead time) create correlated errors across components and memory across time. Models MUST represent them as shared stochastic processes (§7.16) and carry the correlations to higher tiers (§9.6, §14.2). Any i.i.d. simplification MUST be declared explicitly with a justification and recorded in the provenance trace.
+
+### P11. 模型有適用範圍與不確定度 · Models have validity domains and uncertainty
+
+**[中]** 每個物理模型都是「有效模型」，不是完整物理。每個模型 MUST 宣告適用範圍（參數區間、假設）與參數不確定度（§7.17）；超出範圍時發出警告，結果附上模型不確定度區間。文件與介面不得把有效模型稱為「完整物理模擬」。
+
+**[EN]** Every physics model is an effective model, not complete physics. Each model MUST declare its validity domain (parameter ranges, assumptions) and parameter uncertainty (§7.17); out-of-domain use raises a warning, and results carry model-uncertainty bands. Documentation and UI MUST NOT call an effective model a "complete physical simulation".
 
 ---
 
@@ -242,6 +265,17 @@ PhysicalIR + QHDL(+calibration) ──▶ VirtualBackend
 
 **[中]** T0、T1 為「物理層」，受 P1 約束。T2、T3 為「抽象層」：允許使用理想 Clifford / 邏輯閘動作，但其錯誤通道必須由下層導出，且 run manifest 必須記錄 `abstraction_level`。`tier="auto"` 時依下表選擇：純元件實驗 → T0；無 QEC 電路 → T1；QEC 記憶體/閾值實驗 → T2；有 QEC 的演算法 → T3。
 
+**[中]** 每次升層丟棄的資訊（MUST 記錄在 provenance trace，§9.5）：
+
+**[EN]** Information discarded at each step up (MUST be recorded in the provenance trace, §9.5):
+
+| 轉換 Step | 保留 Kept | 丟棄 Discarded |
+|---|---|---|
+| 物理模型 → T0 · physics → T0 | 模式轉換、內部頻譜/時間模式、光子數分布 · mode transfer, internal spectral/temporal modes, photon-number distribution | 空間場分布細節（L3 除外）、元件內部熱場 · spatial field detail (except L3), internal thermal fields |
+| T0 → T1 | 每個基元的 instrument（含 erasure、herald）、環境條件化（§9.6）· per-primitive instruments incl. erasure/herald, environment conditioning | 內部頻譜模式、跨基元的細時間相關、基元之間殘留的光子模式糾纏 · internal spectral modes, fine-grained cross-primitive timing correlations, residual mode entanglement between primitives |
+| T1 → T2 | Pauli + erasure 機率、宣告的相關結構 · Pauli + erasure probabilities, declared correlation structure | 非 Pauli（相干）錯誤成分（以 twirl_infidelity 記錄）、非 Clifford 細節 · coherent (non-Pauli) error parts (recorded as twirl_infidelity), non-Clifford detail |
+| T2 → T3 | 每個邏輯操作的邏輯錯誤通道 · per-logical-op error channels | 解碼器個別 syndrome 歷史、邏輯錯誤的時間相關（除非模型宣告）· individual syndrome histories, temporal correlation of logical errors unless declared |
+
 **[EN]** T0 and T1 are "physical tiers" and are bound by P1. T2 and T3 are "abstract tiers": they MAY use ideal Clifford/logical gate actions, but their error channels MUST be derived from lower tiers, and the run manifest MUST record `abstraction_level`. With `tier="auto"`: component-only experiments → T0; circuits without QEC → T1; QEC memory/threshold experiments → T2; algorithms with QEC → T3.
 
 ### 4.4 元件精度層級 · Component Fidelity Levels
@@ -257,6 +291,22 @@ PhysicalIR + QHDL(+calibration) ──▶ VirtualBackend
 **[中]** 每個元件 MUST 實作 L0 與 L1；L2 依 checkpoint 表要求；L3 為選配；L4 由校正流程（§12.5）產生。
 
 **[EN]** Every component MUST implement L0 and L1; L2 as required by the checkpoint table; L3 optional; L4 produced by the calibration flow (§12.5).
+
+### 4.5 Digital Twin 等級 · Digital-Twin Levels (V1 / V2 / V3)
+
+**[中]** 精度層級（L0–L4）描述「模型有多細」；Digital Twin 等級描述「模型對應到多具體的硬體」。兩者正交，每個 run manifest 都必須記錄 `twin_level`。
+
+**[EN]** Fidelity levels (L0–L4) say how detailed a model is; digital-twin levels say how concrete the hardware it represents is. They are orthogonal; every run manifest MUST record `twin_level`.
+
+| 等級 Level | 名稱 Name | 參數來源 Parameter source | QHDL 必填層 Required QHDL layers | 可聲稱 What may be claimed | 首次可用 First available |
+|---|---|---|---|---|---|
+| V1 | 概念模型 Concept model | 元件類型的文獻典型值 · literature-typical values for a component type | design | 「此架構概念在典型參數下的行為」· behaviour of the architecture concept at typical parameters | CP1 |
+| V2 | 具體硬體 Concrete hardware | 特定晶片版圖、製程規格、BOM 型號的 datasheet · a specific layout, process spec, BOM part datasheets | design + fabrication (+ part bindings, §12.6.2) | 「這份具體設計（尚未製造）預期的行為與良率分布」· expected behaviour and yield distribution of this specific design | CP17 |
+| V3 | 真實校正 Calibrated-to-real | 實際製造出的元件之量測資料（instance + calibration），持續閉環更新 · measurements of manufactured parts, continuously updated | design + fabrication + instance + calibration (+ runtime) | 「這台實際機器的數位孿生」· a digital twin of this physical machine | CP18 (offline data), CP19 (closed loop) |
+
+**[中]** MockLab 的隱藏裝置是「假裝的 V3」：它用於在沒有硬體時測試 V3 的流程，但其結果 MUST 標示 `twin_level = "V3-mock"`，不得宣稱為真實機器的孿生。
+
+**[EN]** MockLab's hidden device is a "pretend V3": it tests the V3 workflow without hardware, but its results MUST be labelled `twin_level = "V3-mock"` and never claimed as a twin of a real machine.
 
 ---
 
@@ -340,6 +390,20 @@ PhysicalIR + QHDL(+calibration) ──▶ VirtualBackend
 | 自由空間傳播 Free-space path | `free_space_path` | 長度、空氣折射率（Ciddor）、振動 PSD · length, air index (Ciddor), vibration PSD |
 | 光纖耦合器 Fiber coupler | `fiber_coupler` | 模場重疊效率 · mode-overlap efficiency |
 
+### 5.3.1 B1 與 P1 的關係 · Relationship between B1 and P1
+
+**[中]** 兩套硬體可以共存，但角色固定如下（MUST）：
+- **B1** 是簡化的驗證平台，只用來驗證單光子物理、元件模型（波片、PBS、探測器、光源）與偏振轉換。
+- **P1** 才是未來完整量子電腦的主要硬體架構；所有演算法（Grover、Shor）、fusion、QEC 的結論只能在 P1 上取得。
+- B1 的模型與測試 MUST NOT 被當作 P1 整體架構已被驗證的證據。測試以 marker 區分（`@pytest.mark.platform_b1` / `platform_p1`），每個驗收條件都標示其適用平台；儀表板與報告在 B1 結果上顯示「驗證平台，非目標架構」標籤。
+- B1 與 P1 共用的是元件模型（例如 SNSPD、量子點源），而非架構結論；共用元件模型在 B1 上通過驗證，只代表該元件模型可信，不代表 P1 的整合行為可信。
+
+**[EN]** The two platforms may coexist, but their roles are fixed (MUST):
+- **B1** is a simplified validation bench, used only to validate single-photon physics, component models (waveplates, PBS, detectors, sources) and polarization conversion.
+- **P1** is the primary architecture of the future full quantum computer; all conclusions about algorithms (Grover, Shor), fusion and QEC come only from P1.
+- B1 models and tests MUST NOT be taken as evidence that the P1 architecture as a whole is validated. Tests are separated by markers (`@pytest.mark.platform_b1` / `platform_p1`), every acceptance criterion names the platform it applies to, and the dashboard and reports label B1 results "validation bench, not the target architecture".
+- B1 and P1 share component models (e.g. SNSPD, QD source), not architectural conclusions; a shared component model passing on B1 only means that component model is credible, not that P1's integrated behaviour is.
+
 ### 5.4 時脈與時序 · Clocking and Timing
 
 **[中]** 系統時脈由泵浦雷射 f_rep 定義（「時槽」t_slot = 1/f_rep = 12.5 ns）。所有 Physical IR 指令以時槽索引 + 時槽內偏移（ps）表示。Feed-forward 延遲鏈：SNSPD 偵測 → 讀出放大（預設 5 ns）→ 時間標記器（10 ns）→ FPGA 邏輯（n_cycles / f_clk）→ DAC 與驅動（10 ns）→ EO 調變器穩定（1 ns）。總延遲決定所需光纖延遲長度：L_delay = c · t_ff / n_g，以及額外損耗 10^(−α L_delay / 10)。
@@ -352,19 +416,39 @@ PhysicalIR + QHDL(+calibration) ──▶ VirtualBackend
 
 **[EN]** Superconducting (transmon + resonator + microwave line + tunable coupler) and trapped-ion (ions + electrodes + lasers + fluorescence detector) are implemented as minimal models in CP15: single-qubit gates and one two-qubit gate (superconducting: CZ via flux pulse; ion: Mølmer–Sørensen) derived from Hamiltonians and Lindblad equations, proving that the same high-level circuit yields different Physical IR. Photonic-only concepts (fusion, dual-rail) MUST NOT leak into shared interfaces.
 
+**[中]** 跨架構 plugin：新架構以 plugin 套件加入，不修改核心。plugin 透過 entry points 註冊：`qcsope.components`（ComponentSpec + PhysicalComponent）、`qcsope.physics_models`（Hamiltonian / Lindblad 模型）、`qcsope.path_generators`（§10.6 的架構專屬路徑產生器）、`qcsope.channel_extractors`、`qcsope.pir_dialects`（架構專屬 PIR 指令集）。plugin 必須通過共用的 conformance 測試套件（`qcsope.testing.plugin_suite`）。
+
+**[EN]** Cross-architecture plug-ins: new architectures are added as plug-in packages without core changes, registered via entry points: `qcsope.components` (ComponentSpec + PhysicalComponent), `qcsope.physics_models` (Hamiltonian/Lindblad models), `qcsope.path_generators` (§10.6 architecture-specific path generators), `qcsope.channel_extractors`, `qcsope.pir_dialects` (architecture-specific PIR instruction sets). Plug-ins MUST pass the shared conformance suite (`qcsope.testing.plugin_suite`).
+
 ---
 
 ## 6. QHDL 硬體描述語言 v0.1 · QHDL v0.1
 
 ### 6.1 檔案結構 · File Structure
 
-**[中]** QHDL 檔以 YAML 1.2 序列化，副檔名 `.qhdl.yaml`。一份裝置可由多個檔案組成（`include:`）。結構分成六個層次，彼此必須分開：device、environment、components（含 physical）、connections、control、calibration，另加 timing 與 presets。Schema 以 JSON Schema（draft 2020-12）定義於 `qcsope/hardware/schema/qhdl-0.1.json`。
+**[中]** QHDL 檔以 YAML 1.2 序列化，副檔名 `.qhdl.yaml`。一份裝置可由多個檔案組成（`include:`）。頂層區塊為 device、environment、timing、components、connections、templates、presets。每個元件的參數 MUST 依「狀態層」分開描述（§6.3）：
 
-**[EN]** QHDL files are YAML 1.2 with extension `.qhdl.yaml`. A device MAY span several files (`include:`). The structure has six separate layers — device, environment, components (incl. physical), connections, control, calibration — plus timing and presets. The schema is JSON Schema (draft 2020-12) at `qcsope/hardware/schema/qhdl-0.1.json`.
+**[EN]** QHDL files are YAML 1.2 with extension `.qhdl.yaml`. A device MAY span several files (`include:`). Top-level blocks are device, environment, timing, components, connections, templates, presets. Each component's parameters MUST be separated by state layer (§6.3):
+
+| 狀態層 Layer | 內容 Content | 誰寫入 Written by | 變動頻率 Changes |
+|---|---|---|---|
+| `design` | 設計圖、元件規格、拓樸、名義尺寸、控制介面 · drawings, component specs, topology, nominal dimensions, control interface | 設計者 · designer | 每次改版 · per design revision |
+| `fabrication` | 製程、材料批次、尺寸公差與統計分布 · process, material lot, tolerances and distributions | 製程 / 晶圓廠 PDK · process / foundry PDK | 每個製程或批次 · per process or lot |
+| `instance` | 實際製造出的元件之量測尺寸與性質（或由 fabrication 抽樣得到）· measured as-built dimensions and properties (or sampled from fabrication) | 量測 / `realize(seed)` · metrology / `realize(seed)` | 每個實體 · per physical part |
+| `calibration` | 實測校正參數（相位偏移、P_π、效率、角度偏差）與時間戳 · measured calibration parameters with timestamps | 校正流程 · calibration routines | 每次校正 · per calibration run |
+| `runtime` | 當下溫度、馬達位置、控制器狀態、開關狀態 · current temperature, motor position, controller state | 執行期（模擬或驅動回報）· runtime (simulated or reported by drivers) | 每個時槽 / 每個 shot · per slot / shot |
+
+**[中]** Schema 以 JSON Schema（draft 2020-12）定義於 `qcsope/hardware/schema/qhdl-0.2.json`。`design` 層可以單獨構成合法的 QHDL（V1）；其他層以「overlay 檔」形式疊加（`*.fab.yaml`、`*.instance.yaml`、`*.cal.yaml`），使同一份設計可以對應多個製程批次、多個實體晶片與多次校正。
+
+**[EN]** The schema is JSON Schema (draft 2020-12) at `qcsope/hardware/schema/qhdl-0.2.json`. The `design` layer alone is valid QHDL (V1); the other layers are overlay files (`*.fab.yaml`, `*.instance.yaml`, `*.cal.yaml`) so one design maps to many process lots, many physical chips and many calibration runs.
 
 ```yaml
-qhdl_version: "0.1"
+qhdl_version: "0.2"
 include: []                       # relative paths, merged in order (later wins only for presets)
+overlays:                         # optional state-layer overlay files (§6.3)
+  fabrication: [fab/sin_lot_2027A.fab.yaml]
+  instance:    [inst/chip_0042.instance.yaml]
+  calibration: [cal/chip_0042_2027-03-01.cal.yaml]
 
 device:
   id: qcsope_p1_fbqc_small
@@ -395,7 +479,7 @@ components:
   - id: qd0
     type: qd_single_photon_source
     fidelity: L1
-    physical:
+    design:
       wavelength: {value: 925.0, unit: nm}
       radiative_lifetime: {value: 0.15, unit: ns}
       beta_factor: 0.95
@@ -407,34 +491,58 @@ components:
       spectral_diffusion_std: {value: 0.1, unit: GHz}
       cavity_outcoupling_efficiency: 0.80
       fiber_coupling_efficiency: 0.85
-    control:
+    runtime:                       # control settings currently applied
       excitation: {scheme: resonant_pi_pulse, pulse_area: {value: 3.1416, unit: rad},
                    pulse_fwhm: {value: 5, unit: ps}}
       stark_tuning: {value: 0.0, unit: GHz, range: {min: -50, max: 50, unit: GHz}}
     ports: {out: {kind: optical_out}}
 
+  - id: wg_003
+    type: waveguide
+    fidelity: L2
+    design:
+      length: {nominal: 10, unit: mm}
+      width: {nominal: 700, unit: nm}
+      cross_section: {ref: wg_sin_925}
+    fabrication:
+      length_deviation: {distribution: normal, sigma: 0.01, unit: mm}
+      width_deviation:  {distribution: normal, sigma: 10, unit: nm}
+      loss: {distribution: lognormal, median: 0.5, sigma_log: 0.2, unit: dB/cm}
+    instance:                        # filled by metrology, or by realize(seed) when absent
+      measured_length: {value: 10.006, unit: mm}
+    calibration:
+      loss: {value: 0.52, unit: dB/cm, uncertainty: 0.02, calibrated_at: "2027-03-01T09:00:00Z", routine: cutback}
+    runtime:
+      temperature: {value: 298.15, unit: K, source: chip_tec}
+    ports: {in: {kind: optical_in}, out: {kind: optical_out}}
+
   - id: mzi_q0
     type: mzi
     fidelity: L2
-    physical:
+    design:
       platform: sin_on_insulator
       coupler_a: {ref: dc_default}
       coupler_b: {ref: dc_default}
-      arm_length: {value: 300, unit: um}
+      arm_length: {nominal: 300, unit: um}
       waveguide: {ref: wg_sin_925}
-    imperfections:
-      coupler_gap_std: {value: 5, unit: nm}
-      arm_length_mismatch_std: {value: 10, unit: nm}
-    control:
-      internal_phase: {actuator: thermo_optic_phase_shifter, ref: ps_default, power: {value: 0, unit: mW}}
-      external_phase: {actuator: thermo_optic_phase_shifter, ref: ps_default, power: {value: 0, unit: mW}}
+      control:
+        internal_phase: {actuator: thermo_optic_phase_shifter, ref: ps_default, range: {min: 0, max: 60, unit: mW}}
+        external_phase: {actuator: thermo_optic_phase_shifter, ref: ps_default, range: {min: 0, max: 60, unit: mW}}
+    fabrication:
+      coupler_gap_deviation: {distribution: normal, sigma: 5, unit: nm}
+      arm_length_mismatch:   {distribution: normal, sigma: 10, unit: nm}
+    calibration:
+      internal_phase: {offset: {value: 0.12, unit: rad}, power_per_pi: {value: 29.4, unit: mW}}
+    runtime:
+      internal_phase.power: {value: 0, unit: mW}
+      external_phase.power: {value: 0, unit: mW}
     ports: {in0: {kind: optical_in}, in1: {kind: optical_in},
             out0: {kind: optical_out}, out1: {kind: optical_out}}
 
   - id: det_q0_r0
     type: snspd
     fidelity: L1
-    physical:
+    design:
       system_efficiency: 0.95
       dark_count_rate: {value: 1, unit: Hz}
       reset_time: {value: 20, unit: ns}
@@ -453,17 +561,17 @@ connections:
   - {from: qd0.out, to: demux0.in, medium: {type: fiber, length: {value: 1.0, unit: m}}}
   - {from: mzi_q0.out0, to: det_q0_r0.in}
 
-calibration:                      # nominal + calibration = digital-twin parameters
-  mzi_q0:
-    internal_phase:
-      offset: {value: 0.12, unit: rad}
-      power_per_pi: {value: 29.4, unit: mW}
-      calibrated_at: {timestamp: "2026-11-28T00:00:00Z", chip_temperature: {value: 298.15, unit: K}}
+# Overlay file example: cal/chip_0042_2027-03-01.cal.yaml  (layer: calibration)
+#   layer: calibration
+#   applies_to: {design_hash: "sha256:…", instance_id: chip_0042}
+#   entries:
+#     mzi_q0.internal_phase: {offset: {value: 0.12, unit: rad}, power_per_pi: {value: 29.4, unit: mW},
+#                             calibrated_at: "2027-03-01T09:00:00Z", chip_temperature: {value: 298.15, unit: K}}
 
 presets:                          # named parameter overlays; dotted path → value
   ideal:            {"*.fidelity": L0}
   literature_2026:  {}
-  projected_10x:    {"wg_sin_925.loss": {value: 0.05, unit: dB/cm}, "qd*.physical.fiber_coupling_efficiency": 0.98}
+  projected_10x:    {"wg_sin_925.loss": {value: 0.05, unit: dB/cm}, "qd*.design.fiber_coupling_efficiency": 0.98}
 ```
 
 ### 6.2 單位文法 · Unit Grammar
@@ -484,11 +592,51 @@ special   := "dB/cm" | "dB/km" | "dB/m"          # loss, converted to 1/m (power
 
 **[EN]** `qcsope.units` exposes only `parse_quantity(obj, expected_dimension) -> float` (SI value) and `format_quantity(value_si, unit) -> dict`. A dimension mismatch MUST raise `QHDLUnitError` (QHDL-E010). `dB/cm` conversion: α[1/m] = value · ln(10)/10 · 100.
 
-### 6.3 參數的統計描述 · Statistical Parameters
+### 6.3 狀態層模型 · State-Layer Model
 
-**[中]** 任何數值欄位可以帶 `std`（常態）、`uniform: {min,max}` 或 `distribution: {kind, ...}`，代表製程變異。`Device.realize(seed)` 依 seed 抽樣產生一個「具體晶片實例」（`RealizedDevice`），模擬器只在具體實例上執行。同一 seed MUST 產生同一實例。
+**[中]** 每個參數的「有效值」由五層依下列優先序解析（後者覆蓋前者）：
 
-**[EN]** Any numeric field MAY carry `std` (normal), `uniform: {min,max}` or `distribution: {kind, ...}` to express fabrication variation. `Device.realize(seed)` samples a concrete chip instance (`RealizedDevice`); the simulator runs only on realized instances. The same seed MUST produce the same instance.
+**[EN]** Each parameter's effective value is resolved through the five layers in this precedence (later overrides earlier):
+
+```
+effective(p) = runtime(p)      if defined          # e.g. current temperature, motor position
+             ≻ calibration(p)  if defined          # measured, with uncertainty and timestamp
+             ≻ instance(p)     if defined          # as-built measurement, or sampled by realize(seed)
+             ≻ design(p).nominal                    # with fabrication(p) only used to sample instance(p)
+```
+
+**[中]** 規則：
+1. `design` 層使用 `nominal`；`fabrication` 層使用 `distribution`（`normal`、`lognormal`、`uniform`、`truncated_normal`、`table`）描述偏差或絕對值分布，並可帶 `lot` 與 `correlation`（例如同一晶圓上所有耦合器 gap 的共同偏移，§7.16）。
+2. `Device.realize(seed)` 只在 `instance` 層缺值時，依 `fabrication` 抽樣補上，並把來源標為 `sampled`；量測來的值標為 `measured`。同一 seed MUST 產生同一實例。
+3. `calibration` 值 MUST 帶 `uncertainty`、`calibrated_at`、`routine` 與（若有）校正時的 runtime 條件；過期（超過 `calibration_validity`，預設 24 h）時發出 QHDL-W003。
+4. `runtime` 層不寫在設計檔中，而由 `RuntimeState` 物件在執行時維護（模擬器或真實驅動回報），可匯出為快照。
+5. 每個有效值都記得它來自哪一層（`ResolvedParam.source_layer`），並寫入 provenance trace（§9.5）。
+6. 某一層不得寫入屬於其他層的欄位（例如在 `design` 寫 `measured_length`）：QHDL-E013。
+
+**[EN]** Rules:
+1. `design` uses `nominal`; `fabrication` uses `distribution` (`normal`, `lognormal`, `uniform`, `truncated_normal`, `table`) for deviations or absolute values, optionally with `lot` and `correlation` (e.g. a common gap offset for all couplers on one wafer, §7.16).
+2. `Device.realize(seed)` fills `instance` values only where absent, sampling from `fabrication` and marking them `sampled`; metrology values are marked `measured`. The same seed MUST produce the same instance.
+3. `calibration` values MUST carry `uncertainty`, `calibrated_at`, `routine` and, if any, the runtime conditions during calibration; stale values (older than `calibration_validity`, default 24 h) raise QHDL-W003.
+4. `runtime` is not written in design files; it is maintained by a `RuntimeState` object during execution (simulated, or reported by drivers) and can be exported as a snapshot.
+5. Every effective value remembers its source layer (`ResolvedParam.source_layer`), recorded in the provenance trace (§9.5).
+6. A layer MUST NOT contain fields belonging to another layer (e.g. `measured_length` in `design`): QHDL-E013.
+
+```python
+@dataclass(frozen=True, slots=True)
+class ResolvedParam:
+    path: str; value_si: float; uncertainty_si: float | None
+    source_layer: Literal["design", "fabrication_sampled", "instance_measured", "calibration", "runtime"]
+    source_ref: str                                   # file + key, or driver id
+class Device:                                         # design (+ fabrication overlays)
+    def realize(self, seed: int, instance: InstanceOverlay | None = None) -> "RealizedDevice": ...
+class RealizedDevice:                                 # design + fabrication + instance
+    def with_calibration(self, cal: CalibrationOverlay) -> "RealizedDevice": ...
+    def resolve(self, path: str, runtime: "RuntimeState | None" = None) -> ResolvedParam: ...
+    twin_level: Literal["V1", "V2", "V3-mock", "V3"]
+class RuntimeState:
+    def get(self, path: str) -> float: ...; def set(self, path: str, value_si: float, t_s: float) -> None: ...
+    def snapshot(self) -> Mapping[str, float]: ...
+```
 
 ### 6.4 元件型別註冊表 · Component Type Registry
 
@@ -509,8 +657,12 @@ class ComponentSpec:
     architecture: Literal["photonic", "superconducting", "trapped_ion", "classical"]
     ports: tuple[PortSpec, ...]
     fidelity_levels: tuple[str, ...]   # subset of ("L0","L1","L2","L3")
-    physical_fields: Mapping[str, FieldSpec]
-    control_fields: Mapping[str, FieldSpec]
+    design_fields: Mapping[str, FieldSpec]        # per state layer (§6.3)
+    fabrication_fields: Mapping[str, FieldSpec]
+    instance_fields: Mapping[str, FieldSpec]
+    calibration_fields: Mapping[str, FieldSpec]
+    runtime_fields: Mapping[str, FieldSpec]       # incl. control settings
+    validity: "ValidityDomain"                    # §7.17
     principle_zh: str
     principle_en: str
     references: tuple[str, ...]        # bibliography keys (§27.F)
@@ -531,7 +683,9 @@ class PhysicalComponent(ABC):
     def get_material_parameters(self) -> Mapping[str, float]: ...          # SI
     def get_control_parameters(self) -> Mapping[str, float]: ...           # SI
     def set_control_parameters(self, values: Mapping[str, float]) -> None: ...
-    def derive_dynamics(self, env: EnvironmentState, wavelength_m: float) -> ComponentAction: ...
+    def derive_dynamics(self, params: Mapping[str, ResolvedParam], env: EnvironmentSample,
+                        wavelength_m: float) -> ComponentAction: ...   # params resolved per §6.3
+    def effects_included(self) -> tuple[str, ...]: ...                 # physical effects modelled at this fidelity (§9.5)
     def calibrate(self, measurements: CalibrationData) -> CalibrationRecord: ...
     def failure_modes(self) -> tuple[str, ...]: ...                        # fault-injection effect names (§18)
 ```
@@ -566,8 +720,12 @@ class PhysicalComponent(ABC):
 | QHDL-E010 | 單位維度不符 · unit dimension mismatch |
 | QHDL-E011 | 缺少必要欄位 · missing required field |
 | QHDL-E012 | calibration 指向不存在的元件或欄位 · calibration targets unknown component/field |
+| QHDL-E013 | 欄位寫在錯誤的狀態層 · field placed in the wrong state layer |
+| QHDL-E014 | overlay 的 design_hash / instance_id 與裝置不符 · overlay does not match device design hash / instance id |
 | QHDL-W001 | 光學輸出 port 未連線（將視為吸收）· unconnected optical output (treated as absorbed) |
 | QHDL-W002 | 參數超出文獻常見範圍 · parameter outside typical literature range |
+| QHDL-W003 | 校正資料過期 · stale calibration |
+| QHDL-W004 | 參數超出模型適用範圍（§7.17）· parameter outside model validity domain |
 
 ```python
 def load_device(path: str | Path, preset: str | None = None,
@@ -683,9 +841,9 @@ switching: φ(t) follows V(t) with 10–90 % rise time t_r (default 100 ps)
 τ = n_g L / c ;  η = 10^{−α_dB L / 10} ;  phase drift φ(t) = (2π/λ)(dn/dT·L + n·dL/dT·... ) ΔT(t) + vibration term
 ```
 
-**[中]** 延遲線長度由排程器（§10.7）根據 feed-forward 延遲自動決定，不由使用者手填。
+**[中]** 延遲線長度由排程器（§10.8）根據 feed-forward 延遲自動決定，不由使用者手填。
 
-**[EN]** Delay-line lengths are derived by the scheduler (§10.7) from feed-forward latency, not entered by hand.
+**[EN]** Delay-line lengths are derived by the scheduler (§10.8) from feed-forward latency, not entered by hand.
 
 ### 7.8 波片與 PBS（偏振）· Waveplates and PBS (Polarization)
 
@@ -806,6 +964,63 @@ def total_feedforward_latency(chain: Sequence[LatencyModel], n_events: int, rng)
 **[中]** 預設鏈（§5.4）：readout 5 ns → tagger 10 ns → FPGA（cycles/f_clk）→ DAC 10 ns → EO 1 ns。
 
 **[EN]** Default chain (§5.4): readout 5 ns → tagger 10 ns → FPGA (cycles/f_clk) → DAC 10 ns → EO 1 ns.
+
+### 7.16 環境相關性與記憶效應 · Environmental Correlations and Memory Effects (`qcsope.physics.environment`)
+
+**[中]** 錯誤不得預設為彼此獨立（P10）。下列機制 MUST 以「共享隨機過程」建模：同一個樣本同時作用在所有受影響的元件上，並在時間上有相關性。
+
+**[EN]** Errors MUST NOT be assumed independent (P10). The following mechanisms MUST be modelled as shared stochastic processes: one sample acts on every affected component at once, with temporal correlation.
+
+| 機制 Mechanism | 共享範圍 Shared across | 時間尺度 Time scale | 模型 Model | 造成的相關 Resulting correlation |
+|---|---|---|---|---|
+| 晶片溫度漂移 Chip temperature drift | 同一晶片所有熱光相移器 · all thermo-optic shifters on a chip | s–min | OU 過程 · OU process | 所有 MZI 相位共模誤差 · common-mode phase errors |
+| 熱串擾 Thermal crosstalk | 鄰近相移器 · neighbouring shifters | µs | R_th 矩陣（§7.4）· matrix | 空間相關相位誤差 · spatially correlated phase errors |
+| 晶圓製程共同偏移 Wafer-level fab offset | 同一 lot / 晶圓的元件 · parts from one lot / wafer | 固定 static | fabrication `correlation`（§6.3）| 耦合器分光比的系統性偏差 · systematic splitting bias |
+| 振動 Vibration | 同一光學桌 / 光纖束 · one table / fiber bundle | ms | 1/f PSD | 光纖延遲相位相關 · correlated fiber-delay phases |
+| 泵浦功率漂移 Pump power drift | 同一雷射驅動的所有量子點 · all QDs on one pump | s | OU | 激發機率、g2 同步變化 · correlated p_exc, g2 |
+| 頻譜擴散 Spectral diffusion | 同一量子點連續發出的光子 · successive photons of one QD | ns–ms | OU 頻率過程 · OU frequency process | 光子間可區分性相關、HOM 隨時間差變化 · correlated distinguishability vs. emission delay |
+| 量子點閃爍 Blinking | 同一量子點 · one QD | µs–ms | 二態馬可夫鏈 · telegraph process | 光子數的群聚丟失 · bursty photon loss |
+| 探測器 dead time / reset | 同一探測器的連續點擊 · successive clicks of one detector | ns | §7.12 | 效率依賴前一次點擊（記憶）· efficiency depends on previous click (memory) |
+| 解碼器 backlog | 連續 QEC 層 · successive QEC layers | ns–µs | 佇列模型 · queue model | 延遲與損耗在時間上相關 · temporally correlated latency and loss |
+
+```python
+class EnvironmentProcess(ABC):
+    name: str; affects: tuple[str, ...]                 # component-id globs
+    def sample_path(self, t_s: np.ndarray, rng: np.random.Generator) -> np.ndarray: ...   # shared trajectory
+class EnvironmentModel:
+    processes: tuple[EnvironmentProcess, ...]
+    def sample(self, schedule: SlotSchedule, rng) -> "EnvironmentSample": ...   # one joint draw per shot (or batch)
+@dataclass(frozen=True, slots=True)
+class EnvironmentSample:
+    values: Mapping[str, np.ndarray]                    # process name → values on the schedule's time grid
+    seed_key: tuple[int, ...]
+```
+
+**[中]** 傳遞規則：(1) T0 在每個 `EnvironmentSample` 下推導 `ComponentAction`；(2) 通道萃取對環境做「條件化」而非直接平均（§9.6）；(3) T1 每條軌跡抽一個 `EnvironmentSample`，所有基元共用；(4) T2 使用相關錯誤模型（§14.2）；(5) 若為了效能而改用 i.i.d. 近似，必須以 `independence_assumption` 宣告並在 provenance 記錄。
+
+**[EN]** Propagation rules: (1) T0 derives `ComponentAction` under each `EnvironmentSample`; (2) channel extraction conditions on the environment rather than averaging it away (§9.6); (3) T1 draws one `EnvironmentSample` per trajectory, shared by all primitives; (4) T2 uses correlated error models (§14.2); (5) any i.i.d. approximation used for speed MUST be declared via `independence_assumption` and recorded in provenance.
+
+**[中]** MUST 測試：(a) 開啟晶片溫度漂移時，兩個 MZI 的相位誤差相關係數與解析值一致，關閉時 ≈ 0；(b) 頻譜擴散使相隔 Δt 的兩光子 HOM 可見度隨 Δt 下降，與 OU 解析式一致；(c) 以相關模型與 i.i.d. 模型跑同一 QEC 實驗，結果差異可被偵測並在報告中呈現。
+
+**[EN]** MUST test: (a) with chip drift on, the phase-error correlation of two MZIs matches the analytic value, and ≈ 0 when off; (b) spectral diffusion lowers the HOM visibility of two photons Δt apart as Δt grows, matching the OU formula; (c) running the same QEC experiment with correlated vs. i.i.d. models gives a detectable difference that the report shows.
+
+### 7.17 模型適用範圍與不確定度 · Model Validity Domains and Uncertainty
+
+```python
+@dataclass(frozen=True, slots=True)
+class ValidityDomain:
+    ranges: Mapping[str, tuple[float, float]]           # SI ranges where the model is trusted
+    assumptions_zh: tuple[str, ...]; assumptions_en: tuple[str, ...]   # e.g. "weak phonon coupling", "single-mode waveguide"
+    neglected_effects: tuple[str, ...]                  # effects known to be outside the model
+    references: tuple[str, ...]
+@dataclass(frozen=True, slots=True)
+class ParameterUncertainty:
+    path: str; kind: Literal["normal", "lognormal", "uniform", "samples"]; params: tuple[float, ...]
+```
+
+**[中]** 規則：(1) 每個元件模型的每個精度層級都有 `ValidityDomain`；(2) 參數超出範圍時發出 QHDL-W004，結果 manifest 記錄；(3) `Result.model_uncertainty(n_ensemble)` 以參數不確定度抽樣多個裝置實例重跑（或以敏感度線性傳遞），給出結果的模型不確定度區間，與統計誤差分開顯示；(4) 文件與儀表板使用「有效模型（effective model）」一詞，不使用「完整物理模擬」。
+
+**[EN]** Rules: (1) every fidelity level of every component model has a `ValidityDomain`; (2) out-of-range parameters raise QHDL-W004, recorded in the manifest; (3) `Result.model_uncertainty(n_ensemble)` re-runs over device instances sampled from parameter uncertainties (or propagates linearly via sensitivities) to give a model-uncertainty band, shown separately from statistical error; (4) docs and dashboard say "effective model", never "complete physical simulation".
 
 ---
 
@@ -959,7 +1174,10 @@ class Provenance:
 @dataclass(frozen=True)
 class Instrument:
     """Quantum instrument on k qubits: outcome label → Kraus list. Includes erasure outcomes.
-       量子 instrument：每個結果對應一組 Kraus 算符；含 erasure 結果。"""
+       量子 instrument：每個結果對應一組 Kraus 算符；含 erasure 結果。
+       Invariants 不變量: each outcome m is CP and trace-nonincreasing, Σ_k K_mk† K_mk ≤ I;
+       the instrument as a whole is trace-preserving, Σ_m Σ_k K_mk† K_mk = I.
+       Heralded preparations with p_herald < 1 are TNI maps; their failure branch is an explicit outcome."""
     n_qubits_in: int
     n_qubits_out: int
     outcomes: Mapping[str, tuple[np.ndarray, ...]]   # label → Kraus ops (complex128[2^out, 2^in])
@@ -987,14 +1205,14 @@ class PauliErasureModel:                              # T2 approximation of an I
 **[中]**
 1. 取得基元的光路（子圖）與控制設定，呼叫各元件 `derive_dynamics` 組合成 `LinearOpticalNetwork`。
 2. 對每個邏輯輸入基底（dual-rail：|0⟩_L = 光子在 rail 0；|1⟩_L = rail 1；以及 |+⟩、|+i⟩ 等以重建相干性），以 T0 計算所有偵測結果的條件輸出態。
-3. 用線性反演（必要時以最大概似 MLE 投影到 CPTP）得到每個 outcome 的 Choi 矩陣，再分解為 Kraus 算符。
+3. 用線性反演得到每個 outcome m 的 Choi 矩陣 J_m，必要時以最大概似（MLE）做「整體 instrument 投影」：每個 J_m 必須半正定（CP），每個 outcome 只需 trace-nonincreasing（TNI），而所有 outcome 的總和必須 trace-preserving（TP）。不得把單一 outcome 投影成 CPTP（那會錯誤地把機率 < 1 的 outcome 放大成確定事件）。再把每個 J_m 分解為 Kraus 算符。
 4. 偵測模式中「該 rail 無點擊」或「兩 rail 皆點擊」映射到 erasure / invalid outcome。
 5. 以 SHA-256（provenance 的 canonical JSON）快取到 `~/.qcsope/cache/channels/`。
 
 **[EN]**
 1. Take the primitive's optical sub-graph and control settings; compose a `LinearOpticalNetwork` from each component's `derive_dynamics`.
 2. For each logical input basis (dual-rail: |0⟩_L = photon in rail 0; |1⟩_L = rail 1; plus |+⟩, |+i⟩ etc. to reconstruct coherences), compute with T0 the conditional output states for all detection outcomes.
-3. Obtain each outcome's Choi matrix by linear inversion (projected to CPTP by MLE if needed), then decompose into Kraus operators.
+3. Obtain each outcome m's Choi matrix J_m by linear inversion; if needed, apply a maximum-likelihood projection of the whole instrument: each J_m MUST be positive semidefinite (CP), each outcome need only be trace-nonincreasing (TNI), and the sum over outcomes MUST be trace-preserving (TP). A single outcome MUST NOT be projected to CPTP (that would wrongly inflate a probability-< 1 outcome into a certain event). Then decompose each J_m into Kraus operators.
 4. Detection patterns with "no click in either rail" or "clicks in both rails" map to erasure / invalid outcomes.
 5. Cache by SHA-256 of the provenance canonical JSON in `~/.qcsope/cache/channels/`.
 
@@ -1006,9 +1224,9 @@ def extract_preparation(device: RealizedDevice, generator: PrimitiveRef, engine:
 def twirl_to_pauli_erasure(instr: Instrument, ideal_label_map: Mapping[str, str]) -> PauliErasureModel: ...
 ```
 
-**[中]** MUST 測試：(1) 在 L0 理想裝置上，萃取出的 instrument 與 `qcsope.validation.ideal` 中的參考 instrument 相差 < 1e-10（這是理想矩陣唯一合法的使用方式）；(2) 所有 instrument 滿足 Σ K†K = I（< 1e-9）；(3) 加入損耗 η 時 erasure 機率 = 1 − η（單光子基元）；(4) 快取命中時結果位元相同。
+**[中]** MUST 測試：(1) 在 L0 理想裝置上，萃取出的 instrument 與 `qcsope.validation.ideal` 中的參考 instrument 相差 < 1e-10（這是理想矩陣唯一合法的使用方式）；(2) 每個 outcome m 滿足 Σ_k K_{m,k}† K_{m,k} ≤ I（最大特徵值 ≤ 1 + 1e-9，CP-TNI），所有 outcome 總和 Σ_m Σ_k K_{m,k}† K_{m,k} = I（< 1e-9，TP）；並驗證 Born 機率 p(m|ρ) = Tr(Σ_k K_{m,k} ρ K_{m,k}†) 與 T0 直接計算的偵測機率一致（< 1e-9），包括 erasure 與 herald 失敗的機率；(3) 加入損耗 η 時 erasure 機率 = 1 − η（單光子基元）；(4) 快取命中時結果位元相同。
 
-**[EN]** MUST test: (1) on an L0 ideal device, the extracted instrument matches the reference instrument in `qcsope.validation.ideal` to < 1e-10 (the only legitimate use of ideal matrices); (2) all instruments satisfy Σ K†K = I (< 1e-9); (3) with loss η, erasure probability = 1 − η for single-photon primitives; (4) cache hits are bit-identical.
+**[EN]** MUST test: (1) on an L0 ideal device, the extracted instrument matches the reference instrument in `qcsope.validation.ideal` to < 1e-10 (the only legitimate use of ideal matrices); (2) each outcome m satisfies Σ_k K_{m,k}† K_{m,k} ≤ I (largest eigenvalue ≤ 1 + 1e-9, CP-TNI) and the sum over outcomes satisfies Σ_m Σ_k K_{m,k}† K_{m,k} = I (< 1e-9, TP); and the Born probabilities p(m|ρ) = Tr(Σ_k K_{m,k} ρ K_{m,k}†) match T0's directly computed detection probabilities (< 1e-9), including erasure and failed-herald probabilities; (3) with loss η, erasure probability = 1 − η for single-photon primitives; (4) cache hits are bit-identical.
 
 ### 9.4 必須萃取的基元 · Required Primitives
 
@@ -1024,6 +1242,76 @@ def twirl_to_pauli_erasure(instr: Instrument, ideal_label_map: Mapping[str, str]
 | `cz_postselected`：Ralph 型 CZ（1/9，對照組）· Ralph-type CZ (1/9, baseline) | 2 (+2 vac) | Instrument(2→2) with success flag | CP6 |
 | `encoded_fusion_22`：(2,2) Shor 碼編碼 fusion（由物理 fusion 組合）· (2,2)-Shor-encoded fusion composed of physical fusions | — | Instrument(composed, T1) | CP11 |
 
+### 9.5 Physical Provenance Trace
+
+**[中]** 每個邏輯操作（以及每個 shot 的最終結果）都能追溯到：由哪些物理元件實作、納入了哪些物理效應、各參數來自哪一個狀態層、萃取出了哪個 instrument、經過哪些近似、每次近似丟棄了什麼資訊（§4.3 表）。這讓使用者知道 T2/T3 的結果「不知道」哪些微觀物理。
+
+**[EN]** Every logical operation (and every shot's final result) can be traced to: which physical components implemented it, which physical effects were included, which state layer each parameter came from, which instrument was extracted, which approximations were applied, and what information each approximation discarded (§4.3 table). This tells users what microscopic physics a T2/T3 result does not know.
+
+```text
+Logical gate: H (q0)            circuit op #3        tier: T1        twin_level: V1
+Physical implementation (compiled path #2 of 4, §10.6):
+    eopm_m7 → mzi_m7 (DirectionalCoupler dc_m7a, dc_m7b; Waveguide wg_m7_arm0/1) → det_m7_r0, det_m7_r1
+    feed-forward: rule m7_phase (x: m3, z: m5), latency 58.2 ns, fiber delay 11.9 m
+Physical effects included:
+    material dispersion (Sellmeier Si3N4, L2) · waveguide loss (calibration layer, 0.52 dB/cm)
+    temperature drift (EnvironmentProcess chip_temp, OU) · coupler imbalance (instance: sampled, seed 42)
+    thermal crosstalk (R_th) · detector efficiency / dark counts / jitter (SNSPD L1)
+Physical effects NOT included (model validity, §7.17):
+    surface roughness scattering (L3 only) · nonlinear absorption
+Extracted instrument: dr_measure  instrument_hash = sha256:9f1c…   outcomes {0, 1, erased, invalid}
+Approximation chain:
+    physics → T0   discarded: spatial field profile (L2 effective-index model)
+    T0 → T1        discarded: internal spectral modes, fine-grained photon timing correlations
+Independence assumptions: none
+Error contribution (sensitivity, §17): waveguide loss 41 %, coupler imbalance 22 %, …
+```
+
+```python
+@dataclass(frozen=True, slots=True)
+class ApproximationStep:
+    from_tier: str; to_tier: str; method: str               # e.g. "instrument_extraction", "pauli_twirl", "logical_channel"
+    discarded: tuple[str, ...]                              # controlled vocabulary (§27.H)
+    error_bound: float | None                               # e.g. twirl_infidelity, truncated weight
+@dataclass(frozen=True, slots=True)
+class ProvenanceTrace:
+    logical_op_index: int | None; logical_op: str
+    components: tuple[str, ...]; compiled_path_id: str
+    params: tuple[ResolvedParam, ...]
+    effects_included: tuple[str, ...]; effects_excluded: tuple[str, ...]
+    instrument_hashes: tuple[str, ...]
+    approximations: tuple[ApproximationStep, ...]
+    independence_assumptions: tuple[str, ...]
+    twin_level: str; fidelity_levels: Mapping[str, str]
+    def render(self, lang: Literal["zh", "en", "both"] = "both") -> str: ...
+    def to_json(self) -> dict: ...
+# Access 存取:
+#   program.trace(op_index) / result.trace(op_index) / result.trace_summary()
+#   dashboard page "Provenance" (§20.2); run bundle file provenance.jsonl (§21.1)
+```
+
+**[中]** 規則：(1) 每個 instrument、PauliErasureModel、EdgeErrorModel、LogicalErrorModel 都帶有能組成 trace 的欄位；(2) 每升一層都 MUST 附加一個 `ApproximationStep`，`discarded` 使用受控詞彙（§27.H），不得為空（若真的沒丟棄，寫 `none` 並附理由）；(3) T3 結果的 trace MUST 可一路展開到 T0 的元件與參數。
+
+**[EN]** Rules: (1) every Instrument, PauliErasureModel, EdgeErrorModel and LogicalErrorModel carries the fields needed to build a trace; (2) every tier step MUST append an `ApproximationStep` whose `discarded` uses the controlled vocabulary (§27.H) and is never empty (write `none` with a justification if truly nothing is lost); (3) the trace of a T3 result MUST expand all the way down to T0 components and parameters.
+
+**[中]** MUST 測試：Bell、Grover-2、QEC d=3 與 Shor-15 with QEC 各取一個邏輯操作，trace 包含預期的元件、效應、instrument hash，且 approximation chain 的層級正確連續（T3 的 trace 有 T0→T1→T2→T3 三步）。
+
+**[EN]** MUST test: for one logical op each in Bell, Grover-2, QEC d=3 and Shor-15 with QEC, the trace contains the expected components, effects and instrument hashes, and the approximation chain is contiguous (a T3 trace has the three steps T0→T1→T2→T3).
+
+### 9.6 環境條件化的萃取 · Environment-Conditioned Extraction
+
+**[中]** 為了保留 §7.16 的相關性，通道萃取不得只產生「對環境平均後」的單一 instrument。預設作法：慢變環境（溫度、泵浦功率、製程偏移）以參數化 instrument 表示，`Instrument(θ_env)` 在一組網格點萃取並內插（網格與內插誤差記入 trace）；快變環境（頻譜擴散、閃爍）以「每條軌跡抽樣」處理。只有在宣告 `independence_assumption` 時才允許環境平均。
+
+**[EN]** To preserve the correlations of §7.16, extraction MUST NOT only produce a single environment-averaged instrument. Default: slow environment variables (temperature, pump power, fab offsets) yield a parameterized instrument `Instrument(θ_env)`, extracted on a grid and interpolated (grid and interpolation error recorded in the trace); fast variables (spectral diffusion, blinking) are sampled per trajectory. Environment averaging is allowed only under a declared `independence_assumption`.
+
+```python
+def extract_instrument_family(device, primitive, control, env_axes: Mapping[str, np.ndarray],
+                              engine: FockEngine) -> "InstrumentFamily": ...
+class InstrumentFamily:
+    def at(self, env: EnvironmentSample, t_s: float) -> Instrument: ...       # interpolated, CP-TNI/TP re-checked
+    interpolation_error: float
+```
+
 ---
 
 ## 10. 編譯器 · Compiler (`qcsope.compiler`)
@@ -1036,7 +1324,8 @@ def twirl_to_pauli_erasure(instr: Instrument, ideal_label_map: Mapping[str, str]
 | P2 Decompose | `LogicalIR` → `NativeLogicalIR` | 轉為 {J(α), CZ, Z-measure, X-measure} 或 {Clifford + T}；角度化簡 · to the MBQC-native set; angle simplification |
 | P3 Pattern | `NativeLogicalIR` → `MeasurementPattern` | MBQC 圖樣：圖、量測角度、X/Z signal 依賴；標準化與 signal shifting · graph, angles, X/Z signals; standardization & signal shifting |
 | P4 Fusion network | `MeasurementPattern` → `FusionNetwork` | 把圖態拆成 GHZ-3 資源態 + type-II fusion；指派多工度 M · decompose graph into GHZ-3 resource states + fusions; assign multiplexing M |
-| P5 Control synthesis | `FusionNetwork` → `ControlProgram` | 每個基元 → 元件控制量（mW、V、deg），用校正模型反解 · each primitive → component controls via calibrated inverse model |
+| P4.5 Path search | `FusionNetwork` → `PhysicalPlan` | 對每個邏輯操作列舉可行的完整物理操作序列，以成本模型選擇（§10.6）· enumerate feasible full physical operation sequences per logical op and choose by cost model (§10.6) |
+| P5 Control synthesis | `PhysicalPlan` → `ControlProgram` | 每個基元 → 元件控制量（mW、V、deg），用校正模型反解 · each primitive → component controls via calibrated inverse model |
 | P6 Schedule | `ControlProgram` → `PhysicalIR` | 時槽排程、feed-forward 截止時間、延遲線長度、資源檢查 · slot scheduling, FF deadlines, delay-line lengths, resource checks |
 
 ```python
@@ -1048,12 +1337,22 @@ class CompileContext:
     device: RealizedDevice; calibration: CalibrationSet; options: CompileOptions; diagnostics: list[Diagnostic]
 @dataclass(frozen=True)
 class CompileOptions:
-    entangling_route: Literal["fbqc", "postselected_cz"] = "fbqc"
-    fusion_boosting: bool = True
+    entangling_route: Literal["fbqc", "postselected_cz", "auto"] = "fbqc"
+    fusion_boosting: bool | Literal["auto"] = "auto"
     multiplexing: int | Literal["auto"] = "auto"        # M per resource-state slot
-    target_shot_success: float = 0.5                    # used when multiplexing="auto"
     qec: QECOptions | None = None
     optimization_level: int = 1
+    # Hardware-aware optimization (§10.6) 硬體感知最佳化
+    optimization_objective: Literal["minimize_total_failure", "maximize_fidelity", "minimize_resources",
+                                    "minimize_latency", "weighted"] = "minimize_total_failure"
+    weights: Mapping[str, float] | None = None          # for "weighted": keys of CostVector
+    max_photon_loss: float | None = None                # per logical op, probability
+    max_latency: float | None = None                    # seconds, per feed-forward chain
+    min_success_probability: float | None = None        # per shot
+    min_fidelity: float | None = None                   # per logical op, predicted process fidelity
+    max_resources: Mapping[str, int] | None = None      # e.g. {"sources": 64, "detectors": 128}
+    allow_ancilla: bool = True
+    cost_model_tier: Literal["analytic", "T0_extracted"] = "T0_extracted"
 def compile(circuit: QuantumCircuit, device: RealizedDevice, options: CompileOptions = CompileOptions()
             ) -> CompiledProgram: ...                   # holds all intermediate IRs for inspection
 ```
@@ -1123,13 +1422,13 @@ def simulate_pattern_ideal(p: MeasurementPattern) -> np.ndarray: ...   # validat
 - 每個資源態位置配置 M 個平行產生器 + M-to-1 開關樹（log₂M 級 EO 開關，每級損耗計入），有效成功率 1 − (1 − p_herald)^M。
 - 每個 fusion 位置同理以多工重試（重試需要額外延遲緩衝，延遲損耗計入）。
 - 仍失敗時，shot 被標為 heralded abort，計入 `abort_rate`。
-`multiplexing="auto"` 時，編譯器解出使預估 shot 成功率 ≥ `target_shot_success` 的最小 M，並回報硬體資源（光源數、開關數、偵測器數）。
+`multiplexing="auto"` 時，編譯器解出使預估 shot 成功率 ≥ `min_success_probability`（未設定時為 0.5）的最小 M，並回報硬體資源（光源數、開關數、偵測器數）。
 
 **[EN]** The graph state is built from GHZ-3 blocks (locally equivalent to 3-node star graphs); neighbouring blocks are joined by type-II fusion: success merges them (consuming two photons), failure (Z⊗Z measurement) cuts the bond. Failure handling without QEC:
 - Each resource-state site gets M parallel generators + an M-to-1 switch tree (log₂M EO switch stages, each with loss).  Effective success 1 − (1 − p_herald)^M.
 - Each fusion site likewise retries via multiplexing (retries need extra delay buffering, whose loss is counted).
 - If it still fails, the shot is a heralded abort, counted in `abort_rate`.
-With `multiplexing="auto"`, the compiler solves for the minimal M with predicted shot success ≥ `target_shot_success`, and reports hardware resources (sources, switches, detectors).
+With `multiplexing="auto"`, the compiler solves for the minimal M with predicted shot success ≥ `min_success_probability` (0.5 if unset), and reports hardware resources (sources, switches, detectors).
 
 ```python
 @dataclass(frozen=True)
@@ -1151,7 +1450,79 @@ class FusionNetwork:
 
 **[EN]** If the device lacks enough generators, fusion modules or detectors, MUST raise COMP-E030 (insufficient resources) listing the shortfall; MUST NOT fall back to an ideal CZ.
 
-### 10.6 控制合成 · Control Synthesis (P5)
+### 10.6 物理路徑搜尋與成本模型 · Physical Path Search and Cost Model (P4.5)
+
+**[中]** 編譯器不只把 H 換成一組 MZI 設定，而是為每個邏輯操作搜尋「能實現目標操作的整個物理操作序列」。例如 H(q0) 在 P1 上可能的路徑：
+
+**[EN]** The compiler does not just map H to one MZI setting; for each logical op it searches for a whole physical operation sequence that realizes it. Candidate paths for H(q0) on P1, for example:
+
+```text
+path A: static MZI_001 rotation (thermo-optic)                                  → no FF, slow to reconfigure
+path B: MBQC J-gadget: fusion into resource state → EO PM + MZI_007 measure → FF Pauli frame
+path C: MZI_001 → phase shifter PS_004 → MZI_002 → measurement → feed-forward correction on next node
+path D: path B with boosted fusion (Bell-pair ancilla) instead of plain fusion
+```
+
+**[中]** 每條候選路徑以 `CostModel` 估計一個 `CostVector`；所有指標都由 T0 萃取的 instrument（或在 `cost_model_tier="analytic"` 時由 L1 解析式）計算，不得使用經驗常數：
+
+**[EN]** Each candidate path gets a `CostVector` from the `CostModel`; every metric is computed from T0-extracted instruments (or from L1 analytic formulas when `cost_model_tier="analytic"`), never from empirical constants:
+
+| 指標 Metric | 定義 Definition |
+|---|---|
+| `infidelity` | 1 − 預測過程保真度（accepted 條件下）· 1 − predicted process fidelity given acceptance |
+| `photon_loss` | 路徑上任一需要的光子遺失的機率（含延遲線）· probability any needed photon is lost incl. delay lines |
+| `failure_prob` | 1 − 成功率（herald、fusion、多工後）· 1 − success incl. heralds, fusions, multiplexing |
+| `total_failure` | 1 − (1 − failure_prob)(1 − photon_loss)(1 − infidelity)（預設目標）· default objective |
+| `latency_s` | 最長 feed-forward 鏈延遲 · longest feed-forward chain |
+| `duration_s` | 執行時間（時槽數 × t_slot）· execution time |
+| `resources` | 光源、偵測器、開關、延遲線長度、ancilla 光子數 · sources, detectors, switches, delay length, ancilla photons |
+| `uses_ancilla` | 是否需要 ancilla · whether ancillas are needed |
+
+```python
+@dataclass(frozen=True, slots=True)
+class CostVector:
+    infidelity: float; photon_loss: float; failure_prob: float; total_failure: float
+    latency_s: float; duration_s: float; resources: Mapping[str, int]; uses_ancilla: bool
+    uncertainty: Mapping[str, float]                    # from model uncertainty (§7.17)
+@dataclass(frozen=True, slots=True)
+class CandidatePath:
+    id: str; logical_op_index: int; primitives: tuple[PrimitiveRef, ...]; components: tuple[str, ...]
+    feedforward: tuple[FFRule, ...]; cost: CostVector
+class PathGenerator(ABC):                               # architecture-specific plug-in (photonic, SC, ion)
+    def candidates(self, op: NativeLogicalOp, ctx: CompileContext) -> Iterable[CandidatePath]: ...
+class CostModel(ABC):
+    def evaluate(self, path: CandidatePath, ctx: CompileContext) -> CostVector: ...
+    def combine(self, costs: Sequence[CostVector]) -> CostVector: ...    # whole-program aggregation
+class PathSelector:
+    def select(self, candidates_per_op: Sequence[Sequence[CandidatePath]], options: CompileOptions
+               ) -> PhysicalPlan: ...      # constrained optimization; see algorithm below
+@dataclass(frozen=True)
+class PhysicalPlan:
+    chosen: tuple[CandidatePath, ...]; rejected: tuple[tuple[CandidatePath, str], ...]   # with reasons
+    program_cost: CostVector; pareto_front: tuple[CostVector, ...]
+```
+
+**[中]** 選擇演算法：(1) 先以硬限制（`max_photon_loss`、`max_latency`、`min_fidelity`、`max_resources`、`allow_ancilla`、裝置資源）過濾每個操作的候選；(2) 以共享資源（偵測器、延遲線、開關）為耦合，用束搜尋（beam search，寬度由 `optimization_level` 決定）在整個程式上最佳化目標；全程式的 `min_success_probability` 以各路徑成功率的乘積檢查；(3) 回傳 Pareto front 供使用者比較；(4) 無可行解時拋出 COMP-E060，訊息列出最接近可行的路徑與其違反的限制。被拒絕的候選與理由寫入 `PhysicalPlan.rejected` 與 provenance trace。
+
+**[EN]** Selection: (1) filter each op's candidates by hard constraints (`max_photon_loss`, `max_latency`, `min_fidelity`, `max_resources`, `allow_ancilla`, device resources); (2) optimize the objective over the whole program by beam search (width from `optimization_level`), coupled through shared resources (detectors, delay lines, switches); the program-level `min_success_probability` is checked as the product of path success probabilities; (3) return the Pareto front for comparison; (4) if nothing is feasible, raise COMP-E060 listing the nearest-feasible paths and the constraints they violate. Rejected candidates and reasons go to `PhysicalPlan.rejected` and the provenance trace.
+
+```python
+options = CompileOptions(
+    optimization_objective="minimize_total_failure",
+    max_photon_loss=0.1,
+    max_latency=100e-9,
+    min_success_probability=0.5,
+)
+prog = backend.compile(qc, options)
+prog.plan.pareto_front            # alternatives the user can switch to
+prog.plan.explain(op_index=3)     # why path B was chosen over A, C, D
+```
+
+**[中]** MUST 測試：(a) 對 H 至少產生 2 條候選路徑；(b) 收緊 `max_latency` 會排除需要長 feed-forward 鏈的路徑；(c) 降低波導損耗後，選擇結果可能改變且 total_failure 單調不增；(d) `allow_ancilla=False` 時不選 boosted fusion；(e) 預測的 CostVector 與實際 T1 模擬結果在 5σ（或模型不確定度）內一致；(f) 無可行解時 COMP-E060。
+
+**[EN]** MUST test: (a) at least 2 candidate paths for H; (b) tightening `max_latency` excludes paths with long feed-forward chains; (c) lowering waveguide loss may change the choice and never increases total_failure; (d) `allow_ancilla=False` never selects boosted fusion; (e) the predicted CostVector agrees with the actual T1 simulation within 5σ (or model uncertainty); (f) COMP-E060 when infeasible.
+
+### 10.7 控制合成 · Control Synthesis (P5)
 
 **[中]** 對每個基元的目標設定（例如量測角 θ = π/4），用校正後的 L1 模型解析反解控制量，再用 L2 模型以 Newton/Levenberg–Marquardt 精修，使「模型預測的 instrument」與目標設定的距離最小。合成結果與殘差（模型預測的不忠實度）寫入 `ControlProgram`。真實機器亦採相同流程（模型 + 校正）。
 
@@ -1164,7 +1535,7 @@ def synthesize_waveplates(target_basis: BlochVector, hwp: WaveplateModel, qwp: W
 def synthesize_eo_pm(phase: float, model: EOModel, cal: EOCalibration) -> EOControl: ...
 ```
 
-### 10.7 排程與 feed-forward · Scheduling and Feed-Forward (P6)
+### 10.8 排程與 feed-forward · Scheduling and Feed-Forward (P6)
 
 **[中]**
 1. 依 gflow 量測次序計算每個節點的「最早可量測時槽」：所有 X/Z 依賴的偵測結果 + feed-forward 延遲（§5.4）都已到達。
@@ -1178,7 +1549,7 @@ def synthesize_eo_pm(phase: float, model: EOModel, cal: EOCalibration) -> EOCont
 3. Checks: total delay-line length and count MUST NOT exceed device availability (COMP-E040); the EO modulator setting MUST settle before the photon arrives (COMP-E041).
 4. Output each photon's total delay so channel extraction includes the extra loss (longer delay → more loss, which couples decoder and feed-forward latency directly into error rates).
 
-### 10.8 不支援時 · When Unsupported
+### 10.9 不支援時 · When Unsupported
 
 | Code | 條件 Condition |
 |---|---|
@@ -1190,6 +1561,7 @@ def synthesize_eo_pm(phase: float, model: EOModel, cal: EOCalibration) -> EOCont
 | COMP-E040 | 延遲線不足 · insufficient delay lines |
 | COMP-E041 | Feed-forward 截止時間無法滿足 · feed-forward deadline cannot be met |
 | COMP-E050 | 控制合成未收斂或超出致動器範圍 · control synthesis did not converge / actuator out of range |
+| COMP-E060 | 成本模型的限制下無可行路徑 · no feasible path under cost-model constraints |
 
 **[中]** 編譯器 MUST NOT 在任何錯誤情況下改用理想矩陣；所有錯誤都必須可被測試觸發（每個 code 至少一個測試）。
 
@@ -1319,6 +1691,149 @@ class TimingController(ABC):
 
 **[EN]** MUST test (Test C): after running calibration on MockLab, the virtual backend (with fitted calibration) and MockLab agree on detection statistics of 10 benchmark circuits, with total variation distance (TVD) dropping from > 0.05 before calibration to < 0.01 after (10⁵ shots).
 
+### 12.6 真實硬體整合層 · Real-Hardware Integration Layer (`qcsope.integration`, CP17–CP19)
+
+**[中]** 真實元件的迭代很快，因此本層的設計原則是「核心不認識任何廠商」：核心只認識 component type 與「能力描述（capability profile）」；具體型號、版圖、驅動都是可替換的資料檔或 plugin。新增一個新型號的探測器，理想上只需要新增一個 YAML 零件檔；新增一台新儀器，只需要一個 driver plugin，不需要改核心程式。本層位於核心之外，允許使用 Python 專屬功能與第三方套件（不受 §23.5 Mojo 規則約束）。
+
+**[EN]** Real components iterate quickly, so the principle here is "the core knows no vendors": the core only knows component types and capability profiles; concrete parts, layouts and drivers are replaceable data files or plug-ins. Adding a new detector model should ideally need only a new part YAML file; adding a new instrument only a driver plug-in, with no core changes. This layer sits outside the core and may use Python-specific features and third-party packages (not bound by the §23.5 Mojo rules).
+
+#### 12.6.1 能力描述 · Capability Profiles
+
+**[中]** 每個 component type 有一個或多個版本化的 capability profile（例如 `snspd/1.0`），定義一個真實零件必須提供哪些規格欄位、單位、量測條件，以及如何映射到 QHDL 的 design / fabrication 欄位。Profile 採語意化版本：新增選填欄位 = minor；改變必填欄位或語意 = major，並 MUST 附遷移函式。
+
+**[EN]** Each component type has one or more versioned capability profiles (e.g. `snspd/1.0`) defining which spec fields, units and measurement conditions a real part must provide, and how they map onto QHDL design/fabrication fields. Profiles use semantic versioning: new optional fields = minor; changed required fields or semantics = major, with a migration function.
+
+```yaml
+# qcsope/integration/profiles/snspd-1.0.yaml
+profile: snspd/1.0
+component_type: snspd
+required:
+  system_efficiency: {dimension: dimensionless, conditions: [wavelength, bias_fraction]}
+  dark_count_rate:   {dimension: 1/s, conditions: [bias_fraction, temperature]}
+  reset_time:        {dimension: s}
+  timing_jitter_fwhm:{dimension: s}
+optional:
+  pnr_levels: {dimension: dimensionless}
+  max_count_rate: {dimension: 1/s}
+maps_to:                       # profile field → QHDL layer.field (with optional transform)
+  system_efficiency: design.system_efficiency
+  dark_count_rate:   design.dark_count_rate
+```
+
+#### 12.6.2 零件目錄與 BOM · Part Catalog and BOM
+
+```yaml
+# catalog/parts/<vendor>/<part_number>@<datasheet_rev>.part.yaml
+part_schema: "1.0"
+manufacturer: ExampleVendor            # placeholder; real entries use the real vendor name
+part_number: XYZ-1234
+datasheet: {revision: "C", date: "2027-01-15", url: "…", sha256: "…"}
+lifecycle: active                      # active | nrnd | obsolete
+profile: snspd/1.0
+specs:
+  system_efficiency: {typ: 0.92, min: 0.88, conditions: {wavelength: {value: 925, unit: nm}, bias_fraction: 0.9}}
+  dark_count_rate:   {typ: 10, max: 100, unit: Hz}
+  reset_time:        {typ: 25, unit: ns}
+  timing_jitter_fwhm:{typ: 20, unit: ps}
+interfaces: {electrical: sma, control: {driver: "example_vendor.snspd_controller", protocol: scpi}}
+```
+
+```yaml
+# in a QHDL design: bind a component to a real part
+- id: det_q0_r0
+  type: snspd
+  binding: {part: "ExampleVendor:XYZ-1234@C", spec_point: typ}   # typ | min | max | distribution
+```
+
+```python
+class PartCatalog:
+    def load(self, *paths: str | Path) -> None: ...
+    def find(self, component_type: str, constraints: Mapping[str, Any] | None = None) -> list[PartDefinition]: ...
+    def resolve_binding(self, binding: PartBinding) -> Mapping[str, ResolvedParam]: ...   # source_layer="design", source_ref=part
+def export_bom(device: Device, catalog: PartCatalog, fmt: Literal["csv", "json"] = "csv") -> str: ...
+def suggest_parts(device: Device, catalog: PartCatalog, objective: str) -> list[PartSubstitution]: ...  # uses §17 sensitivity
+```
+
+**[中]** 規則：(1) `binding` 的 spec_point 為 `distribution` 時，以 min/typ/max 建立 fabrication 分布；(2) 零件檔有 `sha256` 與 datasheet 版本，provenance 記錄使用的版本；(3) 匯入器（CSV、JSON、廠商格式）是 plugin（entry point `qcsope.part_importers`）；(4) `qcsope bom <device>` 輸出 BOM（數量、型號、版本、lifecycle）。
+
+**[EN]** Rules: (1) with spec_point `distribution`, min/typ/max build a fabrication distribution; (2) part files carry `sha256` and datasheet revision, and provenance records the version used; (3) importers (CSV, JSON, vendor formats) are plug-ins (entry point `qcsope.part_importers`); (4) `qcsope bom <device>` exports a BOM (quantities, part numbers, revisions, lifecycle).
+
+#### 12.6.3 晶片版圖與製程參數 · Chip Layout and Process Data (PDK)
+
+```python
+class PDKAdapter(ABC):                                  # plug-in per foundry / process (entry point qcsope.pdks)
+    name: str; version: str
+    def layer_stack(self) -> LayerStack: ...            # materials, thicknesses → materials models (§7.1)
+    def process_variation(self) -> FabricationOverlay: ...   # corners and statistical distributions → fabrication layer
+    def cell_models(self) -> Mapping[str, CellModel]: ...    # e.g. foundry directional-coupler cell → κ(gap, λ) model
+    def design_rules(self) -> DesignRules: ...
+class LayoutIO:
+    def export_gds(self, device: Device, pdk: PDKAdapter, path: Path) -> None: ...   # optional dep: gdstk
+    def import_gds(self, path: Path, pdk: PDKAdapter) -> LayoutGraph: ...
+def check_layout_vs_qhdl(layout: LayoutGraph, device: Device) -> list[Diagnostic]: ...  # LVS-like topology check
+```
+
+**[中]** 版圖中的實際幾何（波導長度、耦合長度、gap）寫入 design 層，並與 QHDL 拓樸做一致性檢查（類似 LVS）；製程角（process corners）與統計分布寫入 fabrication 層。
+
+**[EN]** As-drawn geometry (waveguide length, coupling length, gap) goes into the design layer and is checked against the QHDL topology (LVS-like); process corners and statistical distributions go into the fabrication layer.
+
+#### 12.6.4 真實儀器 Driver · Real Instrument Drivers
+
+```python
+class Transport(ABC):                                   # VISA/SCPI (pyvisa), serial, TCP, vendor SDK
+    def write(self, cmd: bytes) -> None: ...; def query(self, cmd: bytes, timeout_s: float) -> bytes: ...
+class DriverPlugin(ABC):                                # entry point "qcsope.drivers"
+    name: str; version: str
+    supported_parts: tuple[str, ...]                    # "Vendor:PN" globs
+    implements: tuple[type, ...]                        # e.g. (PhotonDetectorDriver,) from §12.3
+    def create(self, transport: Transport, config: Mapping[str, Any]) -> Any: ...
+class SafetyLimits:                                     # derived from design layer ranges; enforced before every write
+    def check(self, component: str, field: str, value_si: float) -> None: ...   # raises HW-E001
+```
+
+**[中]** 規則：(1) 每類 driver（雷射、調變器/EO、加熱器、馬達旋轉台、探測器/時間標記器、FPGA 時序控制器）實作 §12.3 的介面；(2) 每個 driver plugin MUST 附一個「協定模擬器」（例如模擬的 SCPI 儀器），讓 conformance 測試在 CI 中不需要硬體就能跑；(3) 所有寫入先經 `SafetyLimits`（雷射功率、加熱功率、電壓、馬達範圍），並支援 `dry_run`；(4) 驅動回報的狀態寫入 `RuntimeState`；(5) driver 與核心的介面版本化（`driver_api: 1.x`）。
+
+**[EN]** Rules: (1) each driver class (lasers, modulators/EO, heaters, motorized stages, detectors/time taggers, FPGA timing controllers) implements the §12.3 interfaces; (2) every driver plug-in MUST ship a protocol simulator (e.g. a simulated SCPI instrument) so conformance tests run in CI without hardware; (3) every write passes `SafetyLimits` (laser power, heater power, voltage, motor range) and `dry_run` is supported; (4) driver-reported state goes into `RuntimeState`; (5) the driver ↔ core interface is versioned (`driver_api: 1.x`).
+
+#### 12.6.5 由真實量測資料建立 Digital Twin · Digital Twin from Real Measurement Data
+
+```python
+class MeasurementDataset:                               # run bundle with manifest.source = "hardware" (§21.1)
+    @staticmethod
+    def load(path: Path) -> "MeasurementDataset": ...
+class TwinBuilder:
+    def fit(self, device: RealizedDevice, data: MeasurementDataset, routines: Sequence[str],
+            method: Literal["least_squares", "bayesian"] = "least_squares") -> tuple[InstanceOverlay, CalibrationOverlay, FitReport]: ...
+class FitReport:
+    parameters: Mapping[str, Estimate]; residuals: Mapping[str, float]
+    model_discrepancy: Mapping[str, float]              # misfit not explained by any parameter → flags missing physics
+    twin_level: Literal["V3"]
+```
+
+**[中]** 擬合結果寫成 instance 與 calibration overlay（含不確定度），不覆蓋 design。`model_discrepancy` 超過門檻時，報告 MUST 指出「模型可能缺少物理效應」，而不是把殘差硬塞進某個參數。
+
+**[EN]** Fits are written as instance and calibration overlays (with uncertainties), never overwriting design. When `model_discrepancy` exceeds a threshold, the report MUST say "the model may be missing physics" instead of forcing the residual into some parameter.
+
+#### 12.6.6 閉環校正 · Closed-Loop Calibration
+
+```text
+loop: measure (drivers) → fit (TwinBuilder) → update calibration overlay → recompile (§10) → verify on benchmark circuits
+      → accept if TVD(virtual, real) < threshold, else alert;  drift tracker schedules the next loop
+```
+
+```python
+class ClosedLoopCalibrator:
+    def __init__(self, backend: RealBackend, twin: VirtualBackend, routines: Sequence[str],
+                 benchmarks: Sequence[QuantumCircuit], tvd_threshold: float = 0.01,
+                 require_human_approval: bool = True): ...
+    def step(self) -> LoopReport: ...
+    def run(self, until: Callable[[LoopReport], bool]) -> Sequence[LoopReport]: ...
+```
+
+**[中]** 對真實硬體的閉環預設需要人工確認（`require_human_approval=True`）後才寫入新控制量；MockLab 上可自動執行，並作為閉環流程的 CI 測試。
+
+**[EN]** On real hardware the loop by default requires human approval (`require_human_approval=True`) before writing new controls; on MockLab it runs automatically and serves as the CI test of the loop.
+
 ---
 
 ## 13. 量測與結果處理 · Measurement and Result Processing (`qcsope.results`)
@@ -1358,6 +1873,9 @@ class Result:
     tvd_to(self, reference: Mapping[str, float]) -> Estimate
     tomography(self, kind: Literal["state", "process"] = "state") -> TomographyResult   # MLE (Hradil)
     noise_budget(self, method: str = "ablation") -> NoiseBudget                  # §17
+    trace(self, op_index: int) -> ProvenanceTrace                                # §9.5
+    trace_summary(self) -> ProvenanceSummary                                     # components, effects, discarded info per tier
+    model_uncertainty(self, n_ensemble: int = 32) -> Mapping[str, Estimate]      # §7.17, separate from statistical error
     resources: HardwareResourceReport
     timing: TimingReport                        # wall time, simulated machine time, FF latencies
     manifest: RunManifest
@@ -1397,11 +1915,24 @@ class SyndromeGraph:
     logical_cut: np.ndarray                    # bool[E] edges crossing the logical membrane
 @dataclass(frozen=True)
 class EdgeErrorModel:
-    p_erase: np.ndarray; p_flip: np.ndarray    # float64[E]
+    p_erase: np.ndarray; p_flip: np.ndarray    # float64[E] marginal probabilities
+    correlated_groups: tuple["CorrelatedErrorGroup", ...]   # §7.16: shared-cause events (e.g. one photon lost
+                                                            # erases several edges; common drift flips a region)
+    trace: tuple[ApproximationStep, ...]       # §9.5
+@dataclass(frozen=True)
+class CorrelatedErrorGroup:
+    edges: np.ndarray                          # int64[k]
+    p_event: float                             # probability the shared cause fires in a shot
+    effect: Literal["erase", "flip", "erase_or_flip"]
+    cause: str                                 # e.g. "photon_loss:ring6#17.q3", "env:chip_temp"
 def build_fbqc_lattice(d: int, rounds: int, resource: Literal["ring6", "ring6_encoded22"]) -> FBQCLattice: ...
 def syndrome_error_model(lattice: FBQCLattice, fusion_instr: Instrument, prep: PreparationInstrument,
                          photon_delays_s: np.ndarray, fiber_loss_per_m: float) -> tuple[EdgeErrorModel, EdgeErrorModel]: ...
 ```
+
+**[中]** 相關錯誤：同一個光子的遺失會同時抹除數個 syndrome 邊；共同環境漂移會讓一整區的翻轉機率同時上升。這些 MUST 以 `CorrelatedErrorGroup` 表示，frame 模擬器按群組抽樣，而不是把邊視為獨立；邊際機率 `p_erase`/`p_flip` 只用於解碼器權重。MUST 測試：相關模型下的邊錯誤共變異數與直接 T1 抽樣一致。
+
+**[EN]** Correlated errors: losing one photon erases several syndrome edges at once; a common environmental drift raises flip probabilities over a whole region. These MUST be represented as `CorrelatedErrorGroup`s and sampled per group by the frame simulator instead of treating edges as independent; marginals `p_erase`/`p_flip` are used only for decoder weights. MUST test: edge-error covariances under the correlated model match direct T1 sampling.
 
 ### 14.3 電路層交叉驗證 · Circuit-Level Cross-Check
 
@@ -1697,6 +2228,8 @@ qcsope bench                                           # performance benchmarks 
 | Results | 計數直方圖 vs 理想；accepted / aborted / erased 比例；信賴區間 · counts vs ideal; shot classes; CIs |
 | Noise budget | 瀑布圖、what-if 滑桿（例如探測器效率 0.90→0.99）· waterfall, what-if sliders |
 | Failure rates | 各基元成功率、fusion 失敗率、herald 機率、abort 率 · per-primitive success, fusion failure, herald probability, abort rate |
+| Provenance | 選一個邏輯操作或 shot，展開 §9.5 trace：元件、效應、參數來源層、instrument、近似鏈與丟棄的資訊 · expand the §9.5 trace for a chosen op or shot |
+| Twin | V1/V2/V3 狀態、零件綁定、BOM、校正歷史與過期警告 · twin level, part bindings, BOM, calibration history and staleness |
 | QEC | syndrome 圖 3D、erasure 與錯誤、解碼器 cluster 動畫、p_L vs p 曲線（d=3、5）、解碼延遲分布 · syndrome graph, decoder clusters, p_L vs p, decoder latency |
 | Experiments | 故障注入掃描結果；ε 旋鈕；溫度旋鈕 · fault-injection sweeps; ε knob; temperature knob |
 | Calibration | MockLab 校正前後比較 · MockLab before/after calibration |
@@ -1735,6 +2268,7 @@ runs/<id>/
 ├── results.json           # counts, shot classes, estimates
 ├── noise_budget.json      # optional
 ├── qec/                   # optional: syndrome stats, decoder latency histograms
+├── provenance.jsonl       # one ProvenanceTrace per logical op (§9.5)
 ├── progress.json          # resumable state
 └── log.jsonl              # structured logs
 ```
@@ -1745,6 +2279,7 @@ runs/<id>/
   "qcsope_version": "0.1.0", "git_commit": "…", "python": "3.12.x", "numpy": "2.x", "platform": "win_amd64",
   "seed": 42, "seed_sequence_spawn_key": [], "device_hash": "sha256:…", "preset": "literature_2026",
   "tier": "T1", "abstraction_level": "physical", "fidelity_levels": {"mzi": "L2", "qd": "L1"},
+  "twin_level": "V1", "source": "simulation", "independence_assumptions": [], "model_validity_warnings": [],
   "compile_options": {}, "shots_requested": 20000, "shots_completed": 20000,
   "wall_time_s": 812.4, "simulated_machine_time_s": 2.5e-4,
   "warnings": [], "compiled_with_known_answer": false
@@ -1814,6 +2349,9 @@ QCSOPE/
 │   ├── channels/                # extraction.py, twirl.py, cache.py, primitives/
 │   ├── compiler/                # passes/p1..p6, logical_ir.py, pattern.py, fusion_network.py, pir.py, schema/
 │   ├── backends/                # base.py, virtual.py, real.py, drivers.py, mocklab.py
+│   ├── provenance/              # trace.py, vocabulary.py (§9.5, §27.H)
+│   ├── integration/             # outside the Mojo core (§12.6): profiles/, catalog.py, bom.py, pdk.py, layout_io.py,
+│   │                            #   drivers/ (plugin loader, transports, protocol simulators), twin_builder.py, closed_loop.py
 │   ├── results/                 # events.py, decode.py, result.py, tomography.py, stats.py
 │   ├── qec/                     # lattice.py, syndrome.py, decoders/{uf.py, mwpm.py, lookup.py}, latency.py
 │   ├── logical/                 # error_model.py, magic.py
@@ -1834,7 +2372,7 @@ QCSOPE/
 ├── cpp/                         # C++ kernels (CP16), CMake, pybind11
 ├── tests/
 │   ├── unit/  physics/  engines/  compiler/  channels/  qec/  algorithms/  dashboard/
-│   ├── invariants/              # unitarity, CPTP, normalization, hypothesis property tests
+│   ├── invariants/              # unitarity, CP-TNI/TP instruments, normalization, hypothesis property tests
 │   ├── sensitivity/             # Test A
 │   ├── ideal_comparison/        # Test B
 │   ├── virtual_vs_lab/          # Test C (MockLab)
@@ -1899,6 +2437,7 @@ name = Layered architecture
 type = layers
 layers = qcsope.dashboard | qcsope.cli
          qcsope.algorithms | qcsope.experiment | qcsope.analysis
+         qcsope.integration
          qcsope.backends
          qcsope.compiler | qcsope.qec | qcsope.logical
          qcsope.channels
@@ -1923,7 +2462,7 @@ forbidden_modules = qutip, stim, networkx, qiskit
 **[中]** 核心規則：
 1. 熱點只在 `qcsope/kernels/`，簽名符合 §8.6（固定 dtype、無 Python 物件）。
 2. 資料結構使用 `@dataclass(frozen=True, slots=True)`，欄位型別明確（int、float、np.ndarray、tuple、Mapping[str, float]），可直接對應 Mojo struct / C++ struct。
-3. 繼承最多一層（ABC → 實作）；不使用 metaclass、monkeypatch、`eval/exec`、動態 `getattr` 派發（registry 以明確字典實作）。
+3. 繼承最多一層（ABC → 實作）；不使用 metaclass、monkeypatch、`eval/exec`、動態 `getattr` 派發（registry 以明確字典實作；plugin 的 entry-point 探索只發生在邊界，結果填入明確字典）。
 4. 不使用 Python 特有的序列化（pickle）；跨語言交換只用 JSON / NPZ。
 5. 所有亂數由呼叫端傳入 `Generator` 或預先產生的亂數陣列（kernel 不自己產生亂數），使不同語言可重現。
 6. `kernels/registry.py`：`get_kernel(name, backend="numpy"|"cpp"|"mojo")`；conformance 測試對所有已安裝後端執行同一組向量。
@@ -1932,7 +2471,7 @@ forbidden_modules = qutip, stim, networkx, qiskit
 **[EN]** Core rules:
 1. Hot paths only in `qcsope/kernels/`, with §8.6 signatures (fixed dtypes, no Python objects).
 2. Data structures use `@dataclass(frozen=True, slots=True)` with explicit field types (int, float, np.ndarray, tuple, Mapping[str, float]) that map to Mojo/C++ structs.
-3. At most one level of inheritance (ABC → implementation); no metaclasses, monkeypatching, `eval/exec`, or dynamic `getattr` dispatch (registries are explicit dicts).
+3. At most one level of inheritance (ABC → implementation); no metaclasses, monkeypatching, `eval/exec`, or dynamic `getattr` dispatch (registries are explicit dicts; plug-in entry-point discovery happens only at the boundary and fills those dicts).
 4. No Python-specific serialization (pickle); cross-language exchange via JSON / NPZ only.
 5. All randomness is passed in as a `Generator` or pre-drawn random arrays (kernels never draw their own), so other languages reproduce results.
 6. `kernels/registry.py`: `get_kernel(name, backend="numpy"|"cpp"|"mojo")`; conformance tests run the same vectors on every installed backend.
@@ -1947,7 +2486,7 @@ forbidden_modules = qutip, stim, networkx, qiskit
 | 類別 Category | 內容 Content | 何時跑 When |
 |---|---|---|
 | unit | 函式層級 · function level | 每次 push · every push |
-| invariants | 么正性、CPTP、歸一化、能量守恆（hypothesis 隨機輸入）· unitarity, CPTP, normalization, energy conservation (hypothesis) | 每次 push |
+| invariants | 么正性、instrument CP-TNI/TP、歸一化、能量守恆（hypothesis 隨機輸入）· unitarity, instrument CP-TNI/TP, normalization, energy conservation (hypothesis) | 每次 push |
 | sensitivity (Test A) | 改變物理參數必改變結果；與解析導數一致 · parameter changes must change results consistently with analytic derivatives | 每次 push |
 | ideal_comparison (Test B) | L0 物理模擬 = 理想參考；L1/L2 在校正後接近 · L0 physics = ideal reference; L1/L2 close after calibration | 每次 push |
 | virtual_vs_lab (Test C) | MockLab 校正流程 · MockLab calibration loop | 每次 push（小）/ nightly（大）|
@@ -1958,6 +2497,10 @@ forbidden_modules = qutip, stim, networkx, qiskit
 | slow (`@pytest.mark.slow`) | Grover-3、Shor、QEC 大量 shots | nightly |
 | e2e | 範例腳本全部執行；dashboard Playwright | 每次 push（縮小 shots）|
 | bench | 效能 · performance | 每週 / 手動 · weekly / manual |
+| provenance | trace 完整性與近似鏈連續性（§9.5）· trace completeness and contiguity | 每次 push |
+| correlation | 共享環境過程造成的相關性（§7.16）· correlations from shared environment processes | 每次 push（小）/ nightly |
+| platform markers | `platform_b1` / `platform_p1`；P1 結論不得只由 B1 測試支持 · P1 claims never rest on B1 tests alone | 每次 push（稽核）|
+| hardware (`@pytest.mark.hardware`) | 連接真實設備的 driver / 閉環測試 · real-device driver and loop tests | 手動，在連接設備的電腦上 · manual, on a machine with devices |
 
 ### 24.2 統計測試規則 · Statistical Test Rules
 
@@ -2052,7 +2595,10 @@ jobs:
 | CP13 | 實驗模式 + 儀表板 v2 Experiments + dashboard v2 | 故障注入、E1–E8、3D 裝置/QEC 視覺化、旋鈕 | — | CP12 |
 | CP14 | 對照與延伸 Comparisons & extensions | SPDC vs QD、postselected CZ vs FBQC、（選配）QD 自旋 cluster 源 | T0–T1 | CP13 |
 | CP15 | 跨架構 Cross-architecture | transmon、離子阱最小模型，同一電路 → 不同 PIR | L1–L2 | CP8 |
-| CP16 | 效能與 v1.0 Performance & v1.0 | C++ kernels、Mojo 準備度稽核、效能預算、文件 | — | all |
+| CP16 | 效能與 v1.0 Performance & v1.0 | C++ kernels、Mojo 準備度稽核、效能預算、文件 | — | CP0–CP15 |
+| CP17 | 對應現實元件（V2）Real-component mapping (V2) | capability profiles、零件目錄、BOM、PDK adapter、版圖匯入匯出、LVS 檢查 | V2 | CP16 |
+| CP18 | 真實 Driver 與資料孿生（V3）Real drivers & data twin (V3) | driver plugin 框架、協定模擬器、安全限制、由量測資料建立 Digital Twin | V3 | CP17 |
+| CP19 | 閉環校正 Closed-loop calibration | 真實 ↔ 虛擬閉環、漂移追蹤、人工確認 | V3 | CP18 |
 
 ### 25.2 各 Checkpoint 細節 · Checkpoint Details
 
@@ -2080,6 +2626,9 @@ jobs:
 | AC-01.4 | `realize(seed)` 可重現；1,000 次抽樣的 gap 標準差與設定值相差 < 5 % · reproducible; sampled σ within 5 % |
 | AC-01.5 | presets 與 overrides 正確疊加；calibration overlay 改變 digital-twin 參數 · presets/overrides/calibration apply correctly |
 | AC-01.6 | Component registry 中每個 type 都有 principle_zh、principle_en、references、limitations（自動檢查非空）· every type has non-empty docs and references |
+| AC-01.7 | 五層狀態解析：runtime ≻ calibration ≻ instance ≻ design 的優先序；`ResolvedParam.source_layer` 正確；QHDL-E013、E014、W003 各有觸發測試 · five-layer resolution precedence, source layers, E013/E014/W003 |
+| AC-01.8 | 同一 design 疊加兩份不同 instance overlay 得到兩個不同 RealizedDevice，design hash 相同 · one design, two instances |
+| AC-01.9 | 每個 run manifest 記錄 `twin_level`；只有 design 層時為 V1 · twin_level recorded (V1 for design-only) |
 
 #### CP2 — 線性光學物理 · Linear-Optics Physics
 
@@ -2092,6 +2641,7 @@ jobs:
 | AC-02.5 | 熱串擾：單一加熱器改變鄰居相位，符合 R_th 矩陣 · thermal crosstalk follows R_th |
 | AC-02.6 | MZI 消光比與解析式 ER = 1/tan²(2δθ) 一致（< 1 %）· extinction ratio formula |
 | AC-02.7 | 波片 Jones 矩陣的頻譜相依：寬頻光子的偏振相干與 ∫\|f\|² e^{iΔφ} 數值積分一致 · spectral polarization coherence |
+| AC-02.8 | 每個元件模型的每個精度層級都有 `ValidityDomain` 與 `effects_included()`；超出範圍觸發 QHDL-W004 · validity domains and effect lists |
 
 #### CP3 — 單 qubit MVP · Single-Qubit MVP (draft "PBQCS v0.1")
 
@@ -2114,6 +2664,7 @@ VirtualBackend("devices/photonic/b1_polarization.qhdl.yaml").run(qc, shots=10_00
 | AC-03.5 | 單 qubit 狀態與過程 tomography（MLE）輸出；L0 下過程保真度 > 0.9999 · tomography works |
 | AC-03.6 | 任意 U3(θ,φ,λ) 隨機 100 組：L0 結果與理想一致；L1 經控制合成後保真度 > 0.99 · random single-qubit gates |
 | AC-03.7 | 偵測事件串流含時間標記，dark count 事件出現頻率 = R_dc × 視窗（5σ）· event stream statistics |
+| AC-03.8 | B1 測試標為 `platform_b1`，結果與報告帶「驗證平台，非目標架構」標籤；P1 的驗收條件不得只由 B1 測試滿足（以 marker 稽核）· B1/P1 separation (§5.3.1) |
 
 #### CP4 — 光源與探測器 · Sources and Detectors
 
@@ -2125,6 +2676,7 @@ VirtualBackend("devices/photonic/b1_polarization.qhdl.yaml").run(qc, shots=10_00
 | AC-04.4 | SPDC：Schmidt 分解、purity、熱分布多對事件、heralded g2 線性 · SPDC checks |
 | AC-04.5 | 探測器：§7.12 全部測試；SNSPD 與 SPAD 的飽和曲線與解析模型一致（< 2 %）· detector checks |
 | AC-04.6 | ε 旋鈕：ε 從 0.01 K 到 20 K，M 單調下降，B² 單調下降 · cryo knob monotonicity |
+| AC-04.7 | §7.16 的光源/探測器相關過程：頻譜擴散（測試 b）、閃爍、泵浦漂移、dead-time 記憶效應皆以共享過程實作並通過解析比對 · correlated source/detector processes |
 
 #### CP5 — 多光子引擎 · Multi-Photon Engine (T0)
 
@@ -2144,9 +2696,11 @@ VirtualBackend("devices/photonic/b1_polarization.qhdl.yaml").run(qc, shots=10_00
 | AC-06.2 | L0：成功 fusion 的 instrument 等於理想 Bell 量測投影（< 1e-10）· ideal fusion instrument |
 | AC-06.3 | 損耗 η：fusion 成功率 = p_s·η²（< 1e-9，無暗計數時）· loss scaling |
 | AC-06.4 | 可區分性 M：fusion 錯誤率隨 1 − M 線性上升（小 1 − M），斜率與解析一階展開一致 · distinguishability scaling |
-| AC-06.5 | 所有萃取 instrument 為 CPTP；快取位元相同；provenance 完整 · CPTP, cache, provenance |
+| AC-06.5 | 每個 outcome 為 CP-TNI、整體 instrument 為 TP（§9.3 測試 (2)）；成功/失敗/erasure 機率與 T0 直接計算一致；快取位元相同；provenance 完整 · per-outcome CP-TNI, whole-instrument TP, outcome probabilities match T0, cache, provenance |
 | AC-06.6 | `literature_2026` 下 GHZ-3 heralded 保真度與 C12（若已 verified）一致 · calibration C12 |
 | AC-06.7 | `twirl_to_pauli_erasure` 回報的 twirl_infidelity 正確（與直接計算一致）· twirl reporting |
+| AC-06.8 | 每個萃取 instrument 可產生 provenance trace（元件、效應、參數來源層、T0→T1 近似步驟與丟棄資訊）· provenance for primitives (§9.5) |
+| AC-06.9 | `InstrumentFamily`：在網格點與內插點都滿足 per-outcome CP-TNI 與整體 TP；內插誤差寫入 trace · environment-conditioned extraction (§9.6) |
 
 #### CP7 — 後端與 MockLab · Backends and MockLab
 
@@ -2156,18 +2710,21 @@ VirtualBackend("devices/photonic/b1_polarization.qhdl.yaml").run(qc, shots=10_00
 | AC-07.2 | 測試 C：校正前 TVD > 0.05，校正後 < 0.01（§12.5）· Test C |
 | AC-07.3 | §12.5 每個校正流程在 MockLab 上回收隱藏參數，誤差在擬合不確定度 3σ 內 · each routine recovers hidden parameters |
 | AC-07.4 | RealBackend 無法讀取 MockLab 隱藏參數（API 層級測試）· hidden parameters inaccessible |
+| AC-07.5 | MockLab 結果的 manifest 為 `twin_level = "V3-mock"` · MockLab labelled V3-mock |
 
 #### CP8 — MBQC 編譯器與 T1 · MBQC Compiler and T1
 
 | AC | 驗收條件 Acceptance criterion |
 |---|---|
 | AC-08.1 | P2、P3 驗證測試（§10.3、§10.4）· P2/P3 validation |
-| AC-08.2 | §10.8 每個錯誤碼有觸發測試 · each compiler error code triggered |
+| AC-08.2 | §10.9 每個錯誤碼有觸發測試 · each compiler error code triggered |
 | AC-08.3 | T1：§8.3 測試；軌跡平均 = 密度矩陣（小系統）· T1 tests |
 | AC-08.4 | Bell 態（FBQC 路線，L0）：counts 只有 00、11，各 0.5（5σ），且 shot 成功率 = 理論多工值 · Bell L0 |
 | AC-08.5 | Bell 與 GHZ-3（`literature_2026`）：回報 accepted_fraction、保真度、noise budget；保真度下降方向與 CP6 instrument 一致 · realistic Bell/GHZ |
 | AC-08.6 | Feed-forward：把延遲鏈加長 → 所需延遲線變長 → 損耗增加 → 保真度下降（單調）；違反截止時間時 COMP-E041 · feed-forward coupling |
 | AC-08.7 | `multiplexing="auto"` 求得的 M 使預估成功率 ≥ 目標，並與模擬的 accepted_fraction 一致（5σ）· multiplexing solver |
+| AC-08.8 | §10.6 成本模型測試 (a)–(f)；`PhysicalPlan.explain` 與 Pareto front 可輸出 · cost model and path search |
+| AC-08.9 | §7.16 測試 (a)：晶片溫度漂移使 Bell 電路中兩個 MZI 的相位誤差相關，T1 每條軌跡共用同一 EnvironmentSample · correlated noise end-to-end |
 
 #### CP9 — Grover（無 QEC）· Grover without QEC
 
@@ -2178,6 +2735,7 @@ VirtualBackend("devices/photonic/b1_polarization.qhdl.yaml").run(qc, shots=10_00
 | AC-09.3 | Noise budget（ablation）：所有群組設為理想時回到理想值；每個群組貢獻 ≥ 0 或在統計誤差內 · noise budget |
 | AC-09.4 | 儀表板 v1：Results、Noise budget、Failure rates 頁通過 Playwright 煙霧測試 · dashboard v1 |
 | AC-09.5 | 效能預算（§24.6）· performance budgets |
+| AC-09.6 | `Result.model_uncertainty()` 回報模型不確定度區間，與統計誤差分開顯示 · model uncertainty bands (§7.17) |
 
 #### CP10 — Shor-15（無 QEC）· Shor-15 without QEC
 
@@ -2203,6 +2761,7 @@ VirtualBackend("devices/photonic/b1_polarization.qhdl.yaml").run(qc, shots=10_00
 | AC-11.6 | 低於閾值的參數點：p_L(d=5) < p_L(d=3) < p_L(未編碼)；高於閾值時順序相反——兩者都必須被測試 · below/above-threshold ordering |
 | AC-11.7 | 解碼延遲單調性（§14.6）；backlog 檢查在吞吐量不足時為 False · latency coupling, backlog |
 | AC-11.8 | `literature_2026` 報告：明確指出是否低於閾值，並列出達到閾值所需的最小參數改善（對每個主要參數做一維掃描求交點）· honest threshold report |
+| AC-11.9 | `CorrelatedErrorGroup` 共變異數測試（§14.2）；§7.16 測試 (c)：相關 vs i.i.d. 模型的差異被偵測並寫入報告 · correlated QEC errors |
 
 #### CP12 — 邏輯層與有 QEC 的演算法 · Logical Layer and Algorithms with QEC
 
@@ -2213,6 +2772,7 @@ VirtualBackend("devices/photonic/b1_polarization.qhdl.yaml").run(qc, shots=10_00
 | AC-12.3 | 在低於閾值的參數點，Shor-15 with QEC 的 P(r 正確) 高於同參數下 without QEC 的 P(r 正確 \| accepted) × accepted_fraction（即每次嘗試的整體成功率）· QEC improves end-to-end success below threshold |
 | AC-12.4 | 高於閾值時回報 QEC-W001 · above-threshold warning |
 | AC-12.5 | 資源報告：光子數、光源數、fusion 數、執行時間；15-to-1 蒸餾開/關兩種 · resource reports |
+| AC-12.6 | T3 結果的 provenance trace 可展開到 T0 元件與參數，approximation chain 為 T0→T1→T2→T3 · full trace from T3 (§9.5) |
 
 #### CP13 — 實驗模式與儀表板 v2 · Experiment Mode and Dashboard v2
 
@@ -2222,6 +2782,7 @@ VirtualBackend("devices/photonic/b1_polarization.qhdl.yaml").run(qc, shots=10_00
 | AC-13.2 | E1–E8 的趨勢方向測試 · E1–E8 trends |
 | AC-13.3 | 儀表板 Device 3D、QEC、Experiments、Calibration 頁通過 Playwright；ε 與溫度旋鈕觸發重算 · dashboard v2 |
 | AC-13.4 | 3D 效能（§20.1）以 headless 量測 frame time（CI 只檢查不報錯；效能於 bench 中記錄）· 3D performance recorded |
+| AC-13.5 | 儀表板 Provenance 與 Twin 頁通過 Playwright；Provenance 頁對 T2/T3 結果顯示「已丟棄的資訊」清單 · provenance and twin pages |
 
 #### CP14 — 對照與延伸 · Comparisons and Extensions
 
@@ -2239,6 +2800,7 @@ VirtualBackend("devices/photonic/b1_polarization.qhdl.yaml").run(qc, shots=10_00
 | AC-15.2 | `devices/trapped_ion/ion_minimal.qhdl.yaml`：兩個 ⁴⁰Ca⁺ 或 ¹⁷¹Yb⁺、Raman/雷射單 qubit 閘、Mølmer–Sørensen 閘（含聲子模），由 Hamiltonian 求解 · ion model |
 | AC-15.3 | 同一個 Bell 電路在三種架構產生三種不同 PIR，皆通過各自 schema；L0 結果皆為理想 Bell · same circuit, three PIRs |
 | AC-15.4 | 共用介面（§6.5、§12.1）未出現光量子專屬欄位（以 lint 規則檢查）· no photonic leakage into shared interfaces |
+| AC-15.5 | 超導與離子阱模型以 plugin 套件實作（§5.5 entry points），不修改核心，並通過 `qcsope.testing.plugin_suite` · architectures as plug-ins |
 
 #### CP16 — 效能與 v1.0 · Performance and v1.0
 
@@ -2249,6 +2811,42 @@ VirtualBackend("devices/photonic/b1_polarization.qhdl.yaml").run(qc, shots=10_00
 | AC-16.3 | Mojo 準備度稽核：自動檢查 §23.5 規則 1–7（AST lint），零違規 · Mojo readiness audit |
 | AC-16.4 | 文件：README、教學範例 01–12、中英 API 文件完整 · docs complete |
 
+#### CP17 — 對應現實元件（V2）· Real-Component Mapping (V2)
+
+**[中]** 讓任何元件能綁定真實型號與製程，並保持對新元件標準的彈性（§12.6.1–12.6.3）。
+
+**[EN]** Let any component bind to real parts and processes, while staying flexible for new component standards (§12.6.1–12.6.3).
+
+| AC | 驗收條件 Acceptance criterion |
+|---|---|
+| AC-17.1 | 每個 photonic component type 至少一個 capability profile；profile 版本遷移函式有測試（major 版升級）· profiles and migrations |
+| AC-17.2 | 新增一個新型號只需新增一個 `.part.yaml`：測試以一個未見過的範例零件檔驗證，不改任何程式碼即可綁定、模擬並出現在 BOM · new part with data only |
+| AC-17.3 | `binding` 的 typ/min/max/distribution 四種 spec_point 正確轉為 design/fabrication 值；provenance 記錄零件版本與 sha256 · binding semantics |
+| AC-17.4 | `qcsope bom` 輸出 CSV/JSON，數量與 QHDL 一致；obsolete 零件發出警告 · BOM export |
+| AC-17.5 | PDKAdapter 範例 plugin（開放的示範製程參數）：layer stack → 材料模型；process corners → fabrication 層 · PDK adapter |
+| AC-17.6 | GDS 匯出再匯入往返後拓樸不變；`check_layout_vs_qhdl` 能偵測故意斷開的連線 · layout round trip and LVS check |
+| AC-17.7 | V2 run 的 manifest 為 `twin_level = "V2"`，`suggest_parts` 依 §17 敏感度提出替換建議 · V2 runs and part suggestions |
+
+#### CP18 — 真實 Driver 與資料孿生（V3）· Real Drivers and Data Twin (V3)
+
+| AC | 驗收條件 Acceptance criterion |
+|---|---|
+| AC-18.1 | Driver plugin 框架：entry point 載入、`driver_api` 版本檢查、transport 抽象（VISA/SCPI、serial、TCP）· driver framework |
+| AC-18.2 | 六類 driver（雷射、EO 調變器、加熱器、旋轉台、探測器/時間標記器、FPGA 時序）各有一個參考 plugin 與協定模擬器，conformance 測試在 CI 通過 · reference drivers with protocol simulators |
+| AC-18.3 | `SafetyLimits` 擋下超出 design 範圍的寫入（HW-E001）；`dry_run` 不送出任何指令 · safety and dry run |
+| AC-18.4 | `TwinBuilder` 從 hardware 格式的量測資料集（以 MockLab 匯出模擬，或使用者提供的真實資料）回收參數並寫成 instance/calibration overlay，含不確定度 · twin from measurement data |
+| AC-18.5 | 刻意移除一個物理效應後擬合，`model_discrepancy` 超過門檻並在報告中標示「模型可能缺少物理效應」· missing-physics detection |
+| AC-18.6 | 真實硬體測試以 `@pytest.mark.hardware` 標記，CI 預設跳過，可在連接設備的電腦上手動執行 · hardware-marked tests |
+
+#### CP19 — 閉環校正 · Closed-Loop Calibration
+
+| AC | 驗收條件 Acceptance criterion |
+|---|---|
+| AC-19.1 | MockLab 上 `ClosedLoopCalibrator` 自動執行：注入漂移後，數個循環內 TVD 回到門檻以下 · loop converges under drift |
+| AC-19.2 | 真實後端預設 `require_human_approval=True`，沒有確認時不寫入新控制量（以 mock transport 驗證）· human approval gate |
+| AC-19.3 | 每次循環的 calibration overlay 有版本與時間戳，可回溯到任一循環的狀態 · versioned calibration history |
+| AC-19.4 | 漂移追蹤依校正過期時間（QHDL-W003）與量測到的漂移率排程下一次校正 · drift-driven scheduling |
+
 ---
 
 ## 26. 風險與開放問題 · Risks and Open Issues
@@ -2256,12 +2854,15 @@ VirtualBackend("devices/photonic/b1_polarization.qhdl.yaml").run(qc, shots=10_00
 | # | 風險 Risk | 影響 Impact | 對策 Mitigation |
 |---|---|---|---|
 | R1 | 以文獻參數，FBQC 遠高於閾值，QEC 無法展示改善 · above threshold with literature parameters | 無法以「今日參數」展示 QEC 效益 · cannot show benefit with today's parameters | 依 P8 如實回報，並以 `projected_10x` 與參數掃描展示低於閾值時的改善（AC-11.6、AC-11.8）· report honestly; show improvement below threshold |
-| R2 | 無 QEC 的 MBQC 電路因 fusion 失敗而 abort 率極高 · very high abort rate without QEC | Grover-3、Shor 的 accepted shots 太少 · too few accepted shots | 多工（§10.5）；必要時把 `target_shot_success` 調低並延長執行；回報硬體成本 · multiplexing; longer runs; report cost |
+| R2 | 無 QEC 的 MBQC 電路因 fusion 失敗而 abort 率極高 · very high abort rate without QEC | Grover-3、Shor 的 accepted shots 太少 · too few accepted shots | 多工（§10.5）；必要時把 `min_success_probability` 調低並延長執行；回報硬體成本 · multiplexing; longer runs; report cost |
 | R3 | T1 live qubits 超過 24 · live width > 24 | 記憶體不足 · memory | 排程器以「最小 live width」為次要目標；Shor 用 iterative 變體（5 個邏輯 qubit）· scheduler minimizes width; iterative Shor |
 | R4 | 文獻數值記錯 · mis-remembered literature values | 校準錯誤 · wrong calibration | `[verify]` 流程（§0、§22）；未核對者不得作為 CI 閘門 · verify process; unverified data never gates CI |
 | R5 | Windows 上 multiprocessing 與長時間執行的穩定性 · Windows multiprocessing stability | overnight 執行失敗 · overnight failure | spawn-safe 設計、定期 checkpoint、resume（AC-10.6）· spawn-safe, checkpoints, resume |
 | R6 | 6-ring / 編碼 fusion 的晶格建構細節複雜 · lattice construction complexity | CP11 延誤 · delay | 先做 2D 鍵滲流與 RHG 電路層模型，再做 6-ring；以 C14 驗證 · stage via simpler models first |
 | R7 | 模型層級之間不一致 · inconsistency across tiers | 結論錯誤 · wrong conclusions | P5 的交叉驗證測試（T0↔T1、T1↔T2、T2↔T3）· cross-tier tests |
+| R8 | 真實元件與標準快速迭代 · real components and standards iterate quickly | 零件與 driver 過時 · parts and drivers go stale | capability profile 版本化、零件為資料檔、driver 為 plugin、lifecycle 欄位（§12.6）· versioned profiles, data-only parts, plug-in drivers, lifecycle field |
+| R9 | 使用者誤以為 T2/T3 保留全部物理細節 · users assume T2/T3 keep all physics | 過度解讀結果 · over-interpreted results | Provenance trace 與「已丟棄資訊」顯示（P9、§9.5）· provenance trace and discarded-information display |
+| R10 | 相關雜訊使參數化萃取成本上升 · correlated noise raises extraction cost | 執行時間超出預算 · budgets exceeded | 只對慢變數做網格、快變數逐軌跡抽樣；必要時宣告 independence_assumption（§9.6）· grid slow variables only; declared approximations |
 
 **[中]** 開放問題（實作時決定並以 PR 更新本 spec）：
 - O1：GHZ-3 產生器採用 Varnava 方案或 Gubarev et al. 2020 的改良方案（成功率較高）——預設前者，CP6 評估後者。
@@ -2304,13 +2905,14 @@ Fiber delay           L = c Δt / n_g
 | 前綴 Prefix | 範圍 Scope | 定義位置 Defined in |
 |---|---|---|
 | QHDL-E/W | 硬體描述 · hardware description | §6.6 |
-| COMP-E | 編譯器 · compiler | §10.8 |
+| COMP-E | 編譯器 · compiler | §10.9 |
 | SIM-E001 | T0 光子數或模式數超出上限 · T0 photon/mode limit exceeded | §8.1 |
 | SIM-E002 | 主方程式積分失敗 · master-equation integration failed | §8.2 |
 | SIM-E003 | T1 live qubits 超出上限 · T1 live-qubit limit exceeded | §8.3 |
-| SIM-E004 | 非 CPTP 通道 · non-CPTP channel | §9 |
+| SIM-E004 | Instrument 違反 CP、單一 outcome TNI 或整體 TP 條件 · instrument violates CP, per-outcome TNI or whole-instrument TP | §9 |
 | PIR-E001..E005 | PIR schema / 目標不存在 / 範圍 / 版本 / 雜湊不符 · schema / target / range / version / hash mismatch | §11 |
 | QEC-W001 | 高於閾值 · above threshold | §15 |
+| HW-E001..E010 | 安全限制、driver 版本、transport、零件綁定、profile 不符 · safety limit, driver version, transport, part binding, profile mismatch | §12.6 |
 | IdealLeakError | 物理層呼叫理想閘 · ideal gate called from a physical tier | §24.3 |
 
 ### C. 名詞對照 · Glossary
@@ -2398,6 +3000,24 @@ Fiber delay           L = c Δt / n_g
 45. Zelmon, D. E., Small, D. L. & Jundt, D. Infrared corrected Sellmeier coefficients for congruently grown lithium niobate and 5 mol.% magnesium oxide–doped lithium niobate. *J. Opt. Soc. Am. B* 14, 3319 (1997). `[verify]`
 46. Zhai, L. et al. Quantum interference of identical photons from remote GaAs quantum dots. *Nat. Nanotechnol.* 17, 829 (2022). `[verify]`
 47. Kato, K. & Takaoka, E. Sellmeier and thermo-optic dispersion formulas for KTP. *Appl. Opt.* 41, 5040 (2002). `[verify]`
+
+### G. 修訂紀錄 · Revision History
+
+| 版本 Version | 日期 Date | 變更 Changes |
+|---|---|---|
+| 0.1.0 | 2026-11-28 | 初版 · initial draft |
+| 0.2.0 | 2026-11-28 | 依審核意見 1 修訂 · revised per review 1: 真實硬體路線圖 CP17–CP19 與整合層（§1.2、§12.6）；V1/V2/V3 Digital Twin（§4.5）；QHDL 五層狀態（§6.1、§6.3）；Physical Provenance Trace（P9、§4.3、§9.5）；環境相關性與記憶效應（P10、§7.16、§9.6、§14.2）；Instrument CP-TNI/TP 條件修正（§9.2、§9.3）；硬體感知成本模型（§10.6）；B1/P1 角色（§5.3.1）；模型適用範圍與不確定度（P11、§7.17）；跨架構 plugin（§5.5） · real-hardware roadmap and integration layer, digital-twin levels, five-layer QHDL state, provenance trace, correlated noise, instrument CP-TNI/TP fix, cost model, B1/P1 roles, validity domains, cross-architecture plug-ins |
+
+### H. Provenance 受控詞彙 · Provenance Controlled Vocabulary
+
+**[中]** `effects_included`、`effects_excluded` 與 `ApproximationStep.discarded` 只能使用 `qcsope/provenance/vocabulary.py` 中定義的詞彙，新增詞彙需同時更新本表。
+
+**[EN]** `effects_included`, `effects_excluded` and `ApproximationStep.discarded` may only use terms defined in `qcsope/provenance/vocabulary.py`; adding a term requires updating this table.
+
+| 類別 Category | 詞彙 Terms |
+|---|---|
+| 物理效應 Physical effects | `material_dispersion`, `waveguide_loss`, `material_absorption`, `surface_scattering`, `coupler_imbalance`, `thermal_crosstalk`, `temperature_drift`, `vibration_phase_noise`, `fab_variation`, `source_inefficiency`, `multiphoton_emission`, `phonon_dephasing`, `spectral_diffusion`, `blinking`, `remote_source_mismatch`, `detector_inefficiency`, `dark_counts`, `dead_time_memory`, `timing_jitter`, `switch_loss`, `switch_crosstalk`, `delay_line_loss`, `feedforward_latency`, `decoder_latency` |
+| 丟棄的資訊 Discarded information | `spatial_field_profile`, `internal_thermal_field`, `internal_spectral_modes`, `fine_grained_timing_correlations`, `inter_primitive_mode_entanglement`, `coherent_error_components`, `non_clifford_detail`, `syndrome_history`, `logical_error_temporal_correlation`, `environment_fast_fluctuations_averaged`, `none` |
 
 ---
 
