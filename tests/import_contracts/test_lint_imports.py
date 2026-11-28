@@ -1,0 +1,109 @@
+"""AC-00.5：故意違反 import 合約的模組會使 ``lint-imports`` 失敗（spec §23.4、§24.3）。
+
+AC-00.5: a deliberately violating module makes ``lint-imports`` fail (spec §23.4, §24.3).
+
+做法：把真正的 ``qcsope`` 套件與 ``.importlinter`` 複製到暫存目錄，植入一個違規模組，
+再以 ``PYTHONPATH`` 指向暫存目錄執行 ``lint-imports``。
+Method: copy the real ``qcsope`` package and ``.importlinter`` into a temp dir, plant one violating
+module, and run ``lint-imports`` with ``PYTHONPATH`` pointing at the copy.
+"""
+
+from __future__ import annotations
+
+import os
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+
+def _lint_imports_exe() -> str:
+    scripts = Path(sys.executable).parent
+    for name in ("lint-imports", "lint-imports.exe"):
+        cand = scripts / name
+        if cand.exists():
+            return str(cand)
+    found = shutil.which("lint-imports")
+    if found is None:  # pragma: no cover
+        pytest.fail("lint-imports not installed; run pip install -e .[dev]")
+    return found
+
+
+def _run_lint(root: Path) -> subprocess.CompletedProcess[str]:
+    env = dict(os.environ)
+    env["PYTHONPATH"] = str(root)
+    env["PYTHONIOENCODING"] = "utf-8"
+    return subprocess.run(
+        [_lint_imports_exe(), "--config", str(root / ".importlinter"), "--no-cache"],
+        cwd=root,
+        env=env,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        check=False,
+    )
+
+
+@pytest.fixture
+def package_copy(tmp_path: Path, repo_root: Path) -> Path:
+    """真正套件的暫存複本 / temp copy of the real package."""
+    shutil.copytree(
+        repo_root / "qcsope",
+        tmp_path / "qcsope",
+        ignore=shutil.ignore_patterns("__pycache__", "*.pyc"),
+    )
+    shutil.copy(repo_root / ".importlinter", tmp_path / ".importlinter")
+    return tmp_path
+
+
+def test_ac_00_5_real_tree_keeps_all_contracts(package_copy: Path) -> None:
+    out = _run_lint(package_copy)
+    assert out.returncode == 0, out.stdout + out.stderr
+    assert "3 kept, 0 broken" in out.stdout
+
+
+# (違規模組路徑, 程式碼, 被破壞的合約名稱) / (module path, source, contract expected to break)
+VIOLATIONS = [
+    (
+        "qcsope/physics/_bad_ideal.py",
+        "import qcsope.gatedefs\n",
+        "Ideal gate matrices only in validation and abstract tiers",
+    ),
+    (
+        "qcsope/engines/t1/_bad_validation.py",
+        "from qcsope import validation\n",
+        "Ideal gate matrices only in validation and abstract tiers",
+    ),
+    (
+        "qcsope/compiler/_bad_ideal.py",
+        "import qcsope.gatedefs\n",
+        "Ideal gate matrices only in validation and abstract tiers",
+    ),
+    (
+        "qcsope/hardware/_bad_layer.py",
+        "import qcsope.physics\n",
+        "Layered architecture",
+    ),
+    (
+        "qcsope/kernels/_bad_layer.py",
+        "import qcsope.engines\n",
+        "Layered architecture",
+    ),
+    (
+        "qcsope/units_bad.py",
+        "import networkx\n",
+        "Core never imports reference packages",
+    ),
+]
+
+
+@pytest.mark.parametrize(("path", "source", "contract"), VIOLATIONS, ids=[v[0] for v in VIOLATIONS])
+def test_ac_00_5_violation_fails_lint(package_copy: Path, path: str, source: str, contract: str) -> None:
+    target = package_copy / path
+    target.write_text(f'"""故意違規 / deliberate violation."""\n\n{source}', encoding="utf-8")
+    out = _run_lint(package_copy)
+    assert out.returncode != 0, out.stdout
+    assert f"{contract} BROKEN" in out.stdout, out.stdout

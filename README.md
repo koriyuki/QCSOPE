@@ -8,9 +8,39 @@
 
 ## 狀態 · Status
 
-**[中]** 規格階段。完整工程規格見 [spec.md](spec.md)，實作依其中的 checkpoint 表（§25）分階段進行。
+**[中]** 實作中，依 [spec.md](spec.md) 的 checkpoint 表（§25）分階段進行。目前完成：**CP0 基礎建設**（套件骨架、CI、單位與亂數模組、kernel registry、import-linter 架構合約）。
 
-**[EN]** Specification stage. The full engineering specification is [spec.md](spec.md); implementation proceeds by its checkpoint table (§25).
+**[EN]** Under implementation, checkpoint by checkpoint per [spec.md](spec.md) §25. Done so far: **CP0 Foundations** (package skeleton, CI, units and RNG modules, kernel registry, import-linter architecture contracts).
+
+| CP | 狀態 Status |
+|---|---|
+| CP0 基礎建設 Foundations | ✅ |
+| CP1 QHDL v0.1 | ⏳ |
+
+## 安裝 · Install
+
+```bash
+pip install -e ".[dev]"          # Python 3.11 / 3.12, Windows or Linux
+python -c "import qcsope; print(qcsope.__version__)"
+```
+
+```python
+import qcsope as qs
+qs.parse_quantity({"value": 0.5, "unit": "dB/cm"}, "attenuation")   # → 11.51 (1/m, SI)
+rng = qs.RandomStreams(seed=42).generator()
+```
+
+## 開發 · Development
+
+```bash
+ruff check . && ruff format --check .   # 風格 style
+mypy                                    # --strict on qcsope/
+lint-imports                            # 架構合約 architecture contracts (spec §23.4)
+pytest -m "not slow" -n auto            # 測試 tests；pytest -k ac_00 只跑 CP0 驗收 / CP0 acceptance only
+```
+
+**[中]** 貢獻規則（雙語註解、測試命名、合併規則）見 [CONTRIBUTING.md](CONTRIBUTING.md)。
+**[EN]** Contribution rules (bilingual comments, test naming, merge policy) are in [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## 授權 · License
 

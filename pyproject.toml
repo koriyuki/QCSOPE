@@ -1,0 +1,100 @@
+[build-system]
+requires = ["hatchling>=1.24"]
+build-backend = "hatchling.build"
+
+[project]
+name = "qcsope"
+version = "0.0.1"
+description = "Physics-based quantum computer simulator (photonic first) · 以物理為基礎的量子電腦模擬器"
+readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE"]
+requires-python = ">=3.11"
+authors = [{ name = "QCSOPE contributors" }]
+classifiers = [
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "License :: OSI Approved :: MIT License",
+    "Operating System :: Microsoft :: Windows",
+    "Operating System :: POSIX :: Linux",
+    "Topic :: Scientific/Engineering :: Physics",
+]
+# spec §23.2 core dependencies / 核心相依套件
+dependencies = [
+    "numpy>=2.0",
+    "scipy>=1.13",
+    "pyyaml>=6.0",
+    "jsonschema>=4.20",
+]
+
+[project.optional-dependencies]
+dashboard = ["fastapi>=0.110", "uvicorn>=0.29"]
+reference = ["qutip>=5.0", "stim>=1.13", "networkx>=3.2"]
+dev = [
+    "pytest>=8.0",
+    "pytest-xdist>=3.5",
+    "pytest-timeout>=2.3",
+    "pytest-cov>=5.0",
+    "hypothesis>=6.100",
+    "ruff>=0.6",
+    "mypy>=1.10",
+    "import-linter>=2.0",
+    "types-PyYAML",
+    "httpx>=0.27",
+]
+
+[project.scripts]
+qcsope = "qcsope.cli:main"
+
+[project.urls]
+Repository = "https://github.com/koriyuki/QCSOPE"
+
+[tool.hatch.build.targets.wheel]
+packages = ["qcsope"]
+
+[tool.hatch.build.targets.sdist]
+include = ["qcsope", "tests", "spec.md", "README.md", "LICENSE", "CHANGELOG.md", "CONTRIBUTING.md", ".importlinter"]
+
+# ---------------------------------------------------------------- pytest
+[tool.pytest.ini_options]
+minversion = "8.0"
+testpaths = ["tests"]
+addopts = "-ra --strict-markers"
+markers = [
+    "slow: test needs > 30 s; run nightly only (spec §24.2) / 超過 30 秒的測試，僅 nightly 執行",
+    "platform_b1: applies to the B1 polarization validation bench (spec §5.3.1) / B1 驗證平台",
+    "platform_p1: applies to the P1 target architecture (spec §5.3.1) / P1 目標架構",
+    "hardware: needs real lab hardware; skipped in CI (spec §24.1) / 需要真實硬體",
+]
+
+# ---------------------------------------------------------------- ruff
+[tool.ruff]
+line-length = 110
+target-version = "py311"
+extend-exclude = ["*.md"]
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "B", "UP", "N", "SIM", "RUF", "PT"]
+# RUF001-003: allow CJK / Greek / fullwidth punctuation in bilingual docs (spec §23.3)
+# RUF001-003：允許雙語文件中的中文、希臘字母與全形標點
+ignore = ["RUF001", "RUF002", "RUF003"]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/**" = ["N802", "N806"]
+
+# ---------------------------------------------------------------- mypy
+[tool.mypy]
+python_version = "3.11"
+strict = true
+warn_unreachable = true
+files = ["qcsope"]
+
+# ---------------------------------------------------------------- coverage
+[tool.coverage.run]
+source = ["qcsope"]
+branch = true
+
+[tool.coverage.report]
+show_missing = true
+skip_empty = true
