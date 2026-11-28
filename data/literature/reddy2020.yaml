@@ -1,0 +1,18 @@
+# Reddy et al., "Superconducting nanowire single-photon detectors with 98% system detection
+# efficiency at 1550 nm", Optica 7, 1649 (2020)（Crossref 標題核對 / title checked via Crossref）
+paper: Reddy2020
+doi: 10.1364/OPTICA.400751
+data:
+  - key: C6
+    quantity: snspd_system_efficiency
+    value: 0.98
+    uncertainty: null
+    tolerance: 0.01
+    conditions: {wavelength: 1550 nm}
+    source: "title (98 % system detection efficiency at 1550 nm)"
+    verified: true
+    verified_by: Claude (Crossref metadata)
+    verified_on: 2026-11-28
+model:
+  from_paper:
+    system_efficiency: 0.98

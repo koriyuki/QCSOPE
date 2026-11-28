@@ -1,65 +1,238 @@
-"""量子點單光子源 L0/L1（spec §7.10）/ quantum-dot single-photon source, L0/L1.
+"""量子點單光子源 L0/L1/L2（spec §7.10）/ quantum-dot single-photon source, L0/L1/L2.
 
-::
+L1（解析 / analytic）::
 
-    η_total = p_exc · β · η_out · η_fiber · η_filter          p_exc = sin²(A/2)（共振脈衝面積 A）
-    g2(0)   ≈ c_re · t_pulse / τ_rad                           （再激發模型 / re-excitation model）
+    γ       = 1/τ_rad
+    γ*(T)   = γ*_0 + a_ph · T^q_ph                         （純去相位；預設 q_ph = 1 / pure dephasing）
+    γ_sd    = σ_ω² (1 − ρ(Δt)) / γ                         （頻譜擴散的等效速率，見下 / spectral diffusion）
+    M_ZPL   = γ / (γ + 2γ* + 2γ_sd)
+    B²(T)   = exp(−∫ J(ω)/ω² coth(ħω/2k_BT) dω),  J(ω) = α ω³ exp(−ω²/ω_c²)   （ZPL 比例 / ZPL fraction）
+    η_total = p_exc · β · η_out · η_fiber · η_filter(B²)     p_exc = sin²(A/2)
+    g2(0)   ≈ c_re · t_pulse / τ_rad + 2 f_leak             （再激發 + 雷射漏光 / re-excitation + leakage）
     p(1) = η_total (1 − p2),  p(2) ≈ g2 η_total² / 2,  p(0) = 1 − p(1) − p(2)
 
-L1 尚未包含聲子邊帶（B²）、純去相位與頻譜擴散對光子內部態的影響；它們只影響多光子干涉
-（CP5），對單光子計數統計沒有作用。
-L1 does not yet include the phonon sideband (B²), pure dephasing or spectral diffusion; they only
-matter for multi-photon interference (CP5), not for single-photon counting statistics.
+聲子邊帶：若 ``psb_filter`` 為真，濾波器移除邊帶（η 乘上 B²，M = M_ZPL）；否則邊帶光子保留但
+彼此可區分，M = B⁴ · M_ZPL（Iles-Smith et al., Nat. Photon. 11, 521 (2017)）。
+Phonon sideband: with ``psb_filter`` the sideband is filtered out (η × B², M = M_ZPL); otherwise
+the sideband photons remain but are distinguishable, M = B⁴ · M_ZPL.
+
+頻譜擴散：中心頻率為 OU 過程（std σ_f、相關時間 τ_sd）。相隔 Δt 的兩光子頻差變異數為
+2σ_ω²(1 − ρ)，ρ = e^{−Δt/τ_sd}；Lorentzian 波包重疊 γ²/(γ² + Δω²) 的一階展開給出上面的 γ_sd。
+未給 τ_sd 時視為快速擴散（ρ = 0）。精確的高斯平均見 :func:`lorentzian_overlap_average`。
+Spectral diffusion: the centre frequency is an OU process. Two photons Δt apart differ by a
+Gaussian Δω of variance 2σ_ω²(1 − ρ); the first-order expansion of the Lorentzian overlap gives
+γ_sd above. Without τ_sd the diffusion is taken as fast (ρ = 0).
+
+L2：脈衝激發二能階主方程式（:mod:`qcsope.physics.sources.qd_master`）給出 p_exc、g2 與 M_ZPL；
+去相位速率用 γ* + γ_sd。溫度只經 γ*(T) 與 B²(T) 進入，T = 0 K + ε（spec §7.13）。
+L2: the pulsed two-level master equation gives p_exc, g2 and M_ZPL with dephasing γ* + γ_sd.
+Temperature enters only via γ*(T) and B²(T), with T = 0 K + ε.
+
+共享過程（spec §7.16）讀取的環境鍵 / environment keys from shared processes:
+``<id>.pump_power_factor``（泵浦功率漂移；A → A√f）、``<id>.blink_state``（1 亮 / 0 暗）、
+``<id>.frequency_offset``（Hz，頻譜擴散軌跡）、``<id>.temperature`` 或 ``cryo_temperature``（K）。
 """
 
 from __future__ import annotations
 
 import math
+from dataclasses import dataclass
+from functools import lru_cache
 from typing import ClassVar
+
+import numpy as np
+from scipy.special import erfcx
 
 from qcsope.hardware.registry import ValidityDomain
 from qcsope.physics.base import ParamMap, PhysicalComponent, SourceEmission
 from qcsope.physics.environment import EnvironmentSample
+from qcsope.physics.sources.qd_master import QDMasterResult, solve_pulsed_two_level
 
-__all__ = ["DEFAULT_PULSE_FWHM_S", "DEFAULT_REEXCITATION", "QuantumDotSource"]
+__all__ = [
+    "DEFAULT_CRYO_TEMPERATURE_K",
+    "DEFAULT_PULSE_FWHM_S",
+    "DEFAULT_REEXCITATION",
+    "QDPhotonProperties",
+    "QuantumDotSource",
+    "lorentzian_overlap",
+    "lorentzian_overlap_average",
+    "phonon_zpl_fraction",
+]
 
+HBAR = 1.054571817e-34
+K_B = 1.380649e-23
 DEFAULT_PULSE_FWHM_S = 5e-12  # spec §5.2 泵浦脈寬 / pump pulse width
-# c_re：使 5 ps / 0.15 ns 時 g2 ≈ 0.021（spec §5.2 預設值，Tomm 2021）[verify]
-DEFAULT_REEXCITATION = 0.63
+# c_re：L2 主方程式在 t_p/τ ≤ 0.1 的高斯 π 脈衝下 g2 / (t_p/τ) ≈ 0.40–0.44（見 test_qd_l2）
+# c_re from the L2 master equation: g2 / (t_p/τ) ≈ 0.40–0.44 for Gaussian π pulses, t_p/τ ≤ 0.1
+DEFAULT_REEXCITATION = 0.42
+DEFAULT_CRYO_TEMPERATURE_K = 1.5  # 未指定 ε 時 / when no ε is given (spec §5.2 default)
+
+
+def phonon_zpl_fraction(alpha_s2: float, omega_c: float, temperature_k: float) -> float:
+    """B²(T)：super-ohmic 譜密度的 Debye–Waller 因子 / Debye–Waller factor of a super-ohmic bath.
+
+    ∫ J(ω)/ω² coth(ħω/2k_BT) dω = α ω_c² ∫ x e^{−x²} coth(x ħω_c / 2k_BT) dx（x = ω/ω_c）。
+    """
+    if alpha_s2 <= 0.0:
+        return 1.0
+    n = 4000
+    x = (np.arange(n) + 0.5) * (6.0 / n)  # 中點法 / midpoint rule on (0, 6]
+    f = x * np.exp(-x * x)
+    if temperature_k > 0.0:
+        b = HBAR * omega_c / (2.0 * K_B * temperature_k)
+        f = f / np.tanh(b * x)
+    integral = alpha_s2 * omega_c * omega_c * float(np.sum(f)) * (6.0 / n)
+    return math.exp(-integral)
+
+
+def lorentzian_overlap(gamma: float, delta_omega: float | np.ndarray) -> float | np.ndarray:
+    """兩個指數衰減波包的重疊 |⟨ξ_a|ξ_b⟩|² = γ²/(γ² + Δω²) / overlap of two exponential wavepackets."""
+    return gamma * gamma / (gamma * gamma + np.asarray(delta_omega) ** 2)
+
+
+def lorentzian_overlap_average(gamma: float, std_delta_omega: float) -> float:
+    """E[γ²/(γ² + Δω²)]，Δω ~ N(0, s²)：√(π/2) (γ/s) erfcx(γ/(√2 s)) / Gaussian average."""
+    if std_delta_omega <= 0.0:
+        return 1.0
+    z = gamma / (math.sqrt(2.0) * std_delta_omega)
+    return float(math.sqrt(math.pi / 2.0) * (gamma / std_delta_omega) * erfcx(z))
+
+
+@lru_cache(maxsize=256)
+def _l2(tau: float, dephasing: float, area: float, fwhm: float) -> QDMasterResult:
+    return solve_pulsed_two_level(tau, dephasing, area, fwhm)
+
+
+@dataclass(frozen=True, slots=True)
+class QDPhotonProperties:
+    """量子點光子的物理性質 / physical properties of the emitted photons.
+
+    Attributes:
+        efficiency: η_total（光纖端單光子機率 / probability of a photon in the fiber）.
+        excitation_probability: p_exc.
+        g2: g2(0).
+        indistinguishability: M（含聲子邊帶 / including the phonon sideband）.
+        indistinguishability_zpl: M_ZPL.
+        zpl_fraction: B²(T).
+        gamma: γ（1/s）.
+        pure_dephasing: γ*(T)（1/s）.
+        spectral_diffusion_rate: γ_sd（1/s）.
+        temperature_k: T = 0 K + ε.
+    """
+
+    efficiency: float
+    excitation_probability: float
+    g2: float
+    indistinguishability: float
+    indistinguishability_zpl: float
+    zpl_fraction: float
+    gamma: float
+    pure_dephasing: float
+    spectral_diffusion_rate: float
+    temperature_k: float
 
 
 class QuantumDotSource(PhysicalComponent):
     """量子點單光子源 / quantum-dot single-photon source."""
 
     type_name: ClassVar[str] = "qd_single_photon_source"
-    fidelity_levels: ClassVar[tuple[str, ...]] = ("L0", "L1")
+    fidelity_levels: ClassVar[tuple[str, ...]] = ("L0", "L1", "L2")
     effects_by_level: ClassVar[dict[str, tuple[str, ...]]] = {
         "L0": (),
-        "L1": ("source_inefficiency", "multiphoton_emission"),
+        "L1": (
+            "source_inefficiency",
+            "multiphoton_emission",
+            "phonon_dephasing",
+            "spectral_diffusion",
+            "blinking",
+        ),
+        "L2": (
+            "source_inefficiency",
+            "multiphoton_emission",
+            "phonon_dephasing",
+            "spectral_diffusion",
+            "blinking",
+        ),
     }
     validity_domains: ClassVar[dict[str, ValidityDomain]] = {
         "L0": ValidityDomain(assumptions_zh=("完美單光子",), assumptions_en=("perfect single photon",)),
         "L1": ValidityDomain(
             ranges={"radiative_lifetime": (30e-12, 2e-9), "excitation.pulse_fwhm": (0.1e-12, 50e-12)},
-            assumptions_zh=("效率鏈相乘", "再激發造成的雙光子 p(2) ≈ g2 η²/2", "多光子視為同一內部模式"),
+            assumptions_zh=(
+                "效率鏈相乘",
+                "再激發造成的雙光子 p(2) ≈ g2 η²/2",
+                "頻譜擴散以等效去相位速率表示",
+                "弱聲子耦合（B² 接近 1）",
+            ),
             assumptions_en=(
                 "efficiency chain multiplies",
                 "re-excitation two-photon term p(2) ≈ g2 η²/2",
-                "multi-photon components share one internal mode",
+                "spectral diffusion as an effective dephasing rate",
+                "weak phonon coupling (B² near 1)",
             ),
-            neglected_effects=("phonon_dephasing", "spectral_diffusion", "blinking"),
-            references=("Tomm2021", "Somaschi2016"),
+            references=("Tomm2021", "Somaschi2016", "IlesSmith2017"),
+        ),
+        "L2": ValidityDomain(
+            ranges={"radiative_lifetime": (30e-12, 2e-9), "excitation.pulse_fwhm": (0.1e-12, 50e-12)},
+            assumptions_zh=("共振高斯脈衝的二能階系統", "Markov 純去相位", "無雙激子"),
+            assumptions_en=(
+                "two-level system under a resonant Gaussian pulse",
+                "Markovian pure dephasing",
+                "no biexciton",
+            ),
+            references=("Kiraz2004", "Fischer2016"),
         ),
     }
-    failure_modes_: ClassVar[tuple[str, ...]] = ("no_emission", "wavelength_drift")
+    failure_modes_: ClassVar[tuple[str, ...]] = ("no_emission", "wavelength_drift", "blinking")
 
-    def efficiency(self, params: ParamMap) -> float:
-        """η_total（L0 = 1）/ total efficiency into the fiber."""
-        if self.fidelity == "L0":
+    # ------------------------------------------------------------------ helpers
+    def temperature(self, params: ParamMap, env: EnvironmentSample) -> float:
+        """T = 0 K + ε：runtime ≻ ``<id>.temperature`` ≻ ``cryo_temperature`` ≻ 預設 / default."""
+        t = self._opt(params, "temperature")
+        if t is not None:
+            return t
+        key = f"{self.id}.temperature"
+        if env.has(key):
+            return env.scalar(key, DEFAULT_CRYO_TEMPERATURE_K)
+        return env.scalar("cryo_temperature", DEFAULT_CRYO_TEMPERATURE_K)
+
+    def pure_dephasing(self, params: ParamMap, temperature_k: float) -> float:
+        """γ*(T) = γ*_0 + a_ph T^q_ph."""
+        g0 = self._opt(params, "pure_dephasing_rate_0K") or 0.0
+        a = self._opt(params, "pure_dephasing_temperature_coefficient") or 0.0
+        q = self._opt(params, "pure_dephasing_temperature_exponent")
+        q = 1.0 if q is None else q
+        return float(g0 + a * max(temperature_k, 0.0) ** q)
+
+    def zpl_fraction(self, params: ParamMap, temperature_k: float) -> float:
+        """B²(T)；``phonon.model = none`` 或缺參數時為 1 / 1 without a phonon model."""
+        if self.settings.get("phonon.model", "super_ohmic") == "none":
             return 1.0
+        alpha = self._opt(params, "phonon.alpha")
+        wc = self._opt(params, "phonon.omega_c")
+        if alpha is None or wc is None:
+            return 1.0
+        return phonon_zpl_fraction(alpha, wc, temperature_k)
+
+    def spectral_diffusion_rate(self, params: ParamMap, gamma: float, delay_s: float | None) -> float:
+        """γ_sd = σ_ω²(1 − ρ(Δt))/γ."""
+        sd = self._opt(params, "spectral_diffusion_std") or 0.0
+        if sd <= 0.0:
+            return 0.0
+        tau = self._opt(params, "spectral_diffusion_correlation_time")
+        rho = 0.0 if tau is None or delay_s is None else math.exp(-abs(delay_s) / tau)
+        sw = 2.0 * math.pi * sd
+        return sw * sw * (1.0 - rho) / gamma
+
+    def _area(self, params: ParamMap, env: EnvironmentSample) -> float | None:
         area = self._opt(params, "excitation.pulse_area")
-        p_exc = 1.0 if area is None else math.sin(area / 2.0) ** 2
-        eta = p_exc
+        f = env.scalar(f"{self.id}.pump_power_factor", 1.0)
+        if area is None:
+            return None if f == 1.0 else math.pi * math.sqrt(max(f, 0.0))
+        return area * math.sqrt(max(f, 0.0))
+
+    def _chain(self, params: ParamMap) -> float:
+        eta = 1.0
         for name in (
             "beta_factor",
             "cavity_outcoupling_efficiency",
@@ -70,28 +243,108 @@ class QuantumDotSource(PhysicalComponent):
             eta *= 1.0 if v is None else v
         return eta
 
-    def g2(self, params: ParamMap) -> float:
-        """g2(0) 再激發模型 / re-excitation model."""
+    def properties(
+        self, params: ParamMap, env: EnvironmentSample | None = None, delay_s: float | None = None
+    ) -> QDPhotonProperties:
+        """光子性質；``delay_s`` 為比較的兩光子時間差（頻譜擴散）/ photon properties.
+
+        Args:
+            params: 參數 / parameters.
+            env: 環境樣本 / environment sample.
+            delay_s: HOM 兩光子的發射時間差 / emission-time separation of the two photons.
+        """
+        env = env if env is not None else EnvironmentSample()
         if self.fidelity == "L0":
-            return 0.0
-        c_re = self._opt(params, "reexcitation_coefficient")
-        c_re = DEFAULT_REEXCITATION if c_re is None else c_re
+            return QDPhotonProperties(1.0, 1.0, 0.0, 1.0, 1.0, 1.0, math.inf, 0.0, 0.0, 0.0)
+        temp = self.temperature(params, env)
+        tau = self._get(params, "radiative_lifetime")
+        gamma = 1.0 / tau
+        g_star = self.pure_dephasing(params, temp)
+        g_sd = self.spectral_diffusion_rate(params, gamma, delay_s)
+        b2 = self.zpl_fraction(params, temp)
+        area = self._area(params, env)
         t_p = self._opt(params, "excitation.pulse_fwhm") or DEFAULT_PULSE_FWHM_S
-        return min(c_re * t_p / self._get(params, "radiative_lifetime"), 1.0)
+        leak = self._opt(params, "laser_leakage_fraction") or 0.0
+        if self.fidelity == "L2":
+            res = _l2(tau, g_star + g_sd, math.pi if area is None else area, t_p)
+            p_exc = min(res.emission_probability, 1.0)
+            g2_qd = res.g2
+            m_zpl = res.indistinguishability
+        else:
+            p_exc = 1.0 if area is None else math.sin(area / 2.0) ** 2
+            c_re = self._opt(params, "reexcitation_coefficient")
+            c_re = DEFAULT_REEXCITATION if c_re is None else c_re
+            g2_qd = c_re * t_p / tau
+            m_zpl = gamma / (gamma + 2.0 * g_star + 2.0 * g_sd)
+        g2 = min(g2_qd + 2.0 * leak, 1.0)
+        eta = p_exc * self._chain(params)
+        filtered = self.settings.get("psb_filter", "false") == "true"
+        if filtered:
+            eta *= b2
+            m = m_zpl
+        else:
+            m = b2 * b2 * m_zpl
+        return QDPhotonProperties(eta, p_exc, g2, m, m_zpl, b2, gamma, g_star, g_sd, temp)
+
+    # ------------------------------------------------------------------ public API
+    def efficiency(self, params: ParamMap, env: EnvironmentSample | None = None) -> float:
+        """η_total（L0 = 1）/ total efficiency into the fiber."""
+        return self.properties(params, env).efficiency
+
+    def g2(self, params: ParamMap, env: EnvironmentSample | None = None) -> float:
+        """g2(0)."""
+        return self.properties(params, env).g2
+
+    def indistinguishability(
+        self, params: ParamMap, env: EnvironmentSample | None = None, delay_s: float | None = None
+    ) -> float:
+        """M（不含 g2 修正 / without the g2 correction）."""
+        return self.properties(params, env, delay_s).indistinguishability
+
+    def hom_visibility(
+        self, params: ParamMap, env: EnvironmentSample | None = None, delay_s: float | None = None
+    ) -> float:
+        """HOM 可見度 V = M − (1 + M) g2（Ollivier et al., PRL 126, 063602 (2021)）/ HOM visibility."""
+        p = self.properties(params, env, delay_s)
+        return p.indistinguishability - (1.0 + p.indistinguishability) * p.g2
 
     def derive_dynamics(
         self, params: ParamMap, env: EnvironmentSample, wavelength_m: float
     ) -> SourceEmission:
         lam = self._opt(params, "wavelength") or wavelength_m
         if self.fidelity == "L0":
-            dist: dict[tuple[int, ...], float] = {(1,): 1.0}
-            delay = 0.0
+            return SourceEmission(
+                ("out",),
+                {(1,): 1.0},
+                {"out": ""},
+                lam,
+                0.0,
+                self.id,
+                self.fidelity,
+                (),
+                internal={"indistinguishability": 1.0},
+            )
+        p = self.properties(params, env)
+        if env.scalar(f"{self.id}.blink_state", 1.0) < 0.5:
+            dist: dict[tuple[int, ...], float] = {(0,): 1.0}
         else:
-            eta = self.efficiency(params)
-            p2 = self.g2(params) * eta * eta / 2.0
-            p1 = eta * (1.0 - p2)
+            p2 = p.g2 * p.efficiency * p.efficiency / 2.0
+            p1 = p.efficiency * (1.0 - p2)
             dist = {(0,): max(1.0 - p1 - p2, 0.0), (1,): p1, (2,): p2}
-            delay = self._get(params, "radiative_lifetime")
+        internal = {
+            "indistinguishability": p.indistinguishability,
+            "zpl_fraction": p.zpl_fraction,
+            "linewidth_hz": (p.gamma + 2.0 * p.pure_dephasing) / (2.0 * math.pi),
+            "frequency_offset_hz": env.scalar(f"{self.id}.frequency_offset", 0.0),
+        }
         return SourceEmission(
-            ("out",), dist, {"out": ""}, lam, delay, self.id, self.fidelity, self.effects_included()
+            ("out",),
+            dist,
+            {"out": ""},
+            lam,
+            1.0 / p.gamma,
+            self.id,
+            self.fidelity,
+            self.effects_included(),
+            internal=internal,
         )

@@ -14,6 +14,12 @@ concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: true
 
+# 每個 pytest-xdist worker 一條 BLAS 執行緒 / one BLAS thread per xdist worker
+env:
+  OPENBLAS_NUM_THREADS: "1"
+  OMP_NUM_THREADS: "1"
+  MKL_NUM_THREADS: "1"
+
 jobs:
   lint:
     name: lint (ruff, mypy --strict, lint-imports)

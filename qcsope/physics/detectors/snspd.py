@@ -1,13 +1,22 @@
-"""SNSPD（spec §7.12）：L1 門檻式 POVM；reset 恢復曲線於 CP4 加入。
+"""SNSPD（spec §7.12、§7.13）：門檻式 / PNR POVM，L2 加入 reset 恢復曲線。
 
-SNSPD: L1 threshold POVM; the reset recovery curve arrives in CP4.
+SNSPD: threshold / PNR POVM; L2 adds the reset recovery curve::
+
+    η(t) = η0 (1 − e^{−(t − t0)/τ_reset})
+
+低溫旋鈕（預設關閉）/ cryo knob (off by default)::
+
+    R_dc(ε) = R_dc0 · exp((ε − ε0) / T_s)    需 ``dark_count_temperature_scale``（T_s）[verify]
 """
 
 from __future__ import annotations
 
+import math
 from typing import ClassVar
 
+from qcsope.physics.base import ParamMap
 from qcsope.physics.detectors.threshold import ThresholdDetector
+from qcsope.physics.environment import EnvironmentSample
 
 __all__ = ["SNSPD"]
 
@@ -16,3 +25,19 @@ class SNSPD(ThresholdDetector):
     """超導奈米線單光子探測器 / superconducting nanowire single-photon detector."""
 
     type_name: ClassVar[str] = "snspd"
+    memory_kind: ClassVar[str] = "recovery"
+
+    def dark_count_rate(self, params: ParamMap, env: EnvironmentSample) -> float:
+        r0 = self._opt(params, "dark_count_rate") or 0.0
+        t_s = self._opt(params, "dark_count_temperature_scale")
+        if not t_s:
+            return r0
+        eps0 = self._opt(params, "dark_count_reference_temperature") or 0.0
+        eps = self._opt(params, "temperature")
+        if eps is None:
+            eps = env.scalar(f"{self.id}.temperature", env.scalar("cryo_temperature", eps0))
+        return r0 * math.exp((eps - eps0) / t_s)
+
+    def memory_parameters(self, params: ParamMap) -> dict[str, float | str]:
+        tau = self._opt(params, "reset_time") or 0.0
+        return {"memory": "recovery" if tau > 0 else "none", "recovery_time_s": tau}

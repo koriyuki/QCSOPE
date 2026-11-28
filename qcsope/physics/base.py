@@ -19,7 +19,7 @@ from __future__ import annotations
 
 from abc import ABC, abstractmethod
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import ClassVar
 
 import numpy as np
@@ -90,7 +90,9 @@ class SourceEmission:
         wavelength_m: 中心波長 / centre wavelength.
         emission_delay_s: 相對於觸發的平均發射延遲 / mean emission delay after the trigger.
         truncated_weight: 截斷的光子數機率 / probability lost to photon-number truncation.
-        heralded: 以閒置光子預告（SPDC）/ heralded by the idler (SPDC).
+        internal: 光子內部態的摘要（不可區分性、線寬、頻率偏移、純度…），供多光子引擎（CP5）使用 /
+            summary of the photons' internal state (indistinguishability, linewidth, offset, purity…)
+            for the multi-photon engine (CP5).
     """
 
     modes_out: tuple[str, ...]
@@ -102,6 +104,7 @@ class SourceEmission:
     fidelity: str
     effects: tuple[str, ...]
     truncated_weight: float = 0.0
+    internal: Mapping[str, float] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
         total = sum(self.distribution.values())
@@ -127,9 +130,16 @@ class SourceEmission:
 
 @dataclass(frozen=True, slots=True)
 class DetectorResponse:
-    """門檻式探測器的 POVM 參數（spec §7.12）/ threshold-detector POVM parameters.
+    """單光子探測器的 POVM 與時間響應（spec §7.12）/ detector POVM and timing response.
 
-    Π_off(n) = (1 − p_d)(1 − η)^n，p_d = R_dc · t_window。
+    Π_off(n) = (1 − p_d)(1 − η)^n，p_d = R_dc · t_window；PNR：
+    Π_k = Σ_n C(n,k) η^k (1−η)^{n−k} |n⟩⟨n|（與暗計數摺積 / convolved with dark counts）。
+
+    記憶（``memory``）/ memory after a click at t0:
+    ``"recovery"``（SNSPD）η(t) = η0 (1 − e^{−(t−t0)/τ_reset})；
+    ``"non_paralyzable"``（SPAD）t − t0 < t_dead 時 η = 0；
+    ``"paralyzable"``：dead time 內被吸收的光子重新開始 dead time / absorbed photons restart it；
+    ``"none"``：無記憶 / no memory.
     """
 
     efficiency: float
@@ -139,6 +149,49 @@ class DetectorResponse:
     fidelity: str
     effects: tuple[str, ...]
     pnr: bool = False
+    pnr_levels: int = 1
+    memory: str = "none"
+    recovery_time_s: float = 0.0
+    afterpulse_probability: float = 0.0
+    afterpulse_time_s: float = 0.0
+    jitter_tail_weight: float = 0.0
+    jitter_tail_time_s: float = 0.0
+
+    def recovery(self, dt_s: float | NDArray[np.float64]) -> NDArray[np.float64]:
+        """上次點擊後 Δt 時的相對效率 η(Δt)/η0 / relative efficiency Δt after a click."""
+        dt = np.asarray(dt_s, dtype=float)
+        if self.memory == "recovery" and self.recovery_time_s > 0:
+            return np.asarray(-np.expm1(-np.maximum(dt, 0.0) / self.recovery_time_s))
+        if self.memory in ("non_paralyzable", "paralyzable"):
+            return np.asarray((dt >= self.recovery_time_s).astype(float))
+        return np.ones_like(dt)
+
+    def sample_jitter(self, rng: np.random.Generator, size: int | tuple[int, ...]) -> NDArray[np.float64]:
+        """Δ ~ N(0, σ²) ⊕ 指數尾（權重 w、時間常數 τ_tail）/ Gaussian core plus exponential tail."""
+        out: NDArray[np.float64] = rng.normal(0.0, 1.0, size) * self.jitter_sigma_s
+        if self.jitter_tail_weight > 0 and self.jitter_tail_time_s > 0:
+            tail = rng.random(size) < self.jitter_tail_weight
+            out = out + tail * rng.exponential(self.jitter_tail_time_s, size)
+        return out
+
+    def pnr_povm(self, n_max: int, window_s: float) -> NDArray[np.float64]:
+        """PNR POVM 對角元素 Π[k, n]，k = 0..levels（最後一級為 ≥ levels）/ PNR POVM diagonals.
+
+        暗計數：每個視窗至多一次泊松暗計數，使讀數 +1 / at most one dark count adds one.
+        """
+        from math import comb
+
+        levels = max(self.pnr_levels, 1)
+        eta = self.efficiency
+        p_d = self.dark_probability(window_s)
+        pk = np.zeros((levels + 1, n_max + 1))
+        for n in range(n_max + 1):
+            for k in range(n + 1):
+                pk[min(k, levels), n] += comb(n, k) * eta**k * (1.0 - eta) ** (n - k)
+        out = (1.0 - p_d) * pk
+        out[1:] += p_d * pk[:-1]
+        out[levels] += p_d * pk[levels]
+        return out
 
     def dark_probability(self, window_s: float) -> float:
         """p_d = 1 − exp(−R_dc t)（小 t 時 ≈ R_dc t）/ dark-count probability per window."""

@@ -34,10 +34,11 @@ from qcsope.engines.t0.network import NetworkBuilder, PortMode
 from qcsope.errors import BackendError
 from qcsope.hardware import RealizedDevice, RuntimeState
 from qcsope.physics.base import DetectorResponse, SourceEmission
+from qcsope.physics.detectors.dynamics import apply_memory
 from qcsope.physics.env_model import EnvironmentModel
 from qcsope.physics.environment import EnvironmentSample
 from qcsope.results.decode import SHOT_CLASSES, classify_clicks
-from qcsope.results.events import CAUSE_DARK, CAUSE_MULTI, CAUSE_PHOTON, EventBatch
+from qcsope.results.events import CAUSE_AFTERPULSE, CAUSE_DARK, CAUSE_MULTI, CAUSE_PHOTON, EventBatch
 
 __all__ = [
     "BatchPhysics",
@@ -249,12 +250,27 @@ def sample_events(
         ph = detected[:, j] > 0
         dk = dark[:, j] & ~ph
         t_ph = shot_ids[ph] * period_s + phys.arrival_s[d] + resp.jitter_sigma_s * jitter[ph, j]
+        if resp.jitter_tail_weight > 0 and resp.jitter_tail_time_s > 0:
+            tail = rng.random(t_ph.size) < resp.jitter_tail_weight
+            t_ph = t_ph + tail * rng.exponential(resp.jitter_tail_time_s, t_ph.size)
         t_dk = shot_ids[dk] * period_s + start + width * u[dk, j]
         cause_ph = np.where(detected[ph, j] >= 2, CAUSE_MULTI, CAUSE_PHOTON)
-        shots_l += [shot_ids[ph], shot_ids[dk]]
-        dets_l += [np.full(int(ph.sum()), j), np.full(int(dk.sum()), j)]
-        t_l += [t_ph, t_dk]
-        cause_l += [cause_ph, np.full(int(dk.sum()), CAUSE_DARK)]
+        s_j = np.concatenate([shot_ids[ph], shot_ids[dk]])
+        t_j = np.concatenate([t_ph, t_dk])
+        c_j = np.concatenate([cause_ph, np.full(int(dk.sum()), CAUSE_DARK)])
+        if resp.memory != "none" or resp.afterpulse_probability > 0:
+            # 探測器記憶跨 shot（spec §7.12、§7.16）/ detector memory across shots
+            order_j = np.argsort(t_j, kind="stable")
+            s_j, t_j, c_j = s_j[order_j], t_j[order_j], c_j[order_j]
+            keep, ap = apply_memory(t_j, resp, rng)
+            ap = ap[ap < (first_shot + n_shots) * period_s]
+            s_j = np.concatenate([s_j[keep], np.floor(ap / period_s).astype(np.int64)])
+            t_j = np.concatenate([t_j[keep], ap])
+            c_j = np.concatenate([c_j[keep], np.full(ap.size, CAUSE_AFTERPULSE)])
+        shots_l.append(s_j)
+        dets_l.append(np.full(s_j.size, j))
+        t_l.append(t_j)
+        cause_l.append(c_j)
     shot = np.concatenate(shots_l).astype(np.int64)
     order = np.lexsort((np.concatenate(t_l), shot))
     return EventBatch(
@@ -277,12 +293,20 @@ def environment_samples(
     if settings.environment is not None:
         return [(n_shots, settings.environment)]
     model = EnvironmentModel.from_device(rd)
-    stochastic = bool(model.stds) or bool(model.stages)
+    stochastic = model.stochastic
     n_b = max(1, min(settings.env_batches, n_shots)) if stochastic else 1
     sizes = [n_shots // n_b + (1 if i < n_shots % n_b else 0) for i in range(n_b)]
     rt = pir_runtime(rd, pir)
+    # 共享過程：每個 batch 取同一條軌跡在其起始時間的值 / shared trajectory at each batch start
+    period = shot_period(pir)
+    starts = np.cumsum([0, *sizes[:-1]]) * period
+    paths = model.sample_processes(np.asarray(starts, dtype=float), make_generator(seed, (3,)))
     out = []
     for b, size in enumerate(sizes):
-        env = model.sample(make_generator(seed, (1, b)), rt) if stochastic else model.nominal()
+        if stochastic:
+            now = {k: float(v[b]) for k, v in paths.items()}
+            env = model.sample(make_generator(seed, (1, b)), rt, now)
+        else:
+            env = model.nominal()
         out.append((size, env))
     return out

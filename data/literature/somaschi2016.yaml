@@ -1,0 +1,33 @@
+# Somaschi et al., "Near-optimal single-photon sources in the solid state", Nat. Photon. 10, 340 (2016)
+# arXiv:1510.06499（核對於 2026-11-28 / checked 2026-11-28）
+paper: Somaschi2016
+doi: 10.1038/nphoton.2016.23
+arxiv: "1510.06499"
+data:
+  - key: C4_M
+    quantity: indistinguishability
+    value: 0.9956
+    uncertainty: 0.0045
+    tolerance: 0.003
+    conditions: {corrected_for: g2, uncorrected: 0.989, excitation: cross-polarised resonant, pulse: 15 ps}
+    source: "abstract and p. 7 (M = 0.9956 ± 0.0045 with g2 correction, 0.989 ± 0.004 without)"
+    verified: true
+    verified_by: Claude (arXiv abstract and full text)
+    verified_on: 2026-11-28
+  - key: C4_g2
+    quantity: g2_zero
+    value: 0.0028
+    uncertainty: 0.0012
+    tolerance: 0.003
+    conditions: {excitation: cross-polarised resonant, pulse: 15 ps, occupation_pX: 0.23}
+    source: "abstract and p. 7 (g(2)(0) = 0.0028 ± 0.0012)"
+    verified: true
+    verified_by: Claude (arXiv abstract and full text)
+    verified_on: 2026-11-28
+model:
+  from_paper:
+    radiative_lifetime: {value: 150, unit: ps}       # "radiative lifetime down to 150 ps"
+    pulse_fwhm: {value: 15, unit: ps}
+  fitted:
+    pure_dephasing_rate_0K: {value: 0.0147, unit: 1/ns}
+    reexcitation_coefficient: 0.028
