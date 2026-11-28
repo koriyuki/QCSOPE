@@ -31,6 +31,7 @@ from qcsope.compiler.pir import PhysicalIR
 from qcsope.engines.t0.detection import capture_probability, click_pattern_distribution, detector_occupations
 from qcsope.engines.t0.fock import FockEngine, MixedInput
 from qcsope.engines.t0.network import NetworkBuilder, PortMode
+from qcsope.engines.t0.wavepacket import ExponentialWavepacket, overlap
 from qcsope.errors import BackendError
 from qcsope.hardware import RealizedDevice, RuntimeState
 from qcsope.physics.base import DetectorResponse, SourceEmission
@@ -166,10 +167,16 @@ def batch_physics(
     for combo in itertools.product(*[sorted(e.distribution.items()) for e in emissions]):
         w = math.prod(p for _, p in combo)
         photons = []
+        origin: list[int] = []
         for k, (config, _) in enumerate(combo):
             for j, n_j in enumerate(config):
                 photons.extend([eye[offsets[k] + j]] * n_j)
-        inputs.append(MixedInput(w, tuple(photons)))
+                origin.extend([k] * n_j)
+        inp = MixedInput(w, tuple(photons))
+        if len(set(origin)) >= 2:
+            inputs.extend(_distinguishable(inp, origin, emissions))
+        else:
+            inputs.append(inp)
     occ = detector_occupations(net, inputs, FockEngine(opts.max_photons), tuple(windows))
     det_ids = list(occ.detectors)
     col = occ.mode_detector
@@ -193,6 +200,50 @@ def batch_physics(
         {d: windows.get(d, (0.0, shot_period(pir))) for d in det_ids},
         tuple(effects),
     )
+
+
+def _distinguishable(
+    inp: MixedInput, origin: Sequence[int], emissions: Sequence[SourceEmission]
+) -> list[MixedInput]:
+    """不同光源的光子：波包 Gram 矩陣 + 正交雜質（x = √M）/ photons from different sources.
+
+    同一次發射的光子共享內部態與雜質分支；量子點以指數波包（γ = 1/τ、頻率偏移）表示。
+    每個發射以機率 x_k = √M_k 處於其波包，否則處於與其他發射正交的私有模式。
+    Photons of one emission share the internal state and the impurity branch; QDs use exponential
+    wavepackets. Emission k is in its wavepacket with probability √M_k, otherwise private.
+    """
+    kinds = sorted(set(origin))
+    packets: dict[int, ExponentialWavepacket | None] = {}
+    purity: dict[int, float] = {}
+    for k in kinds:
+        em = emissions[k]
+        tau = em.emission_delay_s
+        omega = 2.0 * math.pi * float(em.internal.get("frequency_offset_hz", 0.0))
+        packets[k] = ExponentialWavepacket(1.0 / tau, 0.0, omega) if tau > 0 else None
+        m = float(em.internal.get("indistinguishability", em.internal.get("purity", 1.0)))
+        purity[k] = math.sqrt(max(min(m, 1.0), 0.0))
+    impure = [k for k in kinds if purity[k] < 1.0]
+    n = len(origin)
+    out: list[MixedInput] = []
+    for mask in itertools.product((True, False), repeat=len(impure)):
+        private = {k for k, good in zip(impure, mask, strict=True) if not good}
+        w = inp.weight * math.prod(purity[k] if k not in private else 1.0 - purity[k] for k in impure)
+        if w <= 0.0:
+            continue
+        gram = np.eye(n, dtype=np.complex128)
+        for i in range(n):
+            for j in range(i + 1, n):
+                ki, kj = origin[i], origin[j]
+                if ki == kj:
+                    gram[i, j] = 1.0
+                elif ki in private or kj in private:
+                    gram[i, j] = 0.0
+                else:
+                    pa, pb = packets[ki], packets[kj]
+                    gram[i, j] = overlap(pa, pb) if pa is not None and pb is not None else 1.0
+                gram[j, i] = np.conj(gram[i, j])
+        out.append(MixedInput(w, inp.photons, gram))
+    return out
 
 
 def exact_outcomes(

@@ -1,0 +1,32 @@
+# Zhai et al., "Quantum interference of identical photons from remote GaAs quantum dots",
+# Nat. Nanotechnol. 17, 829 (2022); arXiv:2106.03871（核對於 2026-11-28 / checked 2026-11-28）
+paper: Zhai2022
+doi: 10.1038/s41565-022-01131-2
+arxiv: "2106.03871"
+data:
+  - key: C5
+    quantity: hom_visibility_remote_qd
+    value: 0.930
+    uncertainty: 0.008
+    tolerance: 0.03
+    conditions: {pulse: 6 ps, psb_filter: 22 GHz, temporal_postselection: none}
+    source: "abstract (93.0 ± 0.8 %); Eq. (1) V = 1/(1 + 2π(Δν_H + Δν_S) τ_r)"
+    verified: true
+    verified_by: Claude (arXiv full text)
+    verified_on: 2026-11-28
+  - key: C5_single
+    quantity: hom_visibility_same_qd
+    value: 0.982
+    uncertainty: 0.013
+    tolerance: 0.03
+    conditions: {qd: QD2, delay: 13 ns, corrected_for: g2 and setup}
+    source: "p. 2 (V_13ns = 98.2 ± 1.3 %)"
+    verified: true
+    verified_by: Claude (arXiv full text)
+    verified_on: 2026-11-28
+model:
+  from_paper:
+    radiative_lifetime: {value: 256, unit: ps}            # 1/Γ2 = 256 ps
+    pure_dephasing_rate: {value: 34, unit: 1/us}          # Γ* = 34 ± 25 MHz（Δν_H = Γ*/π = 11 MHz）
+    spectral_fluctuation_fwhm: {value: 34, unit: MHz}     # Δν_S，每個量子點 Lorentzian / Lorentzian per QD
+  fitted: {}

@@ -5,6 +5,14 @@
 
 ## [Unreleased]
 
+### CP5 — 多光子引擎 · Multi-photon engine
+
+- Fock 引擎支援部分可區分光子：內部態 Gram 矩陣 G = A†A（`internal_coordinates`）擴展光子向量，無損時直接用 S、有損時才擴張 · partial distinguishability via the internal Gram matrix
+- `distinguishability_branches`：正交雜質模型（x = √M）把不純光子拆成私有模式分支 · orthogonal-impurity branches
+- `qcsope.engines.t0.wavepacket`：指數（量子點）與高斯（SPDC）波包、偏振的解析重疊與 Gram 矩陣 · analytic wavepacket overlaps
+- `VirtualBackend`：不同光源的光子自動以波包（τ_rad、頻率偏移）與不可區分性標記；同一發射共享內部態 · executor marks photons from different sources
+- 測試 AC-05.1–AC-05.5：HOM、Glynn 與 Ryser 對照、獨立多項式狀態向量比對（含損耗）、延遲掃描 dip 寬度、Menssen 2017 三光子相位、Zhai 2022 遠端量子點 HOM（C5）預測、6 光子 12 模式效能 · acceptance tests incl. Menssen triad and Zhai remote-QD HOM
+
 ### CP4 — 光源與探測器 · Sources and detectors
 
 - 量子點 L1：γ*(T)、B²(T)（super-ohmic 聲子）、頻譜擴散等效速率、M_ZPL、聲子邊帶濾波、雷射漏光；`properties()`、`hom_visibility()` · QD L1 with temperature, phonons and spectral diffusion
