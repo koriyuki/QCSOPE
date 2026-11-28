@@ -1,0 +1,27 @@
+# Chen et al., "Heralded three-photon entanglement from a single-photon source on a photonic chip",
+# PRL 132, 130603 (2024); arXiv:2307.02189（核對於 2026-11-28 / checked 2026-11-28）
+paper: Chen2024
+doi: 10.1103/PhysRevLett.132.130603
+arxiv: "2307.02189"
+data:
+  - key: C12
+    quantity: heralded_ghz3_fidelity
+    value: 0.573
+    uncertainty: 0.024
+    tolerance: 0.05
+    conditions:
+      source: "QD, resonant π pulse, frequency converted to 1550 nm, demultiplexed into 6 modes"
+      circuit: "12-mode programmable SiN chip; heralds: one photon in each of modes 7, 8, 9, vacuum in 10"
+      postselection: "six-fold coincidence (one photon per qubit)"
+      population_P: "0.758 ± 0.025"
+      coherence_C: "0.389 ± 0.040"
+    source: "abstract; text after Fig. 3: F = (P + C)/2"
+    verified: true
+    verified_by: Claude (arXiv full text)
+    verified_on: 2026-11-28
+model:
+  from_paper:
+    g2: 0.028
+    hom_visibility_photon1_vs_others: [0.883, 0.86, 0.86, 0.88, 0.87]
+    single_photon_purity: 0.974
+  fitted: {}

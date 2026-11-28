@@ -63,13 +63,14 @@ class ThresholdDetector(PhysicalComponent):
     def derive_dynamics(
         self, params: ParamMap, env: EnvironmentSample, wavelength_m: float
     ) -> DetectorResponse:
+        pnr = self.settings.get("pnr", "false") == "true"
+        levels = int(self._opt(params, "pnr_levels") or (8 if pnr else 1))
         if self.fidelity == "L0":
-            return DetectorResponse(1.0, 0.0, 0.0, self.id, self.fidelity, ())
+            # 理想：η = 1、無暗計數；PNR 設定保留（決定讀數空間）/ ideal, PNR setting kept
+            return DetectorResponse(1.0, 0.0, 0.0, self.id, self.fidelity, (), pnr, levels)
         eta = self._get(params, "system_efficiency")
         r_dc = self.dark_count_rate(params, env)
         jitter = (self._opt(params, "timing_jitter_fwhm") or 0.0) * FWHM_TO_SIGMA
-        pnr = self.settings.get("pnr", "false") == "true"
-        levels = int(self._opt(params, "pnr_levels") or (8 if pnr else 1))
         mem = self.memory_parameters(params) if self.fidelity == "L2" else {}
         return DetectorResponse(
             eta,

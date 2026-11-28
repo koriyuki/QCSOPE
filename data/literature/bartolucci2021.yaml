@@ -1,0 +1,34 @@
+# Bartolucci et al., "Creation of entangled photonic states using linear optics", arXiv:2106.13825
+# (2021)（核對於 2026-11-28 / checked 2026-11-28）。C11 的原始方案見 Varnava, Browne & Rudolph,
+# PRL 100, 060502 (2008)；此處以 Bartolucci Table I 的一般式核對。/ C11 checked against Table I.
+paper: Bartolucci2021
+doi: 10.48550/arXiv.2106.13825
+arxiv: "2106.13825"
+data:
+  - key: C11
+    quantity: ghz3_herald_probability
+    value: 0.03125
+    uncertainty: null
+    tolerance: 1.0e-9
+    conditions:
+      fidelity: L0
+      photons: 6
+      scheme: "Fig. 10: n 1-primates fused in a ring by photon-subtraction fusions, no bleeding"
+      general: "p = 1/2^(2n−1); n = 2 gives 1/8 (Bell pair on predetermined modes)"
+    source: "Table I; Sec. VI A; '6 of which are converted to a 3-GHZ state (p = 1/32)'"
+    verified: true
+    verified_by: Claude (arXiv full text)
+    verified_on: 2026-11-28
+  - key: bell_pair_predetermined_modes
+    quantity: bell_pair_herald_probability
+    value: 0.125
+    uncertainty: null
+    tolerance: 1.0e-9
+    conditions: {fidelity: L0, photons: 4}
+    source: "Sec. VI A: success probability 1/8 for n = 2 without bleeding"
+    verified: true
+    verified_by: Claude (arXiv full text)
+    verified_on: 2026-11-28
+model:
+  from_paper: {}
+  fitted: {}

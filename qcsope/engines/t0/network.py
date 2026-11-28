@@ -76,6 +76,7 @@ class NetworkBuilder:
         self.fidelity = dict(fidelity or {})
         self._models: dict[str, PhysicalComponent] = {}
         self._actions: dict[str, ComponentAction] = {}
+        self._open_outputs: frozenset[str] = frozenset()
 
     # -- components ------------------------------------------------------------------------------
     def model(self, cid: str) -> PhysicalComponent:
@@ -161,18 +162,17 @@ class NetworkBuilder:
         port = comp.port(pname)
         kind = port.kind if port is not None else ("optical_out" if pname.startswith("out") else "optical_in")
         if kind == "optical_out":
+            if mode.port in self._open_outputs:
+                # 基元的輸出 qubit 模式（不接探測器）/ a primitive's output-qubit mode (no detector)
+                self._record(acc, (mode.port, mode.pol), amp, delay)
+                return
             for e in self.rd.device.graph.outgoing(mode.port):
                 f, d = self._medium_factor(cid, e.length_m, e.medium)
                 self._propagate(PortMode(e.dst, mode.pol), amp * f, delay + d, acc, depth + 1)
             return
         act = self.action(cid)
         if isinstance(act, DetectorResponse):
-            # [振幅, Σ w·延遲, Σ w]（後兩者以實部儲存）/ [amplitude, Σ w·delay, Σ w] (real parts)
-            slot = acc.setdefault((cid, mode.pol), [0j, 0j, 0j])
-            w = abs(amp) ** 2
-            slot[0] += amp
-            slot[1] += w * delay
-            slot[2] += w
+            self._record(acc, (cid, mode.pol), amp, delay)
             return
         if not isinstance(act, ModeTransfer):
             raise BackendError(
@@ -199,10 +199,30 @@ class NetworkBuilder:
                 PortMode(f"{cid}.{p_out}", pol_out), amp * s, delay + act.group_delay_s[j], acc, depth + 1
             )
 
+    @staticmethod
+    def _record(
+        acc: dict[tuple[str, str], list[complex]], key: tuple[str, str], amp: complex, delay: float
+    ) -> None:
+        # [振幅, Σ w·延遲, Σ w]（後兩者以實部儲存）/ [amplitude, Σ w·delay, Σ w] (real parts)
+        slot = acc.setdefault(key, [0j, 0j, 0j])
+        w = abs(amp) ** 2
+        slot[0] += amp
+        slot[1] += w * delay
+        slot[2] += w
+
     def network(
-        self, starts: Sequence[PortMode], detector_modes: Sequence[tuple[str, str]] | None = None
+        self,
+        starts: Sequence[PortMode],
+        detector_modes: Sequence[tuple[str, str]] | None = None,
+        open_outputs: Sequence[str] = (),
     ) -> LinearOpticalNetwork:
-        """由起始模式到探測器模式的轉換矩陣 / transfer matrix from start modes to detector modes."""
+        """由起始模式到探測器模式（與開放輸出埠）的轉換矩陣 / transfer matrix to detector modes.
+
+        Args:
+            open_outputs: 不接探測器、作為輸出模式保留的埠（``元件.埠``），標籤為埠名 /
+                unconnected ports kept as output modes, labelled by the port name.
+        """
+        self._open_outputs = frozenset(open_outputs)
         cols: list[dict[tuple[str, str], list[complex]]] = []
         for st in starts:
             acc: dict[tuple[str, str], list[complex]] = {}

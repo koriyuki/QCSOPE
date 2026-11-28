@@ -14,7 +14,7 @@ from functools import cache
 import numpy as np
 from numpy.typing import NDArray
 
-__all__ = ["permanent_glynn", "permanent_ryser"]
+__all__ = ["permanent_glynn", "permanent_glynn_batch", "permanent_ryser"]
 
 _VECTOR_MAX_N = 12  # 以下以 δ 矩陣向量化 / up to this size the δ matrix is vectorized
 
@@ -63,6 +63,34 @@ def permanent_glynn(a: NDArray[np.complex128]) -> complex:
         sgn = -sgn
         total += sgn * complex(np.prod(row_sum))
     return complex(total / 2 ** (n - 1))
+
+
+def permanent_glynn_batch(a: NDArray[np.complex128], chunk: int = 16384) -> NDArray[np.complex128]:
+    """一批 n×n 矩陣的永久式（Glynn，δ 矩陣向量化）/ permanents of a batch of n×n matrices.
+
+    Args:
+        a: 形狀 (N, n, n) / shape (N, n, n).
+        chunk: 每次處理的矩陣數（限制記憶體）/ matrices per chunk (bounds memory).
+    """
+    a = np.asarray(a, dtype=np.complex128)
+    if a.ndim != 3 or a.shape[1] != a.shape[2]:
+        raise ValueError("batch permanent needs shape (N, n, n) / 需要 (N, n, n)")
+    n_mat, n = a.shape[0], a.shape[1]
+    if n == 0:
+        return np.ones(n_mat, dtype=np.complex128)
+    if n == 1:
+        return np.asarray(a[:, 0, 0].copy(), dtype=np.complex128)
+    if n == 2:
+        return np.asarray(a[:, 0, 0] * a[:, 1, 1] + a[:, 0, 1] * a[:, 1, 0], dtype=np.complex128)
+    if n > _VECTOR_MAX_N:
+        return np.array([permanent_glynn(x) for x in a], dtype=np.complex128)
+    delta, sign = _glynn_deltas(n)
+    out = np.empty(n_mat, dtype=np.complex128)
+    for s0 in range(0, n_mat, chunk):
+        blk = a[s0 : s0 + chunk]
+        prods = np.prod(np.einsum("dk,bkj->bdj", delta, blk), axis=2)  # (b, D)
+        out[s0 : s0 + chunk] = prods @ sign / 2 ** (n - 1)
+    return out
 
 
 def permanent_ryser(a: NDArray[np.complex128]) -> complex:

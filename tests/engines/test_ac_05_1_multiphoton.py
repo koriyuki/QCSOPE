@@ -219,9 +219,15 @@ def test_ac_05_4_two_photon_tritter(r: float) -> None:
 
 
 # ------------------------------------------------------------------------------ AC-05.5
+@pytest.mark.perf
 @pytest.mark.parametrize("loss", [1.0, 0.9])
 def test_ac_05_5_six_photons_twelve_modes_within_30_s(loss: float) -> None:
-    """6 光子 12 模式完整輸出分布 ≤ 30 s（無損與有損）/ full distribution within 30 s."""
+    """6 光子 12 模式完整輸出分布 ≤ 30 s（無損與有損）/ full distribution within 30 s.
+
+    標記 ``perf``：CI 在獨立步驟中序列執行、不計覆蓋率，量到的牆鐘時間才代表 §24.6 預算。
+    Marked ``perf``: CI runs it in its own serial step without coverage, so the wall-clock
+    time reflects the §24.6 budget rather than contention with parallel workers.
+    """
     u = unitary_group.rvs(12, random_state=4) * loss
     t0 = time.perf_counter()
     dist = FockEngine().output_distribution(_net(u), _ports(6, 12))

@@ -16,10 +16,15 @@ from qcsope.gatedefs import gate_matrix
 
 __all__ = [
     "basis_state",
+    "bell_state",
     "circuit_unitary",
+    "ghz_state",
+    "ideal_bell_measurement_effects",
+    "ideal_cz",
     "ideal_distribution",
     "ideal_measurement_effects",
     "ideal_output_state",
+    "ideal_type_ii_fusion_effects",
 ]
 
 ComplexMatrix = NDArray[np.complex128]
@@ -105,3 +110,43 @@ def ideal_measurement_effects(theta: float, phi: float) -> dict[str, ComplexMatr
     e0 = np.outer(psi, psi.conj())
     zero = np.zeros((2, 2), dtype=np.complex128)
     return {"0": e0, "1": np.eye(2, dtype=np.complex128) - e0, "erased": zero, "invalid": zero.copy()}
+
+
+def bell_state(xx: int, zz: int) -> NDArray[np.complex128]:
+    """Bell 態：XX = (−1)^xx、ZZ = (−1)^zz（Φ± 為 zz = 0、Ψ± 為 zz = 1）/ Bell state by stabilizer bits."""
+    s = 2**-0.5
+    sign = -1.0 if xx else 1.0
+    if zz == 0:
+        return np.array([s, 0, 0, sign * s], dtype=np.complex128)
+    return np.array([0, s, sign * s, 0], dtype=np.complex128)
+
+
+def ghz_state(n: int) -> NDArray[np.complex128]:
+    """(|0…0⟩ + |1…1⟩)/√2."""
+    v = np.zeros(2**n, dtype=np.complex128)
+    v[0] = v[-1] = 2**-0.5
+    return v
+
+
+def ideal_cz() -> ComplexMatrix:
+    """diag(1, 1, 1, −1)."""
+    return _TWO_QUBIT["cz"].copy()
+
+
+def ideal_bell_measurement_effects(weights: dict[tuple[int, int], float]) -> dict[str, ComplexMatrix]:
+    """部分 Bell 量測：outcome ``success_xx{a}_zz{b}`` 的 effect = w_ab |B_ab⟩⟨B_ab|。
+    Partial Bell measurement: each success effect is w_ab times the Bell projector."""
+    return {
+        f"success_xx{a}_zz{b}": w * np.outer(bell_state(a, b), bell_state(a, b).conj())
+        for (a, b), w in weights.items()
+    }
+
+
+def ideal_type_ii_fusion_effects() -> dict[str, ComplexMatrix]:
+    """理想 type-II fusion：成功時投影到 Φ±；失敗時測得 Z_A、Z_B（|01⟩ 或 |10⟩）。
+    Ideal type-II fusion: success projects onto Φ±, failure measures Z_A and Z_B."""
+    out = ideal_bell_measurement_effects({(0, 0): 1.0, (1, 0): 1.0})
+    for a, b in ((0, 1), (1, 0)):
+        v = basis_state(f"{a}{b}")
+        out[f"fail_z{a}{b}"] = np.outer(v, v.conj())
+    return out
