@@ -7,6 +7,11 @@ Ideal gate matrices. Importable only by validation and the abstract tiers T2/T3 
 physics、compiler、backends、通道萃取、results）就拋出 ``IdealLeakError``。
 With ``QCSOPE_FORBID_IDEAL=1`` every function inspects the call stack and raises ``IdealLeakError``
 when called from a physical tier.
+
+由呼叫者往上檢查堆疊時，先遇到抽象層 T3 引擎（``qcsope.engines.t3``）就允許：T3 是唯一允許「理想閘 +
+錯誤通道」的執行層（§8.5），由後端啟動也一樣。Walking up the stack, reaching the abstract T3 engine
+first allows the call: T3 is the only tier allowed "ideal gate + error channel" (§8.5), even when a
+backend started it.
 """
 
 from __future__ import annotations
@@ -20,7 +25,7 @@ from numpy.typing import NDArray
 
 from qcsope.errors import IdealLeakError
 
-__all__ = ["FORBIDDEN_CALLERS", "gate_matrix", "u3_matrix"]
+__all__ = ["ABSTRACT_TIERS", "FORBIDDEN_CALLERS", "gate_matrix", "u3_matrix"]
 
 ComplexMatrix = NDArray[np.complex128]
 
@@ -34,6 +39,9 @@ FORBIDDEN_CALLERS: tuple[str, ...] = (
     "qcsope.results",
 )
 
+#: 允許使用理想閘的抽象執行層（往上檢查時遇到即停止）/ abstract tiers allowed to use ideal gates.
+ABSTRACT_TIERS: tuple[str, ...] = ("qcsope.engines.t3",)
+
 
 def _guard() -> None:
     if os.environ.get("QCSOPE_FORBID_IDEAL") != "1":
@@ -43,6 +51,8 @@ def _guard() -> None:
         f = frame.f_back.f_back if frame is not None and frame.f_back is not None else None
         while f is not None:
             mod = str(f.f_globals.get("__name__", ""))
+            if any(mod == p or mod.startswith(p + ".") for p in ABSTRACT_TIERS):
+                return
             if any(mod == p or mod.startswith(p + ".") for p in FORBIDDEN_CALLERS):
                 raise IdealLeakError(
                     f"物理層模組 {mod} 呼叫了理想閘矩陣",

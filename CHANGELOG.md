@@ -5,6 +5,18 @@
 
 ## [Unreleased]
 
+### CP12 — 邏輯層與有 QEC 的演算法 · Logical layer and algorithms with QEC
+
+- `qcsope.engines.t3`：`PauliChannel`（n qubit 機率向量；組合、張量積、邊際、以 Pauli 特徵值 λ^t 做非整數時間縮放、抽樣）與批次軌跡態向量引擎 `T3Engine`（`qcsope.engines.t3.engine`；psi[S, 2, …, 2]，中途量測、`reset`、`rz_if` 逐 shot 處理；理想邏輯動作 ∘ 邏輯錯誤通道）· T3 engine
+- `qcsope.logical.lowering`：降階到 {Pauli, H, S, T, CNOT, 量測}；`rz(kπ/4)` → Clifford／T，其他角度以 Ross–Selinger 合成計 T ≈ 3 log₂(1/ε)；rx／ry／u／cz／swap／ccx（7 T）／ccz／cswap 分解；`op_cost` · Clifford + T lowering
+- `qcsope.logical.model`：`LogicalErrorModel`（`per_op` 的 idle／h／s／cnot／t／measure Pauli 通道、`time_per_op_s`、`derived_from`、`verdict`、`traces`、`total_resources`、`warnings`、`LogicalErrorModel.ideal()`）與 `build_logical_error_model(device, d, decoder, shots, …)`：d × d × d 與 (d+2) 記憶實驗（含解碼延遲回饋）→ primal／dual 空間切面 → X／Z／Y，時間切面 → lattice surgery（2 週期）的 ZZ／XX parity 錯誤；量測取每層失敗率；T = π/4 基底量測 instrument（排除 erasure 後重試）+ GHZ-3 qubit Pauli 錯誤 → Z 錯誤；`distill_15to1`（35 p³，接受率 1 − 15p）；每個記憶實驗寫成 run bundle（`manifest.json`、`qec/memory.json`、`provenance.jsonl`，id 由內容雜湊）· logical error model
+- 資源報告 `LogicalResourceReport`：邏輯 qubit、峰值 patch（含 lattice surgery 輔助與 15-to-1 工廠）、週期、機器時間、光子（含多工）、光源（GHZ-3 產生器 × M）、fusion、資源態、T 數、magic state 數；spec 寫的是 `HardwareResourceReport`，但 QEC 層的用量是 patch·週期的統計量，因此用新的型別 · resource reports
+- 後端：`VirtualBackend(tier="T3", qec=QECOptions(d=3))`（`qcsope.compiler.QECOptions`，`CompileOptions.qec`），可傳 `logical_error_model=` 直接使用；`Result.manifest`：`tier = "T3"`、`abstraction_level = "logical"`、`warnings`（高於閾值 → `QEC-W001`；d 與 d+2 不顯著 → `QEC-W002`）、`derived_from`、`resources`、`logical_error_model`；`Result.trace(i)`、`Result.trace_summary()`，run bundle 寫入 `provenance.jsonl` · T3 backend
+- `qcsope.qec.experiment`：`logical_failure_samples`（保留 primal／dual 與時間切面）、共用的 `threshold_verdict` 與 `RING6_ERASURE_THRESHOLD`；泵浦漂移近似步驟改標為 T2 → T2，使 T3 的近似鏈連續 · QEC helpers
+- 理想閘隔離：`qcsope.gatedefs` 的堆疊檢查遇到 `qcsope.engines.t3` 即允許（T3 是唯一允許理想閘 + 錯誤通道的層）；import 合約只忽略 `qcsope.backends.t3 -> qcsope.engines.t3.engine` 這一條邊；`qcsope.logical` 加入不得匯入理想閘的模組 · ideal isolation
+- 測試 AC-12.1–AC-12.6（`tests/logical`）：每個通道追溯到存在的 run bundle、bundle 可重現；邏輯錯誤為 0 時 Shor（iterative、textbook）與 Grover-2／3 = 理想（5σ）；低於閾值（SNSPD 99.5 %）時有 QEC 的 P(r 正確) 下界高於無 QEC 每次嘗試成功率的上界（相同多工；nightly 版以 T1 實際量測）；高於閾值（97 %）時 QEC-W001，`literature_2026`（nightly）亦然；蒸餾開／關的資源報告；T3 trace 經 T0 → T1 → T2 → T3，含 fusion／GHZ-3 元件、參數來源層與 instrument 雜湊；`QCSOPE_FORBID_IDEAL=1` 下的 T3 執行 · acceptance tests
+- 已知限制：H、S 的錯誤率取同一記憶實驗（未模擬晶格變形的圖樣）；lattice surgery 以時間切面失敗近似合併的 parity 錯誤；各操作與 patch 的邏輯錯誤彼此獨立；排程為依序執行（無平行）；15-to-1 工廠大小（16 patch、6 週期）是建模假設 · known limitations
+
 ### CP11 — FBQC 表面碼 · FBQC surface code
 
 - `qcsope.engines.t2`：Aaronson–Gottesman stabilizer tableau（uint64 位元封裝，一般 Pauli 量測）與向量化 Pauli-frame 模擬器（X／Z／erasure 遮罩為 uint64[n, ⌈shots/64⌉]，Pauli 與 erasure 注入，量測回傳相對無雜訊參考的翻轉）· T2 tableau and frame simulator

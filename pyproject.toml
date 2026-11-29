@@ -131,8 +131,13 @@ source_modules = [
     "qcsope.results",
     "qcsope.engines.t2",
     "qcsope.qec",
+    "qcsope.logical",
 ]
 forbidden_modules = ["qcsope.gatedefs", "qcsope.validation"]
+# CP12：T3 是唯一允許「理想閘 + 錯誤通道」的層（spec §8.5）；後端只能經由這一個入口使用它
+# CP12: T3 is the only tier allowed "ideal gate + error channel" (spec §8.5); the backend reaches it
+# through this single entry point only
+ignore_imports = ["qcsope.backends.t3 -> qcsope.engines.t3.engine"]
 
 [[tool.importlinter.contracts]]
 id = "layers"

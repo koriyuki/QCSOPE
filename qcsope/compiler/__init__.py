@@ -11,6 +11,7 @@ from qcsope.compiler.compile import (
     COMPILER_VERSION,
     CompiledProgram,
     CompileOptions,
+    QECOptions,
     compile_circuit,
     compile_measurement,
 )
@@ -23,6 +24,7 @@ __all__ = [
     "CompiledProgram",
     "MBQCProgram",
     "PhysicalIR",
+    "QECOptions",
     "compile_circuit",
     "compile_mbqc",
     "compile_measurement",

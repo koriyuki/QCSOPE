@@ -39,6 +39,7 @@ __all__ = [
     "COMPILER_VERSION",
     "CompileOptions",
     "CompiledProgram",
+    "QECOptions",
     "compile_circuit",
     "compile_measurement",
     "source_wavelength",
@@ -48,6 +49,33 @@ COMPILER_VERSION = "0.3.0"
 DEFAULT_WINDOW_S = 1e-9
 _SINGLE = {"h", "x", "y", "z", "s", "sdg", "t", "tdg", "rx", "ry", "rz", "u"}
 _MULTI = {"cx", "cz", "ccx", "ccz", "swap", "cswap"}
+
+
+@dataclass(frozen=True)
+class QECOptions:
+    """有 QEC 執行（T3）的選項（spec §10.1、§15；CP12）/ options for runs with QEC (T3).
+
+    Attributes:
+        d: 碼距 / code distance.
+        resource: FBQC 資源態網路（``ring6_encoded22`` 為預設）/ FBQC resource-state network.
+        decoder: ``"union_find"`` 或 ``"mwpm"``。
+        shots: 推導邏輯錯誤模型時每個記憶實驗的 shot 數 / shots per memory experiment.
+        distillation: ``"none"`` 或 ``"15to1"``（T 閘的 magic state 蒸餾）/ T-state distillation.
+        fusion_kind: 物理 fusion 種類 / physical fusion kind.
+        seed: 記憶實驗的 seed / memory-experiment seed.
+        run_dir: 記憶實驗 run bundle 的根目錄 / root directory of the memory-experiment run bundles.
+        synthesis_epsilon: 非 Clifford+T 角度的合成誤差 / synthesis error of arbitrary angles.
+    """
+
+    d: int = 3
+    resource: Literal["ring6", "ring6_encoded22"] = "ring6_encoded22"
+    decoder: Literal["union_find", "mwpm"] = "union_find"
+    shots: int = 2000
+    distillation: Literal["none", "15to1"] = "none"
+    fusion_kind: str = "II_boosted"
+    seed: int = 0
+    run_dir: str = "runs"
+    synthesis_epsilon: float = 1e-4
 
 
 @dataclass(frozen=True)
@@ -92,6 +120,7 @@ class CompileOptions:
     route: Literal["auto", "direct", "mbqc"] = "auto"
     max_node_degree: int | Literal["auto"] | None = "auto"
     max_stream_width: int = 24
+    qec: QECOptions | None = None
 
 
 @dataclass(frozen=True)

@@ -51,7 +51,9 @@ from qcsope.qec.lattice import FBQCLattice, Resource, build_fbqc_lattice
 from qcsope.results.result import Estimate
 
 __all__ = [
+    "RING6_ERASURE_THRESHOLD",
     "DeviceQECModel",
+    "LogicalFailureSamples",
     "QECResult",
     "SweepPoint",
     "crossing_threshold",
@@ -59,10 +61,15 @@ __all__ = [
     "direct_fusion_erasures",
     "erasure_only_threshold",
     "lattice_model",
+    "logical_failure_samples",
     "memory_experiment",
     "per_round",
     "run_memory",
+    "threshold_verdict",
 ]
+
+#: 6-ring 網路的 erasure 閾值（Bartolucci 2023：≈ 12 %；本實作 12.05 %）/ the 6-ring erasure threshold
+RING6_ERASURE_THRESHOLD = 0.1198
 
 
 # ------------------------------------------------------------------------------ device model
@@ -259,7 +266,7 @@ def lattice_model(
     units = np.concatenate([lattice.primal_fusion, lattice.dual_fusion]).astype(np.int64)
     grp = CorrelatedErrorGroup(edges, q, "erase", "env:pump_power_factor", p_conditional=c, units=units)
     step = ApproximationStep(
-        "T1",
+        "T2",
         "T2",
         "pump_drift_moment_matching",
         ("environment_fast_fluctuations_averaged",),
@@ -331,16 +338,106 @@ def run_memory(
     software seconds per shot. 成長步數取 primal/dual 的最大值（兩個解碼器並行）/ growth is the max
     of the two parallel decoders."""
     cut = list(cuts) if cuts is not None else list(lattice.spatial_cuts)
+    lp, ld, growth, clusters, wall = _decode_both(lattice, lem, decoder, shots, rng, use_weights, cut)
+    fails = lp.any(axis=1) | ld.any(axis=1)
+    return fails, growth, clusters, wall
+
+
+def _decode_both(
+    lattice: FBQCLattice,
+    lem: LatticeErrorModel,
+    decoder: Decoder,
+    shots: int,
+    rng: np.random.Generator,
+    use_weights: bool,
+    cut: Sequence[int],
+) -> tuple[NDArray[np.bool_], NDArray[np.bool_], NDArray[np.float64], NDArray[np.float64], float]:
     ep_, fp_, ed_, fd_ = lem.sample(shots, rng)
     wp, wd = (m.weights() for m in lem.edge_models()) if use_weights else (None, None)
     t0 = time.perf_counter()
-    lp, sp = decode_batch(decoder, lattice.primal, fp_, ep_, wp, cut)
-    ld, sd = decode_batch(decoder, lattice.dual, fd_, ed_, wd, cut)
+    lp, sp = decode_batch(decoder, lattice.primal, fp_, ep_, wp, list(cut))
+    ld, sd = decode_batch(decoder, lattice.dual, fd_, ed_, wd, list(cut))
     wall = (time.perf_counter() - t0) / max(1, shots)
-    fails = lp.any(axis=1) | ld.any(axis=1)
     growth = np.array([max(a.growth_steps, b.growth_steps) for a, b in zip(sp, sd, strict=True)], dtype=float)
     clusters = np.array([a.clusters + b.clusters for a, b in zip(sp, sd, strict=True)], dtype=float)
-    return fails, growth, clusters, wall
+    return lp, ld, growth, clusters, wall
+
+
+@dataclass(frozen=True)
+class LogicalFailureSamples:
+    """逐 shot 的邏輯失敗（primal 與 dual 分開、每個切面分開）/ per-shot logical failures.
+
+    Attributes:
+        primal, dual: bool[S, 3]：維度 0、1（空間）與 2（時間）切面上的非平凡錯誤鏈 / nontrivial
+            chains across the spatial (0, 1) and time (2) cuts of each graph.
+        latency: 延遲統計 / latency statistics.
+        lattice_model: 使用的晶格錯誤模型 / the lattice model used.
+    """
+
+    primal: NDArray[np.bool_]
+    dual: NDArray[np.bool_]
+    latency: LatencyStats
+    lattice_model: LatticeErrorModel
+
+    @property
+    def shots(self) -> int:
+        return int(self.primal.shape[0])
+
+    def spatial(self) -> tuple[NDArray[np.bool_], NDArray[np.bool_]]:
+        """(primal, dual) 的空間切面失敗 / spatial-cut failures."""
+        return self.primal[:, :2].any(axis=1), self.dual[:, :2].any(axis=1)
+
+    def temporal(self) -> tuple[NDArray[np.bool_], NDArray[np.bool_]]:
+        """(primal, dual) 的時間切面失敗（lattice surgery 的 parity 量測錯誤）/ time-cut failures."""
+        return self.primal[:, 2], self.dual[:, 2]
+
+
+def logical_failure_samples(
+    lattice: FBQCLattice,
+    model: DeviceQECModel,
+    decoder: Decoder,
+    shots: int,
+    rng: np.random.Generator,
+    *,
+    correlated: bool = True,
+    pilot_shots: int = 200,
+) -> LogicalFailureSamples:
+    """與 :func:`memory_experiment` 相同的鏈（含解碼延遲回饋），但保留 primal/dual 與時間切面。
+    The same chain as :func:`memory_experiment` (with the latency feedback) keeping primal/dual and
+    the time cut separate (used by the logical layer, spec §15)."""
+    pilot = lattice_model(lattice, model, 0.0, correlated=correlated)
+    cuts = (0, 1, 2)
+    _, _, g0, c0, _ = _decode_both(lattice, pilot, decoder, max(1, min(shots, pilot_shots)), rng, True, cuts)
+    args = (model.latency, model.chain)
+    lat0 = latency_stats(
+        *args, g0, c0 / lattice.rounds, model.layer_period_s, model.alpha_db_per_m, model.group_index
+    )
+    lem = lattice_model(lattice, model, lat0.buffer_time_s, correlated=correlated)
+    lp, ld, g, c, wall = _decode_both(lattice, lem, decoder, shots, rng, True, cuts)
+    lat = latency_stats(
+        *args, g, c / lattice.rounds, model.layer_period_s, model.alpha_db_per_m, model.group_index, wall
+    )
+    return LogicalFailureSamples(lp, ld, lat, lem)
+
+
+def threshold_verdict(pl: Mapping[int, Estimate], mean_p_erase: float, distances: tuple[int, int]) -> str:
+    """低於／高於閾值的判定：兩個碼距的 p_L 以 2.5σ 比較（零計數以 1/n 為標準誤下限）；邊平均
+    erasure 超過 6-ring 閾值或 p_L > 0.5（飽和）時判為高於。
+    Below/above verdict: p_L at two distances compared at 2.5σ (1/n floor for zero counts); the mean
+    edge erasure above the 6-ring threshold or p_L > 0.5 (saturation) means above.
+
+    Returns:
+        ``"below"``、``"above"`` 或 ``"inconclusive"``。
+    """
+    a, b = distances
+    se_a = max(pl[a].std_error, 1.0 / max(1, pl[a].n))
+    se_b = max(pl[b].std_error, 1.0 / max(1, pl[b].n))
+    se = math.hypot(se_a, se_b)
+    if pl[b].value + 2.5 * se < pl[a].value:
+        return "below"
+    if pl[b].value > pl[a].value + 2.5 * se or mean_p_erase >= RING6_ERASURE_THRESHOLD or pl[a].value > 0.5:
+        return "above"
+    return "inconclusive"
 
 
 @dataclass(frozen=True)

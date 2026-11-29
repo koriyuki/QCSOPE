@@ -16,6 +16,7 @@ from typing import Any
 
 import numpy as np
 
+from qcsope.provenance.trace import ProvenanceTrace
 from qcsope.results.decode import SHOT_CLASSES, DecodedShots
 from qcsope.results.events import EventBatch
 
@@ -174,6 +175,36 @@ class Result:
     #: 在另一個裝置實例（seed）上重跑同一程式的函式（後端提供）/ re-runs the program on another
     #: device instance (set by the backend).
     rerun: Callable[[int], Result] | None = field(default=None, repr=False, compare=False)
+    #: 每個邏輯操作的 provenance trace（目前由 T3 提供，spec §9.5）/ per-op provenance traces.
+    op_traces: tuple[ProvenanceTrace, ...] = field(default=(), repr=False, compare=False)
+
+    # -- provenance (spec §9.5) ------------------------------------------------------------------
+    def trace(self, op_index: int) -> ProvenanceTrace:
+        """第 ``op_index`` 個邏輯操作的 trace / the trace of logical op ``op_index``.
+
+        Raises:
+            LookupError: 此結果沒有該操作的 trace / no trace for that op.
+        """
+        for t in self.op_traces:
+            if t.logical_op_index == op_index:
+                return t
+        raise LookupError(f"no provenance trace for op {op_index} / 沒有操作 {op_index} 的 trace")
+
+    def trace_summary(self) -> dict[str, Any]:
+        """所有 trace 的元件、效應與各層丟棄的資訊 / components, effects and discarded info per tier."""
+        comps: set[str] = set()
+        effects: set[str] = set()
+        discarded: dict[str, set[str]] = {}
+        for t in self.op_traces:
+            comps.update(t.components)
+            effects.update(t.effects_included)
+            for a in t.approximations:
+                discarded.setdefault(f"{a.from_tier}→{a.to_tier}", set()).update(a.discarded)
+        return {
+            "components": sorted(comps),
+            "effects_included": sorted(effects),
+            "discarded": {k: sorted(v) for k, v in discarded.items()},
+        }
 
     # -- counts ----------------------------------------------------------------------------------
     @property
@@ -374,6 +405,10 @@ class Result:
             (d / "physical_ir.json").write_text(
                 json.dumps(self.physical_ir_json, indent=1, sort_keys=True), encoding="utf-8"
             )
+        if self.op_traces:
+            with (d / "provenance.jsonl").open("w", encoding="utf-8") as fh:
+                for t in self.op_traces:
+                    fh.write(json.dumps(t.to_json(), ensure_ascii=False, default=str) + "\n")
         return d
 
     @staticmethod
