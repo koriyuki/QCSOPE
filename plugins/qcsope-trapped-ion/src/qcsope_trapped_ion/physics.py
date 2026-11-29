@@ -1,0 +1,298 @@
+"""離子鏈 + 質心聲子模的系統模型與 Raman／Mølmer–Sørensen Hamiltonian（spec §5.5 ``qcsope.physics_models``）。
+
+System model of an ion chain plus its centre-of-mass phonon mode, and the Raman / Mølmer–Sørensen
+Hamiltonians (spec §5.5 ``qcsope.physics_models``).
+
+交互作用表象（qubit 頻率與聲子頻率皆轉出）、解析邊帶的旋轉波近似 / interaction picture with
+resolved-sideband RWA:
+
+* Raman 載波（同向光束，Δk ≈ 0）：H = 2π(Ω/2)(cos φ σ_x + sin φ σ_y)。
+* Mølmer–Sørensen（反向光束，紅藍邊帶失諧 ∓δ）：H = 2π(Ω/2) Σ_j σ_{φ_j}^{(j)} (B e^{−iδt} + B† e^{iδt})，
+  L0（Lamb–Dicke 極限）B = η a；L1 B 取 e^{iη(a+a†)} 中 Δn = −1 的矩陣元素（Debye–Waller 修正，
+  ⟨n|e^{iη(a+a†)}|n+1⟩ = iη e^{−η²/2} L_n^1(η²)/√(n+1)），使不同聲子數的閘不同步。
+"""
+
+from __future__ import annotations
+
+import itertools
+import math
+from collections.abc import Iterator, Mapping, Sequence
+from dataclasses import dataclass
+from functools import cached_property
+from typing import Any
+
+import numpy as np
+from numpy.typing import NDArray
+from scipy.linalg import expm
+
+from qcsope.engines.lindblad import evolve_density, evolve_unitary
+from qcsope.hardware import RealizedDevice
+from qcsope.physics.environment import EnvironmentSample
+from qcsope.physics.models import build_component, component_params
+from qcsope_trapped_ion.models import FluorescenceDetector, IonTrap, RamanLaser, TrappedIon
+
+__all__ = ["IonSystem", "Pulse", "build_system", "chain_hamiltonian", "evolve", "propagator"]
+
+ComplexArray = NDArray[np.complex128]
+TWO_PI = 2.0 * math.pi
+#: MS 閘每個時間步佔閘時間的比例 / MS steps per gate
+MS_STEPS = 600
+
+
+@dataclass(frozen=True)
+class Pulse:
+    """一條 PIR 指令的時間範圍 / the time span of one PIR instruction."""
+
+    start: float
+    duration: float
+    op: Mapping[str, Any]
+
+    @property
+    def end(self) -> float:
+        return self.start + self.duration
+
+
+@dataclass(frozen=True)
+class IonSystem:
+    """裝置上的離子、阱、雷射與偵測器 / ions, trap, laser and detectors of the device."""
+
+    ions: tuple[str, ...]
+    dephasing: tuple[float, ...]
+    assignment: tuple[tuple[float, float], ...]
+    detectors: tuple[str | None, ...]
+    cutoff: int
+    phonon_p: tuple[float, ...]
+    heating: float
+    eta: float
+    debye_waller: bool
+    max_rabi_hz: float
+    scattering_per_cycle: float
+    scatter_on: bool
+    laser: str = ""
+    detect_time_s: tuple[float, ...] = ()
+
+    @property
+    def n(self) -> int:
+        return len(self.ions)
+
+    @property
+    def dims(self) -> tuple[int, ...]:
+        return (2,) * self.n + (self.cutoff,)
+
+    @property
+    def dim(self) -> int:
+        return int(2**self.n * self.cutoff)
+
+    def index(self, ion: str) -> int:
+        return self.ions.index(ion)
+
+    def _embed(self, op: ComplexArray, k: int) -> ComplexArray:
+        out: ComplexArray = np.ones((1, 1), dtype=np.complex128)
+        for j, d in enumerate(self.dims):
+            out = np.asarray(
+                np.kron(out, op if j == k else np.eye(d, dtype=np.complex128)), dtype=np.complex128
+            )
+        return out
+
+    @cached_property
+    def spin_ops(self) -> tuple[tuple[ComplexArray, ComplexArray, ComplexArray], ...]:
+        """每個離子的 (σ_x, σ_y, σ_z)（自旋算符，用於 Hamiltonian）/ spin operators for the Hamiltonian."""
+        sx = np.array([[0, 1], [1, 0]], dtype=np.complex128)
+        sy = np.array([[0, -1j], [1j, 0]], dtype=np.complex128)
+        sz = np.array([[1, 0], [0, -1]], dtype=np.complex128)
+        return tuple((self._embed(sx, k), self._embed(sy, k), self._embed(sz, k)) for k in range(self.n))
+
+    @cached_property
+    def lowering(self) -> ComplexArray:
+        d = self.cutoff
+        return self._embed(
+            np.diag(np.sqrt(np.arange(1, d, dtype=np.float64)), 1).astype(np.complex128), self.n
+        )
+
+    @cached_property
+    def sideband(self) -> ComplexArray:
+        """B：L0 為 η a；L1 為 Debye–Waller 修正的降算符 / the motional lowering operator in H_MS."""
+        d = self.cutoff
+        if not self.debye_waller:
+            return self.eta * self.lowering
+        big = d + 8
+        a = np.diag(np.sqrt(np.arange(1, big, dtype=np.float64)), 1).astype(np.complex128)
+        disp = expm(1j * self.eta * (a + a.conj().T))
+        b = np.zeros((d, d), dtype=np.complex128)
+        for m in range(d - 1):
+            b[m, m + 1] = -1j * disp[m, m + 1]
+        return self._embed(b, self.n)
+
+    def base_collapse(self) -> list[ComplexArray]:
+        out: list[ComplexArray] = []
+        for k, g in enumerate(self.dephasing):
+            if g > 0:
+                out.append(math.sqrt(0.5 * g) * self.spin_ops[k][2])
+        if self.heating > 0:
+            out.append(math.sqrt(self.heating) * self.lowering)
+            out.append(math.sqrt(self.heating) * self.lowering.conj().T)
+        return out
+
+    def scatter_collapse(self, k: int, rabi_hz: float) -> list[ComplexArray]:
+        """脈衝期間的自發 Raman 散射（σ± 各半）/ spontaneous Raman scattering during a pulse."""
+        if not self.scatter_on or self.scattering_per_cycle <= 0:
+            return []
+        g = self.scattering_per_cycle * abs(rabi_hz)
+        sx, sy, _ = self.spin_ops[k]
+        sp, sm = 0.5 * (sx + 1j * sy), 0.5 * (sx - 1j * sy)
+        return [math.sqrt(0.5 * g) * sp, math.sqrt(0.5 * g) * sm]
+
+    def initial_state(self) -> ComplexArray:
+        spins = np.zeros((2**self.n, 2**self.n), dtype=np.complex128)
+        spins[0, 0] = 1.0
+        return np.asarray(
+            np.kron(spins, np.diag(np.asarray(self.phonon_p, dtype=np.complex128))), dtype=np.complex128
+        )
+
+
+def _connected_from(rd: RealizedDevice, port: str) -> list[str]:
+    return [c.dst.split(".", 1)[0] for c in rd.device.connections if c.src == port]
+
+
+def _connected_to(rd: RealizedDevice, port: str) -> list[str]:
+    return [c.src.split(".", 1)[0] for c in rd.device.connections if c.dst == port]
+
+
+def build_system(rd: RealizedDevice) -> IonSystem:
+    """由裝置建立系統模型 / build the system model from a device."""
+    comps = rd.device.components
+    ions = [cid for cid, c in comps.items() if c.type == "trapped_ion"]
+    traps = [cid for cid, c in comps.items() if c.type == "ion_trap"]
+    if not ions or len(traps) != 1:
+        raise ValueError("an ion device needs ions and exactly one ion_trap / 需要離子與一個 ion_trap")
+    trap = build_component(rd, traps[0])
+    assert isinstance(trap, IonTrap)
+    tp = component_params(rd, traps[0])
+    lasers = sorted(
+        {src for i in ions for src in _connected_to(rd, f"{i}.beam") if comps[src].type == "raman_laser"}
+    )
+    if not lasers:
+        raise ValueError("no raman_laser drives the ions / 沒有 Raman 雷射")
+    laser = build_component(rd, lasers[0])
+    assert isinstance(laser, RamanLaser)
+    lp = component_params(rd, lasers[0])
+    deph: list[float] = []
+    assign: list[tuple[float, float]] = []
+    dets: list[str | None] = []
+    tdet: list[float] = []
+    mass = 0.0
+    for i in ions:
+        ion = build_component(rd, i)
+        assert isinstance(ion, TrappedIon)
+        ip = component_params(rd, i)
+        mass = ion.mass_kg()
+        deph.append(ion.dephasing_rate(ip))
+        det = [
+            d for d in _connected_from(rd, f"{i}.fluorescence") if comps[d].type == "fluorescence_detector"
+        ]
+        if det:
+            dm = build_component(rd, det[0])
+            assert isinstance(dm, FluorescenceDetector)
+            rate = float(ip["scattering_rate"].value_si) if "scattering_rate" in ip else 1e7
+            dp = component_params(rd, det[0])
+            assign.append(dm.assignment(dp, rate))
+            dets.append(det[0])
+            tdet.append(float(dp["detection_time"].value_si))
+        else:
+            assign.append((0.0, 0.0))
+            dets.append(None)
+            tdet.append(0.0)
+    mode_hz = float(tp["axial_frequency"].value_si)
+    return IonSystem(
+        tuple(ions),
+        tuple(deph),
+        tuple(assign),
+        tuple(dets),
+        trap.cutoff(tp),
+        tuple(float(x) for x in trap.thermal_state(tp)),
+        trap.heating_rate(tp),
+        laser.eta(lp, mass, mode_hz, len(ions)),
+        laser.fidelity != "L0",
+        float(lp["max_rabi_frequency"].value_si),
+        float(lp["scattering_per_rabi_cycle"].value_si) if "scattering_per_rabi_cycle" in lp else 0.0,
+        laser.fidelity != "L0",
+        lasers[0],
+        tuple(tdet),
+    )
+
+
+def hamiltonian_at(system: IonSystem, t: float, pulses: Sequence[Pulse]) -> ComplexArray:
+    """時刻 t 的 H（rad/s）/ H at time t."""
+    h = np.zeros((system.dim, system.dim), dtype=np.complex128)
+    for p in pulses:
+        if not (p.start <= t < p.end):
+            continue
+        op = p.op
+        om = float(op["rabi_frequency_hz"])
+        if op["op"] == "raman_pulse":
+            ph = float(op["phase_rad"])
+            sx, sy, _ = system.spin_ops[system.index(str(op["target"]))]
+            h += TWO_PI * 0.5 * om * (math.cos(ph) * sx + math.sin(ph) * sy)
+        elif op["op"] == "ms_gate":
+            delta = TWO_PI * float(op["detuning_hz"])
+            tau = t - p.start
+            s_phi = np.zeros((system.dim, system.dim), dtype=np.complex128)
+            for i, ph in zip(op["targets"], op["phases_rad"], strict=True):
+                sx, sy, _ = system.spin_ops[system.index(str(i))]
+                s_phi += math.cos(float(ph)) * sx + math.sin(float(ph)) * sy
+            b = system.sideband
+            motion = b * np.exp(-1j * delta * tau) + b.conj().T * np.exp(1j * delta * tau)
+            h += TWO_PI * 0.5 * om * (s_phi @ motion)
+    return h
+
+
+def _collapse_for(system: IonSystem, active: Sequence[Pulse]) -> list[ComplexArray]:
+    out = system.base_collapse()
+    for p in active:
+        targets = [p.op["target"]] if p.op["op"] == "raman_pulse" else list(p.op["targets"])
+        for i in targets:
+            out.extend(system.scatter_collapse(system.index(str(i)), float(p.op["rabi_frequency_hz"])))
+    return out
+
+
+def intervals(pulses: Sequence[Pulse], t0: float, t1: float) -> Iterator[tuple[float, float, list[Pulse]]]:
+    marks = sorted({t0, t1, *(p.start for p in pulses), *(p.end for p in pulses)})
+    marks = [m for m in marks if t0 <= m <= t1]
+    for a, b in itertools.pairwise(marks):
+        if b > a:
+            mid = 0.5 * (a + b)
+            yield a, b, [p for p in pulses if p.start <= mid < p.end]
+
+
+def _steps(
+    system: IonSystem, pulses: Sequence[Pulse], a: float, b: float, active: Sequence[Pulse]
+) -> Iterator[tuple[ComplexArray, float]]:
+    ms = [p for p in active if p.op["op"] == "ms_gate"]
+    n = max((math.ceil(MS_STEPS * (b - a) / p.duration) for p in ms), default=1)
+    dt = (b - a) / n
+    for k in range(n):
+        yield hamiltonian_at(system, a + (k + 0.5) * dt, pulses), dt
+
+
+def evolve(
+    system: IonSystem, rho: ComplexArray, pulses: Sequence[Pulse], t0: float, t1: float
+) -> ComplexArray:
+    """沿 PIR 時間軸演化 ρ（Lindblad 算符依當時的脈衝）/ evolve ρ along the PIR timeline."""
+    out = rho
+    for a, b, active in intervals(pulses, t0, t1):
+        out = evolve_density(out, _steps(system, pulses, a, b, active), _collapse_for(system, active))
+    return out
+
+
+def propagator(system: IonSystem, pulses: Sequence[Pulse], t0: float, t1: float) -> ComplexArray:
+    """封閉系統的 U（編譯器的已知模型用）/ closed-system propagator (compiler's known model)."""
+    u = np.eye(system.dim, dtype=np.complex128)
+    for a, b, active in intervals(pulses, t0, t1):
+        u = evolve_unitary(_steps(system, pulses, a, b, active), system.dim) @ u
+    return u
+
+
+def chain_hamiltonian(rd: RealizedDevice, env: EnvironmentSample | None = None) -> IonSystem:
+    """``qcsope.physics_models`` entry point：裝置的離子鏈系統模型 / the device's ion-chain system."""
+    del env
+    return build_system(rd)

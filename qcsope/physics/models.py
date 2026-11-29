@@ -3,8 +3,9 @@
 Explicit registry from component type to physics model, and model construction from a
 ``RealizedDevice`` (spec §6.4, §23.5).
 
-註冊表是明確的字典（不使用 entry point 或動態匯入），以利 Mojo 移植。
-The registry is an explicit dict (no entry points or dynamic imports) for Mojo portability.
+註冊表是明確的字典，以利 Mojo 移植；plugin（spec §5.5）只在邊界由 :func:`load_model_plugins` 填入。
+The registry is an explicit dict for Mojo portability; plug-ins (spec §5.5) fill it only at the
+boundary, through :func:`load_model_plugins`.
 
 參數鍵 / parameter keys::
 
@@ -17,11 +18,14 @@ The registry is an explicit dict (no entry points or dynamic imports) for Mojo p
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
+from typing import Any
 
 from qcsope.errors import PhysicsError, QHDLError
 from qcsope.hardware import RealizedDevice, ResolvedParam, RuntimeState
 from qcsope.hardware.model import FieldValue, TemplateDecl
+from qcsope.hardware.registry import load_plugins
+from qcsope.hardware.registry.plugins import ComponentPlugin, plugin_objects
 from qcsope.physics.base import PhysicalComponent
 from qcsope.physics.components.demux import ActiveDemux
 from qcsope.physics.components.eo import EOPhaseModulator, EOSwitch
@@ -36,7 +40,15 @@ from qcsope.physics.em.coupler import DirectionalCoupler
 from qcsope.physics.em.waveguide import Waveguide
 from qcsope.physics.sources import QuantumDotSource, SPDCSource
 
-__all__ = ["MODEL_REGISTRY", "build_component", "component_params", "component_settings"]
+__all__ = [
+    "MODEL_REGISTRY",
+    "PHYSICS_MODELS",
+    "build_component",
+    "component_params",
+    "component_settings",
+    "load_model_plugins",
+    "physics_model",
+]
 
 MODEL_REGISTRY: dict[str, type[PhysicalComponent]] = {
     "waveguide": Waveguide,
@@ -130,6 +142,40 @@ def component_params(
     return out
 
 
+#: ``qcsope.physics_models`` 的 Hamiltonian / Lindblad 模型（plugin 填入）/ plug-in physics models
+PHYSICS_MODELS: dict[str, Callable[..., Any]] = {}
+_PLUGINS_LOADED = False
+
+
+def load_model_plugins() -> None:
+    """把 plugin 的元件模型與物理模型填入明確字典（只做一次；spec §23.5 規則 3）。
+    Fill the explicit dictionaries with the plug-ins' component and physics models (once)."""
+    global _PLUGINS_LOADED
+    if _PLUGINS_LOADED:
+        return
+    load_plugins()  # 規格先登錄 / specs first
+    for obj in plugin_objects("qcsope.components").values():
+        plugin = obj() if callable(obj) else obj
+        if isinstance(plugin, ComponentPlugin):
+            for name, cls in plugin.models.items():
+                MODEL_REGISTRY.setdefault(name, cls)
+    for name, fn in plugin_objects("qcsope.physics_models").items():
+        PHYSICS_MODELS.setdefault(name, fn)
+    _PLUGINS_LOADED = True
+
+
+def physics_model(name: str) -> Callable[..., Any]:
+    """依名稱取得 plugin 的物理模型 / a plug-in physics model by name.
+
+    Raises:
+        PhysicsError: PHYS-E002，未知模型 / unknown model.
+    """
+    load_model_plugins()
+    if name not in PHYSICS_MODELS:
+        raise PhysicsError("PHYS-E002", f"未知的物理模型 '{name}'", f"unknown physics model '{name}'")
+    return PHYSICS_MODELS[name]
+
+
 def build_component(rd: RealizedDevice, component_id: str) -> PhysicalComponent:
     """依型別與精度層級建立物理模型 / build the physics model for a component.
 
@@ -138,6 +184,9 @@ def build_component(rd: RealizedDevice, component_id: str) -> PhysicalComponent:
     """
     comp = rd.device.components[component_id]
     cls = MODEL_REGISTRY.get(comp.type)
+    if cls is None:
+        load_model_plugins()
+        cls = MODEL_REGISTRY.get(comp.type)
     if cls is None:
         raise PhysicsError(
             "PHYS-E002",

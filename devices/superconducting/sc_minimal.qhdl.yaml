@@ -1,0 +1,92 @@
+# 超導最小模型（CP15 AC-15.1）：兩個 transmon（q0 磁通可調、q1 固定頻率）、可調耦合器、色散讀出。
+# Minimal superconducting model (CP15 AC-15.1): two transmons (q0 flux-tunable, q1 fixed), a tunable
+# coupler and dispersive readout. 需要 plugin：pip install -e plugins/qcsope-superconducting
+# Needs the plug-in: pip install -e plugins/qcsope-superconducting
+#
+# 標記 [verify] 的數值為文獻量級（Krantz 2019 綜述），待使用者以實際資料確認 / [verify] values are
+# literature orders of magnitude (Krantz 2019 review) pending real data.
+qhdl_version: "0.2"
+
+device:
+  id: qcsope_sc_minimal
+  architecture: superconducting
+  description: "Two transmons with a tunable coupler (CP15 minimal superconducting model)"
+  platform: other
+
+environment:
+  chip_temperature: {value: 20, unit: mK}
+
+components:
+  - id: q0
+    type: transmon
+    fidelity: L1
+    design:
+      max_frequency: {value: 5.6, unit: GHz}
+      anharmonicity: {value: -220, unit: MHz}
+      idle_flux: 0.2
+      t1: {value: 50, unit: us}        # [verify]
+      t2: {value: 40, unit: us}        # [verify]
+      levels: 3
+    fabrication:
+      max_frequency: {distribution: normal, sigma: 20, unit: MHz}   # 接面電阻分散 [verify] / junction spread
+  - id: q1
+    type: transmon
+    fidelity: L1
+    design:
+      max_frequency: {value: 5.2, unit: GHz}
+      anharmonicity: {value: -220, unit: MHz}
+      idle_flux: 0.0
+      t1: {value: 60, unit: us}        # [verify]
+      t2: {value: 50, unit: us}        # [verify]
+      levels: 3
+  - id: c01
+    type: tunable_coupler
+    fidelity: L1
+    design:
+      qubit_a: q0
+      qubit_b: q1
+      max_coupling: {value: 30, unit: MHz}
+      residual_coupling: {value: 0, unit: MHz}
+  - id: r0
+    type: readout_resonator
+    fidelity: L1
+    design: &readout
+      dispersive_shift: {value: 1.0, unit: MHz}   # [verify]
+      linewidth: {value: 2.0, unit: MHz}          # [verify]
+      readout_photons: 5
+      integration_time: {value: 300, unit: ns}
+      measurement_efficiency: 0.3
+  - id: r1
+    type: readout_resonator
+    fidelity: L1
+    design: *readout
+  - id: dl0
+    type: control_line
+    fidelity: L1
+    design: {max_rabi_frequency: {value: 100, unit: MHz}}
+  - id: dl1
+    type: control_line
+    fidelity: L1
+    design: {max_rabi_frequency: {value: 100, unit: MHz}}
+  - id: fl0
+    type: flux_line
+    fidelity: L1
+    design: {max_flux: 0.5}
+  - id: flc
+    type: flux_line
+    fidelity: L1
+    design: {max_flux: 0.5}
+
+connections:
+  - {from: dl0.out, to: q0.drive}
+  - {from: dl1.out, to: q1.drive}
+  - {from: fl0.out, to: q0.flux}
+  - {from: q0.bus, to: c01.a}
+  - {from: q1.bus, to: c01.b}
+  - {from: flc.out, to: c01.flux}
+  - {from: q0.readout, to: r0.in}
+  - {from: q1.readout, to: r1.in}
+
+presets:
+  ideal: {"*.fidelity": L0}
+  literature_2026: {}

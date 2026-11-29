@@ -12,9 +12,15 @@ from __future__ import annotations
 
 from collections.abc import Iterable
 
-__all__ = ["DISCARDED_INFORMATION", "PHYSICAL_EFFECTS", "check_discarded", "check_effects"]
+__all__ = [
+    "DISCARDED_INFORMATION",
+    "PHYSICAL_EFFECTS",
+    "check_discarded",
+    "check_effects",
+    "register_effects",
+]
 
-PHYSICAL_EFFECTS: frozenset[str] = frozenset(
+_BUILTIN_EFFECTS: frozenset[str] = frozenset(
     {
         "material_dispersion",
         "waveguide_loss",
@@ -43,6 +49,10 @@ PHYSICAL_EFFECTS: frozenset[str] = frozenset(
     }
 )
 
+#: 物理效應詞彙（內建 + plugin 以 :func:`register_effects` 加入，spec §5.5）/ physical-effect terms
+#: (built in plus those plug-ins add with :func:`register_effects`)
+PHYSICAL_EFFECTS: set[str] = set(_BUILTIN_EFFECTS)
+
 DISCARDED_INFORMATION: frozenset[str] = frozenset(
     {
         "spatial_field_profile",
@@ -65,7 +75,7 @@ DISCARDED_INFORMATION: frozenset[str] = frozenset(
 )
 
 
-def _check(terms: Iterable[str], allowed: frozenset[str], kind: str) -> tuple[str, ...]:
+def _check(terms: Iterable[str], allowed: frozenset[str] | set[str], kind: str) -> tuple[str, ...]:
     out = tuple(terms)
     bad = sorted(set(out) - allowed)
     if bad:
@@ -73,6 +83,19 @@ def _check(terms: Iterable[str], allowed: frozenset[str], kind: str) -> tuple[st
             f"{kind} 含未定義的詞彙 {bad}（spec §27.H）/ {kind} uses undefined terms {bad} (spec §27.H)"
         )
     return out
+
+
+def register_effects(terms: Iterable[str]) -> None:
+    """plugin 加入自己的物理效應詞彙（例如 transmon 的 ``leakage``）/ a plug-in adds its own effect terms.
+
+    Raises:
+        ValueError: 詞彙不是 snake_case / a term that is not snake_case.
+    """
+    new = tuple(terms)
+    for t in new:
+        if not t or not t.replace("_", "").isalnum() or t.lower() != t:
+            raise ValueError(f"effect term {t!r} must be snake_case / 效應詞彙須為 snake_case")
+    PHYSICAL_EFFECTS.update(new)  # 就地更新，已匯入的名稱也看得到 / in place, so imported names see it
 
 
 def check_effects(terms: Iterable[str]) -> tuple[str, ...]:

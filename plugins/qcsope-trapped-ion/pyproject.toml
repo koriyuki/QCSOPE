@@ -1,0 +1,31 @@
+[build-system]
+requires = ["hatchling>=1.24"]
+build-backend = "hatchling.build"
+
+[project]
+name = "qcsope-trapped-ion"
+version = "0.1.0"
+description = "QCSOPE plug-in: minimal trapped-ion architecture (CP15) · 離子阱最小模型"
+readme = "README.md"
+license = "MIT"
+requires-python = ">=3.11"
+dependencies = ["qcsope", "numpy>=2.0", "scipy>=1.13"]
+
+# spec §5.5：plugin 以 entry points 登錄，不修改核心 / registered through entry points, no core changes
+[project.entry-points."qcsope.components"]
+trapped_ion = "qcsope_trapped_ion.specs:component_plugin"
+
+[project.entry-points."qcsope.physics_models"]
+ion_chain = "qcsope_trapped_ion.physics:chain_hamiltonian"
+
+[project.entry-points."qcsope.path_generators"]
+trapped_ion = "qcsope_trapped_ion.compiler:compile_program"
+
+[project.entry-points."qcsope.channel_extractors"]
+trapped_ion = "qcsope_trapped_ion.simulator:simulate"
+
+[project.entry-points."qcsope.pir_dialects"]
+trapped_ion = "qcsope_trapped_ion.dialect:DIALECT"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/qcsope_trapped_ion"]

@@ -5,6 +5,16 @@
 
 ## [Unreleased]
 
+### CP15 — 多架構 plugin · Cross-architecture plug-ins
+
+- 核心（不含任何架構）：`qcsope.hardware.registry.plugins`（五個 entry-point 群組、`ComponentPlugin`、`register_plugin_object`，只在邊界探索並填入明確字典）；`qcsope.physics.base.Hamiltonian` 動作（dims、h0、controls、Lindblad 算符、frame；`hermiticity_error`）；`qcsope.engines.lindblad`（么正特徵分解、d ≤ 12 的 Liouvillian 指數、較大系統的 RK4）；`qcsope.compiler.dialects`（`PIRDialect`、`DialectPIR`、`ArchitectureProgram`，內建 photonic）；`qcsope.channels.extractors`（`ProgramOutcome`）；`qcsope.backends.base.QuantumBackend` ABC（spec §12.1）、`qcsope.backends.architecture`；`VirtualBackend` 對非光子裝置委派給 plugin（T0）；`register_effects` 擴充效應詞彙 · core extension points
+- `plugins/qcsope-superconducting`（AC-15.1）：transmon（Duffing、可調頻 f(Φ)、T1／Tφ）、可調耦合器、色散讀出（SNR → 指派錯誤 + 讀出期間弛豫）、控制線、磁通線；PIR 方言 `qcsope.pir.superconducting/0.1`（drag_pulse、flux_pulse、coupler_pulse、measure）；已知模型的 DRAG 校正與 CZ 校正（COMP-E072、COMP-W070）；裝置 `devices/superconducting/sc_minimal.qhdl.yaml` · superconducting plug-in
+- `plugins/qcsope-trapped-ion`（AC-15.2）：離子（σz 去相位）、Paul 阱（質心模、熱態、加熱）、Raman 雷射（Lamb–Dicke η、自發散射）、螢光偵測（泊松閾值）；PIR 方言 `qcsope.pir.trapped_ion/0.1`（raman_pulse、ms_gate（每離子相位）、detect）；MS 閘由 ηΩ = δ/2、τ = 1/δ 起始並以已知模型校正 (δ, τ)，CZ 的局部基底變換併入前後旋轉段；裝置 `devices/trapped_ion/ion_minimal.qhdl.yaml` · trapped-ion plug-in
+- `qcsope.testing.plugin_suite`（AC-15.5）：registered、specs、dynamics、pir（schema + 確定性）、probabilities、ideal（L0 Bell）、imperfect · conformance suite
+- `tools/lint_shared_interfaces.py`（AC-15.4）：AST 檢查共用介面的公開名稱，CI lint job 執行 · lint rule
+- 測試 AC-15.1–AC-15.5（`tests/architectures`）與 Lindblad 引擎（`tests/engines/test_cp15_lindblad.py`）；CI 安裝兩個 plugin，並對其執行 mypy --strict · tests and CI
+- 已知限制：數值為文獻量級 [verify]；只支援 T0（精確 Lindblad），尚無 T1／QEC；超導只有 2 qubit 最近鄰耦合，離子只有質心模；載波脈衝不含運動耦合 · known limitations
+
 ### CP14 — 光源與糾纏路線比較 · Source and entangling-route comparisons
 
 - 閘模型線性光學路線（spec §10.1 `entangling_route = postselected_cz`）：QHDL 頂層 `gate_model` 區塊（qubits：光源、預告、兩軌探測器；layers：旋轉層 `{mzi, ps}` 與 CZ 層 `{control, target, coupler, attenuator_c, attenuator_t}`）；`qcsope.compiler.linear_optics.compile_postselected` → `PostselectedProgram`（只用已知模型：旋轉 = MZI · 輸入相移器，Nelder–Mead 合成；Ralph CZ 的 bar 透射 1/3，未使用的 CZ 直通；各 CZ 的符合對角相位併入下一層；COMP-E060／E061、COMP-W060／W061／W062）；`VirtualBackend` 在有 `gate_model`、無 `fbqc` 的裝置上自動選此路線，manifest 加入 `route`、`n_cz`、`resources`、`conditioned_on` · post-selected CZ route

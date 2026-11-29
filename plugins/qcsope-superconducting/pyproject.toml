@@ -1,0 +1,31 @@
+[build-system]
+requires = ["hatchling>=1.24"]
+build-backend = "hatchling.build"
+
+[project]
+name = "qcsope-superconducting"
+version = "0.1.0"
+description = "QCSOPE plug-in: minimal superconducting transmon architecture (CP15) · 超導 transmon 最小模型"
+readme = "README.md"
+license = "MIT"
+requires-python = ">=3.11"
+dependencies = ["qcsope", "numpy>=2.0", "scipy>=1.13"]
+
+# spec §5.5：plugin 以 entry points 登錄，不修改核心 / registered through entry points, no core changes
+[project.entry-points."qcsope.components"]
+superconducting = "qcsope_superconducting.specs:component_plugin"
+
+[project.entry-points."qcsope.physics_models"]
+transmon_pair = "qcsope_superconducting.physics:pair_hamiltonian"
+
+[project.entry-points."qcsope.path_generators"]
+superconducting = "qcsope_superconducting.compiler:compile_program"
+
+[project.entry-points."qcsope.channel_extractors"]
+superconducting = "qcsope_superconducting.simulator:simulate"
+
+[project.entry-points."qcsope.pir_dialects"]
+superconducting = "qcsope_superconducting.dialect:DIALECT"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/qcsope_superconducting"]

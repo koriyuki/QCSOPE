@@ -1,0 +1,15 @@
+# qcsope-superconducting
+
+**[中]** QCSOPE 的超導 transmon 最小模型 plugin（spec §5.5、CP15 AC-15.1）：transmon（Duffing 振子，含 |2⟩）、可調耦合器、讀出共振腔、控制線；DRAG 單 qubit 閘、flux-pulse CZ，以 Lindblad 主方程式（T1、Tφ）求解。以 entry points 登錄，不修改核心。
+
+**[EN]** Minimal superconducting transmon plug-in for QCSOPE (spec §5.5, CP15 AC-15.1): transmons (Duffing oscillators including |2⟩), a tunable coupler, readout resonators and control lines; DRAG single-qubit gates and a flux-pulse CZ solved with the Lindblad master equation (T1, Tφ). Registered through entry points, no core changes.
+
+```bash
+pip install -e plugins/qcsope-superconducting
+```
+
+```python
+from qcsope.backends import VirtualBackend
+vb = VirtualBackend("devices/superconducting/sc_minimal.qhdl.yaml", preset="ideal", fabrication="known")
+print(vb.compile(bell).physical_ir.dumps())   # superconducting PIR dialect
+```

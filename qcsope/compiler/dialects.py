@@ -1,0 +1,183 @@
+"""PIR 方言與架構專屬路徑產生器（spec §5.5、§10.6、§11；CP15）。
+
+PIR dialects and architecture-specific path generators (spec §5.5, §10.6, §11; CP15).
+
+每種架構有自己的 Physical IR 指令集（「方言」）與 JSON Schema：光量子是內建的 ``qcsope.pir/0.1``
+（觸發光源、開關、偵測視窗），超導與離子阱由 plugin 以 ``qcsope.pir_dialects`` 加入。編譯器把同一個
+LogicalIR 交給該架構的路徑產生器（``qcsope.path_generators``），得到 :class:`ArchitectureProgram`。
+Every architecture has its own Physical IR instruction set ("dialect") and JSON Schema: photonics is
+the built-in ``qcsope.pir/0.1``; superconducting and trapped-ion dialects come from plug-ins. The same
+LogicalIR goes to that architecture's path generator and yields an :class:`ArchitectureProgram`.
+
+PIR 只含控制量與時序，不含量子態或矩陣（spec §11）/ a PIR holds controls and timing only.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+from collections.abc import Callable, Mapping
+from dataclasses import dataclass, field
+from typing import Any
+
+import jsonschema
+
+from qcsope.compiler.pir import pir_schema
+from qcsope.errors import CompileError, PIRError
+from qcsope.frontend import LogicalIR
+from qcsope.hardware.registry.plugins import plugin_objects
+
+__all__ = [
+    "PATH_GENERATORS",
+    "PIR_DIALECTS",
+    "ArchitectureProgram",
+    "DialectPIR",
+    "PIRDialect",
+    "load_dialect_plugins",
+    "path_generator",
+    "pir_dialect",
+]
+
+
+@dataclass(frozen=True)
+class PIRDialect:
+    """一種 PIR 方言 / one PIR dialect.
+
+    Attributes:
+        name: 方言名稱（通常等於架構名稱）/ dialect name (usually the architecture).
+        architecture: QHDL ``device.architecture``。
+        schema: JSON Schema（draft 2020-12）。
+        operations: 指令名稱 / instruction names.
+        description_zh / description_en: 說明 / description.
+    """
+
+    name: str
+    architecture: str
+    schema: Mapping[str, Any]
+    operations: tuple[str, ...]
+    description_zh: str = ""
+    description_en: str = ""
+    encoding: str = ""
+    n_qubits: Callable[[Any], int] | None = None
+
+    def validate(self, doc: Mapping[str, Any]) -> None:
+        """以方言的 schema 驗證 / validate against the dialect schema.
+
+        Raises:
+            PIRError: PIR-E001。
+        """
+        try:
+            jsonschema.validate(dict(doc), dict(self.schema))
+        except jsonschema.ValidationError as exc:
+            raise PIRError(
+                "PIR-E001",
+                f"PIR 不符合 {self.name} 方言的 schema：{exc.message}",
+                f"the PIR does not match the {self.name} dialect schema: {exc.message}",
+            ) from exc
+
+
+@dataclass(frozen=True)
+class DialectPIR:
+    """某個方言的 Physical IR 文件 / a Physical IR document in some dialect."""
+
+    dialect: str
+    doc: Mapping[str, Any]
+
+    def to_json(self) -> dict[str, Any]:
+        return json.loads(json.dumps(self.doc))  # type: ignore[no-any-return]
+
+    def dumps(self) -> str:
+        return json.dumps(self.doc, indent=1, sort_keys=True, ensure_ascii=False)
+
+    def sha256(self) -> str:
+        return hashlib.sha256(self.dumps().encode("utf-8")).hexdigest()
+
+    @property
+    def instructions(self) -> tuple[Mapping[str, Any], ...]:
+        return tuple(self.doc.get("instructions") or ())
+
+
+@dataclass(frozen=True)
+class ArchitectureProgram:
+    """plugin 架構上編譯好的程式 / a compiled program on a plug-in architecture.
+
+    Attributes:
+        architecture: QHDL ``device.architecture``。
+        logical_ir: 輸入電路 / the input circuit.
+        physical_ir: 方言 PIR / the dialect PIR.
+        diagnostics: 編譯警告 / compile warnings.
+        metadata: 編譯細節（純量）/ compile details (scalars).
+        plan: 路徑產生器給模擬器的已知模型資訊（例如每個閘的預測保真度）/ known-model details for the
+            simulator's report (e.g. predicted gate fidelities).
+    """
+
+    architecture: str
+    logical_ir: LogicalIR
+    physical_ir: DialectPIR
+    diagnostics: tuple[str, ...] = ()
+    metadata: Mapping[str, Any] = field(default_factory=dict)
+    plan: Mapping[str, Any] = field(default_factory=dict)
+
+
+#: 方言名稱 → 方言（內建光量子；plugin 由 :func:`load_dialect_plugins` 填入）/ dialects
+PIR_DIALECTS: dict[str, PIRDialect] = {
+    "photonic": PIRDialect(
+        "photonic",
+        "photonic",
+        pir_schema(),
+        ("trigger_source", "set_switch", "detect_window", "set_eo_phase"),
+        "光量子 PIR（觸發光源、開關、偵測視窗、EO 相位）",
+        "photonic PIR (source triggers, switches, detection windows, EO phases)",
+    )
+}
+
+#: 架構 → 路徑產生器 (LogicalIR, 已知模型, options) → ArchitectureProgram / architecture → path generator
+PATH_GENERATORS: dict[str, Callable[..., ArchitectureProgram]] = {}
+_LOADED = False
+
+
+def load_dialect_plugins() -> None:
+    """載入 ``qcsope.pir_dialects`` 與 ``qcsope.path_generators``（只做一次）/ load the plug-in groups."""
+    global _LOADED
+    if _LOADED:
+        return
+    for name, obj in plugin_objects("qcsope.pir_dialects").items():
+        d = obj() if callable(obj) and not isinstance(obj, PIRDialect) else obj
+        if not isinstance(d, PIRDialect):
+            raise TypeError(f"qcsope.pir_dialects:{name} must be a PIRDialect / 須為 PIRDialect")
+        PIR_DIALECTS.setdefault(d.name, d)
+    for name, fn in plugin_objects("qcsope.path_generators").items():
+        PATH_GENERATORS.setdefault(name, fn)
+    _LOADED = True
+
+
+def pir_dialect(name: str) -> PIRDialect:
+    """依名稱取得方言 / a dialect by name.
+
+    Raises:
+        CompileError: COMP-E071，未知方言 / unknown dialect.
+    """
+    if name not in PIR_DIALECTS:
+        load_dialect_plugins()
+    if name not in PIR_DIALECTS:
+        raise CompileError("COMP-E071", f"未知的 PIR 方言 '{name}'", f"unknown PIR dialect '{name}'")
+    return PIR_DIALECTS[name]
+
+
+def path_generator(architecture: str) -> Callable[..., ArchitectureProgram]:
+    """架構的路徑產生器 / the path generator of an architecture.
+
+    Raises:
+        CompileError: COMP-E071，沒有已安裝的 plugin / no installed plug-in.
+    """
+    if architecture not in PATH_GENERATORS:
+        load_dialect_plugins()
+    if architecture not in PATH_GENERATORS:
+        raise CompileError(
+            "COMP-E071",
+            f"架構 '{architecture}' 沒有已安裝的路徑產生器 plugin",
+            f"no path-generator plug-in is installed for architecture '{architecture}'",
+            f"安裝對應的 plugin 套件，例如 pip install -e plugins/qcsope-{architecture.replace('_', '-')}",
+            f"install the plug-in package, e.g. pip install -e plugins/qcsope-{architecture.replace('_', '-')}",
+        )
+    return PATH_GENERATORS[architecture]

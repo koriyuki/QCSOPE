@@ -1,0 +1,180 @@
+"""離子阱元件型別規格（spec §5.5 ``qcsope.components``）。
+
+Trapped-ion component-type specs (spec §5.5 ``qcsope.components``).
+
+標記 [verify] 的典型範圍為文獻量級 / [verify] typical ranges are literature orders of magnitude.
+"""
+
+from __future__ import annotations
+
+import math
+
+from qcsope.hardware.registry import ComponentSpec, FieldSpec, PortSpec, ValidityDomain
+from qcsope.hardware.registry.plugins import ComponentPlugin
+
+__all__ = ["EFFECTS", "REFERENCES", "SPECS", "component_plugin"]
+
+INF = math.inf
+
+#: 此 plugin 的物理效應詞彙 / physical-effect terms of this plug-in
+EFFECTS: tuple[str, ...] = (
+    "spin_dephasing",
+    "motional_heating",
+    "thermal_motion",
+    "debye_waller",
+    "spontaneous_raman_scattering",
+    "detection_error",
+)
+
+
+def _q(
+    dim: str,
+    *,
+    req: bool = False,
+    phys: tuple[float, float] | None = None,
+    typ: tuple[float, float] | None = None,
+) -> FieldSpec:
+    return FieldSpec("quantity", dim, req, None, None, phys, typ)
+
+
+def _num(
+    *, req: bool = False, phys: tuple[float, float] | None = None, typ: tuple[float, float] | None = None
+) -> FieldSpec:
+    return FieldSpec("dimensionless", "dimensionless", req, None, None, phys, typ)
+
+
+def _int(*, req: bool = False, phys: tuple[float, float] | None = None) -> FieldSpec:
+    return FieldSpec("int", "dimensionless", req, None, None, phys)
+
+
+def _dev(dim: str, target: str) -> FieldSpec:
+    return FieldSpec("distribution", dim, False, target, "deviation")
+
+
+_POS = (1e-300, INF)
+
+
+def _spec(
+    name: str,
+    ports: tuple[tuple[str, str], ...],
+    design: dict[str, FieldSpec],
+    principle_zh: str,
+    principle_en: str,
+    references: tuple[str, ...],
+    limitations: tuple[str, ...],
+    model: str,
+    *,
+    fabrication: dict[str, FieldSpec] | None = None,
+    calibration: dict[str, FieldSpec] | None = None,
+    validity: ValidityDomain | None = None,
+) -> ComponentSpec:
+    return ComponentSpec(
+        type_name=name,
+        architecture="trapped_ion",
+        ports=tuple(PortSpec(n, k) for n, k in ports),  # type: ignore[arg-type]
+        fidelity_levels=("L0", "L1"),
+        design_fields=design,
+        fabrication_fields=fabrication or {},
+        instance_fields={},
+        calibration_fields=calibration or {},
+        runtime_fields={},
+        validity=validity or ValidityDomain(),
+        principle_zh=principle_zh,
+        principle_en=principle_en,
+        references=references,
+        limitations=limitations,
+        model_factory=model,
+    )
+
+
+SPECS: tuple[ComponentSpec, ...] = (
+    _spec(
+        "trapped_ion",
+        (("beam", "optical_in"), ("fluorescence", "optical_out")),
+        {
+            "species": FieldSpec("enum", choices=("171Yb+", "40Ca+"), required=True),
+            "t2": _q("time", phys=_POS, typ=(1e-3, 100.0)),
+            "scattering_rate": _q("rate", phys=_POS, typ=(1e6, 1e8)),
+        },
+        "離子 qubit：超精細（¹⁷¹Yb⁺）或塞曼／光學能階的兩個長壽命態，以雷射操控；明態在偵測雷射下散射螢光。",
+        "Ion qubit: two long-lived hyperfine (¹⁷¹Yb⁺) or optical levels, driven by lasers; the bright "
+        "state scatters fluorescence under the detection beam.",
+        ("Leibfried2003", "Olmschenk2007"),
+        ("Two-level qubit; no leakage out of the qubit manifold.",),
+        "qcsope_trapped_ion.models:TrappedIon",
+        calibration={"t2": _q("time", phys=_POS)},
+    ),
+    _spec(
+        "ion_trap",
+        (("rf", "electrical_in"), ("dc", "electrical_in")),
+        {
+            "axial_frequency": _q("frequency", req=True, phys=_POS, typ=(0.1e6, 5e6)),
+            "heating_rate": _q("rate", phys=(0.0, INF), typ=(0.0, 1e4)),
+            "mean_phonons": _num(phys=(0.0, 1e3), typ=(0.0, 1.0)),
+            "phonon_cutoff": _int(phys=(3, 60)),
+        },
+        "線性 Paul 阱：射頻與直流電極形成諧振位能，離子鏈的質心模頻率 ω_z 由直流電壓決定；"
+        "表面電場雜訊造成加熱 ṅ。",
+        "Linear Paul trap: RF and DC electrodes form a harmonic well; the chain's centre-of-mass mode at "
+        "ω_z is set by the DC voltages; electric-field noise heats it at ṅ.",
+        ("Leibfried2003", "Brownnutt2015"),
+        ("Only the axial centre-of-mass mode is kept.",),
+        "qcsope_trapped_ion.models:IonTrap",
+        fabrication={"axial_frequency": _dev("frequency", "axial_frequency")},
+        validity=ValidityDomain(
+            assumptions_zh=("只保留質心模", "解析邊帶（旋轉波近似）"),
+            assumptions_en=("centre-of-mass mode only", "resolved sidebands (RWA)"),
+            references=("Leibfried2003",),
+        ),
+    ),
+    _spec(
+        "raman_laser",
+        (("out", "optical_out"),),
+        {
+            "wavelength": _q("length", req=True, phys=_POS, typ=(200e-9, 2000e-9)),
+            "max_rabi_frequency": _q("frequency", req=True, phys=_POS, typ=(1e3, 10e6)),
+            "beam_angle": _q("angle", phys=(0.0, math.pi)),
+            "scattering_per_rabi_cycle": _num(phys=(0.0, 1.0), typ=(0.0, 1e-3)),
+        },
+        "受激 Raman 躍遷：兩道失諧光束的拍頻驅動 qubit；動量轉移 Δk = 2k sin(θ/2) 透過 Lamb–Dicke 參數 "
+        "η = Δk √(ħ/(2Nmω)) 耦合到運動；遠失諧仍有自發 Raman 散射。",
+        "Stimulated Raman transitions: the beat note of two detuned beams drives the qubit; the momentum "
+        "kick Δk = 2k sin(θ/2) couples to motion through η = Δk √(ħ/(2Nmω)); residual spontaneous Raman "
+        "scattering remains.",
+        ("Wineland1998", "Ozeri2007"),
+        ("Copropagating beams for single-qubit gates (no motional coupling).",),
+        "qcsope_trapped_ion.models:RamanLaser",
+    ),
+    _spec(
+        "fluorescence_detector",
+        (("in", "optical_in"), ("out", "electrical_out")),
+        {
+            "collection_efficiency": _num(req=True, phys=(0.0, 1.0), typ=(1e-3, 0.5)),
+            "detection_time": _q("time", req=True, phys=_POS, typ=(10e-6, 5e-3)),
+            "dark_count_rate": _q("rate", phys=(0.0, INF), typ=(0.0, 1e4)),
+            "threshold": _int(phys=(1, 1000)),
+        },
+        "螢光偵測（PMT／相機）：明態每次偵測平均 μ_b = η_c R t 個光子，暗態只有暗計數；以閾值判別。",
+        "Fluorescence detection (PMT/camera): the bright state yields μ_b = η_c R t counts, the dark state "
+        "only dark counts; a threshold discriminates.",
+        ("Olmschenk2007",),
+        ("Poisson counts; no bright-state depumping during detection.",),
+        "qcsope_trapped_ion.models:FluorescenceDetector",
+    ),
+)
+
+REFERENCES: dict[str, str] = {
+    "Leibfried2003": "D. Leibfried et al., Rev. Mod. Phys. 75, 281 (2003)",
+    "Olmschenk2007": "S. Olmschenk et al., Phys. Rev. A 76, 052314 (2007)",
+    "Brownnutt2015": "M. Brownnutt et al., Rev. Mod. Phys. 87, 1419 (2015)",
+    "Wineland1998": "D. J. Wineland et al., J. Res. NIST 103, 259 (1998)",
+    "Ozeri2007": "R. Ozeri et al., Phys. Rev. A 75, 042329 (2007)",
+    "Sorensen1999": "A. Sørensen and K. Mølmer, Phys. Rev. Lett. 82, 1971 (1999)",
+}
+
+
+def component_plugin() -> ComponentPlugin:
+    """``qcsope.components`` entry point."""
+    from qcsope_trapped_ion.models import MODELS
+
+    return ComponentPlugin(SPECS, MODELS, EFFECTS)

@@ -33,15 +33,21 @@ jobs:
           cache: pip
           cache-dependency-path: pyproject.toml
       - name: Install
-        run: python -m pip install --upgrade pip && pip install -e ".[dev]"
+        run: |
+          python -m pip install --upgrade pip && pip install -e ".[dev]"
+          pip install -e plugins/qcsope-superconducting -e plugins/qcsope-trapped-ion
       - name: ruff check
         run: ruff check .
       - name: ruff format --check
         run: ruff format --check .
       - name: mypy --strict
         run: mypy
+      - name: mypy --strict (CP15 plug-ins and tools)
+        run: mypy plugins/qcsope-superconducting/src plugins/qcsope-trapped-ion/src tools/lint_shared_interfaces.py
       - name: lint-imports
         run: lint-imports
+      - name: shared interfaces are architecture-neutral (AC-15.4)
+        run: python tools/lint_shared_interfaces.py
 
   test:
     name: test (${{ matrix.os }}, py${{ matrix.python }})
@@ -67,6 +73,8 @@ jobs:
           cache-dependency-path: pyproject.toml
       - name: Install (AC-00.1)
         run: python -m pip install --upgrade pip && pip install -e ".[dev,dashboard]"
+      - name: Install architecture plug-ins (CP15, AC-15.5)
+        run: pip install -e plugins/qcsope-superconducting -e plugins/qcsope-trapped-ion
       - name: Import check (AC-00.1)
         run: python -c "import qcsope; print('qcsope', qcsope.__version__)"
       - name: pytest (not slow)
@@ -76,7 +84,7 @@ jobs:
       - name: pytest physical tiers with QCSOPE_FORBID_IDEAL=1 (spec §24.3)
         run: |
           dirs=""
-          for d in tests/no_ideal_leak tests/physics tests/engines tests/backends tests/sensitivity tests/invariants; do
+          for d in tests/no_ideal_leak tests/physics tests/engines tests/backends tests/sensitivity tests/invariants tests/architectures; do
             if [ -d "$d" ]; then dirs="$dirs $d"; fi
           done
           if [ -z "$dirs" ]; then

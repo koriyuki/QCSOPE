@@ -29,7 +29,8 @@
 | CP12 邏輯層與有 QEC 的演算法（T3、LogicalErrorModel、magic state、資源報告）· logical layer with QEC | ✅ |
 | CP13 實驗模式（故障注入、E1–E8）與儀表板 v2（3D、QEC、校正、provenance、twin）· experiment mode & dashboard v2 | ✅ |
 | CP14 光源與糾纏路線比較（SPDC vs 量子點、postselected CZ vs FBQC、自旋 cluster 插件）· source & route comparisons | ✅ |
-| CP15 | ⏳ |
+| CP15 多架構 plugin（超導 transmon、離子阱，entry points + conformance suite）· cross-architecture plug-ins | ✅ |
+| CP16 | ⏳ |
 
 ## 安裝 · Install
 
@@ -150,6 +151,29 @@ print(compare_routes(circs, fb, ps).show())    # 接受率、P(success | acc)、
 
 **[中]** `p1_postselected_cz` 是閘模型 2-qubit 晶片（Ralph 1/3 耦合器 CZ，符合計數後選）；編譯器只用已知模型合成旋轉並把 CZ 的局部相位併入下一層。兩個串接的 postselected CZ 會洩漏（前一個 CZ 的聚束事件可在後一個 CZ 回到符合子空間），編譯器以 COMP-W062 警告；理想晶片上 Grover-2 的 P(11 | 接受) ≈ 0.64。`qd_spin_cluster` 產生器插件（`fbqc.generators.<名稱>: {plugin: qd_spin_cluster, count, config}`）產生 Lindner–Rudolph 線性 cluster，L0 為理想態。
 **[EN]** `p1_postselected_cz` is a gate-model 2-qubit chip (Ralph 1/3-coupler CZ, coincidence post-selection); the compiler synthesises rotations from the known model only and folds each CZ's local phases into the next layer. Two cascaded post-selected CZs leak (bunching in the first CZ can re-enter the coincidence subspace at the second), flagged as COMP-W062; on the ideal chip Grover-2 gives P(11 | accepted) ≈ 0.64. The `qd_spin_cluster` generator plugin (`fbqc.generators.<name>: {plugin: qd_spin_cluster, count, config}`) produces Lindner–Rudolph linear clusters, ideal at L0.
+
+### 多架構 plugin · Cross-architecture plug-ins (CP15)
+
+```bash
+pip install -e plugins/qcsope-superconducting -e plugins/qcsope-trapped-ion
+```
+
+```python
+from qcsope.backends import VirtualBackend
+from qcsope.frontend import QuantumCircuit
+from qcsope.testing import run_plugin_suite
+
+bell = QuantumCircuit(2, 2, name="bell")
+bell.h(0); bell.cx(0, 1); bell.measure(0, 0); bell.measure(1, 1)
+sc = VirtualBackend("devices/superconducting/sc_minimal.qhdl.yaml", fabrication="known")
+ion = VirtualBackend("devices/trapped_ion/ion_minimal.qhdl.yaml", fabrication="known")
+prog = ion.compile(bell)                 # PIR 方言 qcsope.pir.trapped_ion/0.1：raman_pulse、ms_gate、detect
+print(ion.exact(prog))                   # Lindblad（自旋去相位、聲子加熱、Raman 散射）+ 泊松偵測
+print(run_plugin_suite("superconducting", "devices/superconducting/sc_minimal.qhdl.yaml").summary())
+```
+
+**[中]** 新架構以 plugin 套件加入，不修改核心（spec §5.5）：五個 entry-point 群組 `qcsope.components`、`qcsope.physics_models`、`qcsope.path_generators`、`qcsope.channel_extractors`、`qcsope.pir_dialects`。元件模型回傳共用的 `Hamiltonian` 動作（rad/s、控制項、Lindblad 算符），由 `qcsope.engines.lindblad` 積分。超導 plugin：3 能階 transmon（|2⟩ 洩漏）、DRAG 脈衝、磁通調到 |11⟩↔|20⟩ 共振 + 高斯耦合器脈衝的 CZ、虛擬 Z、色散讀出。離子阱 plugin：兩個 ¹⁷¹Yb⁺ + 質心聲子模、Raman 載波、Mølmer–Sørensen（L1 含 Debye–Waller）、螢光偵測。脈衝校正只用已知模型；L0 Bell 為理想（誤差 < 1e-4）。`tools/lint_shared_interfaces.py` 檢查共用介面不含光子專屬名稱（AC-15.4）。
+**[EN]** New architectures are plug-in packages with no core changes (spec §5.5), registered through five entry-point groups. Component models return the shared `Hamiltonian` action, integrated by `qcsope.engines.lindblad`. Superconducting: 3-level transmons (|2⟩ leakage), DRAG pulses, a flux-to-|11⟩↔|20⟩ CZ with a Gaussian coupler pulse, virtual Z, dispersive readout. Trapped ion: two ¹⁷¹Yb⁺ ions plus the centre-of-mass mode, Raman carrier, Mølmer–Sørensen (Debye–Waller at L1), fluorescence detection. Pulses are calibrated on the known model only; L0 Bell states are ideal (< 1e-4). `tools/lint_shared_interfaces.py` keeps the shared interfaces free of photonic-only names (AC-15.4).
 
 ```python
 import qcsope as qs
