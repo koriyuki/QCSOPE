@@ -64,7 +64,7 @@ PREPS: tuple[tuple[str, tuple[str, ...], ComplexArray], ...] = (
 )
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class StateTomographyResult:
     """態斷層掃描結果 / state tomography result.
 
@@ -84,7 +84,7 @@ class StateTomographyResult:
         return np.array([np.trace(self.rho @ p).real for p in (_X, _Y, _Z)])
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class ProcessTomographyResult:
     """過程斷層掃描結果 / process tomography result.
 

@@ -40,7 +40,7 @@ from qcsope.qec.lattice import FBQCLattice, build_fbqc_lattice
 __all__ = ["RHGCluster", "rhg_cluster", "rhg_frame_samples", "rhg_syndrome_model", "rhg_tableau_samples"]
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class RHGCluster:
     """週期 RHG 叢集態 / a periodic RHG cluster.
 

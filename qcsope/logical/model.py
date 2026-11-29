@@ -91,7 +91,7 @@ def distill_15to1(p_in: float) -> tuple[float, float]:
     return min(0.5, 35.0 * p_in**3), max(0.0, 1.0 - 15.0 * p_in)
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class PatchCost:
     """一個邏輯 patch 在一個週期（d 層）內的硬體用量 / hardware use of one patch for one cycle.
 
@@ -120,7 +120,7 @@ class PatchCost:
         return PatchCost(phys, photons, rs, per_layer * int(multiplexing), int(multiplexing))
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class LogicalResourceReport:
     """有 QEC 執行的硬體資源（spec §16.2、AC-12.5）/ hardware resources of a run with QEC.
 
@@ -156,7 +156,7 @@ class LogicalResourceReport:
         return asdict(self)
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class LogicalErrorModel:
     """邏輯錯誤模型（spec §15）/ the logical error model.
 

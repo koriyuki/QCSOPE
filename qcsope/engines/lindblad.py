@@ -27,6 +27,8 @@ import numpy as np
 from numpy.typing import NDArray
 from scipy.linalg import expm
 
+from qcsope.kernels import lindblad_rhs
+
 __all__ = [
     "SUPEROP_MAX_DIM",
     "evolve_density",
@@ -71,12 +73,8 @@ def liouvillian(h: ComplexArray, c_ops: Sequence[ComplexArray]) -> ComplexArray:
     return np.asarray(out, dtype=np.complex128)
 
 
-def _drho(rho: ComplexArray, h: ComplexArray, c_ops: Sequence[ComplexArray]) -> ComplexArray:
-    out = -1j * (h @ rho - rho @ h)
-    for c in c_ops:
-        cd = c.conj().T
-        out += c @ rho @ cd - 0.5 * (cd @ c @ rho + rho @ cd @ c)
-    return np.asarray(out, dtype=np.complex128)
+def _drho(rho: ComplexArray, h: ComplexArray, c_ops: ComplexArray) -> ComplexArray:
+    return np.asarray(lindblad_rhs(rho, h, c_ops), dtype=np.complex128)
 
 
 def evolve_density(
@@ -112,11 +110,12 @@ def evolve_density(
             cap = max_substep if max_substep is not None else 0.05 / max(scale, 1e-300)
             n = max(1, math.ceil(dt / cap))
             sub = dt / n
+            stack = np.asarray(cs, dtype=np.complex128).reshape(len(cs), d, d)
             for _ in range(n):
-                k1 = _drho(out, h, cs)
-                k2 = _drho(out + 0.5 * sub * k1, h, cs)
-                k3 = _drho(out + 0.5 * sub * k2, h, cs)
-                k4 = _drho(out + sub * k3, h, cs)
+                k1 = _drho(out, h, stack)
+                k2 = _drho(out + 0.5 * sub * k1, h, stack)
+                k3 = _drho(out + 0.5 * sub * k2, h, stack)
+                k4 = _drho(out + sub * k3, h, stack)
                 out = out + (sub / 6.0) * (k1 + 2 * k2 + 2 * k3 + k4)
         out = 0.5 * (out + out.conj().T)
     return np.asarray(out, dtype=np.complex128)

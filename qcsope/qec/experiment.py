@@ -73,7 +73,7 @@ RING6_ERASURE_THRESHOLD = 0.1198
 
 
 # ------------------------------------------------------------------------------ device model
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class DeviceQECModel:
     """由裝置推導、與晶格無關的 QEC 物理輸入 / lattice-independent physics inputs from a device.
 
@@ -363,7 +363,7 @@ def _decode_both(
     return lp, ld, growth, clusters, wall
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class LogicalFailureSamples:
     """逐 shot 的邏輯失敗（primal 與 dual 分開、每個切面分開）/ per-shot logical failures.
 
@@ -440,7 +440,7 @@ def threshold_verdict(pl: Mapping[int, Estimate], mean_p_erase: float, distances
     return "inconclusive"
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class SweepPoint:
     """掃描的一個點 / one sweep point."""
 
@@ -451,7 +451,7 @@ class SweepPoint:
     p_flip: float
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class QECResult:
     """記憶實驗的結果（spec §14.5）/ memory-experiment result.
 

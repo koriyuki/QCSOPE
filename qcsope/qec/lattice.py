@@ -33,7 +33,7 @@ __all__ = ["FBQCLattice", "Resource", "build_fbqc_lattice"]
 Resource = Literal["ring6", "ring6_encoded22", "rhg"]
 
 
-@dataclass(frozen=True, eq=False)
+@dataclass(frozen=True, eq=False, slots=True)
 class FBQCLattice:
     """FBQC 晶格 / an FBQC lattice.
 

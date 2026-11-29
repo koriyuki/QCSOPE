@@ -60,7 +60,7 @@ PHOTONS = {"ghz3_heralded": 6, "ghz3h_heralded": 6, "fusion_II": 0, "fusion_II_b
 DETECTORS = {"ghz3_heralded": 6, "ghz3h_heralded": 6, "fusion_II": 4, "fusion_II_boosted": 8}
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class ResourceStateSlot:
     """一個資源態位置（spec §10.5）/ one resource-state site.
 
@@ -79,7 +79,7 @@ class ResourceStateSlot:
     node: int
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class FusionSlot:
     """一個 fusion 位置 / one fusion site.
 
@@ -99,7 +99,7 @@ class FusionSlot:
     nodes: tuple[int, ...]
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class MeasurementSlot:
     """一個單光子量測 / one single-photon measurement.
 
@@ -131,7 +131,7 @@ class MeasurementSlot:
     c_terms: tuple[tuple[int, float], ...] = ()
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class HardwareResourceReport:
     """硬體資源（spec §10.5）/ hardware resources."""
 
@@ -159,7 +159,7 @@ class HardwareResourceReport:
         }
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class FusionNetwork:
     """P4 的輸出 / output of P4.
 

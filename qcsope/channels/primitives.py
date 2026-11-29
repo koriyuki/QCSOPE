@@ -91,7 +91,7 @@ _BELL: dict[tuple[int, int], ComplexArray] = {
 
 
 # ------------------------------------------------------------------------------------- definitions
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class PrimitiveRef:
     """一個基元在裝置上的位置與語意 / where a primitive sits on the device and what it means.
 
@@ -198,7 +198,7 @@ P1_PRIMITIVES: dict[str, PrimitiveRef] = {
 
 
 # --------------------------------------------------------------------------------- result types
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class PreparationInstrument:
     """預告態製備（spec §9.2）/ heralded state preparation.
 
@@ -255,7 +255,7 @@ class PreparationInstrument:
         )
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class PauliErasureModel:
     """T2 近似：Pauli ⊕ erasure（spec §9.2）/ T2 approximation of an instrument.
 
@@ -346,7 +346,7 @@ def _target_state(name: str, n: int) -> ComplexArray:
 
 
 # --------------------------------------------------------------------------------- simulation core
-@dataclass
+@dataclass(slots=True)  # mojo: mutable-state — 模擬期間的工作狀態 / working state during a simulation
 class _Simulation:
     """一次 T0 模擬的 Choi 累積結果（每個讀數或每個 outcome）/ accumulated Choi blocks of one T0 run."""
 
@@ -570,7 +570,7 @@ def _accumulate(
 
 
 # ------------------------------------------------------------------------------------- decoding
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class _DecodeTable:
     labels: Mapping[tuple[int, ...], str]
     bits: Mapping[str, tuple[int, ...]]
@@ -1017,7 +1017,7 @@ def twirl_to_pauli_erasure(instr: Instrument, ideal_label_map: Mapping[str, str]
 
 
 # ------------------------------------------------------------------------- environment families
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class InstrumentFamily:
     """環境條件化的 instrument（spec §9.6）/ environment-conditioned instrument.
 

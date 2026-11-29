@@ -29,7 +29,7 @@ from qcsope.physics.env_model import EnvironmentModel
 __all__ = ["Counts", "LabSession"]
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class Counts:
     """一次量測的點擊統計 / click statistics of one measurement.
 

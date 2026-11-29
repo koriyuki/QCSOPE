@@ -160,7 +160,7 @@ def combine_costs(costs: Iterable[CostVector]) -> CostVector:
 
 
 # ------------------------------------------------------------------------------------- context
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class OpParts:
     """一個邏輯操作在圖樣中的組成 / the pattern pieces one logical op owns.
 
@@ -224,7 +224,7 @@ def op_parts(p: MeasurementPattern, owner: Mapping[tuple[int, int], int]) -> lis
     return parts
 
 
-@dataclass
+@dataclass(slots=True)  # mojo: mutable-state — 編譯期間累積診斷 / accumulates diagnostics while compiling
 class CompileContext:
     """編譯上下文（spec §10.1）/ compile context."""
 
@@ -239,7 +239,7 @@ class CompileContext:
 
 
 # ------------------------------------------------------------------------------------- paths
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class PathChoice:
     """一條路徑的離散選擇 / the discrete choices of one path."""
 
@@ -452,7 +452,7 @@ class FBQCPathGenerator(PathGenerator):
 
 
 # ------------------------------------------------------------------------------------- plan
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class PhysicalPlan:
     """P4.5 的結果 / result of P4.5.
 
@@ -534,7 +534,17 @@ def _score(c: CostVector, objective: str, weights: Mapping[str, float] | None) -
         return c.latency_s + 1e-12 * c.total_failure
     if objective == "weighted":
         w = dict(weights or {"total_failure": 1.0})
-        return sum(float(getattr(c, k, c.resources.get(k, 0))) * v for k, v in w.items())
+        # 明確的欄位表（不用動態 getattr，spec §23.5 規則 3）/ explicit field table, no dynamic getattr
+        scalars = {
+            "infidelity": c.infidelity,
+            "photon_loss": c.photon_loss,
+            "failure_prob": c.failure_prob,
+            "total_failure": c.total_failure,
+            "latency_s": c.latency_s,
+            "duration_s": c.duration_s,
+            "log_success": c.log_success,
+        }
+        return sum(float(scalars[k] if k in scalars else c.resources.get(k, 0)) * v for k, v in w.items())
     return c.total_failure
 
 

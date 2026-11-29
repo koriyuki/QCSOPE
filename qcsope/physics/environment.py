@@ -82,7 +82,7 @@ class EnvironmentSample:
 NOMINAL_ENVIRONMENT = EnvironmentSample()
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class CryostatStage:
     """低溫平台：唯一參數 ε（spec §7.13）/ cryostat stage; the only parameter is ε."""
 
@@ -94,7 +94,7 @@ class CryostatStage:
         return 0.0 + self.epsilon_k
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class EnvironmentProcess(ABC):
     """共享隨機過程（spec §7.16）/ shared stochastic process.
 
@@ -115,7 +115,7 @@ class EnvironmentProcess(ABC):
         return any(fnmatch.fnmatchcase(component_id, g) for g in self.affects)
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class OUProcess(EnvironmentProcess):
     """Ornstein–Uhlenbeck 過程（平穩起點）/ OU process started from its stationary law."""
 
@@ -150,7 +150,7 @@ def telegraph_correlation(rate_on: float, rate_off: float, dt_s: float) -> float
     return p_on * (1.0 - p_on) * math.exp(-k * abs(dt_s))
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class TelegraphProcess(EnvironmentProcess):
     """二態（1 = 亮、0 = 暗）馬可夫鏈 / two-state Markov chain (1 = on, 0 = off).
 

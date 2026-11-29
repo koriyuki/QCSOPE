@@ -48,7 +48,7 @@ def wilson_interval(k: int, n: int, z: float = _Z95) -> tuple[float, float]:
     return (max(0.0, centre - half), min(1.0, centre + half))
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class Estimate:
     """點估計與 95 % 區間 / point estimate with a 95 % interval.
 
@@ -112,7 +112,7 @@ def total_variation(p: Mapping[str, float], q: Mapping[str, float]) -> float:
     return 0.5 * float(sum(abs(p.get(k, 0.0) - q.get(k, 0.0)) for k in keys))
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class ModelUncertainty:
     """模型不確定度區間（spec §7.17 規則 3），與統計誤差分開 / model-uncertainty band, kept apart from
     the statistical error.
@@ -153,7 +153,7 @@ class ModelUncertainty:
         )
 
 
-@dataclass
+@dataclass(slots=True)  # mojo: mutable-state — 結果的延遲解碼快取 / lazily decoded result caches
 class Result:
     """一次執行的結果 / the result of one run.
 

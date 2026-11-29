@@ -97,7 +97,7 @@ class NativeOp:
         return d
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class NativeLogicalIR:
     """P2 的輸出 / output of P2.
 
@@ -132,7 +132,7 @@ class NativeLogicalIR:
 
 
 # ------------------------------------------------------------------------------------- rules
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class SimplificationRule:
     """``rules.yaml`` 的一條規則 / one rule from ``rules.yaml``.
 

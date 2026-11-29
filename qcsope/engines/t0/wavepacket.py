@@ -32,7 +32,7 @@ from numpy.typing import NDArray
 __all__ = ["ExponentialWavepacket", "GaussianWavepacket", "Wavepacket", "gram_matrix"]
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class ExponentialWavepacket:
     """單邊指數衰減波包 / one-sided exponential wavepacket.
 
@@ -49,7 +49,7 @@ class ExponentialWavepacket:
     polarization: tuple[complex, complex] = (1.0 + 0j, 0j)
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class GaussianWavepacket:
     """高斯時間波包（強度 σ_t）/ Gaussian temporal wavepacket.
 

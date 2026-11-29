@@ -38,7 +38,7 @@ def unpack_bits(w: np.ndarray, shots: int) -> np.ndarray:
     return bits[..., :shots]
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class CliffordLayer:
     """一層 Clifford 操作 ``(name, qubits)``；name ∈ {h, s, sdg, x, y, z, cx, cz, i} / one layer of ops."""
 

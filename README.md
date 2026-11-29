@@ -30,7 +30,7 @@
 | CP13 實驗模式（故障注入、E1–E8）與儀表板 v2（3D、QEC、校正、provenance、twin）· experiment mode & dashboard v2 | ✅ |
 | CP14 光源與糾纏路線比較（SPDC vs 量子點、postselected CZ vs FBQC、自旋 cluster 插件）· source & route comparisons | ✅ |
 | CP15 多架構 plugin（超導 transmon、離子阱，entry points + conformance suite）· cross-architecture plug-ins | ✅ |
-| CP16 | ⏳ |
+| CP16 效能、C++ kernel、Mojo 準備度、文件 · performance, C++ kernels, Mojo readiness, docs | ✅ |
 
 ## 安裝 · Install
 
@@ -174,6 +174,20 @@ print(run_plugin_suite("superconducting", "devices/superconducting/sc_minimal.qh
 
 **[中]** 新架構以 plugin 套件加入，不修改核心（spec §5.5）：五個 entry-point 群組 `qcsope.components`、`qcsope.physics_models`、`qcsope.path_generators`、`qcsope.channel_extractors`、`qcsope.pir_dialects`。元件模型回傳共用的 `Hamiltonian` 動作（rad/s、控制項、Lindblad 算符），由 `qcsope.engines.lindblad` 積分。超導 plugin：3 能階 transmon（|2⟩ 洩漏）、DRAG 脈衝、磁通調到 |11⟩↔|20⟩ 共振 + 高斯耦合器脈衝的 CZ、虛擬 Z、色散讀出。離子阱 plugin：兩個 ¹⁷¹Yb⁺ + 質心聲子模、Raman 載波、Mølmer–Sørensen（L1 含 Debye–Waller）、螢光偵測。脈衝校正只用已知模型；L0 Bell 為理想（誤差 < 1e-4）。`tools/lint_shared_interfaces.py` 檢查共用介面不含光子專屬名稱（AC-15.4）。
 **[EN]** New architectures are plug-in packages with no core changes (spec §5.5), registered through five entry-point groups. Component models return the shared `Hamiltonian` action, integrated by `qcsope.engines.lindblad`. Superconducting: 3-level transmons (|2⟩ leakage), DRAG pulses, a flux-to-|11⟩↔|20⟩ CZ with a Gaussian coupler pulse, virtual Z, dispersive readout. Trapped ion: two ¹⁷¹Yb⁺ ions plus the centre-of-mass mode, Raman carrier, Mølmer–Sørensen (Debye–Waller at L1), fluorescence detection. Pulses are calibrated on the known model only; L0 Bell states are ideal (< 1e-4). `tools/lint_shared_interfaces.py` keeps the shared interfaces free of photonic-only names (AC-15.4).
+
+### 效能、kernel 與文件 · Performance, kernels and docs (CP16)
+
+```bash
+pip install ./cpp                         # 選配 C++（pybind11）kernel；缺少時自動用 NumPy / optional, NumPy fallback
+qcsope bench --mode quick --out bench.json   # spec §24.6 的 10 個效能預算 / the ten §24.6 budgets
+python tools/mojo_audit.py                # §23.5 規則 1–7 的 AST 稽核（應為 0 違規）/ Mojo readiness audit
+python tools/gen_conformance.py           # 由 NumPy 參考實作重建 tests/conformance/*.npz
+python tools/run_examples.py              # 以 QCSOPE_SMOKE=1 執行 examples/01–12
+python tools/gen_api_docs.py              # 產生雙語 API 參考 docs/api.md
+```
+
+**[中]** 熱點 kernel（`permanent_glynn`、`sv_apply_1q/2q`、`sv_measure_project`、`frame_cz_layer`、`frame_inject`、`uf_decode`、`lindblad_rhs` 等）都是固定 dtype 的純函式，規格在 [`qcsope/kernels/SPEC.md`](qcsope/kernels/SPEC.md)，語言中立的 conformance 向量在 `tests/conformance/`。`cpp/` 以 pybind11 實作其中 8 個並逐一通過向量；安裝後 `KernelRegistry` 自動優先使用（`QCSOPE_DISABLE_CPP=1` 停用）。`qcsope bench` 在 quick 模式只跑部分 shot 並線性外推，報告含機器資訊與 kernel 後端。範例 `examples/01–12` 從單光子 H 閘到有 QEC 的 Shor-15；完整 API 見 [docs/api.md](docs/api.md)。
+**[EN]** Hot kernels are pure fixed-dtype functions specified in [`qcsope/kernels/SPEC.md`](qcsope/kernels/SPEC.md) with language-neutral conformance vectors in `tests/conformance/`. `cpp/` implements eight of them with pybind11, each passing the vectors; once installed the `KernelRegistry` prefers them (`QCSOPE_DISABLE_CPP=1` turns them off). `qcsope bench` quick mode runs a fraction of the shots and extrapolates linearly; the report records the machine and kernel backends. Examples `examples/01–12` go from a single-photon H gate to Shor-15 with QEC; the full API is in [docs/api.md](docs/api.md).
 
 ```python
 import qcsope as qs

@@ -25,7 +25,6 @@ import itertools
 import math
 from collections.abc import Mapping
 from dataclasses import dataclass, field
-from functools import cached_property
 from typing import Any, Literal
 
 from qcsope.compiler.native import NativeLogicalIR, normalize_angle
@@ -74,7 +73,7 @@ class PatternNode:
         return normalize_angle((-self.angle if sx else self.angle) + (math.pi if sz else 0.0))
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class MeasurementPattern:
     """MBQC 量測圖樣（spec §10.4）/ MBQC measurement pattern.
 
@@ -95,18 +94,23 @@ class MeasurementPattern:
     name: str = "pattern"
     native: NativeLogicalIR | None = field(default=None, compare=False, repr=False)
     edge_source: Mapping[tuple[int, int], int] = field(default_factory=dict, compare=False)
+    #: 鄰接表快取（slots dataclass 不能用 cached_property）/ adjacency cache (no cached_property with slots)
+    _adj_cache: dict[int, frozenset[int]] = field(default_factory=dict, init=False, compare=False, repr=False)
 
     @property
     def inputs(self) -> tuple[int, ...]:
         return tuple(sorted(i for i, n in self.nodes.items() if n.is_input))
 
-    @cached_property
+    @property
     def _adjacency(self) -> dict[int, frozenset[int]]:
+        if self._adj_cache or not self.nodes:
+            return self._adj_cache
         adj: dict[int, set[int]] = {v: set() for v in self.nodes}
         for a, b in self.edges:
             adj[a].add(b)
             adj[b].add(a)
-        return {v: frozenset(s) for v, s in adj.items()}
+        self._adj_cache.update({v: frozenset(s) for v, s in adj.items()})
+        return self._adj_cache
 
     def neighbours(self, v: int) -> frozenset[int]:
         return self._adjacency.get(v, frozenset())

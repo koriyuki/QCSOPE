@@ -78,6 +78,21 @@ def _cmd_dashboard(args: argparse.Namespace) -> int:  # pragma: no cover - 互�
     return 0
 
 
+def _cmd_bench(args: argparse.Namespace) -> int:
+    from qcsope.bench import WORKLOADS, run_bench, write_report
+
+    keys = tuple(args.only.split(",")) if args.only else None
+    unknown = set(keys or ()) - {w.key for w in WORKLOADS}
+    if unknown:
+        print(f"未知的工作負載 / unknown workloads: {', '.join(sorted(unknown))}")
+        return 2
+    results = run_bench(args.mode, keys, progress=print)
+    path = write_report(results, args.out, args.mode)
+    ok = all(r.within_budget for r in results)
+    print(f"{'✓' if ok else '✗'} report → {path}")
+    return 0 if ok else 1
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     """CLI 進入點 / CLI entry point.
 
@@ -105,6 +120,11 @@ def main(argv: Sequence[str] | None = None) -> int:
     p_dash.add_argument("--runs", default="runs", help="run bundle 目錄 / run-bundle directory")
     p_dash.add_argument("--devices", default=None, help="QHDL 裝置目錄 / QHDL device directory")
     p_dash.set_defaults(func=_cmd_dashboard)
+    p_bench = sub.add_parser("bench", help="效能預算 bench（spec §24.6）/ performance-budget benchmarks")
+    p_bench.add_argument("--mode", choices=("quick", "full"), default="quick")
+    p_bench.add_argument("--only", default="", help="逗號分隔的工作負載 / comma-separated workload keys")
+    p_bench.add_argument("--out", default="bench-report.json")
+    p_bench.set_defaults(func=_cmd_bench)
     args = parser.parse_args(argv)
     if getattr(args, "func", None) is None:
         parser.print_help()

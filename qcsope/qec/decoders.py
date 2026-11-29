@@ -36,7 +36,7 @@ __all__ = ["DecodeStats", "Decoder", "LookupDecoder", "MWPMDecoder", "UnionFindD
 _EPS_W = 1e-9
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class DecodeStats:
     """一次解碼的統計（FPGA 延遲模型的輸入）/ per-decode statistics (inputs to the latency model).
 

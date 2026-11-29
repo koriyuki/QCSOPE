@@ -11,7 +11,15 @@ from typing import Any, Literal
 
 from qcsope.errors import KernelNotFoundError
 
-__all__ = ["BACKENDS", "Backend", "KernelRegistry", "available_backends", "default_registry", "get_kernel"]
+__all__ = [
+    "BACKENDS",
+    "Backend",
+    "KernelRegistry",
+    "available_backends",
+    "default_registry",
+    "get_kernel",
+    "register_cpp_backend",
+]
 
 Backend = Literal["numpy", "cpp", "mojo"]
 BACKENDS: tuple[Backend, ...] = ("numpy", "cpp", "mojo")
@@ -95,3 +103,26 @@ def available_backends() -> tuple[Backend, ...]:
     Installed backends (with at least one kernel); ``numpy`` is always available."""
     found = default_registry.backends_with_kernels()
     return found if "numpy" in found else ("numpy", *found)
+
+
+def register_cpp_backend(registry: KernelRegistry) -> tuple[str, ...]:
+    """若已安裝 ``qcsope-cpp``（``cpp/``），把其 kernel 登錄為 ``cpp`` 後端；回傳登錄的名稱。
+
+    If the optional ``qcsope-cpp`` extension is installed, register its kernels as the ``cpp`` backend;
+    returns the registered names. 這是唯一的邊界匯入（spec §23.5 規則 3）/ the single boundary import.
+    設定 ``QCSOPE_DISABLE_CPP=1`` 可停用 / set ``QCSOPE_DISABLE_CPP=1`` to disable.
+    """
+    import os
+
+    if os.environ.get("QCSOPE_DISABLE_CPP") == "1":
+        return ()
+    try:
+        from qcsope_cpp import KERNELS  # type: ignore[import-not-found,import-untyped,unused-ignore]
+    except ImportError:
+        return ()
+    added = []
+    for name in sorted(KERNELS):
+        if name not in registry.names("cpp"):
+            registry.register(name, "cpp", KERNELS[name])
+            added.append(name)
+    return tuple(added)

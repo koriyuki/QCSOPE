@@ -5,6 +5,7 @@ CP7 unit tests: count fitting, CalibrationSet / overlays / YAML, driver mapping 
 
 from __future__ import annotations
 
+import dataclasses
 import math
 from pathlib import Path
 
@@ -169,9 +170,7 @@ def test_apply_pir_rejects_unsupported_instructions() -> None:
     lab = SimulatedLab(dev.realize(0), seed=0)
     s = LabSession(lab.drivers, dev.realize(0).known())
     pir = s.pir(["qd0"], ["det_r0", "det_r1"], {})
-    bad = type(pir)(
-        **{**pir.__dict__, "instructions": (*pir.instructions, Instruction(0, 0.0, "teleport", "qd0"))}
-    )
+    bad = dataclasses.replace(pir, instructions=(*pir.instructions, Instruction(0, 0.0, "teleport", "qd0")))
     with pytest.raises(BackendError) as ei:
         apply_pir(lab.drivers, bad)
     assert ei.value.code == "BACK-E004"

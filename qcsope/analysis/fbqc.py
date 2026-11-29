@@ -46,7 +46,7 @@ __all__ = ["FBQCReport", "fbqc_failure_rates", "fbqc_noise_budget", "fbqc_report
 _Z95 = 1.959963984540054
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class FBQCReport:
     """FBQC 執行報告（AC-09.2）/ FBQC run report.
 

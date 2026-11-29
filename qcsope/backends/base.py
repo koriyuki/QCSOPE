@@ -24,7 +24,7 @@ from qcsope.rng import make_generator
 __all__ = ["BackendCapabilities", "Job", "QuantumBackend"]
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class BackendCapabilities:
     """後端能力 / backend capabilities.
 

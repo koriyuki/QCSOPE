@@ -31,7 +31,7 @@ from qcsope.results import Estimate
 __all__ = ["GroupScan", "QECThresholdReport", "qec_threshold_report"]
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class GroupScan:
     """一個群組的一維掃描 / one group's 1D scan.
 
@@ -64,7 +64,7 @@ class GroupScan:
         }
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class QECThresholdReport:
     """閾值報告 / threshold report.
 

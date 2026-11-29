@@ -51,7 +51,7 @@ _SINGLE = {"h", "x", "y", "z", "s", "sdg", "t", "tdg", "rx", "ry", "rz", "u"}
 _MULTI = {"cx", "cz", "ccx", "ccz", "swap", "cswap"}
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class QECOptions:
     """有 QEC 執行（T3）的選項（spec §10.1、§15；CP12）/ options for runs with QEC (T3).
 
@@ -78,7 +78,7 @@ class QECOptions:
     synthesis_epsilon: float = 1e-4
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class CompileOptions:
     """編譯選項（spec §10.1 的子集）/ compile options (subset of spec §10.1).
 
@@ -123,7 +123,7 @@ class CompileOptions:
     qec: QECOptions | None = None
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class CompiledProgram:
     """保留所有中間表示供檢視 / holds every intermediate representation for inspection."""
 

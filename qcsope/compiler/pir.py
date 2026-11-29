@@ -92,7 +92,7 @@ class LogicalBit:
         return {"clbit": self.clbit, "kind": self.kind, "rails": list(self.rails)}
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class PhysicalIR:
     """Physical IR 程式 / a Physical IR program."""
 

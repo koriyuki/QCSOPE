@@ -62,7 +62,7 @@ def _shared(key: tuple[str, ...], make: Any) -> Any:
 MEAS_KINDS = ("mx_static", "mx_eo", "mz")
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class DelayLine:
     component: str
     count: int
@@ -74,7 +74,7 @@ class DelayLine:
         return self.group_index * self.length_m / C_LIGHT
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class FBQCInventory:
     """裝置 ``fbqc`` 區塊 / the device's ``fbqc`` block."""
 

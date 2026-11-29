@@ -34,7 +34,7 @@ from qcsope.rng import make_generator
 __all__ = ["HiddenSpec", "MockLab", "MockLabTruth", "reveal"]
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class HiddenSpec:
     """隱藏擾動的大小 / size of the hidden perturbations.
 
@@ -63,7 +63,7 @@ class HiddenSpec:
     drift_sigma: float = 0.01 / 3600.0
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class MockLabTruth:
     """隱藏的真實狀態（只供測試）/ the hidden truth (tests only).
 

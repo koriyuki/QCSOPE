@@ -67,7 +67,7 @@ def thermal_distribution(mu: float, n_max: int) -> tuple[list[float], float]:
     return probs, max(1.0 - sum(probs), 0.0)
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class JointSpectrum:
     """離散化的 JSA 與 Schmidt 分解 / discretized JSA and its Schmidt decomposition.
 

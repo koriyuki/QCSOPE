@@ -2,11 +2,18 @@
 
 Core numerical kernels: pure functions over fixed-dtype arrays (spec §8.6, §23.5).
 
-每個 kernel 有 NumPy 參考實作，未來的 C++（pybind11）與 Mojo 版本以同一套 conformance 向量驗證。
-Each kernel has a NumPy reference; future C++ (pybind11) and Mojo versions are verified against the
-same conformance vectors. Kernel 規格見 / kernel specs live in ``qcsope/kernels/SPEC.md``.
+每個 kernel 有 NumPy 參考實作；C++（pybind11，選配套件 ``qcsope-cpp``，原始碼在 ``cpp/``）與未來的 Mojo
+版本以同一套 conformance 向量（``tests/conformance/<kernel>.npz``）驗證。Kernel 規格見
+``qcsope/kernels/SPEC.md``。
+Each kernel has a NumPy reference; the C++ build (optional ``qcsope-cpp`` package, sources in ``cpp/``)
+and a future Mojo port are verified against the same conformance vectors. Specs: ``SPEC.md``.
 """
 
+from collections.abc import Callable
+from typing import Any
+
+from qcsope.kernels.frame import frame_cz_layer, frame_inject
+from qcsope.kernels.lindblad import lindblad_rhs
 from qcsope.kernels.permanent import permanent_glynn, permanent_glynn_batch, permanent_ryser
 from qcsope.kernels.registry import (
     BACKENDS,
@@ -14,19 +21,43 @@ from qcsope.kernels.registry import (
     available_backends,
     default_registry,
     get_kernel,
+    register_cpp_backend,
 )
+from qcsope.kernels.statevector import sv_apply_1q, sv_apply_2q, sv_measure_project
+from qcsope.kernels.unionfind import uf_decode
 
-default_registry.register("permanent_glynn", "numpy", permanent_glynn)
-default_registry.register("permanent_ryser", "numpy", permanent_ryser)
-default_registry.register("permanent_glynn_batch", "numpy", permanent_glynn_batch)
+#: numpy 參考 kernel（明確字典，spec §23.5 規則 3）/ numpy reference kernels (explicit table)
+NUMPY_KERNELS: dict[str, Callable[..., Any]] = {
+    "permanent_glynn": permanent_glynn,
+    "permanent_ryser": permanent_ryser,
+    "permanent_glynn_batch": permanent_glynn_batch,
+    "sv_apply_1q": sv_apply_1q,
+    "sv_apply_2q": sv_apply_2q,
+    "sv_measure_project": sv_measure_project,
+    "frame_cz_layer": frame_cz_layer,
+    "frame_inject": frame_inject,
+    "uf_decode": uf_decode,
+    "lindblad_rhs": lindblad_rhs,
+}
+for _name, _fn in NUMPY_KERNELS.items():
+    default_registry.register(_name, "numpy", _fn)
+register_cpp_backend(default_registry)
 
 __all__ = [
     "BACKENDS",
+    "NUMPY_KERNELS",
     "KernelRegistry",
     "available_backends",
     "default_registry",
+    "frame_cz_layer",
+    "frame_inject",
     "get_kernel",
+    "lindblad_rhs",
     "permanent_glynn",
     "permanent_glynn_batch",
     "permanent_ryser",
+    "sv_apply_1q",
+    "sv_apply_2q",
+    "sv_measure_project",
+    "uf_decode",
 ]

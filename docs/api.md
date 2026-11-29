@@ -1,0 +1,626 @@
+# QCSOPE API 參考 / API reference
+
+> 本檔由 `python tools/gen_api_docs.py` 從原始碼的雙語 docstring 產生，請勿手動編輯。
+> Generated from the bilingual docstrings by `python tools/gen_api_docs.py`; do not edit by hand.
+
+**[中]** 每個公開套件列出其模組說明與 `__all__` 中的名稱（種類、簽名與 docstring 摘要）。完整說明請見
+各物件的 docstring（`help(obj)`）與 `spec.md` 對應章節。
+
+**[EN]** Each public package lists its module description and the names in its `__all__` (kind, signature
+and docstring summary). See each object's docstring (`help(obj)`) and the matching `spec.md` section for
+the full contract.
+
+## 目錄 / Contents
+
+- [`qcsope.frontend`](#qcsopefrontend)
+- [`qcsope.algorithms`](#qcsopealgorithms)
+- [`qcsope.backends`](#qcsopebackends)
+- [`qcsope.compiler`](#qcsopecompiler)
+- [`qcsope.hardware`](#qcsopehardware)
+- [`qcsope.physics`](#qcsopephysics)
+- [`qcsope.engines`](#qcsopeengines)
+- [`qcsope.channels`](#qcsopechannels)
+- [`qcsope.kernels`](#qcsopekernels)
+- [`qcsope.calibration`](#qcsopecalibration)
+- [`qcsope.experiment`](#qcsopeexperiment)
+- [`qcsope.analysis`](#qcsopeanalysis)
+- [`qcsope.qec`](#qcsopeqec)
+- [`qcsope.logical`](#qcsopelogical)
+- [`qcsope.results`](#qcsoperesults)
+- [`qcsope.validation`](#qcsopevalidation)
+- [`qcsope.provenance`](#qcsopeprovenance)
+- [`qcsope.testing`](#qcsopetesting)
+- [`qcsope.bench`](#qcsopebench)
+- [`qcsope.errors`](#qcsopeerrors)
+- [`qcsope.units`](#qcsopeunits)
+- [`qcsope.rng`](#qcsoperng)
+
+## `qcsope.frontend`
+
+使用者電路介面 QuantumCircuit 與 Logical IR（spec §10.2、§19）。
+
+User circuit front end, ``QuantumCircuit``, and the Logical IR (spec §10.2, §19).
+
+| 名稱 / name | 種類 / kind | 摘要 / summary |
+|---|---|---|
+| `LogicalIR(…)` | class | 邏輯電路 / logical circuit. |
+| `LogicalOp(…)` | class | 一個邏輯操作 / one logical operation. |
+| `QuantumCircuit(n_qubits: 'int', n_clbits: 'int \| None' = None, name: 'str' = 'circuit') -> 'None'` | class | 量子電路 / quantum circuit. |
+
+子模組 / submodules:
+
+- `qcsope.frontend.circuit` — ``QuantumCircuit``：Qiskit 風格的流暢 API，不依賴 Qiskit（spec §19.1）。
+- `qcsope.frontend.ir` — Logical IR（spec §10.2）：電路的邏輯操作序列，只含閘名、qubit 與角度。
+
+## `qcsope.algorithms`
+
+Grover 與 Shor-15（spec §16，CP9–CP10）。
+
+Grover and Shor-15 (spec §16, CP9-CP10).
+
+| 名稱 / name | 種類 / kind | 摘要 / summary |
+|---|---|---|
+| `MCT(controls: 'tuple[int, ...]', target: 'int') -> None` | class | 多控制 Toffoli：所有 ``controls`` 為 1 時翻轉 ``target``（位元索引）/ flips ``target`` when every control bit is 1 (bit indices). |
+| `SUPPORTED_A` | constant | `tuple` |
+| `FactorReport(…)` | class | ``shor_factor`` 的結果 / result of ``shor_factor``. |
+| `ShorOutcome(…)` | class | 後處理結果 / post-processing result. |
+| `append_mct(qc: 'QuantumCircuit', controls: 'Sequence[int]', target: 'int') -> 'None'` | function | 多控制 X / multi-controlled X. |
+| `append_mcz(qc: 'QuantumCircuit', qubits: 'Sequence[int]') -> 'None'` | function | 多控制 Z（全部為 1 時相位 −1），以相位多項式實作（至多差一個全域相位）。 Multi-controlled Z via its phase polynomial (up to a global phase). |
+| `apply_mcts(gates: 'Sequence[MCT]', x: 'int') -> 'int'` | function | 依序套用 / apply in order. |
+| `bits_to_int(key: 'str') -> 'int'` | function | 位元串（clbit 0 在左）→ x = Σ_j bit_j 2^j / bitstring (clbit 0 first) → integer. |
+| `grover(n_qubits: 'int', marked: 'str', iterations: 'int \| None' = None) -> 'QuantumCircuit'` | function | n = 2 或 3 的 Grover 電路 / Grover circuit for n = 2 or 3. |
+| `grover_circuit(n_qubits: 'int', marked: 'int', iterations: 'int \| None' = None) -> 'QuantumCircuit'` | function | spec §16.1 的介面：``marked`` 為整數，位元 i 是 qubit i / spec §16.1 signature with an integer ``marked`` whose bit i is qubit i (``marked = Σ b_i 2^i``). |
+| `modmul_permutation(a: 'int', n_mod: 'int', n_bits: 'int') -> 'list[int]'` | function | y ↦ a·y mod N（y < N），其餘 y 不變 / y ↦ a·y mod N for y < N; other y are fixed. |
+| `optimal_iterations(n_qubits: 'int') -> 'int'` | function | 最佳迭代次數 ⌊π/(4θ)⌋（θ = asin(2^(−n/2))）/ optimal number of iterations. |
+| `shor_circuit(…)` | function | Shor 相位估計電路 / the Shor phase-estimation circuit. |
+| `shor_factor(…)` | function | 反覆執行直到找到因數（每次只看被接受的 shot）/ run until factors are found. |
+| `shor_postprocess(measured: 'Sequence[int]', n_count: 'int', N: 'int', a: 'int') -> 'ShorOutcome'` | function | 連分數求週期並驗證 a^r ≡ 1，再以 gcd(a^{r/2} ± 1, N) 求因數；每個量測值獨立嘗試。 Continued fractions for the period, verified by a^r ≡ 1, then gcd(a^{r/2} ± 1, N); each measured value is tried on its own. |
+| `shor_success_keys(n_count: 'int' = 3, N: 'int' = 15, a: 'int' = 7) -> 'tuple[str, ...]'` | function | 單一量測值就能求出正確因數的位元串（「r 正確」的事件）/ keys whose single measurement already gives the correct factors (the "r correct" event). |
+| `tbs(perm: 'Sequence[int]') -> 'list[MCT]'` | function | Transformation-based synthesis（基本單向版）/ basic unidirectional TBS. |
+| `theoretical_success(n_qubits: 'int', iterations: 'int \| None' = None) -> 'float'` | function | 單一標記值的理想成功機率 sin²((2k + 1)θ) / ideal success probability for one marked value. |
+
+子模組 / submodules:
+
+- `qcsope.algorithms.grover` — Grover 搜尋電路（spec §16，CP9）。
+- `qcsope.algorithms.revsynth` — 可逆合成：transformation-based synthesis（Miller, Maslov & Dueck, DAC 2003）。
+- `qcsope.algorithms.shor` — Shor 分解 15（spec §16.2，CP10）。
+
+## `qcsope.backends`
+
+後端（spec §12）：T0 虛擬後端、經由驅動的真實（抽象）後端、模擬實驗室與 MockLab。
+
+Backends (spec §12): the T0 virtual backend, the real (abstract) backend operating through drivers, the simulated lab and MockLab (a lab with hidden true parameters, CP7). 物理層合約：不得匯入理想閘 / must not import ideal gates.
+
+| 名稱 / name | 種類 / kind | 摘要 / summary |
+|---|---|---|
+| `BackendCapabilities(…)` | class | 後端能力 / backend capabilities. |
+| `BatchPhysics(…)` | class | 一個環境樣本下的物理結果 / physics for one environment sample. |
+| `DriverSet(…)` | class | 一組實驗室驅動 / the drivers of one lab. |
+| `ExecutionSettings(…)` | class | 執行選項 / execution options. |
+| `HiddenSpec(…)` | class | 隱藏擾動的大小 / size of the hidden perturbations. |
+| `Job(result: 'Result') -> 'None'` | class | 一次執行（同步完成）/ one run (completes synchronously). |
+| `MockLab(…)` | class | 模擬的真實實驗室 / a simulated real lab. |
+| `RealBackend(…)` | class | 經由驅動操作的量子電腦 / a quantum computer operated through drivers. |
+| `SimulatedLab(…)` | class | 模擬的實驗室 / a simulated lab. |
+| `VirtualBackend(…)` | class | 虛擬（模擬）量子電腦 / the virtual (simulated) quantum computer. |
+| `apply_control(drivers: 'DriverSet', path: 'str', value: 'float') -> 'None'` | function | 把一個靜態控制量（``元件.欄位``，SI 值）交給對應的驅動 / route one static control to its driver. |
+| `apply_pir(drivers: 'DriverSet', pir: 'PhysicalIR') -> 'None'` | function | 把 PIR 交給實驗室：靜態設定 → 慢速驅動；開關時序 → SwitchDriver；整份 → 序列器。 Hand a PIR to the lab: static settings → slow drivers; switch timing → SwitchDriver; the whole program → the sequencer. |
+| `batch_physics(…)` | function | 在一個環境樣本下計算探測器光子數分布 / detector photon-number distribution for one sample. |
+| `exact_outcomes(…)` | function | 精確的結果機率（點擊樣式 → 解碼）/ exact outcome probabilities. |
+| `resume(…)` | function | 從 ``bundle`` 的 job.json 與 progress.json 續跑（``qcsope resume``）/ resume a run. |
+| `run_resumable(…)` | function | 在 T1 上以可續跑的方式執行，進度寫入 ``bundle/progress.json`` / run resumably on T1. |
+
+子模組 / submodules:
+
+- `qcsope.backends.architecture` — plugin 架構（超導、離子阱…）的編譯、精確結果與執行（spec §5.5、§12.1；CP15）。
+- `qcsope.backends.base` — 共用的後端介面（spec §12.1）：所有架構與真實／虛擬後端共用。
+- `qcsope.backends.drivers` — 儀器驅動介面（spec §12.3）/ instrument driver interfaces (spec §12.3).
+- `qcsope.backends.executor` — PIR 執行器（T0）：控制設定 → 光路 → 光子數分布 → 探測器事件（spec §8.1、§12.2、§13.1）。
+- `qcsope.backends.fbqc` — FBQC 程式在 T1 引擎上的執行（spec §8.3、§10.5，CP8）/ running FBQC programs on the T1 engine.
+- `qcsope.backends.lab` — 以模擬裝置實作驅動介面的實驗室（spec §12.4）/ a lab that implements the driver interfaces on a simulated device.
+- `qcsope.backends.longrun` — 可中斷與續跑的長時間執行（spec §12.2、§21.1 ``progress.json``，CP10 AC-10.6）。
+- `qcsope.backends.mocklab` — MockLab：模擬的真實實驗室（spec §12.4）/ MockLab: a simulated real lab (spec §12.4).
+- `qcsope.backends.real` — 真實（抽象）後端（spec §12.3，CP7）/ the real (abstract) backend (spec §12.3, CP7).
+- `qcsope.backends.t3` — 有 QEC 的執行：T3 邏輯引擎（spec §8.5、§15、§16.2；CP12）/ runs with QEC on the T3 logical engine.
+- `qcsope.backends.virtual` — 虛擬後端（spec §12.1、§12.2 的 CP3 版本）/ the virtual backend (CP3 version of spec §12.1, §12.2).
+
+## `qcsope.compiler`
+
+編譯器（spec §10）：電路 → Physical IR。單 qubit 電路走直接路線（CP3）；多 qubit 電路走 MBQC/FBQC 路線（CP8：P2 原生分解 → P3 量測圖樣 → P4 fusion 網路 → 路徑選擇 → P6 排程）。
+
+Compiler (spec §10): circuit → Physical IR. Single-qubit circuits take the direct route (CP3); multi-qubit circuits take the MBQC/FBQC route (CP8: P2 native decomposition → P3 measurement pattern → P4 fusion network → path selection → P6 scheduling). 物理層合約：不得匯入理想閘 / must not import ideal gates.
+
+| 名稱 / name | 種類 / kind | 摘要 / summary |
+|---|---|---|
+| `COMPILER_VERSION` | constant | `str` |
+| `CompileOptions(…)` | class | 編譯選項（spec §10.1 的子集）/ compile options (subset of spec §10.1). |
+| `CompiledProgram(…)` | class | 保留所有中間表示供檢視 / holds every intermediate representation for inspection. |
+| `MBQCProgram(…)` | class | MBQC/FBQC 編譯結果 / an MBQC/FBQC compilation. |
+| `PhysicalIR(…)` | class | Physical IR 程式 / a Physical IR program. |
+| `PostselectedProgram(…)` | class | 編譯後的 postselected CZ 程式 / a compiled post-selected CZ program. |
+| `QECOptions(…)` | class | 有 QEC 執行（T3）的選項（spec §10.1、§15；CP12）/ options for runs with QEC (T3). |
+| `compile_circuit(…)` | function | 編譯單 qubit 電路 / compile a single-qubit circuit. |
+| `compile_mbqc(…)` | function | 以 FBQC 路線編譯 / compile via the FBQC route. |
+| `compile_measurement(…)` | function | 量測基元 dr_measure / pol_measure(θ, φ)：bit 0 對應輸入態 \|ψ(θ, φ)⟩（spec §9.4）。 Measurement primitive: bit 0 corresponds to the input state \|ψ(θ, φ)⟩. |
+| `compile_postselected(…)` | function | 編譯到 postselected CZ 晶片（只用控制系統的已知模型）/ compile onto the post-selected CZ chip. |
+| `validate_pir_against_device(pir: 'PhysicalIR', device: 'Device') -> 'None'` | function | 檢查每個 target 存在、每個值在致動器範圍內、device hash 相符。 Check that every target exists, every value is within actuator range and the device hash matches. |
+
+子模組 / submodules:
+
+- `qcsope.compiler.angles` — 單 qubit 旋轉的角度代數（四元數），供 P2 分解使用（spec §10.3）。
+- `qcsope.compiler.compile` — 編譯管線（spec §10.1）的 CP3 版本：單 qubit 電路 → Physical IR。
+- `qcsope.compiler.dialects` — PIR 方言與架構專屬路徑產生器（spec §5.5、§10.6、§11；CP15）。
+- `qcsope.compiler.fusion` — P4：fusion 網路——以 GHZ-3 資源態與 type-II fusion 建構 MBQC 圖態（spec §10.5）。
+- `qcsope.compiler.layout` — 找出裝置上單一 qubit 的物理實作（P4.5 的 CP3 子集）。
+- `qcsope.compiler.linear_optics` — 閘模型線性光學路線：Ralph postselected CZ（spec §10.1 ``entangling_route = "postselected_cz"``，CP14）。
+- `qcsope.compiler.mbqc` — MBQC/FBQC 編譯管線（spec §10.1，CP8）/ the MBQC/FBQC compile pipeline (spec §10.1, CP8).
+- `qcsope.compiler.modules` — FBQC 模組清單與模組 instrument（spec §10.5–§10.8）/ FBQC module inventory and module instruments.
+- `qcsope.compiler.native` — P2 分解：LogicalIR → MBQC 原生指令集 {J(α), CZ, Z 量測}（spec §10.3）。
+- `qcsope.compiler.pattern` — P3：MBQC 量測圖樣（Danos–Kashefi–Panangaden measurement calculus，spec §10.4）。
+- `qcsope.compiler.pir` — Physical IR（spec §11）：虛擬與真實後端共用的低階程式。
+- `qcsope.compiler.plan` — P4.5：物理路徑搜尋與成本模型（spec §10.6）/ P4.5: physical path search and cost model.
+- `qcsope.compiler.schedule` — P6：排程與 feed-forward（spec §10.8）/ P6: scheduling and feed-forward (spec §10.8).
+- `qcsope.compiler.stabilizer` — 符號 stabilizer 表（GF(2)），供 P4 推導 fusion 網路的 Pauli 副產物。
+- `qcsope.compiler.synthesis` — 控制合成 P5（spec §10.7）：以控制系統所知的模型反解元件控制量。
+
+## `qcsope.hardware`
+
+QHDL 硬體描述：解析、驗證、五層狀態解析（spec §6，CP1）。
+
+QHDL hardware description: parsing, validation, five-layer state resolution (spec §6, CP1).
+
+| 名稱 / name | 種類 / kind | 摘要 / summary |
+|---|---|---|
+| `ENVIRONMENT_INJECTION_KEYS` | constant | `tuple` |
+| `REGISTRY` | constant | `dict` |
+| `CalibrationOverlay(…)` | class | 一份 overlay 檔 / one overlay file. |
+| `Device(…)` | class | 一份 QHDL 裝置（design + fabrication）/ a QHDL device (design + fabrication). |
+| `Diagnostic(…)` | class | 一則診斷 / one diagnostic. |
+| `DiagnosticList() -> 'None'` | class | 收集診斷的容器 / collector of diagnostics. |
+| `FabricationOverlay(…)` | class | 一份 overlay 檔 / one overlay file. |
+| `InstanceOverlay(…)` | class | 一份 overlay 檔 / one overlay file. |
+| `Overlay(…)` | class | 一份 overlay 檔 / one overlay file. |
+| `QHDLValidationError(diagnostics: 'tuple[Diagnostic, ...]') -> 'None'` | exception | QHDL 驗證失敗；``diagnostics`` 含全部診斷（錯誤碼取第一個錯誤）。 QHDL validation failed; ``diagnostics`` holds all of them (code = first error's code). |
+| `RealizedDevice(…)` | class | design + fabrication + instance（+ calibration）的具體裝置實體。 A concrete device instance: design + fabrication + instance (+ calibration). |
+| `ResolvedParam(…)` | class | 一個參數的有效值與其來源層（spec §6.3）。 Effective value of one parameter and the layer it came from (spec §6.3). |
+| `RuntimeState(initial: 'Mapping[str, float] \| None' = None) -> 'None'` | class | 執行期狀態（spec §6.3 規則 4）：目前溫度、馬達位置、控制設定等。 Runtime state (spec §6.3 rule 4): current temperatures, motor positions, control settings. |
+| `SourceLayer` | constant | 型別別名 / type alias |
+| `TwinLevel` | constant | 型別別名 / type alias |
+| `device_from_mapping(…)` | function | 由記憶體中的 QHDL 文件建立裝置（測試與程式產生的裝置用）。 Build a device from an in-memory QHDL document (for tests and generated devices). |
+| `get_spec(type_name: 'str') -> 'ComponentSpec \| None'` | function | 依 type 名稱取得規格；未知時先載入 plugin，仍未知則回傳 None。 Spec by type name; on a miss the plug-ins are loaded once, then None if still unknown. |
+| `load_device(…)` | function | 載入並驗證 QHDL 裝置（spec §6.6）。有錯誤時拋出 QHDLValidationError；警告存於 ``device.diagnostics``。 Load and validate a QHDL device (spec §6.6). Raises QHDLValidationError on errors; warnings are kept in ``device.diagnostics``. |
+| `load_overlay(path: 'str \| Path') -> 'Overlay'` | function | 載入 overlay 檔；格式錯誤時拋出 QHDLValidationError。 Load an overlay file; raises QHDLValidationError on malformed input. |
+| `validate_qhdl(path: 'str \| Path', *, now: '_dt.datetime \| None' = None) -> 'list[Diagnostic]'` | function | 回傳 QHDL 檔的全部診斷（不拋出例外），包含 overlay 與 realize(0) 的檢查。 Return every diagnostic of a QHDL file (never raises), including overlay and realize(0) checks. |
+
+子模組 / submodules:
+
+- `qcsope.hardware.canonical` — QHDL 的 canonical JSON 與雜湊（spec §6.6 ``Device.hash``）。
+- `qcsope.hardware.device` — ``Device``、``RealizedDevice`` 與五層狀態解析（spec §6.3、§6.6、§4.5）。
+- `qcsope.hardware.diagnostics` — QHDL 診斷訊息（spec §6.6）。
+- `qcsope.hardware.fieldparse` — 把 YAML 欄位解析為 ``FieldValue``（spec §6.2–§6.3）。
+- `qcsope.hardware.model` — 已解析的 QHDL 資料結構（spec §6.3–§6.6）。
+- `qcsope.hardware.overlays` — 狀態層 overlay 檔（spec §6.1、§6.3）：``*.fab.yaml``、``*.instance.yaml``、``*.cal.yaml``。
+- `qcsope.hardware.qhdl_parser` — QHDL 載入與驗證（spec §6.1、§6.6）。
+- `qcsope.hardware.registry` — 元件型別註冊表（spec §6.4）。以明確字典實作；plugin 於邊界登錄（spec §5.5、§23.5）。
+- `qcsope.hardware.thermal` — 晶片熱串擾網路的資料（spec §7.4）：由 QHDL ``thermal`` 區塊與加熱功率求鄰近相移器的溫升。
+- `qcsope.hardware.yamlio` — QHDL 的 YAML 讀取：YAML 1.2 數字規則的 safe loader。
+
+## `qcsope.physics`
+
+物理模型：材料、波導、元件、光源、探測器、環境（spec §7，CP2–CP4）。
+
+Physics models: materials, waveguides, components, sources, detectors, environment (spec §7, CP2-CP4).
+
+| 名稱 / name | 種類 / kind | 摘要 / summary |
+|---|---|---|
+| `MODEL_REGISTRY` | constant | `dict` |
+| `NOMINAL_ENVIRONMENT` | constant | `EnvironmentSample` 實例 / instance — 一次聯合環境抽樣（spec §7.16）/ one joint environment draw (spec §7.16). |
+| `ComponentAction` | constant | 型別別名 / type alias |
+| `EnvironmentSample(…)` | class | 一次聯合環境抽樣（spec §7.16）/ one joint environment draw (spec §7.16). |
+| `ModeTransfer(…)` | class | 線性光學作用（spec §6.5）/ linear-optical action (spec §6.5). |
+| `PhysicalComponent(…)` | class | 所有元件模型的基底類別 / base class of all component models. |
+| `build_component(rd: 'RealizedDevice', component_id: 'str') -> 'PhysicalComponent'` | function | 依型別與精度層級建立物理模型 / build the physics model for a component. |
+| `component_params(…)` | function | 元件的全部有效數值參數（spec §6.3 優先序）/ all effective numeric parameters of a component. |
+| `component_settings(rd: 'RealizedDevice', component_id: 'str') -> 'dict[str, str]'` | function | 非數值設定（enum、string、bool）含 template / non-numeric settings including templates. |
+| `dilate(s: 'ComplexArray', tol: 'float' = 1e-12) -> 'ComplexArray'` | function | Sz.-Nagy 么正擴張 / Sz.-Nagy unitary dilation. |
+| `max_singular_value(s: 'ComplexArray') -> 'float'` | function | 最大奇異值 / largest singular value. |
+| `survival_probabilities(s: 'ComplexArray') -> 'NDArray[np.float64]'` | function | 單光子由輸入模式 i 存活的機率 ‖S e_i‖² / single-photon survival from input mode i. |
+| `unitarity_error(u: 'ComplexArray') -> 'float'` | function | ‖U†U − I‖₂ / spectral-norm deviation from unitarity. |
+
+子模組 / submodules:
+
+- `qcsope.physics.base` — 元件模型的共同介面（spec §6.5）與 ``ModeTransfer``。
+- `qcsope.physics.components` — 線性光學元件模型（spec §7.4–§7.8）/ linear-optics component models (spec §7.4–§7.8).
+- `qcsope.physics.detectors` — 探測器模型（spec §7.12）/ detector models.
+- `qcsope.physics.em` — 電磁：slab 解析解、有限差分模式求解、有效折射率法、波導與耦合器（spec §7.2、§7.3）。
+- `qcsope.physics.env_model` — 裝置環境模型（spec §7.14、§7.16 的 CP3 子集）：由 QHDL ``environment`` 區塊產生環境樣本。
+- `qcsope.physics.environment` — 環境樣本與共享隨機過程（spec §7.13、§7.14、§7.16）。
+- `qcsope.physics.linear` — 線性光學的共用運算：損耗擴張與么正性檢查（spec §7.9）。
+- `qcsope.physics.materials` — 材料色散（spec §7.1）/ material dispersion (spec §7.1).
+- `qcsope.physics.models` — 元件型別 → 物理模型的明確註冊表，以及由 ``RealizedDevice`` 建立模型（spec §6.4、§23.5）。
+- `qcsope.physics.sources` — 光源模型：量子點、SPDC（spec §7.10、§7.11）/ source models: quantum dot, SPDC.
+
+## `qcsope.engines`
+
+量子態與數值引擎 T0–T3（spec §8）。
+
+Quantum-state and numerical engines T0-T3 (spec §8).
+
+
+子模組 / submodules:
+
+- `qcsope.engines.lindblad` — 物質系統的主方程式積分（spec §5.5、§6.5 ``Hamiltonian``；CP15）。
+- `qcsope.engines.t0` — T0 多光子 Fock 引擎（spec §8.1，CP5）。物理層：不得匯入理想閘。
+- `qcsope.engines.t1` — T1 qubit 軌跡引擎（spec §8.3，CP8）。物理層：不得匯入理想閘。
+- `qcsope.engines.t2` — T2 stabilizer / Pauli-frame 引擎（spec §8.4，CP11）。抽象層：只有 Clifford 記帳。
+- `qcsope.engines.t3` — T3 邏輯引擎（spec §8.5，CP12）。抽象層：理想邏輯動作 ∘ 邏輯錯誤通道。
+
+## `qcsope.channels`
+
+通道萃取：物理 → 雜訊 instrument（spec §9）。CP3：單光子量測基元；CP6：多光子糾纏基元、 twirl 與環境條件化的 instrument family。
+
+Channel extraction: physics -> noise instruments (spec §9). CP3: single-photon measurement primitives; CP6: multi-photon entangling primitives, twirling and environment-conditioned families.
+
+| 名稱 / name | 種類 / kind | 摘要 / summary |
+|---|---|---|
+| `MEASUREMENT_OUTCOMES` | constant | `tuple` |
+| `P1_PRIMITIVES` | constant | `dict` |
+| `Instrument(…)` | class | 量子 instrument：outcome → Kraus 算符（spec §9.2）/ quantum instrument: outcome → Kraus ops. |
+| `InstrumentFamily(…)` | class | 環境條件化的 instrument（spec §9.6）/ environment-conditioned instrument. |
+| `PauliErasureModel(…)` | class | T2 近似：Pauli ⊕ erasure（spec §9.2）/ T2 approximation of an instrument. |
+| `PreparationInstrument(…)` | class | 預告態製備（spec §9.2）/ heralded state preparation. |
+| `PrimitiveRef(…)` | class | 一個基元在裝置上的位置與語意 / where a primitive sits on the device and what it means. |
+| `Provenance(…)` | class | 萃取來源（spec §9.2）/ extraction provenance. |
+| `choi_to_kraus(…)` | function | J = Σ λ v v† → K = √λ reshape(v, (d_out, d_in))（列優先）/ Kraus operators from a Choi matrix. |
+| `effects_from_probabilities(…)` | function | 由 \|0⟩、\|1⟩、\|+⟩、\|+i⟩ 的機率線性反演 effect / linear inversion from the four input states. |
+| `extract_instrument(…)` | function | 萃取多光子基元的 instrument（spec §9.3）/ extract a multi-photon primitive's instrument. |
+| `extract_instrument_family(…)` | function | 在環境網格上萃取並估計內插誤差（spec §9.6）/ extract on an environment grid. |
+| `extract_measurement(…)` | function | 萃取單光子量測 instrument（dr_measure / pol_measure）/ extract a single-photon measurement. |
+| `extract_preparation(…)` | function | 萃取預告態製備（spec §9.3）/ extract a heralded state preparation. |
+| `kraus_from_effect(effect: 'ComplexArray', tol: 'float' = 1e-15) -> 'tuple[ComplexArray, ...]'` | function | 1→0 instrument 的 Kraus 算符 K = √λ ⟨v\|（形狀 1×2）/ Kraus operators of a 1→0 outcome. |
+| `twirl_to_pauli_erasure(instr: 'Instrument', ideal_label_map: 'Mapping[str, str]') -> 'PauliErasureModel'` | function | 把量測 instrument（n_out = 0）投影為 Pauli ⊕ erasure 模型 / Pauli-erasure twirl of a measurement. |
+
+子模組 / submodules:
+
+- `qcsope.channels.extraction` — 通道萃取（spec §9.2–§9.4 的 CP3 子集）：由 T0 物理模擬重建量測 instrument。物理層：不得匯入理想閘。
+- `qcsope.channels.extractors` — 架構專屬的結果萃取（spec §5.5 ``qcsope.channel_extractors``；CP15）。
+- `qcsope.channels.generators` — 可插拔的資源態產生器（spec §5.1 選配、CP14 AC-14.3）。
+- `qcsope.channels.primitives` — 多光子糾纏基元的通道萃取（spec §9.2–§9.6，CP6）。物理層：不得匯入理想閘。
+
+## `qcsope.kernels`
+
+核心數值 kernel：固定 dtype 的純函式（spec §8.6、§23.5）。
+
+Core numerical kernels: pure functions over fixed-dtype arrays (spec §8.6, §23.5).
+
+| 名稱 / name | 種類 / kind | 摘要 / summary |
+|---|---|---|
+| `BACKENDS` | constant | `tuple` |
+| `NUMPY_KERNELS` | constant | `dict` |
+| `KernelRegistry() -> 'None'` | class | Kernel 實作的明確登錄表。 Explicit table of kernel implementations. |
+| `available_backends() -> 'tuple[Backend, ...]'` | function | 目前已安裝（至少有一個 kernel）的後端；``numpy`` 永遠可用。 Installed backends (with at least one kernel); ``numpy`` is always available. |
+| `default_registry` | constant | `KernelRegistry` 實例 / instance — Kernel 實作的明確登錄表。 Explicit table of kernel implementations. |
+| `frame_cz_layer(x: 'U64', z: 'U64', pairs: 'NDArray[np.int64]') -> 'None'` | function | 依序對每一對 (a, b) 傳遞 CZ：Z_a ^= X_b、Z_b ^= X_a / propagate CZ for each pair, in order. |
+| `frame_inject(…)` | function | 每個 qubit、每個 shot 注入 Pauli 與 erasure；亂數由呼叫端給定。 |
+| `get_kernel(name: 'str', backend: 'Backend' = 'numpy') -> 'Kernel'` | function | 從預設註冊表取得 kernel（spec §23.5 規則 6）。 Fetch a kernel from the default registry (spec §23.5 rule 6). |
+| `lindblad_rhs(rho: 'C128', h: 'C128', ls: 'C128') -> 'C128'` | function | rho: c128[d, d]；h: c128[d, d]；ls: c128[k, d, d]（k 可為 0）/ k may be 0. |
+| `permanent_glynn(a: 'NDArray[np.complex128]') -> 'complex'` | function | Glynn 公式：perm(A) = 2^{1−n} Σ_δ (Π_k δ_k) Π_j Σ_i δ_i a_ij，δ_1 = +1，Gray code 走訪。 Glynn formula with δ_1 = +1 and Gray-code ordering. |
+| `permanent_glynn_batch(a: 'NDArray[np.complex128]', chunk: 'int' = 16384) -> 'NDArray[np.complex128]'` | function | 一批 n×n 矩陣的永久式（Glynn，δ 矩陣向量化）/ permanents of a batch of n×n matrices. |
+| `permanent_ryser(a: 'NDArray[np.complex128]') -> 'complex'` | function | Ryser 公式（參考實作，O(2^n n²)）/ Ryser formula (reference). |
+| `sv_apply_1q(psi: 'C128', q: 'int', k: 'C128') -> 'C128'` | function | ψ' = (K)_q ψ，K 為任意 2×2（不必是么正）/ apply an arbitrary 2×2 operator on qubit q. |
+| `sv_apply_2q(psi: 'C128', q0: 'int', q1: 'int', k: 'C128') -> 'C128'` | function | ψ' = (K)_{q0 q1} ψ；K 的基底為 \|b_{q0} b_{q1}⟩（q0 為高位）/ K acts on \|b_q0 b_q1⟩ with q0 the high bit. |
+| `sv_measure_project(psi: 'C128', q: 'int', p: 'C128') -> 'tuple[C128, float]'` | function | 以 K（2×2）作用在 qubit q 後取其 \|0⟩ 分量並移除該 qubit；回傳 (正規化後的 ψ', 機率)。 |
+| `uf_decode(…)` | function | 回傳修正 bool[e]：其邊界（端點奇偶）在非邊界頂點上等於 syndrome / the correction bool[e]. |
+
+子模組 / submodules:
+
+- `qcsope.kernels.frame` — Pauli-frame kernel（spec §8.6）：CZ 層與雜訊注入，uint64 封裝的 shot 位元。
+- `qcsope.kernels.lindblad` — Lindblad 右端項 kernel（spec §8.6 ``lindblad_rhs``）/ the Lindblad right-hand side kernel.
+- `qcsope.kernels.permanent` — 永久式 kernel：Glynn（Gray code，O(n 2^n)）與 Ryser 交叉驗證（spec §8.1）。
+- `qcsope.kernels.registry` — Kernel 註冊表：以明確字典把 (名稱, 後端) 對應到實作（spec §23.5 規則 3、6）。
+- `qcsope.kernels.statevector` — 狀態向量 kernel（spec §8.6）：單／雙 qubit 算符與單 qubit 投影量測。
+- `qcsope.kernels.unionfind` — Union-find 解碼 kernel（spec §8.6 ``uf_decode``；Delfosse–Nickerson 2021，erasure 優先）。
+
+## `qcsope.calibration`
+
+校正流程（spec §12.5，CP7）與文獻校準資料（spec §22）。
+
+Calibration routines (spec §12.5, CP7) and literature calibration data (spec §22).
+
+| 名稱 / name | 種類 / kind | 摘要 / summary |
+|---|---|---|
+| `DEFAULT_ORDER` | constant | `tuple` |
+| `ROUTINES` | constant | `dict` |
+| `CalibrationError(…)` | exception | 校正流程無法執行（CAL-E002）/ a calibration routine cannot run (CAL-E002). |
+| `CalibrationSet(results: 'list[RoutineResult]' = <factory>, skipped: 'list[str]' = <factory>) -> None` | class | 一組校正結果 / a set of calibration results. |
+| `CountFit(…)` | class | 擬合結果 / fit result. |
+| `Counts(…)` | class | 一次量測的點擊統計 / click statistics of one measurement. |
+| `FitError(…)` | exception | 擬合失敗（CAL-E001）/ a fit failed (CAL-E001). |
+| `LabSession(drivers: 'DriverSet', model: 'RealizedDevice', window_s: 'float' = 2e-09) -> 'None'` | class | 校正量測 / calibration measurements. |
+| `Parameter(value: 'float', sigma: 'float', unit: 'str \| None' = None) -> None` | class | 擬合參數 / a fitted parameter. |
+| `RoutineResult(…)` | class | 一次校正流程的結果 / the result of one routine run. |
+| `fit_counts(…)` | function | 以二項計數擬合 p(θ)（每列獨立）/ fit p(θ) to independent binomial counts. |
+| `multinomial_fit(…)` | function | 多項分布格子計數的擬合（含所有格子）/ fit multinomial cell counts (all cells included). |
+| `overlay_from_entries(…)` | function | 由參數建立 calibration overlay / build a calibration overlay from parameters. |
+| `run_calibration(…)` | function | 依序執行校正流程；每個流程的結果立即進入模型，供後續流程使用。 Run routines in order; each routine's results enter the model at once for the following ones. |
+
+子模組 / submodules:
+
+- `qcsope.calibration.calset` — 校正結果集合與 calibration overlay（spec §6.3、§12.5）/ calibration sets and overlays.
+- `qcsope.calibration.fitting` — 計數資料的擬合（最小 Pearson χ²）/ fitting of count data (minimum Pearson χ²).
+- `qcsope.calibration.literature` — 文獻校準資料（spec §22，``data/literature/``）/ literature calibration data.
+- `qcsope.calibration.routines` — §12.5 的校正流程 / the §12.5 calibration routines.
+- `qcsope.calibration.session` — 校正量測的工作階段：以控制系統的模型產生 PIR，透過驅動執行並取回點擊樣式。
+
+## `qcsope.experiment`
+
+故障注入與實驗模式（spec §18，CP13）。
+
+Fault injection and experiment mode (spec §18, CP13).
+
+| 名稱 / name | 種類 / kind | 摘要 / summary |
+|---|---|---|
+| `EFFECTS` | constant | `dict` |
+| `ENVIRONMENT` | constant | `str` |
+| `Effect(…)` | class | 一個 §18 效果 / one §18 effect. |
+| `Experiment(backend: 'VirtualBackend') -> 'None'` | class | 實驗：一串注入 + 可選的一個掃描 / an experiment: injections plus an optional sweep. |
+| `ExperimentError(…)` | exception | EXP-E001…：實驗設定錯誤 / experiment configuration error. |
+| `Injection(component: 'str', effect: 'str', value: 'float', mode: 'Mode' = 'add') -> None` | class | 一次注入（值為效果空間的 SI 值）/ one injection (effect-space SI value). |
+| `ParamChange(…)` | class | 注入前後的一個物理參數（provenance 差異）/ one physical parameter before and after injection. |
+| `SweepResult(…)` | class | 掃描的每一點結果 / results of every sweep point. |
+| `Target(…)` | class | 一個效果在一種元件型別上的目標參數 / the target parameter of an effect on one component type. |
+| `effect_names() -> 'tuple[str, ...]'` | function | §18 的全部效果 / all §18 effects. |
+
+子模組 / submodules:
+
+- `qcsope.experiment.effects` — §18 的效果表：每個效果對應到哪些元件型別的哪個物理參數（spec §18）。
+- `qcsope.experiment.experiment` — ``Experiment``：故障注入與掃描（spec §18）/ fault injection and sweeps (spec §18).
+- `qcsope.experiment.presets` — 預設實驗 E1–E8（spec §18）：每個都只經由注入修改物理參數，再以物理引擎計算指標。
+
+## `qcsope.analysis`
+
+分析：斷層掃描、noise budget 與敏感度（spec §13.3、§17）。
+
+Analysis: tomography, noise budget and sensitivity (spec §13.3, §17); CP14 route/source comparisons.
+
+| 名稱 / name | 種類 / kind | 摘要 / summary |
+|---|---|---|
+| `DEFAULT_GROUPS` | constant | `tuple` |
+| `FBQCReport(…)` | class | FBQC 執行報告（AC-09.2）/ FBQC run report. |
+| `GroupScan(…)` | class | 一個群組的一維掃描 / one group's 1D scan. |
+| `NoiseBudget(…)` | class | Noise budget 結果（spec §17）/ noise-budget result. |
+| `ProcessTomographyResult(…)` | class | 過程斷層掃描結果 / process tomography result. |
+| `QECThresholdReport(…)` | class | 閾值報告 / threshold report. |
+| `RouteComparison(runs: 'tuple[RouteRun, ...]') -> None` | class | FBQC 與 postselected CZ 的比較（AC-14.2）/ FBQC vs post-selected CZ (AC-14.2). |
+| `SourceComparison(…)` | class | 量子點 vs SPDC（AC-14.1）/ quantum dot vs SPDC (AC-14.1). |
+| `StateTomographyResult(…)` | class | 態斷層掃描結果 / state tomography result. |
+| `applicable_groups(…)` | function | 對此裝置有作用的群組 / groups that act on this device. |
+| `compare_routes(…)` | function | AC-14.2：每個電路在兩條路線上執行 / run every circuit on both routes. |
+| `compare_sources(…)` | function | AC-14.1：同一晶片上的量子點與 SPDC 光源 / QD vs SPDC sources on the same chip. |
+| `fbqc_noise_budget(…)` | function | FBQC 路線的 ablation noise budget，指標為 P(success \| accepted)（AC-09.3）。 Ablation noise budget on the FBQC route; the metric is P(success \| accepted). |
+| `fbqc_report(…)` | function | 編譯（MBQC 路線）、在 T1 上執行並產生報告 / compile (MBQC route), run on T1 and report. |
+| `group_overrides(rd: 'RealizedDevice', group: 'str') -> 'dict[str, dict[str, float]]'` | function | 群組理想化的參數覆蓋 / parameter overrides that idealize a group. |
+| `ideal_settings(…)` | function | 把多個群組設為理想的執行設定 / execution settings with several groups idealized. |
+| `noise_budget(…)` | function | 計算 noise budget / compute a noise budget. |
+| `process_fidelity(choi: 'ComplexArray', unitary: 'ComplexArray') -> 'float'` | function | 與么正 U 的過程 fidelity F = ⟨⟨U\|J\|U⟩⟩ / d²（J 的跡為 d）/ process fidelity with a unitary. |
+| `process_tomography(…)` | function | 單 qubit 過程斷層掃描（4 準備 × 3 基底）/ single-qubit process tomography. |
+| `qec_threshold_report(…)` | function | 產生閾值報告（時空體積 d × d × d）/ build the threshold report (spacetime volume d × d × d). |
+| `state_fidelity(rho: 'ComplexArray', psi: 'ComplexArray') -> 'float'` | function | ⟨ψ\|ρ\|ψ⟩. |
+| `state_tomography(…)` | function | 單 qubit 態斷層掃描 / single-qubit state tomography. |
+
+子模組 / submodules:
+
+- `qcsope.analysis.comparison` — 架構對照報告（spec §5.1、CP14 AC-14.1／AC-14.2）。
+- `qcsope.analysis.fbqc` — FBQC 路線的報告與 noise budget（spec §17，CP9）。
+- `qcsope.analysis.noise_budget` — Noise budget（spec §17）：以 ablation / inclusion 把誤差歸因到物理誤差群組。
+- `qcsope.analysis.qec_report` — FBQC 閾值報告（spec AC-11.8、P8）：如實指出是否低於閾值，並對每個主要參數做一維掃描。
+- `qcsope.analysis.tomography` — 單 qubit 態與過程斷層掃描（MLE）/ single-qubit state and process tomography with MLE.
+
+## `qcsope.qec`
+
+量子錯誤更正：FBQC 表面碼（spec §14）/ quantum error correction: the FBQC surface code (spec §14).
+
+| 名稱 / name | 種類 / kind | 摘要 / summary |
+|---|---|---|
+| `CorrelatedErrorGroup(…)` | class | 共同原因事件（§7.16）/ a shared-cause event. |
+| `DecodeStats(growth_steps: 'int', clusters: 'int', defects: 'int') -> None` | class | 一次解碼的統計（FPGA 延遲模型的輸入）/ per-decode statistics (inputs to the latency model). |
+| `Decoder() -> 'None'` | class | 解碼器介面 / decoder interface. |
+| `DecoderLatencyModel(…)` | class | FPGA union-find 解碼的時序模型 / FPGA timing model of union-find decoding. |
+| `DeviceQECModel(…)` | class | 由裝置推導、與晶格無關的 QEC 物理輸入 / lattice-independent physics inputs from a device. |
+| `EdgeErrorModel(…)` | class | 一個 syndrome 圖的邊際錯誤率（解碼器權重）與相關群組 / marginals and groups of one graph. |
+| `FBQCLattice(…)` | class | FBQC 晶格 / an FBQC lattice. |
+| `FeedForwardChain(…)` | class | feed-forward 鏈（不含解碼）/ the feed-forward chain except decoding. |
+| `FusionOutcomeModel(…)` | class | 一個 fusion 兩個結果的聯合分佈 / joint distribution of one fusion's two outcomes. |
+| `LatencyStats(…)` | class | 記憶實驗的解碼延遲統計 / decoder-latency statistics of a memory experiment. |
+| `LatticeErrorModel(…)` | class | 整個晶格的錯誤模型：每個 fusion 的聯合分佈 + 相關群組（抽樣用）/ lattice-wide sampling model. |
+| `LookupDecoder() -> 'None'` | class | 窮舉查表（E ≤ 16）：在與 syndrome 一致的修正中取非抹除邊最少者 / exhaustive table decoder. |
+| `MWPMDecoder() -> 'None'` | class | 最小權重完美匹配解碼器 / minimum-weight perfect-matching decoder. |
+| `QECResult(…)` | class | 記憶實驗的結果（spec §14.5）/ memory-experiment result. |
+| `SyndromeGraph(…)` | class | Syndrome 圖 / a syndrome graph. |
+| `UnionFindDecoder() -> 'None'` | class | Union-find 解碼器（erasure 優先 + peeling）/ union-find decoder with erasure-first peeling. |
+| `build_fbqc_lattice(d: 'int', rounds: 'int', resource: 'Resource' = 'ring6') -> 'FBQCLattice'` | function | 建立 d × d × rounds 的週期 FBQC 晶格 / build a periodic d × d × rounds FBQC lattice. |
+| `crossing_threshold(…)` | function | 兩個碼距的 p_L 曲線交點（線性內插 p_large − p_small 的變號）；以參數 bootstrap 求不確定度。 Crossing of two p_L curves (linear interpolation of the sign change of the difference), with a parametric-bootstrap uncertainty. 回傳 None 表示掃描範圍內沒有交點 / None when no crossing. |
+| `cubic_graph(l: 'int', t: 'int \| None' = None) -> 'SyndromeGraph'` | function | RHG 叢集態的週期立方 syndrome 圖（L × L × T）/ periodic cubic (RHG) syndrome graph. |
+| `decode_batch(…)` | function | 解碼多個 shot：回傳每個 shot、每個切面的邏輯翻轉 bool[S, K] 與統計 / decode many shots. |
+| `device_qec_model(…)` | function | 由裝置推導 QEC 物理輸入 / derive the QEC physics inputs from a device. |
+| `encoded22(phys: 'FusionOutcomeModel') -> 'FusionOutcomeModel'` | function | (2,2) Shor 編碼 fusion（Bartolucci et al. 2023 附錄 B2）的精確列舉 / exact encoded fusion. |
+| `erasure_only_threshold(…)` | function | 純 erasure（被抹除邊以 1/2 翻轉）的閾值：最小與最大尺寸曲線的交點 / pure-erasure threshold. |
+| `fusion_outcome_model(instr: 'Instrument', *, randomize_failure_basis: 'bool' = True) -> 'FusionOutcomeModel'` | function | 由 type-II（boosted）fusion instrument 推導聯合分佈 / joint outcome model of a fusion instrument. |
+| `lattice_error_model(…)` | function | 組出晶格錯誤模型 / assemble the lattice error model. |
+| `lattice_model(…)` | function | 晶格錯誤模型（含泵浦漂移的相關群組）/ lattice model including the pump-drift group. |
+| `memory_experiment(…)` | function | FBQC 記憶實驗（spec §14.5）/ FBQC memory experiment. |
+| `planar_code_graph(d: 'int') -> 'SyndromeGraph'` | function | 距離 d 的未旋轉平面表面碼（一種錯誤類型的 syndrome 圖）/ distance-d planar code graph. |
+| `ring6_graph(l: 'int', t: 'int \| None' = None) -> 'SyndromeGraph'` | function | 6-ring fusion 網路的 syndrome 圖（FCC，週期 L × L × T）/ 6-ring network syndrome graph. |
+| `syndrome_error_model(…)` | function | spec §14.2 的介面：回傳 (primal, dual) 邊模型 / the spec's interface, (primal, dual) models. |
+
+子模組 / submodules:
+
+- `qcsope.qec.blossom` — 最大權重匹配（Edmonds blossom，Galil 1986 的原始-對偶 O(n³) 形式）。
+- `qcsope.qec.circuit` — 電路層交叉驗證（spec §14.3）：以 T2 完整模擬 RHG 叢集態的製備與量測。
+- `qcsope.qec.decoders` — 解碼器（spec §14.4）：union-find（erasure 優先 + peeling）、MWPM（自寫 blossom）、查表。
+- `qcsope.qec.errors` — 物理 → syndrome 圖錯誤模型（spec §14.2）/ physics → syndrome-graph error model (spec §14.2).
+- `qcsope.qec.experiment` — 記憶實驗、閾值估計與裝置 → syndrome 模型（spec §14.5、§14.6）。
+- `qcsope.qec.graph` — Syndrome 圖（spec §14.2）：節點 = 穩定子檢查，邊 = 一個 fusion 量測結果（或一個資料 qubit）。
+- `qcsope.qec.latency` — 解碼延遲與 feed-forward（spec §14.6）/ decoder latency and feed-forward (spec §14.6).
+- `qcsope.qec.lattice` — FBQC 晶格（spec §14.1–14.2）/ FBQC lattices (spec §14.1–14.2).
+
+## `qcsope.logical`
+
+邏輯錯誤模型與 magic state（spec §15，CP12）。
+
+Logical error models and magic states (spec §15, CP12).
+
+| 名稱 / name | 種類 / kind | 摘要 / summary |
+|---|---|---|
+| `FACTORY_15TO1_CYCLES` | constant | `float` |
+| `FACTORY_15TO1_PATCHES` | constant | `int` |
+| `OP_KEYS` | constant | `tuple` |
+| `LogicalErrorModel(…)` | class | 邏輯錯誤模型（spec §15）/ the logical error model. |
+| `LogicalResourceReport(…)` | class | 有 QEC 執行的硬體資源（spec §16.2、AC-12.5）/ hardware resources of a run with QEC. |
+| `OpCost(…)` | class | 一個降階後操作的錯誤來源 / what a lowered op costs. |
+| `PatchCost(…)` | class | 一個邏輯 patch 在一個週期（d 層）內的硬體用量 / hardware use of one patch for one cycle. |
+| `PauliChannel(…)` | class | n qubit Pauli 通道 / an n-qubit Pauli channel. |
+| `build_logical_error_model(…)` | function | 由裝置推導邏輯錯誤模型（spec §15）/ derive the logical error model from a device. |
+| `distill_15to1(p_in: 'float') -> 'tuple[float, float]'` | function | 15-to-1 蒸餾（Bravyi & Kitaev, PRA 71, 022316 (2005)）→ (p_out, 接受率) / (p_out, acceptance). |
+| `lower_ir(ir: 'LogicalIR') -> 'tuple[LogicalIR, tuple[int, ...]]'` | function | 降階 / lower a circuit. |
+| `op_cost(op: 'LogicalOp', synthesis_epsilon: 'float' = 0.0001) -> 'OpCost'` | function | 降階後操作的錯誤來源 / the error source of a lowered op. |
+| `synthesis_t_count(epsilon: 'float') -> 'int'` | function | Ross–Selinger 單 qubit 合成的 T 數 ≈ 3 log₂(1/ε)（Ross & Selinger, QIC 16, 901 (2016)）。 T count of Ross–Selinger single-qubit synthesis. |
+
+子模組 / submodules:
+
+- `qcsope.logical.lowering` — 邏輯電路 → 容錯閘集合 {Pauli, H, S, T, CNOT, 量測}（spec §15）/ lowering to the fault-tolerant set.
+- `qcsope.logical.model` — 邏輯錯誤模型（spec §15）：由 FBQC 記憶實驗推導每個邏輯操作的 Pauli 通道。
+
+## `qcsope.results`
+
+事件串流、解碼與 Result 物件（spec §13）。
+
+Event stream, decoding and the Result object (spec §13).
+
+| 名稱 / name | 種類 / kind | 摘要 / summary |
+|---|---|---|
+| `B1_LABEL_EN` | constant | `str` |
+| `B1_LABEL_ZH` | constant | `str` |
+| `CAUSE_AFTERPULSE` | constant | `int` |
+| `CAUSE_DARK` | constant | `int` |
+| `CAUSE_MULTI` | constant | `int` |
+| `CAUSE_PHOTON` | constant | `int` |
+| `SHOT_CLASSES` | constant | `tuple` |
+| `DecodedShots(shot_class: 'NDArray[np.int8]', bits: 'NDArray[np.int8]') -> None` | class | 每個 shot 的分類與位元串 / per-shot class and bitstring. |
+| `Estimate(…)` | class | 點估計與 95 % 區間 / point estimate with a 95 % interval. |
+| `EventBatch(…)` | class | 欄式事件表 / columnar event table. |
+| `ModelUncertainty(…)` | class | 模型不確定度區間（spec §7.17 規則 3），與統計誤差分開 / model-uncertainty band, kept apart from the statistical error. |
+| `Result(…)` | class | 一次執行的結果 / the result of one run. |
+| `classical_fidelity(p: 'Mapping[str, float]', q: 'Mapping[str, float]') -> 'float'` | function | (Σ √(p q))²（Bhattacharyya）. |
+| `classify_clicks(…)` | function | 由點擊樣式分類 / classify from click patterns. |
+| `decode_events(…)` | function | 解碼事件 / decode events. |
+| `total_variation(p: 'Mapping[str, float]', q: 'Mapping[str, float]') -> 'float'` | function | ½ Σ \|p − q\|. |
+| `wilson_interval(k: 'int', n: 'int', z: 'float' = 1.959963984540054) -> 'tuple[float, float]'` | function | Wilson 分數區間 / Wilson score interval. |
+
+子模組 / submodules:
+
+- `qcsope.results.decode` — 結果解碼（spec §13.2）：只使用探測器 id 與點擊時間，不讀取模擬的真實成因。
+- `qcsope.results.events` — 偵測事件串流（spec §13.1）/ detection event stream.
+- `qcsope.results.result` — Result 物件與統計估計（spec §13.3）/ the Result object and statistical estimates (spec §13.3).
+
+## `qcsope.validation`
+
+驗證層：可使用理想閘矩陣，僅供測試比對（spec §3 P1）。
+
+Validation layer: may use ideal gate matrices, for comparison only (spec §3 P1).
+
+| 名稱 / name | 種類 / kind | 摘要 / summary |
+|---|---|---|
+| `basis_state(bits: 'str') -> 'NDArray[np.complex128]'` | function | 計算基底態 \|bits⟩ / computational basis state. |
+| `circuit_unitary(ir: 'LogicalIR') -> 'ComplexMatrix'` | function | 量測與 barrier 之外所有閘的乘積（qubit 0 為最高位）/ product of all gates (qubit 0 = MSB). |
+| `ideal_distribution(ir: 'LogicalIR') -> 'dict[str, float]'` | function | 量測位元串的理想分布（clbit 0 在左）/ ideal bitstring distribution (clbit 0 on the left). |
+| `ideal_measurement_effects(theta: 'float', phi: 'float') -> 'dict[str, ComplexMatrix]'` | function | 在 Bloch 方向 (θ, φ) 的理想投影量測：E_0 = \|ψ⟩⟨ψ\|、E_1 = I − E_0、erasure 與 invalid 為 0。 Ideal projective measurement along Bloch direction (θ, φ); erasure and invalid effects vanish. |
+| `ideal_output_state(ir: 'LogicalIR') -> 'NDArray[np.complex128]'` | function | U\|0…0⟩. |
+
+子模組 / submodules:
+
+- `qcsope.validation.ideal` — 理想參考：電路么正矩陣、理想輸出分布與理想 instrument（spec §9.3 MUST 測試 (1)）。
+- `qcsope.validation.pattern` — 驗證層：原生指令與 MBQC 圖樣的理想模擬（spec §10.3、§10.4 MUST 測試）。
+
+## `qcsope.provenance`
+
+Physical Provenance Trace 與受控詞彙（spec §9.5、§27.H）。
+
+Physical Provenance Trace and controlled vocabulary (spec §9.5, §27.H).
+
+
+子模組 / submodules:
+
+- `qcsope.provenance.trace` — Physical provenance trace（spec §9.5）：由邏輯操作追溯到元件、效應、參數來源層與近似步驟。
+- `qcsope.provenance.version` — 套件版本（不經頂層套件匯入，避免層級循環）/ package version without importing the top-level package.
+- `qcsope.provenance.vocabulary` — Provenance 受控詞彙（spec §27.H）。
+
+## `qcsope.testing`
+
+給 plugin 作者的測試工具（spec §5.5）/ testing helpers for plug-in authors (spec §5.5).
+
+| 名稱 / name | 種類 / kind | 摘要 / summary |
+|---|---|---|
+| `PluginReport(…)` | class | 套件結果：每項檢查的失敗訊息 / suite results: failure messages per check. |
+| `check_plugin(…)` | function | 對一個架構 plugin 執行全部檢查 / run every check on one architecture plug-in. |
+| `run_plugin_suite(architecture: 'str', device: 'str \| Path', **kwargs: 'Any') -> 'PluginReport'` | function | 執行並在失敗時拋出 AssertionError / run and raise AssertionError on failure. |
+
+子模組 / submodules:
+
+- `qcsope.testing.plugin_suite` — 跨架構 plugin 的共用 conformance 測試套件（spec §5.5、AC-15.5）。
+
+## `qcsope.bench`
+
+效能預算 bench（spec §24.6、AC-16.2）：``qcsope bench``。
+
+Performance-budget benchmarks (spec §24.6, AC-16.2): ``qcsope bench``.
+
+| 名稱 / name | 種類 / kind | 摘要 / summary |
+|---|---|---|
+| `WORKLOADS` | constant | `tuple` |
+| `BenchResult(…)` | class | 一個工作負載的結果 / the result of one workload. |
+| `Workload(…)` | class | §24.6 的一列 / one row of §24.6. |
+| `run_bench(…)` | function | 執行工作負載 / run the workloads. |
+| `write_report(results: 'list[BenchResult]', path: 'str \| Path', mode: 'Mode') -> 'Path'` | function | 寫入 JSON 報告（``qcsope.bench/0.1``）/ write the JSON report. |
+
+## `qcsope.errors`
+
+QCSOPE 例外類別：每個錯誤都有錯誤碼、中英訊息與修正建議（spec §19.1、§27.B）。
+
+QCSOPE exception classes: every error carries an error code, a bilingual message and a fix hint (spec §19.1, §27.B).
+
+| 名稱 / name | 種類 / kind | 摘要 / summary |
+|---|---|---|
+| `BackendError(…)` | exception | 後端執行錯誤（BACK-E0xx）/ backend execution error. |
+| `CircuitError(…)` | exception | 電路建構錯誤（qubit 索引、參數數目）/ circuit construction error (CIRC-E0xx). |
+| `CompileError(…)` | exception | 編譯錯誤（spec §10.9 的 COMP-E0xx）/ compile error (spec §10.9 COMP-E0xx codes). |
+| `IdealLeakError(message_zh: 'str', message_en: 'str', hint_zh: 'str' = '', hint_en: 'str' = '') -> 'None'` | exception | 物理層呼叫了理想閘（spec §24.3）。 An ideal gate was called from a physical tier (spec §24.3). |
+| `KernelNotFoundError(message_zh: 'str', message_en: 'str', hint_zh: 'str' = '', hint_en: 'str' = '') -> 'None'` | exception | 要求的 kernel 或後端不存在（spec §8.6、§23.5）。 The requested kernel or kernel backend does not exist (spec §8.6, §23.5). |
+| `PIRError(…)` | exception | Physical IR 錯誤（spec §11、附錄 B）/ Physical IR error. |
+| `PhysicsError(…)` | exception | 物理模型無法求值：缺少參數、材料資料或模式（PHYS-E0xx，spec §7）。 A physics model cannot be evaluated: missing parameter, material data or mode (PHYS-E0xx, spec §7). |
+| `QCSOPEError(…)` | exception | 所有 QCSOPE 錯誤的基底類別。 Base class of all QCSOPE errors. |
+| `QHDLError(…)` | exception | QHDL 解析或驗證錯誤（spec §6.6）。 QHDL parse or validation error (spec §6.6). |
+| `QHDLUnitError(message_zh: 'str', message_en: 'str', hint_zh: 'str' = '', hint_en: 'str' = '') -> 'None'` | exception | 單位錯誤：維度不符或無法解析（QHDL-E010，spec §6.2）。 Unit error: dimension mismatch or unparseable unit (QHDL-E010, spec §6.2). |
+| `SimulationError(…)` | exception | 模擬引擎錯誤（SIM-E0xx，附錄 B）/ simulation-engine error. |
+
+## `qcsope.units`
+
+單位邊界：把 QHDL 數量轉為 SI float64，或反向格式化（spec §3 P3、§6.2）。
+
+Unit boundary: convert QHDL quantities to SI float64 and back (spec §3 P3, §6.2).
+
+| 名稱 / name | 種類 / kind | 摘要 / summary |
+|---|---|---|
+| `format_quantity(value_si: 'float', unit: 'str') -> 'dict[str, Any]'` | function | 把 SI 值格式化為指定單位的 QHDL 數量。 Format an SI value as a QHDL quantity in the given unit. |
+| `parse_quantity(obj: 'Any', expected_dimension: 'str') -> 'float'` | function | 把 QHDL 數量轉為 SI float64。 Convert a QHDL quantity to an SI float64. |
+
+## `qcsope.rng`
+
+亂數串流管理：所有隨機性都由單一 ``SeedSequence`` 衍生（spec §3 P7、§23.5 規則 5）。
+
+Random-stream management: all randomness derives from one ``SeedSequence`` (spec §3 P7, §23.5 rule 5).
+
+| 名稱 / name | 種類 / kind | 摘要 / summary |
+|---|---|---|
+| `RandomStreams(…)` | class | 一個可序列化、可衍生子串流的亂數節點。 A serializable random-stream node that can spawn child streams. |
+| `make_generator(seed: 'int', spawn_key: 'tuple[int, ...]' = ()) -> 'np.random.Generator'` | function | 由 seed 與 spawn key 建立 PCG64 ``Generator``。 Build a PCG64 ``Generator`` from a seed and a spawn key. |

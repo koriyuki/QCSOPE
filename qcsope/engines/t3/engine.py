@@ -35,7 +35,7 @@ _SINGLE = {"h", "x", "y", "z", "s", "sdg", "t", "tdg", "rx", "ry", "rz", "u"}
 _BEFORE = {"measure", "reset"}
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class T3Run:
     """T3 的原始輸出 / raw T3 output.
 

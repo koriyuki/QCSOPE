@@ -18,7 +18,7 @@ __all__ = ["DEFAULT_LITERATURE_DIR", "LiteratureDatum", "LiteraturePaper", "load
 DEFAULT_LITERATURE_DIR = Path(__file__).resolve().parents[2] / "data" / "literature"
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class LiteratureDatum:
     """一筆文獻數據 / one literature datum."""
 
@@ -42,7 +42,7 @@ class LiteratureDatum:
         return float(max(2.0 * sigma, float(tol)))
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class LiteraturePaper:
     """一篇論文：數據與重現條件 / one paper: data and model conditions."""
 

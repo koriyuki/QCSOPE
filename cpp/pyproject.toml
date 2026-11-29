@@ -1,0 +1,14 @@
+[build-system]
+requires = ["setuptools>=69", "pybind11>=2.12"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "qcsope-cpp"
+version = "1.0.0"
+description = "QCSOPE C++ kernels (pybind11) · QCSOPE C++ 核心 kernel"
+license = "MIT"
+requires-python = ">=3.11"
+dependencies = ["numpy>=2.0"]
+
+[tool.setuptools]
+packages = ["qcsope_cpp"]
