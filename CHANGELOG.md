@@ -5,6 +5,17 @@
 
 ## [Unreleased]
 
+### CP13 — 實驗模式與儀表板 v2 · Experiment mode and dashboard v2
+
+- `qcsope.experiment`：`Experiment(backend)`（`VirtualBackend.experiment()`）的 `inject(component, effect, value, unit, mode)`（元件 id、型別、`"*"` 或 `"environment"`；`add`／`scale`／`set`）、`set_temperature(K, "room" | "chip" | "cryo_epsilon")`、`sweep` → `SweepResult`、`reset`、`changes()`（每個參數的前後值與來源層）、`run` → manifest `experiment` 欄位（注入、參數變更、基準裝置雜湊）· experiment API
+- 19 種效應（`qcsope.experiment.EFFECTS`）對應到元件參數：角度偏差、相位漂移、耦合器分光誤差、波導損耗／吸收、光源效率、去相干、光譜失配、光子頻寬（τ = 1/(2πΔν)）、時間偏移（自由空間長度 + cΔt）、g²（→ 再激發係數）、探測器效率、暗計數、死時間、時間抖動、開關消光比、延遲線損耗、解碼延遲、振動 · effects
+- 硬體：新的 `experiment` 來源層（runtime ≻ experiment ≻ calibration ≻ instance ≻ design）、`RealizedDevice.with_injections`／`without_injections`／`injections`；`known()` 丟棄注入（控制器看不到）；雜湊與 manifest 只在有注入時加入欄位 · injection layer
+- 物理：環境模型加入 `vibration_amplitude`（自由空間／光纖的 `vibration_displacement` → L2 相位 2πn·d/λ）與環境注入；`ModuleInstruments` 的製備與 fusion 萃取改用裝置的名目環境（先前用空環境，低溫 ε 因而不影響 FBQC／T1）· physics fixes
+- 預設實驗 E1–E8（`qcsope.experiment.presets.run_preset`）：晶片溫度 → 過程保真度、半波片角度、波導吸收、SPDC 頻寬 → 偏振純度、暗計數 → 讀出錯誤、時間偏移 → HOM（SimulatedLab）、低溫 ε → M／HOM（可選 Grover-2）、解碼延遲 → p_L；`PresetResult.trend_ok` · presets
+- 儀表板 v2（spec §20.2）：Device 頁（Three.js r160 instanced 3D，自動佈局：深度 × 列 × 溫區，射線點選顯示參數與來源）、QEC（syndrome 圖、erasure／錯誤／syndrome／修正動畫、p_L vs p、解碼延遲）、Experiments（ε 與晶片溫度旋鈕 → `POST /api/experiments` 背景 job → 重算）、Calibration（MockLab 前後誤差與 z）、Provenance（各層丟棄的資訊）、Twin（twin_level、BOM、零件綁定、校正歷史、過期警告）；新 API `/api/devices…`、`/api/jobs/{id}`；`write_document_bundle`；`qcsope dashboard --devices` · dashboard v2
+- 測試 AC-13.1–AC-13.5：每個效應改變目標參數且結果改變、溫度旋鈕、sweep／reset、錯誤碼；E1–E8 趨勢；Playwright（3D 點選、QEC 階段、旋鈕觸發重算、校正、provenance、twin、無文件的 run）；headless 3D frame-time 量測（2000 元件 + 50000 事件，CI 記錄數值）· acceptance tests
+- 已知限制：3D 佈局由光路拓樸自動產生（QHDL 尚無幾何，CP17 加入版圖）；swiftshader 的 frame time 不代表 GPU 效能；一次只跑一個背景 job · known limitations
+
 ### CP12 — 邏輯層與有 QEC 的演算法 · Logical layer and algorithms with QEC
 
 - `qcsope.engines.t3`：`PauliChannel`（n qubit 機率向量；組合、張量積、邊際、以 Pauli 特徵值 λ^t 做非整數時間縮放、抽樣）與批次軌跡態向量引擎 `T3Engine`（`qcsope.engines.t3.engine`；psi[S, 2, …, 2]，中途量測、`reset`、`rz_if` 逐 shot 處理；理想邏輯動作 ∘ 邏輯錯誤通道）· T3 engine

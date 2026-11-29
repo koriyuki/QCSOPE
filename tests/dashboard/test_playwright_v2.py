@@ -1,0 +1,208 @@
+"""儀表板 v2 的 Playwright 測試（AC-13.3～13.5）。
+
+Playwright tests of dashboard v2 (AC-13.3 to AC-13.5): Device 3D, QEC, Experiments (ε and temperature
+knobs trigger a recomputation), Calibration, Provenance (discarded information for T2/T3) and Twin;
+the 3D frame time is measured headlessly (CI only checks that it runs without errors).
+"""
+
+from __future__ import annotations
+
+import json
+import math
+import os
+import socket
+import threading
+import time
+from collections.abc import Iterator
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+pytest.importorskip("fastapi")
+pytest.importorskip("uvicorn")
+sync_api = pytest.importorskip("playwright.sync_api")
+
+READY = 60_000
+
+
+def _free_port() -> int:
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        return int(s.getsockname()[1])
+
+
+@pytest.fixture(scope="module")
+def server(runs_v2: Path) -> Iterator[str]:
+    import uvicorn
+
+    from qcsope.dashboard import HOST, create_app
+
+    port = _free_port()
+    srv = uvicorn.Server(uvicorn.Config(create_app(runs_v2), host=HOST, port=port, log_level="warning"))
+    th = threading.Thread(target=srv.run, daemon=True)
+    th.start()
+    for _ in range(200):
+        if srv.started:
+            break
+        time.sleep(0.05)
+    assert srv.started
+    yield f"http://{HOST}:{port}"
+    srv.should_exit = True
+    th.join(timeout=10)
+
+
+@pytest.fixture(scope="module")
+def browser() -> Iterator[Any]:
+    with sync_api.sync_playwright() as p:
+        try:
+            b = p.chromium.launch(
+                args=["--use-gl=angle", "--use-angle=swiftshader", "--enable-unsafe-swiftshader"]
+            )
+        except Exception as e:  # pragma: no cover - 依環境而定 / environment dependent
+            pytest.skip(f"chromium 無法啟動 / cannot launch chromium: {e}")
+        yield b
+        b.close()
+
+
+def _open(browser: Any, url: str, page_name: str) -> tuple[Any, list[str]]:
+    page = browser.new_page(viewport={"width": 1280, "height": 900})
+    errors: list[str] = []
+    page.on("console", lambda m: errors.append(m.text) if m.type == "error" else None)
+    page.on("pageerror", lambda e: errors.append(str(e)))
+    page.goto(url)
+    page.wait_for_selector(f"body[data-ready='{page_name}']", timeout=READY)
+    return page, errors
+
+
+def _charts(page: Any, name: str) -> int:
+    return int(page.locator(f"section[data-page='{name}'] .js-plotly-plot").count())
+
+
+# ---------------------------------------------------------------------------------------- AC-13.3
+def test_ac_13_3_device_3d_and_component_params(server: str, browser: Any) -> None:
+    page, errors = _open(browser, f"{server}/?run=device-p2#device", "device")
+    assert page.locator("#device-3d canvas").count() == 1
+    assert page.locator("#device-select").input_value().startswith("sha256:")
+    # 清單點選 / pick from the list
+    page.click("#device-components button[data-cid='qd_gen']")
+    page.wait_for_selector("#device-params[data-selected='qd_gen']", timeout=READY)
+    text = page.locator("#device-params").inner_text()
+    assert "radiative_lifetime" in text
+    assert "fidelity" in text
+    # 3D 射線點選 / ray picking in 3D
+    target = page.locator("#device-components button[data-cid]").nth(3).get_attribute("data-cid")
+    xy = page.evaluate(f"window.qcsope.deviceScene.project({json.dumps(target)})")
+    hit = page.evaluate(f"window.qcsope.deviceScene.pick({xy['x']}, {xy['y']})")
+    assert hit is not None
+    page.mouse.click(xy["x"], xy["y"])
+    page.wait_for_selector(f"#device-params[data-selected='{hit}']", timeout=READY)
+    assert errors == []
+    page.close()
+
+
+def test_ac_13_3_qec_page(server: str, browser: Any) -> None:
+    page, errors = _open(browser, f"{server}/?run=qec-p2#qec", "qec")
+    assert _charts(page, "qec") == 2
+    assert page.locator("#qec-3d canvas").count() == 1
+    assert "p_L" in page.locator("#qec-summary").inner_text()
+    for k in ("1", "2", "3"):
+        page.click(f"#qec-stages button[data-stage='{k}']")
+        assert page.locator("#qec-3d").get_attribute("data-stage") == k
+    assert page.locator("#chart-pl .scatterlayer .trace").count() == 2  # d = 3 與 5 / d = 3 and 5
+    assert errors == []
+    page.close()
+
+
+def test_ac_13_3_experiments_knobs_trigger_recompute(server: str, browser: Any) -> None:
+    page, errors = _open(browser, f"{server}/?run=experiments-fast#experiments", "experiments")
+    assert _charts(page, "experiments") == 2
+    assert page.locator("#preset-select option").count() == 3
+    assert "✓" in page.locator("#preset-trend").inner_text()
+    requests: list[str] = []
+    page.on("request", lambda r: requests.append(r.url) if r.method == "POST" else None)
+    results: dict[str, float] = {}
+    for knob, sel, value in (("cryo_epsilon", "#knob-eps", "15"), ("chip_temperature", "#knob-temp", "1.5")):
+        page.fill(sel, value)  # range input：設定值並觸發 change / sets the value and fires change
+        page.dispatch_event(sel, "change")
+        page.wait_for_selector(f"#knob-results[data-done='{knob}:{float(value):g}']", timeout=120_000)
+        card = page.locator(f"#knob-results .card[data-knob='{knob}'] .value").first.inner_text()
+        results[knob] = float(card)
+    assert any(u.endswith("/api/experiments") for u in requests)
+    # ε = 15 K 的 M 低於 ε = 1.5 K（E7 方向）；ΔT = 1.5 K 的保真度 < 1 / trends
+    assert results["cryo_epsilon"] < 0.8
+    assert 0.9 < results["chip_temperature"] < 0.9999
+    assert page.locator("#chart-knob .scatterlayer .trace .point").count() >= 2
+    assert errors == []
+    page.close()
+
+
+def test_ac_13_3_calibration_page(server: str, browser: Any) -> None:
+    page, errors = _open(browser, f"{server}/?run=cal-b1#calibration", "calibration")
+    assert _charts(page, "calibration") == 2
+    assert "V3-mock" in page.locator("#cal-note").inner_text()
+    assert page.locator("#cal-table tbody tr").count() >= 4
+    assert errors == []
+    page.close()
+
+
+# ---------------------------------------------------------------------------------------- AC-13.4
+def test_ac_13_4_3d_frame_time(server: str, browser: Any) -> None:
+    """headless 量測 frame time（§20.1：≤ 2000 元件、≤ 50000 事件）；CI 只檢查不報錯，數值記錄於 bench。
+    Headless frame timing; CI only checks there is no error, the number is recorded for the bench."""
+    page, errors = _open(browser, f"{server}/?run=qec-p2#device", "device")
+    stats = page.evaluate("window.qcsope.bench({nComponents: 2000, nEvents: 50000, frames: 30})")
+    assert stats["frames"] == 30
+    assert math.isfinite(stats["median_ms"])
+    assert stats["median_ms"] > 0
+    out = os.environ.get("QCSOPE_BENCH_OUT")
+    if out:
+        Path(out).write_text(json.dumps({"dashboard_3d": stats}, indent=1), "utf-8")
+    print(f"\n[bench] dashboard 3D: {stats}")
+    assert errors == []
+    page.close()
+
+
+# ---------------------------------------------------------------------------------------- AC-13.5
+@pytest.mark.parametrize(
+    ("run", "step", "item"),
+    [("t3-grover2", "T2→T3", "syndrome_history"), ("qec-p2", "T1→T2", "coherent_error_components")],
+)
+def test_ac_13_5_provenance_lists_discarded_information(
+    server: str, browser: Any, run: str, step: str, item: str
+) -> None:
+    page, errors = _open(browser, f"{server}/?run={run}#provenance", "provenance")
+    li = page.locator(f"#prov-discarded li[data-step='{step}']")
+    assert li.count() == 1
+    assert item in li.inner_text()
+    detail = page.locator("#prov-detail").inner_text()
+    assert "approximation chain" in detail
+    if run == "t3-grover2":
+        assert page.locator("#prov-op option").count() > 3
+        page.select_option("#prov-op", index=2)
+        assert "components" in page.locator("#prov-detail").inner_text()
+        assert _charts(page, "provenance") == 1
+    assert errors == []
+    page.close()
+
+
+def test_ac_13_5_twin_page(server: str, browser: Any) -> None:
+    page, errors = _open(browser, f"{server}/?run=cal-b1#twin", "twin")
+    assert "V3-mock" in page.locator("#twin-summary").inner_text()
+    assert "pretend V3" in page.locator("#twin-warnings").inner_text()
+    page.goto(f"{server}/?run=device-p2#twin")
+    page.wait_for_selector("body[data-ready='twin']", timeout=READY)
+    assert page.locator("#twin-bom tbody tr").count() > 3
+    assert page.locator("#twin-bindings tbody tr").count() > 10
+    assert errors == []
+    page.close()
+
+
+def test_v2_pages_without_documents(server: str, browser: Any) -> None:
+    """沒有對應文件的 run 顯示說明而不報錯 / runs without the documents show a note, no errors."""
+    page, errors = _open(browser, f"{server}/?run=bell-bare#qec", "qec")
+    for name in ("calibration", "provenance", "twin", "experiments"):
+        page.click(f"nav a[data-page='{name}']")
+        page.wait_for_selector(f"body[data-ready='{name}']", timeout=READY)
+    assert errors == []
+    page.close()

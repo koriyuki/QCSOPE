@@ -60,9 +60,9 @@ def device_layout(rd: RealizedDevice) -> dict[str, Any]:
     succ: dict[str, set[str]] = {c: set() for c in ids}
     indeg: Counter[str] = Counter()
     conns: list[dict[str, Any]] = []
-    for c in dev.connections:
-        a, b = c.src.split(".", 1)[0], c.dst.split(".", 1)[0]
-        conns.append({"from": c.src, "to": c.dst, "medium": c.medium, "length_m": c.length_m})
+    for conn in dev.connections:
+        a, b = conn.src.split(".", 1)[0], conn.dst.split(".", 1)[0]
+        conns.append({"from": conn.src, "to": conn.dst, "medium": conn.medium, "length_m": conn.length_m})
         if a in succ and b in succ and b not in succ[a] and a != b:
             succ[a].add(b)
             indeg[b] += 1
@@ -219,7 +219,7 @@ class DeviceStore:
                 try:
                     dev = load_device(f, preset=preset)
                     rd = dev.realize(self.seed)
-                except Exception:  # noqa: S112 - 不合法或缺少 preset 的檔案略過 / skip invalid files
+                except Exception:
                     continue
                 out.setdefault(dev.hash(), (dev, rd, f.name))
         return out

@@ -65,7 +65,12 @@ def _knob(name: str, value: float) -> dict[str, Any]:
         r = e1_chip_temperature((value,))
     else:
         raise JobError(f"unknown knob {name!r} / 未知的旋鈕")
-    return {"knob": name, "value": value, "metrics": {k: v[0] for k, v in r.metrics.items()}, "preset": r.to_json()}
+    return {
+        "knob": name,
+        "value": value,
+        "metrics": {k: v[0] for k, v in r.metrics.items()},
+        "preset": r.to_json(),
+    }
 
 
 def _preset(pid: str, kwargs: Mapping[str, Any]) -> dict[str, Any]:
@@ -94,7 +99,9 @@ def _inject(req: Mapping[str, Any], resolve_device: Callable[[str], Any]) -> dic
     nq = 1 + max((q for g in gates for q in g[1]), default=0)
     qc = QuantumCircuit(nq, nq, name="dashboard")
     for g in gates:
-        qc.append(str(g[0]), tuple(int(q) for q in g[1]), tuple(float(p) for p in (g[2] if len(g) > 2 else ())))
+        qc.append(
+            str(g[0]), tuple(int(q) for q in g[1]), tuple(float(p) for p in (g[2] if len(g) > 2 else ()))
+        )
     qc.measure_all()
     b = VirtualBackend(rd.device, seed=int(req.get("seed", 0)))
     exp = Experiment(b)
