@@ -55,7 +55,7 @@ def test_streaming_schedule_is_lazy_and_within_device() -> None:
     counts = {d["component"]: d["count"] for d in rd.device.raw["fbqc"]["delay_lines"]}
     for comp, n in sched.lines_used.items():
         assert n <= counts[comp]
-    assert set(sched.wait_line.values()) <= set(counts)
+    assert {c for chain in sched.wait_line.values() for c in chain} <= set(counts)
     assert set(sched.wait_line) == set(sched.wait_transmission)
     end = max([*sched.time_s.values(), *sched.birth_s.values()])
     assert sched.duration_s >= end

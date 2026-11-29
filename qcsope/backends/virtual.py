@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import copy
 import hashlib
+import math
 import time
 import uuid
 from collections.abc import Mapping, Sequence
@@ -116,6 +117,8 @@ class VirtualBackend:
             （結果帶權重）；``"auto"``（預設）在預期接受 shot 數少於 50 時用 ``"fusions"`` / T1
             sampling: direct, importance sampling of heralds and fusion success (weighted results), or
             automatic (importance sampling when fewer than 50 accepted shots are expected).
+        checkpoint_every_s: 可續跑執行（:func:`~qcsope.backends.longrun.run_resumable`）的存檔間隔 /
+            checkpoint interval of resumable runs.
     """
 
     def __init__(
@@ -129,6 +132,7 @@ class VirtualBackend:
         fabrication: Literal["sampled", "known"] = "sampled",
         calibration: Overlay | Sequence[Overlay] | None = None,
         sampling: Literal["auto", "direct", "fusions"] = "auto",
+        checkpoint_every_s: float = 600.0,
     ) -> None:
         if tier not in ("auto", "T0", "T1"):
             raise BackendError(
@@ -145,6 +149,7 @@ class VirtualBackend:
         self.keep_events = keep_events
         self.fabrication = fabrication
         self.sampling = sampling
+        self.checkpoint_every_s = float(checkpoint_every_s)
         if isinstance(calibration, Overlay):
             calibration = (calibration,)
         self._calibration: tuple[Overlay, ...] = tuple(calibration or ())
@@ -273,14 +278,25 @@ class VirtualBackend:
             condition_on_fusions=condition_on_fusions,
         )
 
+    def sampling_mode(self, prog: MBQCProgram, shots: int) -> Literal["direct", "fusions"]:
+        """``sampling="auto"`` 的實際選擇 / the concrete choice behind ``sampling="auto"``."""
+        if self.sampling != "auto":
+            return self.sampling
+        return "fusions" if prog.predicted_shot_success * shots < _MIN_EXPECTED_ACCEPTED else "direct"
+
     def _run_mbqc(self, prog: MBQCProgram, shots: int, seed: int | None, t0: float) -> Job:
+        run_seed = self.seed if seed is None else int(seed)
+        mode = self.sampling_mode(prog, shots)
+        res = self.run_t1(prog, shots, run_seed, condition_on_fusions=mode == "fusions")
+        return Job(self.mbqc_result(prog, res, run_seed, shots, mode, t0))
+
+    def mbqc_result(
+        self, prog: MBQCProgram, res: Any, run_seed: int, shots: int, mode: str, t0: float
+    ) -> Result:
+        """T1 結果 → ``Result``（含 manifest）；續跑（``longrun``）也用它 / T1 result → ``Result`` with
+        its manifest; also used by resumable runs."""
         from qcsope.backends.fbqc import abort_budget, t1_decoded
 
-        run_seed = self.seed if seed is None else int(seed)
-        mode = self.sampling
-        if mode == "auto":
-            mode = "fusions" if prog.predicted_shot_success * shots < _MIN_EXPECTED_ACCEPTED else "direct"
-        res = self.run_t1(prog, shots, run_seed, condition_on_fusions=mode == "fusions")
         decoded = t1_decoded(res, prog.logical_ir.n_clbits)
         rd = self.realized
         pir = prog.physical_ir
@@ -301,11 +317,16 @@ class VirtualBackend:
             "predicted_shot_success": prog.predicted_shot_success,
             "predicted_log_success": prog.cost.log_success,
             "accepted_fraction": res.accepted_fraction,
+            # 接受率可能小到浮點下溢 / the accepted fraction may underflow a float
+            "log10_accepted_fraction": res.log_accepted_fraction() / math.log(10.0),
             "accepted_fraction_sigma": res.accepted_fraction_sigma(),
             "abort_budget": dict(abort_budget(res)),
             "abort_budget_conditioned": res.conditioned,
             "max_live_qubits": res.max_live,
             "independence_assumption": False,
+            "compiled_with_known_answer": bool(
+                prog.logical_ir.metadata.get("compiled_with_known_answer", False)
+            ),
             "program_cost": prog.plan.program_cost.as_dict(),
             "resources": dict(prog.cost.resources),
             "circuit": prog.logical_ir.name,
@@ -317,7 +338,7 @@ class VirtualBackend:
         if res.weights is not None:
             sq = res.weights_sq or {}
             weights = {k: (float(w), float(sq.get(k, 0.0))) for k, w in res.weights.items()}
-        return Job(Result(decoded, manifest, None, pir.to_json(), weights=weights))
+        return Result(decoded, manifest, None, pir.to_json(), weights=weights)
 
     def _instance(self, seed: int) -> VirtualBackend:
         """同一裝置的另一個實體（製程抽樣 seed 不同），控制模型不變（供模型不確定度使用）。
@@ -437,11 +458,13 @@ class VirtualBackend:
             pir = program
             n_clbits = max((b.clbit for b in pir.logical_bits), default=-1) + 1
             name = str(pir.metadata.get("circuit", "pir"))
+            known_answer = bool(pir.metadata.get("compiled_with_known_answer", False))
         else:
             prog = self._program(program)
             pir = prog.physical_ir
             n_clbits = prog.logical_ir.n_clbits
             name = prog.logical_ir.name
+            known_answer = bool(prog.logical_ir.metadata.get("compiled_with_known_answer", False))
         rd = self.realized
         validate_pir_against_device(pir, rd.device)
         run_seed = self.seed if seed is None else int(seed)
@@ -466,6 +489,7 @@ class VirtualBackend:
             "overrides": {k: dict(v) for k, v in opts.overrides.items()},
             "fidelity_overrides": dict(opts.fidelity),
             "circuit": name,
+            "compiled_with_known_answer": known_answer,
             "pir_sha256": hashlib.sha256(pir.dumps().encode("utf-8")).hexdigest(),
             "wall_time_s": time.perf_counter() - t0,
             "simulated_machine_time_s": int(shots) * period,

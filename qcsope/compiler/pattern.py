@@ -21,9 +21,11 @@ form: all CZs first, then measurements in ``measurement_order``.
 
 from __future__ import annotations
 
+import itertools
 import math
 from collections.abc import Mapping
 from dataclasses import dataclass, field
+from functools import cached_property
 from typing import Any, Literal
 
 from qcsope.compiler.native import NativeLogicalIR, normalize_angle
@@ -32,6 +34,7 @@ __all__ = [
     "MeasurementPattern",
     "PatternNode",
     "build_pattern",
+    "find_causal_flow",
     "find_gflow",
     "needs_feedforward",
     "pattern_has_gflow",
@@ -61,6 +64,8 @@ class PatternNode:
     logical_wire: int
     clbit: int | None = None
     source: int = -1
+    #: 古典項 (clbit, θ)：基底角加上 Σ θ·b_clbit（``rz_if``）/ classical terms added to the base angle.
+    c_terms: tuple[tuple[int, float], ...] = ()
 
     def adapted_angle(self, signals: Mapping[int, int]) -> float:
         """(−1)^{⊕x} θ + (⊕z) π / the frame-adapted measurement angle."""
@@ -95,8 +100,16 @@ class MeasurementPattern:
     def inputs(self) -> tuple[int, ...]:
         return tuple(sorted(i for i, n in self.nodes.items() if n.is_input))
 
+    @cached_property
+    def _adjacency(self) -> dict[int, frozenset[int]]:
+        adj: dict[int, set[int]] = {v: set() for v in self.nodes}
+        for a, b in self.edges:
+            adj[a].add(b)
+            adj[b].add(a)
+        return {v: frozenset(s) for v, s in adj.items()}
+
     def neighbours(self, v: int) -> frozenset[int]:
-        return frozenset({b for a, b in self.edges if a == v} | {a for a, b in self.edges if b == v})
+        return self._adjacency.get(v, frozenset())
 
     def degree(self, v: int) -> int:
         return len(self.neighbours(v))
@@ -118,6 +131,7 @@ class MeasurementPattern:
                     "is_output": n.is_output,
                     "wire": n.logical_wire,
                     "clbit": n.clbit,
+                    **({"c_terms": [[c, th] for c, th in n.c_terms]} if n.c_terms else {}),
                 }
                 for n in sorted(self.nodes.values(), key=lambda n: n.id)
             ],
@@ -153,7 +167,13 @@ def build_pattern(native: NativeLogicalIR) -> MeasurementPattern:
             (w,) = op.qubits
             i, j = cur[w], nxt
             nxt += 1
-            nodes[i].update(angle=normalize_angle(-op.angle), x=fx[w], z=fz[w], source=op.source)
+            nodes[i].update(
+                angle=normalize_angle(-op.angle),
+                x=fx[w],
+                z=fz[w],
+                source=op.source,
+                c=tuple((c, -th) for c, th in op.cond),
+            )
             order.append(i)
             nodes[j] = {"wire": w, "input": False, "source": op.source}
             edges.add((i, j))
@@ -187,6 +207,7 @@ def build_pattern(native: NativeLogicalIR) -> MeasurementPattern:
             w,
             clbits.get(w) if is_out else None,
             int(d["source"]),
+            () if is_out else tuple(d.get("c", ())),
         )
     frame = {w: (fx[w], fz[w]) for w in range(n)}
     return MeasurementPattern(
@@ -205,8 +226,13 @@ def build_pattern(native: NativeLogicalIR) -> MeasurementPattern:
 
 
 def needs_feedforward(node: PatternNode) -> bool:
-    """X 依賴且角度不是 0 或 π 時需要 feed-forward / X-deps on a non-Pauli angle need feed-forward."""
-    if node.plane != "XY" or not node.x_deps:
+    """X 依賴且角度不是 0 或 π、或有古典控制項時需要 feed-forward / X-deps on a non-Pauli angle, or
+    classical terms, need feed-forward."""
+    if node.plane != "XY":
+        return False
+    if any(normalize_angle(th) != 0.0 for _c, th in node.c_terms):
+        return True  # 古典控制的角度 / classically controlled angle
+    if not node.x_deps:
         return False
     return normalize_angle(2.0 * node.angle) != 0.0
 
@@ -277,6 +303,42 @@ def find_gflow(p: MeasurementPattern) -> tuple[dict[int, frozenset[int]], dict[i
     return g, layer
 
 
+def find_causal_flow(p: MeasurementPattern) -> dict[int, int] | None:
+    """以 P3 的線鏈驗證 causal flow（Danos–Kashefi），O(E) / certify the wire-chain causal flow.
+
+    P3 在同一條邏輯線上依序建立節點，所以 f(v) = 同線上的下一個節點。依量測順序（輸出最後）檢查
+    (i) v ~ f(v)、(ii) v ≺ f(v)、(iii) f(v) 的每個其他鄰居 w 都滿足 v ≺ w。causal flow 是 gflow 的特例，
+    所以它成立時 gflow 必然存在。
+    P3 creates nodes in order along each logical wire, so f(v) is the next node on the same wire.
+    Checks, under the measurement order with outputs last: (i) v ~ f(v), (ii) v ≺ f(v), (iii) every
+    other neighbour w of f(v) has v ≺ w. A causal flow is a gflow, so success proves existence.
+
+    Returns:
+        f（量測節點 → 修正節點），或檢查失敗時 None / the flow map, or None if the check fails.
+    """
+    big = len(p.nodes) + 1
+    pos = {v: i for i, v in enumerate(p.measurement_order)}
+    by_wire: dict[int, list[int]] = {}
+    for v in sorted(p.nodes):
+        by_wire.setdefault(p.nodes[v].logical_wire, []).append(v)
+    f: dict[int, int] = {}
+    for chain in by_wire.values():
+        for a, b in itertools.pairwise(chain):
+            f[a] = b
+    for v, node in p.nodes.items():
+        if node.is_output:
+            continue
+        fv = f.get(v)
+        if fv is None or node.plane != "XY" or p.nodes[fv].is_input:
+            return None
+        here = pos.get(v, big)
+        if fv not in p.neighbours(v) or pos.get(fv, big) <= here:
+            return None
+        if any(w != v and pos.get(w, big) <= here for w in p.neighbours(fv)):
+            return None
+    return f
+
+
 def pattern_has_gflow(p: MeasurementPattern) -> bool:
     """圖樣是否有 gflow，且 ``measurement_order`` 與圖樣自己的 X/Z 依賴相容（每個依賴都先量測）。
     Whether a gflow exists and the measurement order is compatible with the pattern's own X/Z
@@ -288,7 +350,9 @@ def pattern_has_gflow(p: MeasurementPattern) -> bool:
     uses (the DKP causal flow) may differ, so the order is checked against the pattern's dependencies
     rather than against that particular gflow.
     """
-    if find_gflow(p) is None:
+    # 先試 O(E) 的 causal flow 憑證，失敗才跑 O(n^4) 的最大延遲 gflow 搜尋。
+    # Try the O(E) causal-flow certificate first; fall back to the O(n^4) maximally delayed search.
+    if find_causal_flow(p) is None and find_gflow(p) is None:
         return False
     pos = {v: i for i, v in enumerate(p.measurement_order)}
     for v, n in p.nodes.items():

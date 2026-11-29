@@ -50,4 +50,16 @@ def runs_dir(tmp_path_factory: pytest.TempPathFactory) -> Path:
         model_uncertainty=mu,
     )
     write_run_bundle(root, res, run_id="bell-bare")
+    # AC-10.4：用已知答案編譯的 Shor / Shor compiled with the known answer
+    from qcsope.algorithms import shor_circuit, shor_success_keys
+
+    qc = shor_circuit(15, 7, "compiled")
+    shor = vb.run(vb.compile(qc, CompileOptions(multiplexing=64)), 8, 2).result()
+    write_run_bundle(
+        root,
+        shor,
+        run_id="shor-compiled",
+        ideal=ideal_distribution(qc.to_ir()),
+        success_keys=shor_success_keys(),
+    )
     return root

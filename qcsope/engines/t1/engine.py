@@ -152,6 +152,8 @@ class MeasStep:
     signal: str
     clbit: int | None = None
     copy: int = 0
+    #: 古典項 (clbit, θ)：角度 = (−1)^{⊕x}(angle + Σ θ·b_clbit)（PIR feed-forward）/ classical terms.
+    c_terms: tuple[tuple[int, float], ...] = ()
 
 
 InstrumentProvider = Callable[[str, float, Any, int], KrausInstrument]
@@ -209,6 +211,13 @@ class T1Result:
     weight_sq_sum: float = 0.0
     #: 每個位元字串的 Σw²（加權比例的誤差）/ Σw² per key (errors of weighted proportions)
     weights_sq: Mapping[str, float] | None = None
+    #: ln(presurvival)；presurvival 在深電路下會下溢為 0，對數值仍正確 / ln of the presurvival, which
+    #: stays exact when the float underflows for deep circuits
+    log_presurvival: float = 0.0
+    #: 權重以 exp(log_weight_scale) 為單位儲存（真實權重 = 儲存值 × e^scale），避免約 2000 個 fusion
+    #: 的乘積下溢；比例估計量與單位無關 / weights are stored in units of exp(log_weight_scale) so that
+    #: products over ~2000 fusions do not underflow; ratio estimators are unit-free
+    log_weight_scale: float = 0.0
 
     @property
     def accepted(self) -> int:
@@ -229,8 +238,17 @@ class T1Result:
         if not self.shots:
             return 0.0
         if self.weights is not None:
-            return self.presurvival * sum(self.weights.values()) / self.shots
+            return math.exp(self.log_accepted_fraction())
         return self.presurvival * self.accepted / self.shots
+
+    def log_accepted_fraction(self) -> float:
+        """ln(被接受的比例)，接受率小到浮點下溢時仍可用 / ln of the accepted fraction, usable when the
+        fraction itself underflows."""
+        tot = sum(self.weights.values()) if self.weights is not None else float(self.accepted)
+        if not self.shots or tot <= 0:
+            return -math.inf
+        scale = self.log_weight_scale if self.weights is not None else 0.0
+        return self.log_presurvival + scale + math.log(tot / self.shots)
 
     def accepted_fraction_sigma(self) -> float:
         """標準差（二項，或加權估計的樣本標準差）/ standard error (binomial, or of the weighted mean)."""
@@ -240,7 +258,9 @@ class T1Result:
         if self.weights is not None:
             mean = sum(self.weights.values()) / n
             var = max(self.weight_sq_sum / n - mean * mean, 0.0)
-            return self.presurvival * math.sqrt(var / n)
+            if var <= 0:
+                return 0.0
+            return math.exp(self.log_presurvival + self.log_weight_scale + 0.5 * math.log(var / n))
         q = self.accepted / n
         return self.presurvival * math.sqrt(max(q * (1.0 - q), 1e-300) / n)
 
@@ -497,9 +517,11 @@ class T1Engine:
                 events.extend(("loss", 1.0 - p) for p in s.loss if p > 0.0)
         aborts: dict[str, int] = {}
         presurvival = 1.0
+        log_pre = 0.0
         if condition_on_heralds:
             for _r, p in events:
                 presurvival *= p
+                log_pre += math.log(p) if p > 0 else -math.inf
             n_sim = int(shots)
         else:
             survive = np.ones(shots, dtype=bool)
@@ -511,9 +533,7 @@ class T1Engine:
                 survive &= ok
             n_sim = int(np.sum(survive))
         counts: dict[str, int] = {}
-        weights: dict[str, float] = {}
-        weights_sq: dict[str, float] = {}
-        w2 = 0.0
+        log_ws: list[tuple[str, float]] = []
         records: list[dict[str, Any]] = []
         for _ in range(n_sim):
             try:
@@ -524,16 +544,26 @@ class T1Engine:
             key = "".join(str(b) for b in bits)
             counts[key] = counts.get(key, 0) + 1
             if condition_on_fusions:
-                w = float(rec["weight"])
-                weights[key] = weights.get(key, 0.0) + w
-                weights_sq[key] = weights_sq.get(key, 0.0) + w * w
-                w2 += w * w
+                log_ws.append((key, float(rec["log_weight"])))
             if record:
                 records.append(rec)
+        # 權重以最大的 ln w 為單位 / weights in units of the largest ln w
+        scale = max((lw for _k, lw in log_ws), default=0.0)
+        if not math.isfinite(scale):
+            scale = 0.0
+        weights: dict[str, float] = {}
+        weights_sq: dict[str, float] = {}
+        w2 = 0.0
+        for key, lw in log_ws:
+            w = math.exp(lw - scale)
+            weights[key] = weights.get(key, 0.0) + w
+            weights_sq[key] = weights_sq.get(key, 0.0) + w * w
+            w2 += w * w
         return T1Result(
             dict(sorted(counts.items())), int(shots), aborts, self.peak_live, tuple(records), presurvival,
             dict(sorted(weights.items())) if condition_on_fusions else None, w2,
             dict(sorted(weights_sq.items())) if condition_on_fusions else None,
+            log_pre, scale if condition_on_fusions else 0.0,
         )  # fmt: skip
 
     def _trajectory(
@@ -567,9 +597,10 @@ class T1Engine:
             resolved[name] = v
             return v
 
-        weight = 1.0
+        log_weight = 0.0
 
         bits = [0] * pattern.n_clbits
+        known: set[int] = set()
         rec: dict[str, Any] = {"env": env, "measurements": {}}
         for s in pattern.steps:
             if isinstance(s, PrepStep):
@@ -582,7 +613,7 @@ class T1Engine:
             elif isinstance(s, FuseStep):
                 fi = pattern.fusion(s.key, env_for())
                 out = self.apply_instrument(s.qubits, fi, _fusion_success(fi) if conditioned else None)
-                weight *= out.weight
+                log_weight += _log(out.weight)
                 if out.erased:
                     raise _Abort("fusion_erased")
                 if not out.label.startswith("success"):
@@ -595,10 +626,15 @@ class T1Engine:
                     sx = 0
                     for x in s.x_signals:
                         sx ^= value(x)
-                    angle = -s.angle if sx else s.angle
+                    base = s.angle
+                    for c, th in s.c_terms:
+                        if c not in known:
+                            raise AssertionError(f"clbit {c} not yet measured / clbit 尚未量測")
+                        base += th * bits[c]
+                    angle = -base if sx else base
                 instr = pattern.measurement(s.module, angle, env_for(), s.copy)
                 out = self.apply_instrument((s.qubit,), instr, _not_erased(instr) if conditioned else None)
-                weight *= out.weight
+                log_weight += _log(out.weight)
                 if out.erased:
                     raise _Abort("measurement_erased")
                 raw[s.signal] = out.bits[0]
@@ -609,8 +645,14 @@ class T1Engine:
                     for x in s.x_signals:
                         b ^= value(x)
                     bits[s.clbit] = b
-        rec["weight"] = weight
+                    known.add(s.clbit)
+        rec["log_weight"] = log_weight
+        rec["weight"] = math.exp(log_weight)
         return bits, rec
+
+
+def _log(w: float) -> float:
+    return math.log(w) if w > 0 else -math.inf
 
 
 def _fusion_success(instr: KrausInstrument) -> Callable[[str], bool]:

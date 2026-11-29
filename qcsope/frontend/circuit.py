@@ -11,6 +11,7 @@
 from __future__ import annotations
 
 import math
+from typing import Any
 
 from qcsope.errors import CircuitError
 from qcsope.frontend.ir import GATE_ARITY, LogicalIR, LogicalOp
@@ -34,6 +35,8 @@ class QuantumCircuit:
         self.n_clbits = int(n_qubits if n_clbits is None else n_clbits)
         self.name = name
         self._ops: list[LogicalOp] = []
+        #: 中繼資料，隨 ``to_ir()`` 帶入 LogicalIR / metadata carried into the LogicalIR.
+        self.metadata: dict[str, Any] = {}
 
     # -- generic -------------------------------------------------------------------------------
     def append(
@@ -148,6 +151,10 @@ class QuantumCircuit:
         """Fredkin（受控 SWAP）/ controlled SWAP."""
         return self.append("cswap", (c, a, b))
 
+    def rz_if(self, theta: float, q: int, clbit: int) -> QuantumCircuit:
+        """古典控制的 Rz(θ·b)，b 為已量測的 clbit（feed-forward）/ classically controlled Rz(θ·b)."""
+        return self.append("rz_if", (q,), (theta,), (clbit,))
+
     def barrier(self, *qubits: int) -> QuantumCircuit:
         """Barrier（無作用，僅排序）/ ordering only."""
         self._ops.append(LogicalOp("barrier", tuple(qubits) or tuple(range(self.n_qubits))))
@@ -173,6 +180,7 @@ class QuantumCircuit:
         """複本 / copy."""
         qc = QuantumCircuit(self.n_qubits, self.n_clbits, name or self.name)
         qc._ops = list(self._ops)
+        qc.metadata = dict(self.metadata)
         return qc
 
     def compose(self, other: QuantumCircuit) -> QuantumCircuit:
@@ -185,7 +193,7 @@ class QuantumCircuit:
 
     def to_ir(self) -> LogicalIR:
         """轉為 LogicalIR / convert to LogicalIR."""
-        return LogicalIR(self.n_qubits, self.n_clbits, tuple(self._ops), self.name)
+        return LogicalIR(self.n_qubits, self.n_clbits, tuple(self._ops), self.name, dict(self.metadata))
 
     def __len__(self) -> int:
         return len(self._ops)

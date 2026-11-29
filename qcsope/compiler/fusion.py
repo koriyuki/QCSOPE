@@ -127,6 +127,8 @@ class MeasurementSlot:
     node: int | None = None
     clbit: int | None = None
     source: int = -1
+    #: 古典項 (clbit, θ)：基底角加上 Σ θ·b_clbit（``rz_if`` 的 feed-forward）/ classical terms.
+    c_terms: tuple[tuple[int, float], ...] = ()
 
 
 @dataclass(frozen=True)
@@ -184,6 +186,23 @@ class FusionNetwork:
     @property
     def n_photonic_qubits(self) -> int:
         return 3 * len(self.resource_states)
+
+    @property
+    def stream_width(self) -> int:
+        """依 ``steps`` 串流時同時活著的光子 qubit 數上限（T1 的 max_live 需求，未計提早移除的 Z 量測）。
+        Peak number of photonic qubits alive while streaming ``steps`` (the T1 max_live requirement;
+        an upper bound)."""
+        alive: set[int] = set()
+        peak = 0
+        for kind, i in self.steps:
+            if kind == "prep":
+                alive.update(self.resource_states[i].qubits)
+                peak = max(peak, len(alive))
+            elif kind == "fuse":
+                alive.difference_update(self.fusions[i].qubits)
+            else:
+                alive.discard(self.measurements[i].qubit)
+        return peak
 
     def with_prediction(self, success: float) -> FusionNetwork:
         return replace(self, predicted_shot_success=float(success))
@@ -408,6 +427,7 @@ def build_fusion_network(
                     v,
                     None,
                     n.source,
+                    n.c_terms,
                 )
             )
             node_meas[v] = mid
@@ -465,8 +485,16 @@ def _stream_steps(
             build(w)
             ensure_fusion(edge_fusion[(min(v, w), max(v, w))])
 
-    order = [*p.measurement_order, *sorted(v for v, n in p.nodes.items() if n.is_output)]
-    for v in order:
+    out_of_clbit = {n.clbit: v for v, n in p.nodes.items() if n.is_output and n.clbit is not None}
+    done: set[int] = set()
+
+    def measure(v: int) -> None:
+        if v in done:
+            return
+        done.add(v)
+        # 古典項的 clbit 必須先量到（含其副產物）/ classical terms need their clbits first
+        for c, _th in p.nodes[v].c_terms:
+            measure(out_of_clbit[c])
         finish(v)
         for d in p.nodes[v].x_deps:
             for s in byproducts[d][1]:
@@ -474,6 +502,9 @@ def _stream_steps(
                     ensure_fusion(int(s[1:-1]))
         if v in node_meas:
             steps.append(("meas", node_meas[v]))
+
+    for v in [*p.measurement_order, *sorted(v for v, n in p.nodes.items() if n.is_output)]:
+        measure(v)
     return steps
 
 

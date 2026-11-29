@@ -6,6 +6,8 @@ Command-line interface ``qcsope`` (spec §19.3).
 
 * ``qcsope validate <file.qhdl.yaml>``：列出 QHDL 診斷與雜湊；有錯誤時結束碼為 1。
   List QHDL diagnostics and hashes; exit code 1 on errors.
+* ``qcsope resume <bundle>``：由 ``job.json`` 與 ``progress.json`` 續跑並寫出 run bundle。
+  Resume from ``job.json`` and ``progress.json`` and write the run bundle.
 * ``qcsope dashboard [--port 8765] [--runs runs/]``：啟動本機儀表板（http://127.0.0.1:8765）。
   Start the local dashboard (needs the ``dashboard`` extra).
 """
@@ -52,6 +54,20 @@ def _cmd_validate(args: argparse.Namespace) -> int:
     return 0
 
 
+def _cmd_resume(args: argparse.Namespace) -> int:
+    from qcsope.backends.longrun import resume
+    from qcsope.dashboard.bundle import write_run_bundle
+
+    bundle = Path(args.bundle)
+    res = resume(bundle, checkpoint_every_s=args.checkpoint_every_s)
+    if res is None:  # pragma: no cover - 只在 stop_after_chunks 時發生 / only with stop_after_chunks
+        print("已中斷 / interrupted")
+        return 1
+    write_run_bundle(bundle.parent, res, run_id=bundle.name)
+    print(f"✓ {bundle}: {res.manifest['shots']} shots, accepted_fraction = {res.accepted_fraction:.4g}")
+    return 0
+
+
 def _cmd_dashboard(args: argparse.Namespace) -> int:  # pragma: no cover - 互動 / interactive
     from qcsope.dashboard import HOST, serve
 
@@ -78,6 +94,10 @@ def main(argv: Sequence[str] | None = None) -> int:
     p_val = sub.add_parser("validate", help="驗證 QHDL 檔 / validate a QHDL file")
     p_val.add_argument("file", help="*.qhdl.yaml")
     p_val.set_defaults(func=_cmd_validate)
+    p_res = sub.add_parser("resume", help="續跑中斷的執行 / resume an interrupted run")
+    p_res.add_argument("bundle", help="run bundle 目錄（含 job.json、progress.json）/ run-bundle directory")
+    p_res.add_argument("--checkpoint-every-s", type=float, default=600.0, dest="checkpoint_every_s")
+    p_res.set_defaults(func=_cmd_resume)
     p_dash = sub.add_parser("dashboard", help="啟動本機儀表板 / start the local dashboard")
     p_dash.add_argument("--port", type=int, default=8765)
     p_dash.add_argument("--runs", default="runs", help="run bundle 目錄 / run-bundle directory")

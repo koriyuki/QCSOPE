@@ -54,9 +54,10 @@ def executable_pattern(
     for mid, comp in sched.delay_line.items():
         if comp is not None:
             delay_loss[net.measurements[mid].qubit] = 1.0 - mi.delay_transmission(comp)
-    for q, comp in sched.wait_line.items():
-        # fusion 前等待夥伴的延遲 / delay while waiting for a fusion partner
-        delay_loss[q] = 1.0 - (1.0 - delay_loss.get(q, 0.0)) * mi.delay_transmission(comp)
+    for q, chain in sched.wait_line.items():
+        # fusion 前等待夥伴的延遲（可串接）/ delay while waiting for a fusion partner (may chain)
+        t = math.prod(mi.delay_transmission(c) for c in chain)
+        delay_loss[q] = 1.0 - (1.0 - delay_loss.get(q, 0.0)) * t
     copies = _assign_copies(net)
     steps: list[PrepStep | FuseStep | MeasStep] = []
     for kind, i in net.steps:
@@ -82,6 +83,7 @@ def executable_pattern(
                     ms.signal,
                     ms.clbit,
                     copies[ms.id],
+                    ms.c_terms,
                 )
             )
     env_model = EnvironmentModel.from_device(realized)

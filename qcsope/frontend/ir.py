@@ -7,6 +7,7 @@ angles — never matrices.
 from __future__ import annotations
 
 import json
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from typing import Any, Literal
 
@@ -23,6 +24,9 @@ GATE_ARITY: dict[str, tuple[int, int]] = {
     "t": (1, 0), "tdg": (1, 0), "rx": (1, 1), "ry": (1, 1), "rz": (1, 1), "u": (1, 3),
     "cx": (2, 0), "cz": (2, 0), "swap": (2, 0), "ccx": (3, 0), "ccz": (3, 0), "cswap": (3, 0),
     "measure": (1, 0), "reset": (1, 0),
+    # 古典控制的 Rz：Rz(θ·b_c)，b_c 為先前量測的 clbit（feed-forward，CP10）/ classically controlled
+    # Rz(θ·b_c) on an earlier measured clbit (feed-forward, CP10)
+    "rz_if": (1, 1),
 }  # fmt: skip
 
 
@@ -53,6 +57,8 @@ class LogicalIR:
     n_clbits: int
     ops: tuple[LogicalOp, ...] = field(default_factory=tuple)
     name: str = "circuit"
+    #: 電路的中繼資料（例如 ``compiled_with_known_answer``）/ circuit metadata.
+    metadata: Mapping[str, Any] = field(default_factory=dict, compare=False)
 
     def to_json(self) -> dict[str, Any]:
         """JSON 表示（run bundle 的 circuit.json）/ JSON form (run-bundle ``circuit.json``)."""
@@ -62,7 +68,28 @@ class LogicalIR:
             "n_qubits": self.n_qubits,
             "n_clbits": self.n_clbits,
             "ops": [op.to_json() for op in self.ops],
+            **({"metadata": dict(self.metadata)} if self.metadata else {}),
         }
+
+    @staticmethod
+    def from_json(doc: Mapping[str, Any]) -> LogicalIR:
+        """由 :meth:`to_json` 的輸出重建 / rebuild from the output of :meth:`to_json`."""
+        ops = tuple(
+            LogicalOp(
+                str(o["name"]),
+                tuple(int(q) for q in o["qubits"]),
+                tuple(float(x) for x in o.get("params", ())),
+                tuple(int(c) for c in o.get("clbits", ())),
+            )
+            for o in doc["ops"]
+        )
+        return LogicalIR(
+            int(doc["n_qubits"]),
+            int(doc["n_clbits"]),
+            ops,
+            str(doc.get("name", "circuit")),
+            dict(doc.get("metadata") or {}),
+        )
 
     def dumps(self) -> str:
         """穩定的 JSON 字串 / stable JSON string."""

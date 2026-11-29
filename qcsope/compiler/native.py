@@ -38,6 +38,7 @@ from qcsope.frontend import LogicalIR, QuantumCircuit
 from qcsope.frontend.ir import LogicalOp
 
 __all__ = [
+    "MAX_NODE_DEGREE",
     "NativeLogicalIR",
     "NativeOp",
     "SimplificationRule",
@@ -81,11 +82,16 @@ class NativeOp:
     angle: float = 0.0
     clbit: int | None = None
     source: int = -1
+    #: 古典控制項 (clbit, θ)：實際角度 = angle + Σ θ·b_clbit（``rz_if``，feed-forward）/ classical
+    #: terms (clbit, θ): the actual angle is angle + Σ θ·b_clbit (``rz_if``, feed-forward).
+    cond: tuple[tuple[int, float], ...] = ()
 
     def to_json(self) -> dict[str, Any]:
         d: dict[str, Any] = {"kind": self.kind, "qubits": list(self.qubits), "source": self.source}
         if self.kind == "J":
             d["angle"] = self.angle
+            if self.cond:
+                d["cond"] = [[c, th] for c, th in self.cond]
         if self.clbit is not None:
             d["clbit"] = self.clbit
         return d
@@ -234,7 +240,7 @@ def expand_macros(op: LogicalOp) -> list[LogicalOp]:
     """把一個邏輯操作展開為 {單 qubit 閘, cz, measure} / expand to {1q gates, cz, measure}."""
     n = op.name
     q = op.qubits
-    if n in _SINGLE or n in ("cz", "measure", "barrier"):
+    if n in _SINGLE or n in ("cz", "measure", "barrier", "rz_if"):
         return [op]
     if n == "cx":
         c, t = q
@@ -287,13 +293,25 @@ def _frontend(circuit: QuantumCircuit | LogicalIR) -> LogicalIR:
     return circuit.to_ir() if isinstance(circuit, QuantumCircuit) else circuit
 
 
+#: 預設的節點度上限（CZ 數）/ default cap on CZs per pattern node
+MAX_NODE_DEGREE = 4
+
+
 def decompose(
     circuit: QuantumCircuit | LogicalIR,
     *,
     prepare_zero: bool = True,
     rules: Sequence[SimplificationRule] | None = None,
+    max_node_degree: int | None = MAX_NODE_DEGREE,
 ) -> NativeLogicalIR:
     """P2：分解為 MBQC 原生指令 / decompose into MBQC-native operations.
+
+    Args:
+        max_node_degree: 一個圖樣節點最多承受的 CZ 數；超過時在該線插入 J(0)·J(0)（= H·H = I）換成
+            新節點，以限制 fusion 網路的寬度（同時活著的光子數）。None 表示不限制。
+            Maximum CZs on one pattern node; beyond it J(0)·J(0) (= H·H = I) is inserted on that wire
+            to start a fresh node, which bounds the width of the fusion network (photons alive at
+            once). None disables the cap.
 
     Raises:
         CompileError: COMP-E001（未知閘）、COMP-E020（量測後還有操作、reset 或量測多次）/ unknown gate;
@@ -308,10 +326,13 @@ def decompose(
     src: list[int] = [-1] * n
     measured: dict[int, int] = {}
     ops: list[NativeOp] = []
+    deg = [0] * n  # 目前節點上的 CZ 數 / CZs on the wire's current node
 
     def flush(w: int) -> None:
         seq = simplify([*prefix[w], *rotation_to_j(pending[w])], rule_set, counts)
         ops.extend(NativeOp("J", (w,), a, None, src[w]) for a in seq)
+        if seq:
+            deg[w] = 0
         pending[w] = Rotation()
         prefix[w] = []
 
@@ -342,8 +363,32 @@ def decompose(
                 a, b = op.qubits
                 flush(a)
                 flush(b)
+                for w in (a, b):
+                    if max_node_degree is not None and deg[w] >= max_node_degree:
+                        ops.extend(NativeOp("J", (w,), 0.0, None, idx) for _ in range(2))
+                        counts["degree_split"] = counts.get("degree_split", 0) + 1
+                        deg[w] = 0
+                    deg[w] += 1
                 ops.append(NativeOp("CZ", (a, b), 0.0, None, idx))
                 src[a] = src[b] = -1
+            elif op.name == "rz_if":
+                # Rz(θ·b) = J(0)·J(θ·b)：先發出帶古典項的 J，再把 J(0) 留給後續化簡 /
+                # emit the J carrying the classical term, leave J(0) to the following simplification
+                w = op.qubits[0]
+                c = op.clbits[0]
+                if c not in measured.values():
+                    raise CompileError(
+                        "COMP-E020",
+                        f"rz_if 讀取的 clbit {c} 尚未量測",
+                        f"rz_if reads clbit {c} before it is measured",
+                        "先量測該 clbit，再使用古典控制",
+                        "measure the clbit before using it as a classical control",
+                    )
+                flush(w)
+                ops.append(NativeOp("J", (w,), 0.0, None, idx, ((c, float(op.params[0])),)))
+                deg[w] = 0
+                prefix[w] = [0.0]
+                src[w] = idx
             elif op.name == "measure":
                 w = op.qubits[0]
                 flush(w)

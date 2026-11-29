@@ -95,8 +95,59 @@ def ideal_output_state(ir: LogicalIR) -> NDArray[np.complex128]:
     return out
 
 
+def _branching_distribution(ir: LogicalIR) -> dict[str, float]:
+    """含中途量測與古典控制（``rz_if``）的電路：逐一分支的態向量模擬。
+    Circuits with mid-circuit measurements and classical control (``rz_if``): branch-by-branch
+    state-vector simulation."""
+    n = ir.n_qubits
+    psi0 = basis_state("0" * n)
+    branches: list[tuple[float, NDArray[np.complex128], dict[int, int]]] = [(1.0, psi0, {})]
+    for op in ir.ops:
+        if op.name in ("barrier",):
+            continue
+        nxt: list[tuple[float, NDArray[np.complex128], dict[int, int]]] = []
+        for p, psi, bits in branches:
+            if op.name == "measure":
+                (q,) = op.qubits
+                c = op.clbits[0] if op.clbits else q
+                idx = np.arange(2**n)
+                one = ((idx >> (n - 1 - q)) & 1).astype(bool)
+                for b, mask in ((0, ~one), (1, one)):
+                    pb = float(np.sum(np.abs(psi[mask]) ** 2))
+                    if pb < 1e-15:
+                        continue
+                    v = np.where(mask, psi, 0).astype(np.complex128) / math.sqrt(pb)
+                    nxt.append((p * pb, v, {**bits, c: b}))
+                continue
+            if op.name == "rz_if":
+                if op.clbits[0] not in bits:
+                    raise ValueError(f"rz_if 讀取尚未量測的 clbit {op.clbits[0]} / unmeasured clbit")
+                theta = op.params[0] * bits[op.clbits[0]]
+                g = gate_matrix("rz", (theta,))
+            elif op.name in _TWO_QUBIT:
+                g = _TWO_QUBIT[op.name]
+            else:
+                g = gate_matrix(op.name, op.params)
+            nxt.append((p, _embed(g, op.qubits, n) @ psi, bits))
+        branches = nxt
+    out: dict[str, float] = {}
+    for p, _psi, bits in branches:
+        key = "".join(str(bits.get(c, 0)) for c in range(ir.n_clbits))
+        out[key] = out.get(key, 0.0) + p
+    return out
+
+
 def ideal_distribution(ir: LogicalIR) -> dict[str, float]:
-    """量測位元串的理想分布（clbit 0 在左）/ ideal bitstring distribution (clbit 0 on the left)."""
+    """量測位元串的理想分布（clbit 0 在左）/ ideal bitstring distribution (clbit 0 on the left).
+
+    含 ``rz_if`` 或量測後仍有操作的電路以分支模擬 / circuits with ``rz_if`` or operations after a
+    measurement are simulated branch by branch."""
+    measured: set[int] = set()
+    for op in ir.ops:
+        if op.name == "rz_if" or any(q in measured for q in op.qubits if op.name != "barrier"):
+            return _branching_distribution(ir)
+        if op.name == "measure":
+            measured.add(op.qubits[0])
     psi = ideal_output_state(ir)
     meas = [(op.qubits[0], op.clbits[0]) for op in ir.ops if op.name == "measure"]
     out: dict[str, float] = {}
