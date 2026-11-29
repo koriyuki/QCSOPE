@@ -23,14 +23,19 @@ import copy
 import hashlib
 import math
 import time
-import uuid
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Literal
 
 import numpy as np
 
+from qcsope.backends.architecture import (
+    architecture_of,
+    compile_architecture,
+    exact_architecture,
+    run_architecture,
+)
+from qcsope.backends.base import BackendCapabilities, Job, QuantumBackend
 from qcsope.backends.executor import (
     BatchPhysics,
     ExecutionSettings,
@@ -50,6 +55,7 @@ from qcsope.compiler import (
     validate_pir_against_device,
 )
 from qcsope.compiler.compile import COMPILER_VERSION
+from qcsope.compiler.dialects import ArchitectureProgram
 from qcsope.compiler.linear_optics import PostselectedProgram, compile_postselected
 from qcsope.compiler.mbqc import MBQCProgram, compile_mbqc
 from qcsope.compiler.pir import PhysicalIR
@@ -66,46 +72,22 @@ from qcsope.rng import make_generator
 
 __all__ = ["BackendCapabilities", "Job", "VirtualBackend"]
 
-Program = CompiledProgram | PostselectedProgram | QuantumCircuit | LogicalIR
-Runnable = CompiledProgram | PostselectedProgram | QuantumCircuit | LogicalIR | PhysicalIR | MBQCProgram
+Program = CompiledProgram | PostselectedProgram | ArchitectureProgram | QuantumCircuit | LogicalIR
+Runnable = (
+    CompiledProgram
+    | PostselectedProgram
+    | ArchitectureProgram
+    | QuantumCircuit
+    | LogicalIR
+    | PhysicalIR
+    | MBQCProgram
+)
 _MULTI = {"cx", "cz", "ccx", "ccz", "swap", "cswap"}
 #: auto 抽樣：預期接受 shot 少於此數時改用重要性抽樣 / auto sampling threshold (expected accepted shots).
 _MIN_EXPECTED_ACCEPTED = 50.0
 
 
-@dataclass(frozen=True)
-class BackendCapabilities:
-    """後端能力 / backend capabilities."""
-
-    n_qubits: int
-    encoding: str
-    tiers: tuple[str, ...]
-    platform: str
-    notes: tuple[str, ...] = field(default_factory=tuple)
-
-
-class Job:
-    """一次執行（CP3：同步完成）/ one run (synchronous in CP3)."""
-
-    def __init__(self, result: Result) -> None:
-        self.id = uuid.UUID(int=int(make_generator(0).integers(0, 2**63)) ^ id(result)).hex
-        self._result = result
-
-    def status(self) -> Literal["queued", "running", "done", "failed", "cancelled"]:
-        return "done"
-
-    def progress(self) -> float:
-        return 1.0
-
-    def result(self, timeout_s: float | None = None) -> Result:
-        del timeout_s
-        return self._result
-
-    def cancel(self) -> None:
-        """已完成的工作無法取消 / a finished job cannot be cancelled."""
-
-
-class VirtualBackend:
+class VirtualBackend(QuantumBackend):
     """虛擬（模擬）量子電腦 / the virtual (simulated) quantum computer.
 
     Args:
@@ -232,18 +214,31 @@ class VirtualBackend:
         return self._realized
 
     @property
+    def architecture(self) -> str:
+        """QHDL ``device.architecture``；不是 ``photonic`` 時委派給 plugin（CP15）/ delegates to plug-ins."""
+        return architecture_of(self.realized)
+
+    @property
     def platform(self) -> str:
         return str((self.device.raw.get("device") or {}).get("platform", ""))
 
     @property
     def capabilities(self) -> BackendCapabilities:
+        if self.architecture != "photonic":
+            from qcsope.compiler.dialects import pir_dialect
+
+            d = pir_dialect(self.architecture)
+            n = d.n_qubits(self.model) if d.n_qubits is not None else 0
+            return BackendCapabilities(n, d.encoding, ("T0",), self.platform, (), self.architecture)
         enc = (self.device.raw.get("device") or {}).get("encoding") or {}
         notes = (f"{B1_LABEL_ZH} / {B1_LABEL_EN}",) if self.platform == "B1" else ()
         fbqc = isinstance(self.device.raw.get("fbqc"), Mapping)
         tiers = ("T0", "T1", "T3") if fbqc else ("T0",)
         gm = self.device.raw.get("gate_model")
         n_q = len(gm.get("qubits") or []) if isinstance(gm, Mapping) else 1
-        return BackendCapabilities(max(n_q, 1), str(enc.get("primary", "")), tiers, self.platform, notes)
+        return BackendCapabilities(
+            max(n_q, 1), str(enc.get("primary", "")), tiers, self.platform, notes, "photonic"
+        )
 
     # -- QEC / T3 (CP12) ----------------------------------------------------------------------------
     def logical_error_model(self) -> Any:
@@ -295,7 +290,9 @@ class VirtualBackend:
         區塊的晶片上（或 ``entangling_route="postselected_cz"``）走 postselected CZ 路線（CP14）。
         Compile (the control system's model only); multi-qubit circuits on FBQC devices take the MBQC
         route (CP8), chips with a ``gate_model`` block (or ``entangling_route="postselected_cz"``) take the
-        post-selected CZ route (CP14)."""
+        post-selected CZ route (CP14); other architectures go to their plug-in path generator (CP15)."""
+        if self.architecture != "photonic":
+            return compile_architecture(circuit, self.model, options)
         if self._use_postselected(circuit, options):
             return compile_postselected(circuit, self.model, options)
         if self._use_mbqc(circuit, options):
@@ -428,6 +425,12 @@ class VirtualBackend:
     def _program(self, program: Program) -> CompiledProgram | PostselectedProgram:
         if isinstance(program, CompiledProgram | PostselectedProgram):
             return program
+        if isinstance(program, ArchitectureProgram):
+            raise BackendError(
+                "BACK-E003",
+                "這個操作只適用於光量子程式",
+                "this operation applies to photonic programs only",
+            )
         out: CompiledProgram | PostselectedProgram = self.compile(program)
         return out
 
@@ -450,6 +453,17 @@ class VirtualBackend:
         env: EnvironmentSample | None = None,
     ) -> dict[str, float]:
         """精確結果機率（固定環境）/ exact outcome probabilities (fixed environment)."""
+        if self.architecture != "photonic":
+            arch = program if isinstance(program, ArchitectureProgram) else None
+            if arch is None and isinstance(program, QuantumCircuit | LogicalIR):
+                arch = compile_architecture(program, self.model)
+            if arch is None:
+                raise BackendError(
+                    "BACK-E003",
+                    "需要電路或 ArchitectureProgram",
+                    "a circuit or ArchitectureProgram is needed",
+                )
+            return exact_architecture(arch, self.realized)
         prog = self._program(program)
         phys = self.physics(prog, settings, env)
         pir = prog.physical_ir
@@ -502,6 +516,8 @@ class VirtualBackend:
             PIRError: PIR-E002/E003/E005（PIR 與裝置不符 / PIR does not match the device）。
             BackendError: BACK-E002（光路無法組裝）、BACK-E003（shots 不合法 / invalid shots）。
         """
+        if self.architecture != "photonic":
+            return self._run_architecture(program, shots, seed)
         if self.tier == "T3":
             if not isinstance(program, QuantumCircuit | LogicalIR):
                 raise BackendError(
@@ -520,6 +536,34 @@ class VirtualBackend:
 
         job.result().rerun = rerun
         return job
+
+    def _run_architecture(self, program: Runnable, shots: int, seed: int | None) -> Job:
+        if self.requested_tier not in ("auto", "T0"):
+            raise BackendError(
+                "BACK-E003",
+                f"{self.architecture} 架構只提供 T0（主方程式）模擬（要求 {self.requested_tier}）",
+                f"the {self.architecture} architecture offers T0 (master-equation) simulation only "
+                f"({self.requested_tier} requested)",
+            )
+        prog = program if isinstance(program, ArchitectureProgram) else None
+        if prog is None:
+            if not isinstance(program, QuantumCircuit | LogicalIR):
+                raise BackendError(
+                    "BACK-E003",
+                    f"{self.architecture} 後端執行電路或 ArchitectureProgram",
+                    f"the {self.architecture} backend runs circuits or ArchitectureProgram objects",
+                )
+            prog = compile_architecture(program, self.model)
+        run_seed = self.seed if seed is None else int(seed)
+        res = run_architecture(prog, self.realized, int(shots), run_seed, {"platform": self.platform})
+        fixed = prog
+
+        def rerun(k: int) -> Result:
+            inst = self._instance(k)
+            return run_architecture(fixed, inst.realized, int(shots), run_seed, {"platform": self.platform})
+
+        res.rerun = rerun
+        return Job(res)
 
     def _run_impl(
         self,

@@ -35,6 +35,7 @@ __all__ = [
     "T_REF_K",
     "ComponentAction",
     "DetectorResponse",
+    "Hamiltonian",
     "ModeTransfer",
     "ParamMap",
     "PhysicalComponent",
@@ -209,7 +210,51 @@ class DetectorResponse:
         return off, on
 
 
-ComponentAction = ModeTransfer | SourceEmission | DetectorResponse
+@dataclass(frozen=True)
+class Hamiltonian:
+    """物質系統的 H(t) 與 Lindblad 算符（spec §6.5；量子點、transmon、離子）。
+
+    Hamiltonian H(t) and Lindblad operators of a matter system (spec §6.5).
+
+    H(t) = h0 + Σ_k u_k(t) · controls[k]，u_k 是控制訊號（實數，SI；由 Physical IR 的指令給出）。
+    H(t) = h0 + Σ_k u_k(t) controls[k], where u_k are real control signals given by the Physical IR.
+    單位為角頻率（rad/s，ħ = 1）/ in angular frequency (rad/s, ħ = 1).
+
+    Attributes:
+        dims: 子系統維度 / subsystem dimensions.
+        labels: 子系統名稱 / subsystem labels.
+        h0: 靜態部分 / static part.
+        controls: 控制名稱 → 算符（Hermitian）/ control name → Hermitian operator.
+        collapse: Lindblad 跳躍算符（已含 √γ）/ Lindblad jump operators (with √γ included).
+        frame: 文字描述的旋轉框架 / the rotating frame, described in words.
+    """
+
+    dims: tuple[int, ...]
+    labels: tuple[str, ...]
+    h0: NDArray[np.complex128]
+    controls: Mapping[str, NDArray[np.complex128]] = field(default_factory=dict)
+    collapse: tuple[NDArray[np.complex128], ...] = ()
+    frame: str = ""
+
+    @property
+    def dim(self) -> int:
+        return int(np.prod(self.dims)) if self.dims else 1
+
+    def at(self, values: Mapping[str, float]) -> NDArray[np.complex128]:
+        """給定控制值的 H / H for given control values."""
+        out = np.array(self.h0, dtype=np.complex128, copy=True)
+        for k, v in values.items():
+            if v != 0.0:
+                out += float(v) * self.controls[k]
+        return out
+
+    def hermiticity_error(self) -> float:
+        """max ‖H − H†‖（h0 與每個控制算符）/ largest anti-Hermitian part."""
+        mats = [self.h0, *self.controls.values()]
+        return max(float(np.max(np.abs(m - m.conj().T))) if m.size else 0.0 for m in mats)
+
+
+ComponentAction = ModeTransfer | SourceEmission | DetectorResponse | Hamiltonian
 
 
 class PhysicalComponent(ABC):

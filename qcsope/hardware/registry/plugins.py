@@ -1,0 +1,121 @@
+"""plugin 的 entry-point 探索（spec §5.5、§23.5 規則 3）。
+
+Plug-in entry-point discovery (spec §5.5, §23.5 rule 3).
+
+探索只發生在邊界：每一層在需要時呼叫 :func:`plugin_objects` 讀取自己的群組，結果填入該層的明確字典
+（REGISTRY、MODEL_REGISTRY、PIR_DIALECTS…）。核心程式不以名稱動態派發。
+Discovery happens only at the boundary: each layer reads its own group with :func:`plugin_objects`
+when needed and fills its explicit dictionary. The core never dispatches dynamically by name.
+
+群組 / groups:
+
+* ``qcsope.components`` — 回傳 :class:`ComponentPlugin` 的函式 / a function returning a ComponentPlugin
+* ``qcsope.physics_models`` — Hamiltonian / Lindblad 模型建構函式 / Hamiltonian/Lindblad model builders
+* ``qcsope.path_generators`` — 架構專屬編譯器（§10.6）/ architecture-specific compilers
+* ``qcsope.channel_extractors`` — 由物理模型求出程式的結果 / program outcomes from the physics
+* ``qcsope.pir_dialects`` — 架構專屬 PIR 指令集 / architecture-specific PIR instruction sets
+
+尚未安裝為套件的 plugin（例如測試）可以用 :func:`register_plugin_object` 直接登錄。
+Plug-ins that are not installed as packages (e.g. in tests) can register with
+:func:`register_plugin_object`.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Mapping
+from dataclasses import dataclass, field
+from importlib.metadata import entry_points
+from typing import Any
+
+from qcsope.hardware.registry.fields import ComponentSpec
+
+__all__ = [
+    "ENTRY_POINT_GROUPS",
+    "ComponentPlugin",
+    "load_component_specs",
+    "plugin_objects",
+    "register_plugin_object",
+    "reset_plugin_cache",
+]
+
+ENTRY_POINT_GROUPS: tuple[str, ...] = (
+    "qcsope.components",
+    "qcsope.physics_models",
+    "qcsope.path_generators",
+    "qcsope.channel_extractors",
+    "qcsope.pir_dialects",
+)
+
+
+@dataclass(frozen=True)
+class ComponentPlugin:
+    """``qcsope.components`` 群組的內容 / content of the ``qcsope.components`` group.
+
+    Attributes:
+        specs: 元件型別規格 / component-type specs.
+        models: type 名稱 → PhysicalComponent 子類別 / type name → PhysicalComponent subclass.
+        effects: 此 plugin 使用的物理效應詞彙 / physical-effect terms the plug-in uses.
+    """
+
+    specs: tuple[ComponentSpec, ...]
+    models: Mapping[str, Any] = field(default_factory=dict)
+    effects: tuple[str, ...] = ()
+
+
+_MANUAL: dict[str, dict[str, Any]] = {g: {} for g in ENTRY_POINT_GROUPS}
+_CACHE: dict[str, dict[str, Any]] = {}
+
+
+def register_plugin_object(group: str, name: str, obj: Any) -> None:
+    """不經 entry point 直接登錄 / register without an entry point.
+
+    Raises:
+        KeyError: 未知群組 / unknown group.
+    """
+    if group not in _MANUAL:
+        raise KeyError(f"unknown plug-in group {group!r} / 未知的 plugin 群組")
+    _MANUAL[group][name] = obj
+    _CACHE.pop(group, None)
+
+
+def reset_plugin_cache() -> None:
+    """清除探索快取（測試用）/ clear the discovery cache (for tests)."""
+    _CACHE.clear()
+
+
+def plugin_objects(group: str) -> dict[str, Any]:
+    """群組中所有 plugin 物件（依名稱排序；手動登錄的優先）/ all plug-in objects of a group.
+
+    Raises:
+        KeyError: 未知群組 / unknown group.
+    """
+    if group not in _MANUAL:
+        raise KeyError(f"unknown plug-in group {group!r} / 未知的 plugin 群組")
+    if group not in _CACHE:
+        found: dict[str, Any] = {}
+        for ep in sorted(entry_points(group=group), key=lambda e: e.name):
+            found[ep.name] = ep.load()
+        found.update(_MANUAL[group])
+        _CACHE[group] = found
+    return dict(_CACHE[group])
+
+
+def load_component_specs(registry: dict[str, ComponentSpec]) -> tuple[str, ...]:
+    """把 ``qcsope.components`` 的規格填入 registry，並登錄其效應詞彙；回傳新加入的型別。
+    Fill ``registry`` from the ``qcsope.components`` group and register its effect terms."""
+    from qcsope.hardware.registry import register_spec  # 避免循環匯入 / avoid an import cycle
+    from qcsope.provenance.vocabulary import register_effects
+
+    added: list[str] = []
+    for obj in plugin_objects("qcsope.components").values():
+        plugin = obj() if callable(obj) else obj
+        if not isinstance(plugin, ComponentPlugin):
+            raise TypeError(
+                "qcsope.components entry points must yield a ComponentPlugin / 須回傳 ComponentPlugin"
+            )
+        register_effects(plugin.effects)
+        for spec in plugin.specs:
+            if spec.type_name not in registry:
+                register_spec(spec, registry)
+                added.append(spec.type_name)
+    return tuple(added)

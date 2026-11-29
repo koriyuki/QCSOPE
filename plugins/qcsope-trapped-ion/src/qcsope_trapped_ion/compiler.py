@@ -1,0 +1,299 @@
+"""離子阱路徑產生器（spec §5.5 ``qcsope.path_generators``、§10.6）。
+
+Trapped-ion path generator (spec §5.5 ``qcsope.path_generators``, §10.6).
+
+* 旋轉：W = Rz(α) Ry(β) Rz(γ) = Rz(α+γ) · R_{π/2−γ}(β)。R_φ(β) 是一個 Raman 載波脈衝（時間
+  β/(2πΩ)），Rz 以框架追蹤實現：理想態 = Rz(F) · 物理態，脈衝相位取 φ − F，之後 F += α + γ。
+  Rotations: one Raman carrier pulse plus a virtual-Z frame update.
+* CZ：由一個 Mølmer–Sørensen 閘 MS = exp(i s π/4 X⊗X) 加上局部基底變換 B 得到（B† X B = Z、
+  第二個離子在 s = −1 時取 −Z），CZ ∝ (Rz(π/2) ⊗ Rz(π/2)) · B† · MS · B；B 與 B†、Rz(π/2) 併入前後的
+  旋轉段。MS 的每個離子自旋相位取 −F_k，使它在理想框架中正是 X⊗X 耦合。
+  CZ from one MS gate plus local basis changes folded into the neighbouring rotation segments.
+* 校正：δ、τ（Ω 固定）以控制系統的已知模型（封閉系統、聲子基態）做最小平方，使迴路閉合且條件相位為 π/4；
+  L1 已知模型含 Debye–Waller 修正。Calibration uses the known closed model only.
+"""
+
+from __future__ import annotations
+
+import math
+from dataclasses import dataclass
+from typing import Any
+
+import numpy as np
+from numpy.typing import NDArray
+from scipy.optimize import least_squares
+
+from qcsope.compiler.angles import Rotation
+from qcsope.compiler.dialects import ArchitectureProgram, DialectPIR
+from qcsope.compiler.linear_optics import lower_gate_model
+from qcsope.errors import CompileError
+from qcsope.frontend import LogicalIR
+from qcsope.hardware import RealizedDevice
+from qcsope_trapped_ion.physics import IonSystem, Pulse, build_system, propagator
+
+__all__ = ["CompileSettings", "MSCalibration", "calibrate_ms", "compile_program", "cz_basis_change"]
+
+ComplexArray = NDArray[np.complex128]
+TWO_PI = 2.0 * math.pi
+_R2 = 1.0 / math.sqrt(2.0)
+#: Hadamard 的旋轉（至全域相位）/ Hadamard as a rotation (up to global phase)
+_H = Rotation(0.0, _R2, 0.0, _R2)
+_X = Rotation(0.0, 1.0, 0.0, 0.0)
+_S = Rotation.axis_angle(0.0, 0.0, 1.0, math.pi / 2.0)
+
+
+@dataclass(frozen=True)
+class CompileSettings:
+    """脈衝排程選項 / scheduling options."""
+
+    carrier_fraction: float = 1.0
+    ms_fraction: float = 0.9
+    gap_s: float = 0.5e-6
+
+
+@dataclass(frozen=True)
+class MSCalibration:
+    """MS 閘的已知模型校正 / known-model MS calibration."""
+
+    pair: tuple[str, str]
+    rabi_frequency_hz: float
+    detuning_hz: float
+    duration_s: float
+    sign: int
+    infidelity: float
+
+
+def _dagger(r: Rotation) -> Rotation:
+    return Rotation(r.w, -r.x, -r.y, -r.z)
+
+
+def cz_basis_change(sign: int) -> tuple[tuple[Rotation, Rotation], tuple[Rotation, Rotation]]:
+    """CZ = post · MS · pre 的局部旋轉 (pre_i, pre_j), (post_i, post_j) / local rotations around the MS."""
+    b_i = _H
+    b_j = _H if sign > 0 else _X.then(_H)
+    return (b_i, b_j), (_dagger(b_i).then(_S), _dagger(b_j).then(_S))
+
+
+def _pair_system(system: IonSystem, pair: tuple[str, str]) -> IonSystem:
+    """兩離子子系統、聲子基態、封閉（已知模型）/ the two-ion closed subsystem with phonons in |0⟩."""
+    idx = [system.index(q) for q in pair]
+    p0 = (1.0,) + (0.0,) * (system.cutoff - 1)
+    return IonSystem(
+        tuple(pair),
+        (0.0, 0.0),
+        tuple(system.assignment[k] for k in idx),
+        tuple(system.detectors[k] for k in idx),
+        system.cutoff,
+        p0,
+        0.0,
+        system.eta,
+        system.debye_waller,
+        system.max_rabi_hz,
+        0.0,
+        False,
+        system.laser,
+        tuple(system.detect_time_s[k] for k in idx) if system.detect_time_s else (),
+    )
+
+
+def _xx_target(sign: int) -> ComplexArray:
+    """exp(i s π/4 X⊗X)（只用於校正比較，不進入物理層）/ calibration target only."""
+    xx = np.zeros((4, 4), dtype=np.complex128)
+    for a, b in ((0, 3), (1, 2), (2, 1), (3, 0)):
+        xx[a, b] = 1.0
+    return np.asarray(
+        math.cos(math.pi / 4) * np.eye(4) + 1j * sign * math.sin(math.pi / 4) * xx, dtype=np.complex128
+    )
+
+
+def calibrate_ms(system: IonSystem, pair: tuple[str, str], settings: CompileSettings) -> MSCalibration:
+    """以已知模型校正 MS 閘的失諧 δ 與閘時間 τ（Ω 固定）/ calibrate the MS detuning and duration.
+
+    起點：ηΩ = δ/2、τ = 1/δ（一個相空間迴路，條件相位 π/4）/ start from ηΩ = δ/2, τ = 1/δ.
+
+    Raises:
+        CompileError: COMP-E072，Lamb–Dicke 參數為 0 / zero Lamb–Dicke parameter.
+    """
+    if system.eta <= 0:
+        raise CompileError(
+            "COMP-E072",
+            "Lamb–Dicke 參數為 0，MS 閘無法耦合",
+            "zero Lamb–Dicke parameter: the MS gate cannot couple",
+        )
+    sub = _pair_system(system, pair)
+    om0 = settings.ms_fraction * system.max_rabi_hz
+    delta0 = 2.0 * system.eta * om0  # Hz：ηΩ = δ/2（角頻率比相同）/ ηΩ = δ/2
+    cut = sub.cutoff
+    rows = [k * cut for k in range(4)]  # 自旋 ⊗ 聲子 |0⟩ / spin ⊗ phonon |0⟩
+
+    def block(x: NDArray[np.float64]) -> ComplexArray:
+        d = float(x[0]) * delta0
+        om = om0
+        dur = float(x[1]) / d
+        op = {
+            "op": "ms_gate",
+            "targets": list(pair),
+            "laser": sub.laser,
+            "rabi_frequency_hz": om,
+            "phases_rad": [0.0, 0.0],
+            "detuning_hz": d,
+        }
+        u = propagator(sub, [Pulse(0.0, dur, op)], 0.0, dur)
+        return np.asarray(u[np.ix_(rows, rows)], dtype=np.complex128)
+
+    def resid_for(sign: int) -> Any:
+        target = _xx_target(sign)
+
+        def resid(x: NDArray[np.float64]) -> NDArray[np.float64]:
+            blk = block(x)
+            ph = np.trace(target.conj().T @ blk)
+            ph = ph / abs(ph) if abs(ph) > 0 else 1.0
+            r = (blk - ph * target).ravel()
+            return np.concatenate([r.real, r.imag])
+
+        return resid
+
+    x0 = np.array([1.0, 1.0])
+    blk0 = block(x0)
+    sign = max((1, -1), key=lambda s: abs(np.trace(_xx_target(s).conj().T @ blk0)))
+    sol = least_squares(resid_for(sign), x0, xtol=1e-13, ftol=1e-13, gtol=1e-13, max_nfev=200)
+    blk = block(sol.x)
+    target = _xx_target(sign)
+    fid = (abs(np.trace(target.conj().T @ blk)) ** 2 + float(np.trace(blk.conj().T @ blk).real)) / 20.0
+    d = float(sol.x[0]) * delta0
+    return MSCalibration(pair, om0, d, float(sol.x[1]) / d, int(sign), 1.0 - fid)
+
+
+_CACHE: dict[tuple[Any, ...], Any] = {}
+
+
+def compile_program(ir: LogicalIR, known: RealizedDevice, options: Any = None) -> ArchitectureProgram:
+    """``qcsope.path_generators`` entry point / the trapped-ion path generator.
+
+    Raises:
+        CompileError: COMP-E061（離子不足）、COMP-E072（MS 無法實現、沒有偵測器）、COMP-E020。
+    """
+    del options
+    settings = CompileSettings()
+    system = build_system(known)
+    if ir.n_qubits > system.n:
+        raise CompileError(
+            "COMP-E061",
+            f"電路需要 {ir.n_qubits} 個 qubit，裝置只有 {system.n} 個離子",
+            f"the circuit needs {ir.n_qubits} qubits, the device has {system.n} ions",
+        )
+    lir, segments, czs, measured = lower_gate_model(ir)
+    qids = list(system.ions[: ir.n_qubits])
+    h = known.hash()
+    cals: list[MSCalibration] = []
+    for i, j in czs:
+        key = ("ms", h, qids[i], qids[j])
+        if key not in _CACHE:
+            _CACHE[key] = calibrate_ms(system, (qids[i], qids[j]), settings)
+        cals.append(_CACHE[key])
+    # 把 MS 前後的基底變換併入旋轉段 / fold the basis changes into the rotation segments
+    segs = [list(s) for s in segments]
+    for s, ((i, j), cal) in enumerate(zip(czs, cals, strict=True)):
+        (pre_i, pre_j), (post_i, post_j) = cz_basis_change(cal.sign)
+        segs[s][i] = segs[s][i].then(pre_i)
+        segs[s][j] = segs[s][j].then(pre_j)
+        segs[s + 1][i] = post_i.then(segs[s + 1][i])
+        segs[s + 1][j] = post_j.then(segs[s + 1][j])
+    frames = [0.0] * ir.n_qubits
+    rabi = settings.carrier_fraction * system.max_rabi_hz
+    t = 0.0
+    instr: list[dict[str, Any]] = []
+
+    def emit_segment(seg: list[Rotation]) -> None:
+        nonlocal t
+        longest = 0.0
+        for k, w in enumerate(seg):
+            al, be, ga = w.normalized().euler_zyz()
+            if abs(be) < 1e-12:
+                frames[k] += al + ga
+                continue
+            dur = be / (TWO_PI * rabi)
+            instr.append(
+                {
+                    "t_s": t,
+                    "duration_s": dur,
+                    "op": "raman_pulse",
+                    "target": qids[k],
+                    "laser": system.laser,
+                    "rabi_frequency_hz": rabi,
+                    "phase_rad": (math.pi / 2.0 - ga - frames[k]) % TWO_PI,
+                }
+            )
+            frames[k] += al + ga
+            longest = max(longest, dur)
+        if longest > 0:
+            t += longest + settings.gap_s
+
+    worst = 0.0
+    for s, seg in enumerate(segs):
+        emit_segment(seg)
+        if s < len(czs):
+            i, j = czs[s]
+            cal = cals[s]
+            instr.append(
+                {
+                    "t_s": t,
+                    "duration_s": cal.duration_s,
+                    "op": "ms_gate",
+                    "targets": [qids[i], qids[j]],
+                    "laser": system.laser,
+                    "rabi_frequency_hz": cal.rabi_frequency_hz,
+                    "phases_rad": [(-frames[i]) % TWO_PI, (-frames[j]) % TWO_PI],
+                    "detuning_hz": cal.detuning_hz,
+                }
+            )
+            worst = max(worst, cal.infidelity)
+            t += cal.duration_s + settings.gap_s
+    readout = []
+    t_det = 0.0
+    for qk, cb in sorted(measured.items(), key=lambda x: x[1]):
+        k = system.index(qids[qk])
+        det = system.detectors[k]
+        if det is None:
+            raise CompileError(
+                "COMP-E072", f"{qids[qk]} 沒有螢光偵測器", f"{qids[qk]} has no fluorescence detector"
+            )
+        dur = system.detect_time_s[k]
+        instr.append(
+            {
+                "t_s": t,
+                "duration_s": dur,
+                "op": "detect",
+                "target": qids[qk],
+                "detector": det,
+                "clbit": int(cb),
+            }
+        )
+        readout.append({"clbit": int(cb), "qubit": qids[qk]})
+        t_det = max(t_det, dur)
+    diags: list[str] = []
+    if worst > 1e-4:
+        diags.append(
+            f"COMP-W070: 已知模型的 MS 殘餘不保真度 {worst:.2e} / known-model MS residual infidelity {worst:.2e}"
+        )
+    doc = {
+        "schema": "qcsope.pir.trapped_ion/0.1",
+        "dialect": "trapped_ion",
+        "device_hash": known.device.hash(),
+        "instructions": instr,
+        "readout": readout,
+        "metadata": {
+            "circuit": lir.name,
+            "n_ms": len(czs),
+            "duration_s": t + t_det,
+            "lamb_dicke": system.eta,
+            "known_model_worst_ms_infidelity": worst,
+        },
+    }
+    return ArchitectureProgram(
+        "trapped_ion",
+        lir,
+        DialectPIR("trapped_ion", doc),
+        tuple(diags),
+        {"n_ms": len(czs), "frames": ",".join(f"{f:.6f}" for f in frames)},
+    )

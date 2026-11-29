@@ -8,6 +8,7 @@ import pytest
 from phys_helpers import LAM, catalogue, params
 
 from qcsope.errors import PhysicsError
+from qcsope.hardware.registry import get_spec
 from qcsope.physics import (
     MODEL_REGISTRY,
     NOMINAL_ENVIRONMENT,
@@ -37,6 +38,9 @@ def test_ac_02_3_catalogue_covers_every_model_and_level() -> None:
     for name, cls in MODEL_REGISTRY.items():
         if name in NON_LINEAR_OPTICAL:
             continue  # 光源與探測器不是 ModeTransfer / sources and detectors are not ModeTransfers
+        spec = get_spec(name)
+        if spec is not None and spec.architecture != "photonic":
+            continue  # CP15 plugin 的物質系統模型回傳 Hamiltonian / plug-in matter models return Hamiltonians
         for f in cls.fidelity_levels:
             assert (name, f) in covered, f"{name} {f} 未測 / not covered"
 

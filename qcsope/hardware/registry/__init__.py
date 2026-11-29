@@ -36,6 +36,7 @@ __all__ = [
     "Reference",
     "ValidityDomain",
     "get_spec",
+    "load_plugins",
     "register_spec",
 ]
 
@@ -43,8 +44,25 @@ REGISTRY: dict[str, ComponentSpec] = dict(PHOTONIC_SPECS)
 """type 名稱 → ComponentSpec / type name → ComponentSpec."""
 
 
+_PLUGINS_LOADED = False
+
+
+def load_plugins() -> tuple[str, ...]:
+    """載入 ``qcsope.components`` entry points 的元件規格（只做一次）；回傳新加入的型別。
+    Load the component specs of the ``qcsope.components`` entry points (once); returns the new types."""
+    global _PLUGINS_LOADED
+    from qcsope.hardware.registry.plugins import load_component_specs
+
+    added = load_component_specs(REGISTRY)
+    _PLUGINS_LOADED = True
+    return added
+
+
 def get_spec(type_name: str) -> ComponentSpec | None:
-    """依 type 名稱取得規格；未知時回傳 None / spec by type name, None if unknown."""
+    """依 type 名稱取得規格；未知時先載入 plugin，仍未知則回傳 None。
+    Spec by type name; on a miss the plug-ins are loaded once, then None if still unknown."""
+    if type_name not in REGISTRY and not _PLUGINS_LOADED:
+        load_plugins()
     return REGISTRY.get(type_name)
 
 

@@ -1,0 +1,71 @@
+# 離子阱最小模型（CP15 AC-15.2）：線性 Paul 阱中的兩個 ¹⁷¹Yb⁺ 離子、質心聲子模、355 nm Raman 光束、
+# 螢光偵測。需要 plugin：pip install -e plugins/qcsope-trapped-ion
+# Minimal trapped-ion model (CP15 AC-15.2): two ¹⁷¹Yb⁺ ions in a linear Paul trap, the centre-of-mass
+# phonon mode, 355 nm Raman beams and fluorescence detection.
+# Needs the plug-in: pip install -e plugins/qcsope-trapped-ion
+#
+# 標記 [verify] 的數值為文獻量級（Leibfried 2003、Olmschenk 2007、Brownnutt 2015），待使用者以實際
+# 資料確認 / [verify] values are literature orders of magnitude pending real data.
+qhdl_version: "0.2"
+
+device:
+  id: qcsope_ion_minimal
+  architecture: trapped_ion
+  description: "Two 171Yb+ ions with a shared centre-of-mass mode (CP15 minimal trapped-ion model)"
+  platform: other
+
+environment:
+  chip_temperature: {value: 300, unit: K}
+
+components:
+  - id: ion0
+    type: trapped_ion
+    fidelity: L1
+    design: &ion
+      species: 171Yb+
+      t2: {value: 1, unit: s}                    # [verify] 超精細 qubit / hyperfine qubit
+      scattering_rate: {value: 2e7, unit: Hz}     # [verify] 偵測光下的散射率 / under the detection beam
+  - id: ion1
+    type: trapped_ion
+    fidelity: L1
+    design: *ion
+  - id: trap
+    type: ion_trap
+    fidelity: L1
+    design:
+      axial_frequency: {value: 1.0, unit: MHz}
+      heating_rate: {value: 100, unit: Hz}        # [verify] ṅ（quanta/s）/ quanta per second
+      mean_phonons: 0.05                          # [verify] 邊帶冷卻後 / after sideband cooling
+      phonon_cutoff: 8
+    fabrication:
+      axial_frequency: {distribution: normal, sigma: 2, unit: kHz}
+  - id: laser
+    type: raman_laser
+    fidelity: L1
+    design:
+      wavelength: {value: 355, unit: nm}
+      max_rabi_frequency: {value: 500, unit: kHz}
+      beam_angle: {value: 180, unit: deg}         # 反向光束 / counter-propagating
+      scattering_per_rabi_cycle: 1e-6             # [verify] Ozeri 2007 量級 / order of Ozeri 2007
+  - id: pmt0
+    type: fluorescence_detector
+    fidelity: L1
+    design: &pmt
+      collection_efficiency: 0.02                 # [verify]
+      detection_time: {value: 200, unit: us}
+      dark_count_rate: {value: 50, unit: Hz}
+      threshold: 2
+  - id: pmt1
+    type: fluorescence_detector
+    fidelity: L1
+    design: *pmt
+
+connections:
+  - {from: laser.out, to: ion0.beam}
+  - {from: laser.out, to: ion1.beam}
+  - {from: ion0.fluorescence, to: pmt0.in}
+  - {from: ion1.fluorescence, to: pmt1.in}
+
+presets:
+  ideal: {"*.fidelity": L0}
+  literature_2026: {}

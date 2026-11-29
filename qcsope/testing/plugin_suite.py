@@ -1,0 +1,206 @@
+"""跨架構 plugin 的共用 conformance 測試套件（spec §5.5、AC-15.5）。
+
+Shared conformance suite for cross-architecture plug-ins (spec §5.5, AC-15.5).
+
+plugin 作者在自己的測試中呼叫 / a plug-in calls this from its own tests::
+
+    from qcsope.testing import run_plugin_suite
+    run_plugin_suite("trapped_ion", "devices/trapped_ion/ion_minimal.qhdl.yaml")
+
+檢查項目 / checks:
+
+1. ``registered``：五個 entry-point 群組都為此架構提供物件（元件、物理模型、路徑產生器、結果萃取器、
+   PIR 方言）/ every entry-point group provides an object for the architecture.
+2. ``specs``：每個元件型別有中英原理、文獻、限制、物理模型；精度層級與模型一致；效應詞彙已登錄。
+3. ``dynamics``：裝置每個元件、每個精度層級的 ``derive_dynamics`` 可執行；``Hamiltonian`` 為 Hermitian。
+4. ``pir``：Bell 電路的 PIR 通過方言 schema，方言名稱即架構，且編譯是確定性的（相同 sha256）。
+5. ``probabilities``：結果機率非負、總和為 1。
+6. ``ideal``：``ideal`` preset（全部 L0）下 Bell 結果為理想 Bell 態（容差 ``ideal_tol``）。
+7. ``imperfect``：實際 preset 下保真度 < 1（物理效應確實作用）/ the realistic preset is imperfect.
+"""
+
+from __future__ import annotations
+
+import math
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any
+
+from qcsope.frontend import QuantumCircuit
+from qcsope.hardware.registry import REGISTRY, load_plugins
+from qcsope.hardware.registry.plugins import ENTRY_POINT_GROUPS, plugin_objects
+from qcsope.physics.base import Hamiltonian
+from qcsope.physics.environment import NOMINAL_ENVIRONMENT
+from qcsope.physics.models import MODEL_REGISTRY, build_component, component_params, load_model_plugins
+from qcsope.provenance.vocabulary import PHYSICAL_EFFECTS
+
+__all__ = ["PluginReport", "bell_circuit", "check_plugin", "run_plugin_suite"]
+
+
+@dataclass
+class PluginReport:
+    """套件結果：每項檢查的失敗訊息 / suite results: failure messages per check."""
+
+    architecture: str
+    failures: dict[str, list[str]] = field(default_factory=dict)
+    passed: list[str] = field(default_factory=list)
+    data: dict[str, Any] = field(default_factory=dict)
+
+    @property
+    def ok(self) -> bool:
+        return not any(self.failures.values())
+
+    def _record(self, check: str, errors: list[str]) -> None:
+        if errors:
+            self.failures[check] = errors
+        else:
+            self.passed.append(check)
+
+    def summary(self) -> str:
+        lines = [f"plugin suite for {self.architecture}: {'PASS' if self.ok else 'FAIL'}"]
+        lines += [f"  ✓ {c}" for c in self.passed]
+        for c, errs in self.failures.items():
+            lines += [f"  ✗ {c}: {e}" for e in errs]
+        return "\n".join(lines)
+
+
+def bell_circuit() -> QuantumCircuit:
+    """共用的 Bell 電路 / the shared Bell circuit."""
+    qc = QuantumCircuit(2, 2, name="bell")
+    qc.h(0)
+    qc.cx(0, 1)
+    qc.measure(0, 0)
+    qc.measure(1, 1)
+    return qc
+
+
+def _check_registered(arch: str) -> list[str]:
+    errs = []
+    for group in ENTRY_POINT_GROUPS:
+        if group == "qcsope.physics_models":
+            continue  # 名稱不一定等於架構 / names need not equal the architecture
+        if arch not in plugin_objects(group):
+            errs.append(f"no '{arch}' entry point in {group}")
+    return errs
+
+
+def _check_specs(arch: str) -> list[str]:
+    errs: list[str] = []
+    specs = [s for s in REGISTRY.values() if s.architecture == arch]
+    if not specs:
+        return [f"no component specs for architecture '{arch}'"]
+    for s in specs:
+        name = s.type_name
+        if not (s.principle_zh.strip() and s.principle_en.strip()):
+            errs.append(f"{name}: missing bilingual principle")
+        if not s.references:
+            errs.append(f"{name}: no references")
+        if not s.limitations:
+            errs.append(f"{name}: no limitations")
+        cls = MODEL_REGISTRY.get(name)
+        if cls is None:
+            errs.append(f"{name}: no physics model")
+            continue
+        if tuple(cls.fidelity_levels) != tuple(s.fidelity_levels):
+            errs.append(f"{name}: spec levels {s.fidelity_levels} != model levels {cls.fidelity_levels}")
+        for lvl in cls.fidelity_levels:
+            if lvl not in cls.validity_domains:
+                errs.append(f"{name}: no validity domain for {lvl}")
+            unknown = set(cls.effects_by_level.get(lvl, ())) - PHYSICAL_EFFECTS
+            if unknown:
+                errs.append(f"{name} {lvl}: unregistered effects {sorted(unknown)}")
+    return errs
+
+
+def _check_dynamics(device: str | Path) -> list[str]:
+    from qcsope.hardware import load_device
+
+    errs: list[str] = []
+    for preset in ("ideal", "literature_2026"):
+        rd = load_device(device, preset=preset).realize(seed=0)
+        for cid in rd.device.components:
+            try:
+                comp = build_component(rd, cid)
+                act = comp.derive_dynamics(component_params(rd, cid), NOMINAL_ENVIRONMENT, 1.55e-6)
+            except Exception as exc:
+                errs.append(f"{preset} {cid}: derive_dynamics failed: {exc}")
+                continue
+            if isinstance(act, Hamiltonian):
+                if act.hermiticity_error() > 1e-9:
+                    errs.append(f"{preset} {cid}: Hamiltonian not Hermitian ({act.hermiticity_error():.2e})")
+                for c in act.collapse:
+                    if c.shape != (act.dim, act.dim):
+                        errs.append(f"{preset} {cid}: collapse operator shape {c.shape} != {act.dim}")
+    return errs
+
+
+def _bell_quality(probs: dict[str, float]) -> tuple[float, float]:
+    """(P(00)+P(11), |P(00) − P(11)|)."""
+    p00, p11 = probs.get("00", 0.0), probs.get("11", 0.0)
+    return p00 + p11, abs(p00 - p11)
+
+
+def check_plugin(
+    architecture: str,
+    device: str | Path,
+    *,
+    ideal_tol: float = 1e-4,
+    circuit: QuantumCircuit | None = None,
+) -> PluginReport:
+    """對一個架構 plugin 執行全部檢查 / run every check on one architecture plug-in."""
+    from qcsope.backends.virtual import VirtualBackend
+
+    load_plugins()
+    load_model_plugins()
+    rep = PluginReport(architecture)
+    rep._record("registered", _check_registered(architecture))
+    rep._record("specs", _check_specs(architecture))
+    rep._record("dynamics", _check_dynamics(device))
+    qc = circuit if circuit is not None else bell_circuit()
+    pir_errs: list[str] = []
+    prob_errs: list[str] = []
+    ideal_errs: list[str] = []
+    imperfect_errs: list[str] = []
+    for preset in ("ideal", "literature_2026"):
+        try:
+            vb = VirtualBackend(device, preset=preset, fabrication="known")
+            if vb.architecture != architecture:
+                pir_errs.append(f"device architecture '{vb.architecture}' != '{architecture}'")
+                continue
+            prog = vb.compile(qc)
+            again = vb.compile(qc)
+            from qcsope.compiler.dialects import pir_dialect
+
+            dialect = pir_dialect(prog.physical_ir.dialect)
+            if dialect.architecture != architecture:
+                pir_errs.append(f"{preset}: PIR dialect '{dialect.name}' is for '{dialect.architecture}'")
+            dialect.validate(prog.physical_ir.doc)
+            if prog.physical_ir.sha256() != again.physical_ir.sha256():
+                pir_errs.append(f"{preset}: compilation is not deterministic")
+            probs = dict(vb.exact(prog))
+        except Exception as exc:
+            pir_errs.append(f"{preset}: {type(exc).__name__}: {exc}")
+            continue
+        rep.data[f"{preset}.probabilities"] = probs
+        rep.data[f"{preset}.pir_sha256"] = prog.physical_ir.sha256()
+        total = sum(probs.values())
+        if any(v < -1e-12 for v in probs.values()) or not math.isclose(total, 1.0, abs_tol=1e-9):
+            prob_errs.append(f"{preset}: probabilities sum to {total!r} or are negative")
+        both, diff = _bell_quality(probs)
+        if preset == "ideal" and (1.0 - both > ideal_tol or diff > ideal_tol):
+            ideal_errs.append(f"L0 Bell not ideal: P00+P11={both:.6f}, |P00−P11|={diff:.2e}")
+        if preset == "literature_2026" and both >= 1.0 - 1e-12:
+            imperfect_errs.append("the realistic preset gives a perfect Bell state")
+    rep._record("pir", pir_errs)
+    rep._record("probabilities", prob_errs)
+    rep._record("ideal", ideal_errs)
+    rep._record("imperfect", imperfect_errs)
+    return rep
+
+
+def run_plugin_suite(architecture: str, device: str | Path, **kwargs: Any) -> PluginReport:
+    """執行並在失敗時拋出 AssertionError / run and raise AssertionError on failure."""
+    rep = check_plugin(architecture, device, **kwargs)
+    if not rep.ok:
+        raise AssertionError(rep.summary())
+    return rep
