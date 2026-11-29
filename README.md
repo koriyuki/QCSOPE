@@ -25,7 +25,8 @@
 | CP8 MBQC 編譯器 + T1 MBQC compiler + T1 | ✅ |
 | CP9 Grover（無 QEC）+ noise budget + 儀表板 v1 · Grover, noise budget, dashboard v1 | ✅ |
 | CP10 Shor-15（無 QEC，含續跑）· Shor-15 without QEC, resumable runs | ✅ |
-| CP11 | ⏳ |
+| CP11 FBQC 表面碼（T2、6-ring、編碼 fusion、UF/MWPM、解碼延遲）· FBQC surface code | ✅ |
+| CP12 | ⏳ |
 
 ## 安裝 · Install
 
@@ -68,6 +69,23 @@ res = run_resumable(vb, shor_circuit(15, 7, "iterative"), 2000, "runs/shor", see
 
 **[中]** 沒有 QEC 時每個 fusion 都必須成功（shot 成功率極小），所以計數是「所有 fusion 成功」條件下的重要性抽樣，報告會明確標示；`compiled` 變體使用已知答案，只供對照。
 **[EN]** Without QEC every fusion must succeed (a vanishing shot success rate), so counts are importance-sampled conditional on fusion success and the report says so; the `compiled` variant uses the known answer and is for comparison only.
+
+### FBQC 表面碼 · FBQC surface code
+
+```python
+from qcsope.analysis import qec_threshold_report
+from qcsope.hardware import load_device
+from qcsope.qec import memory_experiment
+
+rd = load_device("devices/photonic/p2_fbqc_small.qhdl.yaml", preset="literature_2026").realize(seed=1)
+res = memory_experiment(rd, d=3, rounds=3, shots=2000, resource="ring6_encoded22")
+print(res.p_logical, res.p_unencoded, res.backlog_ok, res.physical_summary["mean_p_erase"])
+rep = qec_threshold_report(rd, name="literature_2026")      # 是否低於閾值 + 逐群組一維掃描
+print(rep.to_markdown())                                    # below threshold? + per-group 1D scans
+```
+
+**[中]** 6-ring fusion 網路的 syndrome 圖以 FCC 晶格實作（鍵滲流閾值 0.1202 與論文的 11.98 % 一致）；每個 fusion 的 XX／ZZ 結果由 fusion instrument 推導，(2,2) Shor 編碼 fusion 以 4 個物理 fusion 精確列舉。以 `literature_2026` 參數，每個 fusion 結果的 erasure 約 89 %，遠高於閾值，報告會如實說明。
+**[EN]** The 6-ring network's syndrome graph is realized as an FCC lattice (bond-percolation threshold 0.1202, matching the paper's 11.98 %); each fusion's XX/ZZ outcomes come from the fusion instrument, and the (2,2)-Shor encoded fusion is an exact enumeration over 4 physical fusions. With `literature_2026` parameters each fusion outcome is erased about 89 % of the time, far above threshold, and the report says so.
 
 ```python
 import qcsope as qs

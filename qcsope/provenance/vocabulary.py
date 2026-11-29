@@ -55,6 +55,11 @@ DISCARDED_INFORMATION: frozenset[str] = frozenset(
         "syndrome_history",
         "logical_error_temporal_correlation",
         "environment_fast_fluctuations_averaged",
+        # CP11（§14.2）：syndrome 圖錯誤模型 / syndrome-graph error model
+        "failure_basis_choice",
+        "inter_edge_correlations",
+        "resource_state_assembly_detail",
+        "boundary_conditions",
         "none",
     }
 )

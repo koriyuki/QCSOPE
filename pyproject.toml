@@ -129,6 +129,8 @@ source_modules = [
     "qcsope.compiler",
     "qcsope.backends",
     "qcsope.results",
+    "qcsope.engines.t2",
+    "qcsope.qec",
 ]
 forbidden_modules = ["qcsope.gatedefs", "qcsope.validation"]
 
@@ -143,7 +145,11 @@ layers = [
     "qcsope.algorithms | qcsope.experiment | qcsope.analysis",
     "qcsope.integration",
     "qcsope.backends",
-    "qcsope.compiler | qcsope.qec | qcsope.logical",
+    # CP11：qec 使用 compiler 的模組 instrument；logical（CP12）建立在 qec 之上
+    # CP11: qec uses the compiler's module instruments; logical (CP12) builds on qec
+    "qcsope.logical",
+    "qcsope.qec",
+    "qcsope.compiler",
     "qcsope.channels",
     "qcsope.engines",
     "qcsope.physics",

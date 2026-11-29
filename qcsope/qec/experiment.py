@@ -1,0 +1,699 @@
+"""記憶實驗、閾值估計與裝置 → syndrome 模型（spec §14.5、§14.6）。
+
+Memory experiments, threshold estimation and the device → syndrome-model chain (spec §14.5, §14.6).
+
+鏈 / chain::
+
+    RealizedDevice ──ModuleInstruments──▶ fusion instrument, GHZ-3 preparation, switch, delay lines
+        ──fusion_outcome_model / ghz_qubit_pauli_rates──▶ per-fusion joint (OK/FLIP/ERASE)²
+        ──photon transmission (switch tree, one-layer delay, decoder buffering Δt)──▶ lattice model
+        ──sample → UF/MWPM decode──▶ p_L, decode stats ──latency model──▶ Δt ──▶ (feedback, 1 pass)
+
+每個 fusion 的兩個光子中，一個在時間方向延遲一層（自然延遲），並且是「依賴光子」：必須等前一層的
+解碼（Pauli frame 更新）完成才能被量測，因此也承受緩衝 Δt（§14.6；保守假設，記錄於 trace）。
+Of each fusion's two photons one is delayed by one layer (natural delay) and is the dependent photon
+that waits for the previous layer's decode, so it also suffers the buffering Δt (conservative,
+recorded in the trace).
+"""
+
+from __future__ import annotations
+
+import math
+import time
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass, field, replace
+from typing import Any
+
+import numpy as np
+from numpy.typing import NDArray
+
+from qcsope.compiler.modules import ModuleInstruments
+from qcsope.hardware import RealizedDevice
+from qcsope.provenance.trace import ApproximationStep
+from qcsope.qec.decoders import Decoder, UnionFindDecoder, decode_batch
+from qcsope.qec.errors import (
+    ERASE,
+    CorrelatedErrorGroup,
+    FusionOutcomeModel,
+    LatticeErrorModel,
+    fusion_outcome_model,
+    ghz_qubit_pauli_rates,
+    lattice_error_model,
+)
+from qcsope.qec.latency import (
+    DecoderLatencyModel,
+    FeedForwardChain,
+    LatencyStats,
+    buffer_transmission,
+    latency_stats,
+)
+from qcsope.qec.lattice import FBQCLattice, Resource, build_fbqc_lattice
+from qcsope.results.result import Estimate
+
+__all__ = [
+    "DeviceQECModel",
+    "QECResult",
+    "SweepPoint",
+    "crossing_threshold",
+    "device_qec_model",
+    "direct_fusion_erasures",
+    "erasure_only_threshold",
+    "lattice_model",
+    "memory_experiment",
+    "per_round",
+    "run_memory",
+]
+
+
+# ------------------------------------------------------------------------------ device model
+@dataclass(frozen=True)
+class DeviceQECModel:
+    """由裝置推導、與晶格無關的 QEC 物理輸入 / lattice-independent physics inputs from a device.
+
+    Attributes:
+        fusion: 物理 fusion 的聯合分佈（未對稱化）/ physical fusion joint (not symmetrized).
+        prep_pauli: GHZ-3 每個 qubit 的 (p_x, p_y, p_z) / per-qubit preparation Pauli rates.
+        false_herald_fraction: 假預告比例（視為光子遺失）/ false heralds (treated as photon loss).
+        eta_upstream: 來源之後、延遲線之前的透射（開關樹）/ transmission after the source, before delays.
+        alpha_db_per_m: 光纖延遲線的損耗（由兩條延遲線的透射反推）/ fiber loss from two delay lines.
+        group_index: 光纖群折射率 / fiber group index.
+        layer_period_s: 一層 fusion 的時間（1/f_rep）/ one fusion layer per pump period.
+        latency: 解碼器時序模型 / decoder timing model.
+        chain: feed-forward 鏈 / feed-forward chain.
+        drift_nodes: 泵浦漂移的 Gauss–Hermite 節點 (權重, fusion 模型)；無漂移時為 None /
+            Gauss–Hermite nodes (weight, fusion model) of the pump drift.
+        drift_std: 泵浦功率因子的標準差 / pump-factor std.
+        summary: 報告用的數值 / numbers for reports.
+    """
+
+    fusion: FusionOutcomeModel
+    prep_pauli: tuple[float, float, float]
+    false_herald_fraction: float
+    eta_upstream: float
+    alpha_db_per_m: float
+    group_index: float
+    layer_period_s: float
+    latency: DecoderLatencyModel
+    chain: FeedForwardChain
+    drift_nodes: tuple[tuple[float, FusionOutcomeModel], ...] | None = None
+    drift_std: float = 0.0
+    summary: Mapping[str, float] = field(default_factory=dict)
+
+    def with_latency(self, latency: DecoderLatencyModel) -> DeviceQECModel:
+        return replace(self, latency=latency)
+
+    def eta_pair(self, buffer_time_s: float) -> tuple[float, float]:
+        """(非依賴光子, 依賴光子) 的透射 / transmissions of the (independent, dependent) photon."""
+        fh = 1.0 - self.false_herald_fraction / 3.0
+        nat = buffer_transmission(self.layer_period_s, self.alpha_db_per_m, self.group_index)
+        buf = buffer_transmission(buffer_time_s, self.alpha_db_per_m, self.group_index)
+        return self.eta_upstream * fh, self.eta_upstream * fh * nat * buf
+
+
+def _opt(rd: RealizedDevice, path: str, default: float = 0.0) -> float:
+    try:
+        return float(rd.resolve(path).value_si)
+    except Exception:
+        return default
+
+
+def device_qec_model(
+    rd: RealizedDevice,
+    *,
+    fusion_kind: str = "II_boosted",
+    generator: str = "ghz3",
+    mods: ModuleInstruments | None = None,
+    overrides: Mapping[str, Mapping[str, float]] | None = None,
+    multiplexing_target: float = 0.99,
+    drift_points: int = 21,
+) -> DeviceQECModel:
+    """由裝置推導 QEC 物理輸入 / derive the QEC physics inputs from a device.
+
+    多工：M = ⌈ln(1 − target)/ln(1 − p_herald)⌉ 個產生器，開關樹 ⌈log₂ M⌉ 級 / multiplexing M
+    generators so a resource state is ready with probability ``target``; ⌈log₂ M⌉ switch stages.
+    """
+    mi = mods if mods is not None else ModuleInstruments(rd, known=rd.known(), overrides=overrides)
+    fus = fusion_outcome_model(mi.fusion(fusion_kind))
+    prep = mi.preparation(generator)
+    rates = ghz_qubit_pauli_rates(prep)
+    p_h = float(prep.herald_prob)
+    m = 1 if p_h >= multiplexing_target else math.ceil(math.log(1 - multiplexing_target) / math.log(1 - p_h))
+    stages = math.ceil(math.log2(m)) if m > 1 else 0
+    eta_sw = float(mi.switch_transmission()) ** stages
+    lines = sorted(mi.inv.delay_lines, key=lambda d: d.length_m)
+    n_g = lines[0].group_index if lines else 1.468
+    alpha = 0.0
+    if len(lines) >= 2:
+        t1, t2 = mi.delay_transmission(lines[0].component), mi.delay_transmission(lines[-1].component)
+        dl = lines[-1].length_m - lines[0].length_m
+        if t1 > 0 and t2 > 0 and dl > 0:
+            alpha = max(0.0, 10.0 * math.log10(t1 / t2) / dl)
+    f_rep = _opt(rd, "timing.f_rep", 0.0)
+    raw_timing = rd.device.raw.get("timing") or {}
+    if not f_rep and isinstance(raw_timing, Mapping) and "f_rep" in raw_timing:
+        from qcsope.units import parse_quantity
+
+        f_rep = float(parse_quantity(raw_timing["f_rep"], "rate"))
+    period = 1.0 / f_rep if f_rep else 12.5e-9
+    tagger, ctrl = mi.inv.feedforward.get("fpga", next(iter(mi.inv.feedforward.values()), ("", "")))
+    f_clk = _opt(rd, f"{ctrl}.clock_frequency", 250e6) or 250e6
+    t_fixed = _opt(rd, f"{ctrl}.io_latency", 30e-9)
+    eo = mi.module_prefix("mx_eo", 0) if "mx_eo" in mi.inv.measurement else ""
+    latency = DecoderLatencyModel(t_fixed_s=t_fixed, f_clk_hz=f_clk)
+    chain = FeedForwardChain(
+        t_detector_readout_s=0.0,
+        t_tagger_s=_opt(rd, f"{tagger}.latency", 20e-9),
+        t_dac_s=0.0,
+        t_eo_s=_opt(rd, f"{eo}_pm.rise_time", 0.0) if eo else 0.0,
+        slack_s=period,
+    )
+    sd = mi.pump_drift_std()
+    nodes = None
+    if sd > 0:
+        xk, wk = np.polynomial.hermite_e.hermegauss(drift_points)
+        wk = wk / wk.sum()
+        nodes = tuple(
+            (
+                float(w),
+                fusion_outcome_model(mi.fusion(fusion_kind, mi.pump_env(max(1e-3, 1.0 + sd * float(x))))),
+            )
+            for x, w in zip(xk, wk, strict=True)
+        )
+    summary = {
+        "fusion_p_erase_xx": fus.p_erase(0),
+        "fusion_p_erase_zz": fus.p_erase(1),
+        "fusion_p_flip_xx": fus.p_flip(0),
+        "fusion_p_flip_zz": fus.p_flip(1),
+        "herald_prob": p_h,
+        "multiplexing": float(m),
+        "switch_stages": float(stages),
+        "eta_switch": eta_sw,
+        "alpha_db_per_m": alpha,
+        "prep_p_x": rates[0],
+        "prep_p_y": rates[1],
+        "prep_p_z": rates[2],
+        "false_herald_fraction": float(prep.false_herald_fraction),
+    }
+    return DeviceQECModel(
+        fusion=fus,
+        prep_pauli=rates,
+        false_herald_fraction=float(prep.false_herald_fraction),
+        eta_upstream=eta_sw,
+        alpha_db_per_m=alpha,
+        group_index=n_g,
+        layer_period_s=period,
+        latency=latency,
+        chain=chain,
+        drift_nodes=nodes,
+        drift_std=sd,
+        summary=summary,
+    )
+
+
+def _pipeline(
+    lattice: FBQCLattice, fusion: FusionOutcomeModel, model: DeviceQECModel, buffer_time_s: float
+) -> LatticeErrorModel:
+    return lattice_error_model(
+        lattice, fusion, eta_per_photon=model.eta_pair(buffer_time_s), prep_pauli=model.prep_pauli
+    )
+
+
+def lattice_model(
+    lattice: FBQCLattice, model: DeviceQECModel, buffer_time_s: float = 0.0, *, correlated: bool = True
+) -> LatticeErrorModel:
+    """晶格錯誤模型（含泵浦漂移的相關群組）/ lattice model including the pump-drift group.
+
+    泵浦漂移是整個 shot 共用的準靜態原因（§7.16）。以 Gauss–Hermite 節點求出「兩個結果都抹除」機率
+    R(F) 的平均 m 與變異數 v；R 偏斜（多數 shot 接近最佳值 r0），因此用非對稱兩點分佈表示：基礎模型
+    R = r0，``env:pump_power_factor`` 群組以 p_event = q 發生、發生時每個 fusion 的兩個結果一起以條件
+    機率 c 抹除，使 R = r0 + Δ；Δ = (v + a²)/a、q = a/Δ（a = m − r0）恰好符合平均與變異數，也就是
+    不同 fusion 之間的 erasure 共變異數。其他結果按比例縮放，使邊際與平均模型相同（只保留兩個結果都
+    抹除的部分，記錄於 trace）。
+    The pump drift is a quasi-static cause shared by a whole shot. Gauss–Hermite nodes give the mean m
+    and variance v of the both-erased probability R(F); R is skewed, so an asymmetric two-point law is
+    used: the base has R = r0 (the best case) and a group firing with p_event = q erases both outcomes
+    of every fusion with probability c so that R = r0 + Δ, with Δ = (v + a²)/a and q = a/Δ
+    (a = m − r0). This matches the mean and variance of R, i.e. the erasure covariance between
+    fusions; the other entries are scaled so the marginals equal the averaged model.
+    """
+    if model.drift_nodes is None:
+        base = _pipeline(lattice, model.fusion, model, buffer_time_s)
+        return base if correlated else base.iid_model()
+    parts = [(w, _pipeline(lattice, f, model, buffer_time_s)) for w, f in model.drift_nodes]
+    j_mean = sum(w * p.joint[0] for w, p in parts)
+    r = np.array([p.joint[0, ERASE, ERASE] for _, p in parts])
+    w = np.array([w for w, _ in parts])
+    m = float(j_mean[ERASE, ERASE])
+    var = float(np.sum(w * (r - m) ** 2))
+    r0 = min(float(r.min()), m)  # 最好的情況 / the best case
+    a = m - r0
+    if a <= 1e-15 or var <= 1e-18:
+        q, c = 0.0, 0.0
+    else:
+        delta = min((var + a * a) / a, 1.0 - r0)
+        q = a / delta
+        c = delta / max(1e-300, 1.0 - r0)
+    b = j_mean * ((1.0 - r0) / max(1e-300, 1.0 - m))
+    b[ERASE, ERASE] = r0
+    edges = np.arange(lattice.n_edges, dtype=np.int64)
+    units = np.concatenate([lattice.primal_fusion, lattice.dual_fusion]).astype(np.int64)
+    grp = CorrelatedErrorGroup(edges, q, "erase", "env:pump_power_factor", p_conditional=c, units=units)
+    step = ApproximationStep(
+        "T1",
+        "T2",
+        "pump_drift_moment_matching",
+        ("environment_fast_fluctuations_averaged",),
+        justification=(
+            f"pump factor N(1, {model.drift_std:g}) quasi-static per shot; {len(parts)}-node Gauss–Hermite; "
+            "mean and variance of the both-erased rate matched by one asymmetric two-point group"
+        ),
+    )
+    base = parts[0][1]
+    lem = replace(
+        base,
+        joint=np.broadcast_to(b, base.joint.shape).copy(),
+        groups=(grp,),
+        trace=(*base.trace, step),
+        _marg={},
+    )
+    return lem if correlated else lem.iid_model()
+
+
+def direct_fusion_erasures(
+    mods: ModuleInstruments,
+    model: DeviceQECModel,
+    n_fusions: int,
+    shots: int,
+    rng: np.random.Generator,
+    *,
+    fusion_kind: str = "II_boosted",
+    buffer_time_s: float = 0.0,
+) -> NDArray[np.bool_]:
+    """直接抽樣（AC-11.9 的參考）：每個 shot 抽一個共享環境（含泵浦漂移的 OU 過程），在該環境下取得
+    fusion instrument（T1 tier，泵浦網格內插），再逐個 fusion 抽光子遺失與 instrument 結果。
+    Direct sampling (the AC-11.9 reference): one shared environment per shot (including the pump OU
+    process), the T1-tier fusion instrument in that environment, then photon loss and instrument
+    outcomes per fusion. 回傳 bool[shots, n_fusions, 2]（XX/ZZ 是否被抹除；失敗基底隨機化）/
+    returns whether XX/ZZ are erased (randomized failure basis)."""
+    env_model = mods.env_model
+    eta_i, eta_d = model.eta_pair(buffer_time_s)
+    mixed = np.eye(4, dtype=np.complex128) / 4.0
+    out = np.zeros((shots, n_fusions, 2), dtype=bool)
+    for s in range(shots):
+        procs = {k: float(v[0]) for k, v in env_model.sample_processes(np.zeros(1), rng).items()}
+        env = env_model.sample(rng, processes=procs)
+        instr = mods.fusion(fusion_kind, env)
+        p_s = sum(instr.probability(mm, mixed) for mm in instr.outcomes if mm.startswith("success"))
+        p_f = sum(instr.probability(mm, mixed) for mm in ("fail_z00", "fail_z11") if mm in instr.outcomes)
+        u = rng.random(n_fusions)
+        lost = (rng.random(n_fusions) > eta_i) | (rng.random(n_fusions) > eta_d)
+        cat = np.where(u < p_s, 0, np.where(u < p_s + p_f, 1, 2))
+        side = rng.random(n_fusions) < 0.5
+        both = lost | (cat == 2)
+        out[s, :, 0] = both | ((cat == 1) & side & ~lost)
+        out[s, :, 1] = both | ((cat == 1) & ~side & ~lost)
+    return out
+
+
+# ------------------------------------------------------------------------------ experiments
+def run_memory(
+    lattice: FBQCLattice,
+    lem: LatticeErrorModel,
+    decoder: Decoder,
+    shots: int,
+    rng: np.random.Generator,
+    *,
+    use_weights: bool = True,
+    cuts: Sequence[int] | None = None,
+) -> tuple[NDArray[np.bool_], NDArray[np.float64], NDArray[np.float64], float]:
+    """抽樣並解碼 primal 與 dual；回傳 (失敗 bool[S], 每 shot 成長步數, cluster 數, 每 shot 秒數)。
+    Sample and decode both graphs; returns failures, growth steps and clusters per shot, and the
+    software seconds per shot. 成長步數取 primal/dual 的最大值（兩個解碼器並行）/ growth is the max
+    of the two parallel decoders."""
+    cut = list(cuts) if cuts is not None else list(lattice.spatial_cuts)
+    ep_, fp_, ed_, fd_ = lem.sample(shots, rng)
+    wp, wd = (m.weights() for m in lem.edge_models()) if use_weights else (None, None)
+    t0 = time.perf_counter()
+    lp, sp = decode_batch(decoder, lattice.primal, fp_, ep_, wp, cut)
+    ld, sd = decode_batch(decoder, lattice.dual, fd_, ed_, wd, cut)
+    wall = (time.perf_counter() - t0) / max(1, shots)
+    fails = lp.any(axis=1) | ld.any(axis=1)
+    growth = np.array([max(a.growth_steps, b.growth_steps) for a, b in zip(sp, sd, strict=True)], dtype=float)
+    clusters = np.array([a.clusters + b.clusters for a, b in zip(sp, sd, strict=True)], dtype=float)
+    return fails, growth, clusters, wall
+
+
+@dataclass(frozen=True)
+class SweepPoint:
+    """掃描的一個點 / one sweep point."""
+
+    parameter: str
+    value: float
+    p_logical: Mapping[int, Estimate]
+    p_erase: float
+    p_flip: float
+
+
+@dataclass(frozen=True)
+class QECResult:
+    """記憶實驗的結果（spec §14.5）/ memory-experiment result.
+
+    Attributes:
+        p_logical: 整個實驗的邏輯失敗率（primal 或 dual 任一空間切面）/ logical failure probability.
+        p_logical_per_round: 1 − (1 − p_L)^{1/rounds}.
+        p_unencoded_per_round: 未編碼的裸 qubit 每層錯誤率 ε = p_e/2 + (1 − p_e) p_f（邊平均）/
+            error per layer of a bare unencoded qubit.
+        p_unencoded: 同樣層數的未編碼錯誤率 1 − (1 − ε)^rounds / the same duration unencoded.
+        physical_summary: 平均 p_erase、p_flip、光子透射等 / physical summary.
+        decoder_latency: 延遲統計 / latency statistics.
+        backlog_ok: 吞吐量是否足夠 / whether decoder throughput keeps up.
+        threshold_estimate: 給定 sweep 時由 d=3/d=5 交點估計 / from the d=3 vs d=5 crossing.
+        sweep: 掃描結果 / sweep results.
+        trace: 近似步驟 / approximation steps.
+    """
+
+    d: int
+    rounds: int
+    resource: str
+    decoder: str
+    shots: int
+    p_logical: Estimate
+    p_logical_per_round: Estimate
+    p_unencoded_per_round: float
+    p_unencoded: float
+    physical_summary: Mapping[str, float]
+    decoder_latency: LatencyStats
+    backlog_ok: bool
+    threshold_estimate: Estimate | None = None
+    sweep: tuple[SweepPoint, ...] = ()
+    correlated: bool = True
+    trace: tuple[ApproximationStep, ...] = ()
+
+    def to_json(self) -> dict[str, Any]:
+        return {
+            "schema": "qcsope.qec_result/0.1",
+            "d": self.d,
+            "rounds": self.rounds,
+            "resource": self.resource,
+            "decoder": self.decoder,
+            "shots": self.shots,
+            "correlated": self.correlated,
+            "p_logical": self.p_logical.to_json(),
+            "p_logical_per_round": self.p_logical_per_round.to_json(),
+            "p_unencoded_per_round": self.p_unencoded_per_round,
+            "p_unencoded": self.p_unencoded,
+            "physical_summary": dict(self.physical_summary),
+            "decoder_latency": self.decoder_latency.to_json(),
+            "backlog_ok": self.backlog_ok,
+            "threshold_estimate": None
+            if self.threshold_estimate is None
+            else self.threshold_estimate.to_json(),
+            "sweep": [
+                {
+                    "parameter": s.parameter,
+                    "value": s.value,
+                    "p_erase": s.p_erase,
+                    "p_flip": s.p_flip,
+                    "p_logical": {str(k): v.to_json() for k, v in s.p_logical.items()},
+                }
+                for s in self.sweep
+            ],
+            "trace": [
+                {"from": t.from_tier, "to": t.to_tier, "method": t.method, "discarded": list(t.discarded)}
+                for t in self.trace
+            ],
+        }
+
+
+def per_round(p: Estimate, rounds: int) -> Estimate:
+    def f(x: float) -> float:
+        return float(1.0 - (1.0 - min(max(x, 0.0), 1.0)) ** (1.0 / rounds))
+
+    se = p.std_error * (1.0 / rounds) * (1.0 - min(p.value, 1 - 1e-12)) ** (1.0 / rounds - 1.0)
+    return Estimate(f(p.value), f(p.low), f(p.high), float(se), p.n, p.method)
+
+
+def _simulate(
+    lattice: FBQCLattice,
+    model: DeviceQECModel,
+    decoder: Decoder,
+    shots: int,
+    rng: np.random.Generator,
+    correlated: bool,
+    pilot_shots: int,
+) -> tuple[Estimate, LatencyStats, LatticeErrorModel, int]:
+    pilot = lattice_model(lattice, model, 0.0, correlated=correlated)
+    _, g0, c0, _ = run_memory(lattice, pilot, decoder, max(1, min(shots, pilot_shots)), rng)
+    lat0 = latency_stats(
+        model.latency,
+        model.chain,
+        g0,
+        c0 / lattice.rounds,
+        model.layer_period_s,
+        model.alpha_db_per_m,
+        model.group_index,
+    )
+    lem = lattice_model(lattice, model, lat0.buffer_time_s, correlated=correlated)
+    fails, g, c, wall = run_memory(lattice, lem, decoder, shots, rng)
+    lat = latency_stats(
+        model.latency,
+        model.chain,
+        g,
+        c / lattice.rounds,
+        model.layer_period_s,
+        model.alpha_db_per_m,
+        model.group_index,
+        wall,
+    )
+    k = int(fails.sum())
+    return Estimate.proportion(k, shots), lat, lem, k
+
+
+def _unencoded(lem: LatticeErrorModel) -> tuple[float, float, float]:
+    pe, pf = lem.marginals()
+    eps = float(np.mean(pe / 2 + (1 - pe) * pf))
+    return eps, float(pe.mean()), float(pf.mean())
+
+
+def memory_experiment(
+    device: RealizedDevice,
+    d: int,
+    rounds: int,
+    shots: int,
+    decoder: Decoder | None = None,
+    sweep: Mapping[str, Sequence[float]] | None = None,
+    *,
+    resource: Resource = "ring6_encoded22",
+    seed: int = 0,
+    correlated: bool = True,
+    model: DeviceQECModel | None = None,
+    latency: DecoderLatencyModel | None = None,
+    pilot_shots: int = 200,
+    sweep_distances: tuple[int, int] = (3, 5),
+    fusion_kind: str = "II_boosted",
+) -> QECResult:
+    """FBQC 記憶實驗（spec §14.5）/ FBQC memory experiment.
+
+    Args:
+        device: 模擬的裝置 / the simulated device.
+        d, rounds: 碼距與層數（週期邊界）/ distance and layers (periodic boundaries).
+        decoder: 預設 :class:`UnionFindDecoder` / defaults to union-find.
+        sweep: ``{"元件.參數": [SI 值, …]}`` 或 ``{"decoder.f_clk_scale": [...]}``；給定時對每個值以
+            ``sweep_distances`` 兩個碼距執行並估計閾值交點 / per-value runs at two distances and the
+            threshold crossing.
+        resource: ``ring6``、``ring6_encoded22``（預設，見 spec §14.1）或 ``rhg``.
+        correlated: False = 宣告的 i.i.d. 對照模型（§7.16 (c)）/ declared i.i.d. comparison model.
+        model: 預先計算的 :class:`DeviceQECModel`（掃描時重用）/ precomputed device model.
+        latency: 取代裝置的解碼器時序模型 / replaces the device's decoder timing model.
+    """
+    dec = decoder if decoder is not None else UnionFindDecoder()
+    rng = np.random.default_rng(seed)
+    mdl = model if model is not None else device_qec_model(device, fusion_kind=fusion_kind)
+    if latency is not None:
+        mdl = mdl.with_latency(latency)
+    lattice = build_fbqc_lattice(d, rounds, resource)
+    p_l, lat, lem, _ = _simulate(lattice, mdl, dec, shots, rng, correlated, pilot_shots)
+    eps, pe, pf = _unencoded(lem)
+    eta_i, eta_d = mdl.eta_pair(lat.buffer_time_s)
+    summary = {
+        **dict(mdl.summary),
+        "mean_p_erase": pe,
+        "mean_p_flip": pf,
+        "eta_independent_photon": eta_i,
+        "eta_dependent_photon": eta_d,
+        "layer_period_s": mdl.layer_period_s,
+        "f_clk_decoder_hz": mdl.latency.f_clk_hz,
+    }
+    points: list[SweepPoint] = []
+    thr: Estimate | None = None
+    if sweep:
+        for name, values in sweep.items():
+            pts = [
+                _sweep_point(
+                    device,
+                    name,
+                    float(v),
+                    mdl,
+                    resource,
+                    rounds,
+                    shots,
+                    dec,
+                    rng,
+                    correlated,
+                    pilot_shots,
+                    sweep_distances,
+                    fusion_kind,
+                )
+                for v in values
+            ]
+            points.extend(pts)
+            xs = np.array([p.value for p in pts])
+            a, b = sweep_distances
+            thr = crossing_threshold(
+                xs,
+                np.array([p.p_logical[a].value for p in pts]),
+                np.array([p.p_logical[b].value for p in pts]),
+                shots,
+                shots,
+                rng=rng,
+            )
+    return QECResult(
+        d=d,
+        rounds=rounds,
+        resource=resource,
+        decoder=dec.name,
+        shots=shots,
+        p_logical=p_l,
+        p_logical_per_round=per_round(p_l, rounds),
+        p_unencoded_per_round=eps,
+        p_unencoded=1.0 - (1.0 - eps) ** rounds,
+        physical_summary=summary,
+        decoder_latency=lat,
+        backlog_ok=lat.backlog_ok,
+        threshold_estimate=thr,
+        sweep=tuple(points),
+        correlated=correlated,
+        trace=lem.trace,
+    )
+
+
+def _sweep_point(
+    device: RealizedDevice,
+    name: str,
+    value: float,
+    base: DeviceQECModel,
+    resource: Resource,
+    rounds: int,
+    shots: int,
+    dec: Decoder,
+    rng: np.random.Generator,
+    correlated: bool,
+    pilot_shots: int,
+    distances: tuple[int, int],
+    fusion_kind: str,
+) -> SweepPoint:
+    if name == "decoder.f_clk_scale":
+        mdl = base.with_latency(base.latency.scaled_clock(value))
+    else:
+        comp, _, param = name.partition(".")
+        mdl = replace(
+            device_qec_model(device, fusion_kind=fusion_kind, overrides={comp: {param: value}}),
+            latency=base.latency,
+        )
+    pls: dict[int, Estimate] = {}
+    pe = pf = 0.0
+    for dd in distances:
+        lattice = build_fbqc_lattice(dd, rounds, resource)
+        est, _, lem, _ = _simulate(lattice, mdl, dec, shots, rng, correlated, pilot_shots)
+        pls[dd] = est
+        _, pe, pf = _unencoded(lem)
+    return SweepPoint(name, value, pls, pe, pf)
+
+
+# ------------------------------------------------------------------------------ thresholds
+def crossing_threshold(
+    x: NDArray[np.float64],
+    p_small: NDArray[np.float64],
+    p_large: NDArray[np.float64],
+    n_small: int,
+    n_large: int,
+    *,
+    rng: np.random.Generator | None = None,
+    n_boot: int = 300,
+) -> Estimate | None:
+    """兩個碼距的 p_L 曲線交點（線性內插 p_large − p_small 的變號）；以參數 bootstrap 求不確定度。
+    Crossing of two p_L curves (linear interpolation of the sign change of the difference), with a
+    parametric-bootstrap uncertainty. 回傳 None 表示掃描範圍內沒有交點 / None when no crossing."""
+    xs = np.asarray(x, dtype=float)
+    order = np.argsort(xs)
+    xs = xs[order]
+    a, b = np.asarray(p_small, dtype=float)[order], np.asarray(p_large, dtype=float)[order]
+
+    def cross(pa: NDArray[np.float64], pb: NDArray[np.float64]) -> float:
+        diff = pb - pa
+        if diff[0] == 0:
+            return float(xs[0])
+        cand = [i for i in range(len(diff) - 1) if diff[i] * diff[i + 1] < 0 or diff[i + 1] == 0]
+        if not cand:
+            return math.nan
+        i = cand[0]
+        if diff[i + 1] == 0:
+            return float(xs[i + 1])
+        t = diff[i] / (diff[i] - diff[i + 1])
+        return float(xs[i] + t * (xs[i + 1] - xs[i]))
+
+    v = cross(a, b)
+    if not np.isfinite(v):
+        return None
+    g = rng if rng is not None else np.random.default_rng(12345)
+    boots = []
+    for _ in range(n_boot):
+        ra = g.binomial(n_small, np.clip(a, 0, 1)) / n_small
+        rb = g.binomial(n_large, np.clip(b, 0, 1)) / n_large
+        c = cross(ra, rb)
+        if np.isfinite(c):
+            boots.append(c)
+    if len(boots) < 10:
+        return Estimate(v, v, v, math.nan, len(boots), "bootstrap")
+    bs = np.asarray(boots)
+    lo, hi = np.quantile(bs, [0.025, 0.975])
+    return Estimate(
+        v, float(min(lo, v)), float(max(hi, v)), float(bs.std(ddof=1)), int(n_small + n_large), "bootstrap"
+    )
+
+
+def erasure_only_threshold(
+    graph_builder: Any,
+    sizes: Sequence[int],
+    p_values: Sequence[float],
+    shots: int,
+    *,
+    decoder: Decoder | None = None,
+    seed: int = 0,
+) -> tuple[Estimate | None, dict[int, list[Estimate]]]:
+    """純 erasure（被抹除邊以 1/2 翻轉）的閾值：最小與最大尺寸曲線的交點 / pure-erasure threshold.
+
+    ``graph_builder(size)`` 回傳 :class:`~qcsope.qec.graph.SyndromeGraph`；失敗 = 任一切面奇偶為 1。
+    """
+    dec = decoder if decoder is not None else UnionFindDecoder()
+    rng = np.random.default_rng(seed)
+    curves: dict[int, list[Estimate]] = {}
+    for s in sizes:
+        g = graph_builder(s)
+        row = []
+        for p in p_values:
+            er = rng.random((shots, g.n_edges)) < p
+            fl = er & (rng.random(er.shape) < 0.5)
+            lf, _ = decode_batch(dec, g, fl, er)
+            row.append(Estimate.proportion(int(lf.any(axis=1).sum()), shots))
+        curves[s] = row
+    lo, hi = min(sizes), max(sizes)
+    thr = crossing_threshold(
+        np.asarray(p_values),
+        np.array([e.value for e in curves[lo]]),
+        np.array([e.value for e in curves[hi]]),
+        shots,
+        shots,
+        rng=rng,
+    )
+    return thr, curves

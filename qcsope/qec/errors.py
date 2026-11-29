@@ -1,0 +1,545 @@
+"""物理 → syndrome 圖錯誤模型（spec §14.2）/ physics → syndrome-graph error model (spec §14.2).
+
+每個 fusion 量測兩個穩定子元素（XX 與 ZZ），分別成為 primal 與 dual 圖的一條邊。一個 fusion 的兩個
+結果的聯合分佈 ``joint[a, b]``（a、b ∈ {OK, FLIP, ERASE}）由 fusion instrument 推導：
+Each fusion measures XX and ZZ, which become one primal and one dual edge. The joint distribution of
+a fusion's two outcomes, ``joint[a, b]`` with a, b ∈ {OK, FLIP, ERASE}, is derived from the fusion
+instrument:
+
+1. 最大混合輸入（GHZ / 6-ring 葉的約化態）下的 success、fail（只得到 ZZ）、lost（erased、fail、
+   invalid）機率 / success, fail (ZZ only) and lost probabilities on the maximally mixed input.
+2. success 時的翻轉由 :func:`~qcsope.channels.primitives.twirl_to_pauli_erasure` 得到（XX 翻轉 ↔ Z、
+   ZZ 翻轉 ↔ X、兩者 ↔ Y）；fail 時保留的 ZZ 結果的翻轉率由四個計算基底輸入直接計算。
+   Flips given success come from the Pauli–erasure twirl; the flip rate of the ZZ value kept on
+   failure is computed directly from computational-basis inputs.
+3. 失敗基底隨機化（Bartolucci et al. 2023 附錄 B1）：失敗時抹除 primal 或 dual 的機率各 1/2；
+   XX/ZZ 與 primal/dual 的對應同樣對稱化 / randomized failure basis (B1): a failure erases the primal
+   or the dual outcome with probability 1/2 each; the XX/ZZ ↔ primal/dual roles are symmetrized.
+4. 光子在到達 fusion 前遺失（來源、開關、延遲線、緩衝）→ 兩個結果都 erasure；資源態製備的 Pauli
+   錯誤（GHZ 基底 twirl）→ 結果翻轉（XOR 合成）/ a photon lost before the fusion erases both outcomes;
+   resource-state Pauli errors flip outcomes (XOR composition).
+
+(2,2) Shor 編碼 fusion（附錄 B2）由 4 個物理 fusion 的精確列舉得到 / the (2,2)-Shor encoded fusion is
+an exact enumeration over its 4 physical fusions (:func:`encoded22`).
+
+相關錯誤（§7.16）以 :class:`CorrelatedErrorGroup` 表示，抽樣時按群組進行；邊際 ``p_erase``/``p_flip``
+只用於解碼器權重 / correlated errors are sampled per group; the marginals only weight the decoder.
+"""
+
+from __future__ import annotations
+
+import itertools
+from collections.abc import Sequence
+from dataclasses import dataclass, field, replace
+from typing import TYPE_CHECKING, Literal
+
+import numpy as np
+from numpy.typing import NDArray
+
+from qcsope.channels.primitives import PreparationInstrument, twirl_to_pauli_erasure
+from qcsope.provenance.trace import ApproximationStep
+
+if TYPE_CHECKING:
+    from qcsope.channels.extraction import Instrument
+    from qcsope.qec.lattice import FBQCLattice
+
+__all__ = [
+    "ERASE",
+    "FLIP",
+    "OK",
+    "CorrelatedErrorGroup",
+    "EdgeErrorModel",
+    "FusionOutcomeModel",
+    "LatticeErrorModel",
+    "encoded22",
+    "fusion_outcome_model",
+    "ghz_qubit_pauli_rates",
+    "lattice_error_model",
+    "syndrome_error_model",
+]
+
+OK, FLIP, ERASE = 0, 1, 2
+
+
+# ------------------------------------------------------------------------------- per-fusion model
+@dataclass(frozen=True)
+class FusionOutcomeModel:
+    """一個 fusion 兩個結果的聯合分佈 / joint distribution of one fusion's two outcomes.
+
+    Attributes:
+        joint: float[3, 3]，``joint[a, b]`` = P(第一個結果狀態 a、第二個結果狀態 b)；第一個 = XX（或
+            對稱化後的 primal），第二個 = ZZ（dual）/ P(first outcome in state a, second in state b).
+        name: 說明 / description.
+        trace: 近似步驟 / approximation steps.
+    """
+
+    joint: NDArray[np.float64]
+    name: str = "fusion"
+    trace: tuple[ApproximationStep, ...] = ()
+
+    def __post_init__(self) -> None:
+        j = np.asarray(self.joint, dtype=np.float64)
+        if j.shape != (3, 3) or np.any(j < -1e-12) or abs(j.sum() - 1.0) > 1e-9:
+            raise ValueError(f"joint must be a 3×3 distribution / 需為 3×3 機率分佈: {j}")
+
+    def marginal(self, side: int) -> NDArray[np.float64]:
+        return np.asarray(self.joint.sum(axis=1 - side), dtype=np.float64)
+
+    def p_erase(self, side: int = 0) -> float:
+        return float(self.marginal(side)[ERASE])
+
+    def p_flip(self, side: int = 0) -> float:
+        """P(翻轉 | 未抹除) / flip probability given not erased."""
+        m = self.marginal(side)
+        return float(m[FLIP] / (m[OK] + m[FLIP])) if m[OK] + m[FLIP] > 0 else 0.5
+
+    def symmetrized(self) -> FusionOutcomeModel:
+        """XX/ZZ ↔ primal/dual 隨機對應 / randomized role assignment."""
+        return replace(self, joint=0.5 * (self.joint + self.joint.T))
+
+    def with_photon_loss(self, eta_per_photon: Sequence[float]) -> FusionOutcomeModel:
+        """任一輸入光子遺失 → 兩個結果都 erasure / any lost input photon erases both outcomes."""
+        p_both = float(np.prod(np.asarray(eta_per_photon, dtype=float)))
+        j = self.joint * p_both
+        j[ERASE, ERASE] += 1.0 - p_both
+        return replace(self, joint=j)
+
+    def with_flips(self, flip_joint: NDArray[np.float64]) -> FusionOutcomeModel:
+        """XOR 合成獨立的翻轉 q[f1, f2]（float[2, 2]）/ XOR-compose independent flips q[f1, f2]."""
+        q = np.asarray(flip_joint, dtype=float)
+        j = np.zeros((3, 3))
+        for a, b in itertools.product(range(3), range(3)):
+            for f1, f2 in itertools.product(range(2), range(2)):
+                a2 = a if a == ERASE else a ^ f1
+                b2 = b if b == ERASE else b ^ f2
+                j[a2, b2] += self.joint[a, b] * q[f1, f2]
+        return replace(self, joint=j)
+
+    def to_json(self) -> dict[str, object]:
+        return {
+            "name": self.name,
+            "joint": self.joint.tolist(),
+            "p_erase": [self.p_erase(0), self.p_erase(1)],
+            "p_flip": [self.p_flip(0), self.p_flip(1)],
+        }
+
+
+_SUCCESS_MAP = {f"success_xx{a}_zz{b}": f"{a}{b}" for a in (0, 1) for b in (0, 1)}
+
+
+def fusion_outcome_model(
+    instr: Instrument,
+    *,
+    randomize_failure_basis: bool = True,
+) -> FusionOutcomeModel:
+    """由 type-II（boosted）fusion instrument 推導聯合分佈 / joint outcome model of a fusion instrument.
+
+    Args:
+        randomize_failure_basis: 失敗時隨機抹除 XX 或 ZZ（Bartolucci B1）；False 時失敗永遠抹除 XX /
+            a failure erases XX or ZZ at random (B1); when False it always erases XX.
+    """
+    mixed = np.eye(4, dtype=np.complex128) / 4.0
+    outs = set(instr.outcomes)
+    succ = [m for m in outs if m in _SUCCESS_MAP]
+    fails = [m for m in ("fail_z00", "fail_z11") if m in outs]
+    p_s = sum(instr.probability(m, mixed) for m in succ)
+    p_f = sum(instr.probability(m, mixed) for m in fails)
+    p_lost = max(0.0, 1.0 - p_s - p_f)
+    tw = twirl_to_pauli_erasure(instr, _SUCCESS_MAP)
+    norm = max(1e-300, 1.0 - tw.p_erasure)
+    qx, qy, qz = tw.p_x / norm, tw.p_y / norm, tw.p_z / norm
+    qok = max(0.0, 1.0 - qx - qy - qz)
+    # fail：保留的 ZZ 值錯誤率 / wrong-parity rate of the ZZ value kept on failure
+    wrong = tot = 0.0
+    for bits in ((0, 0), (0, 1), (1, 0), (1, 1)):
+        v = np.zeros(4, dtype=np.complex128)
+        v[2 * bits[0] + bits[1]] = 1.0
+        rho = np.outer(v, v.conj())
+        par = bits[0] ^ bits[1]
+        for m in fails:
+            p = instr.probability(m, rho)
+            tot += p
+            if (int(m[-2]) ^ int(m[-1])) != par:  # fail_zab 量到 Z_a、Z_b；保留的值是 a ⊕ b / keeps a ⊕ b
+                wrong += p
+    qf = wrong / tot if tot > 0 else 0.0
+    j = np.zeros((3, 3))
+    j[ERASE, ERASE] += p_lost
+    j[OK, OK] += p_s * qok
+    j[FLIP, OK] += p_s * qz  # 只有 XX 翻轉 ↔ Z / XX flip only ↔ Z
+    j[OK, FLIP] += p_s * qx
+    j[FLIP, FLIP] += p_s * qy
+    w_xx = 0.5 if randomize_failure_basis else 1.0
+    j[ERASE, OK] += p_f * w_xx * (1 - qf)
+    j[ERASE, FLIP] += p_f * w_xx * qf
+    j[OK, ERASE] += p_f * (1 - w_xx) * (1 - qf)
+    j[FLIP, ERASE] += p_f * (1 - w_xx) * qf
+    j = np.clip(j, 0.0, None)
+    j /= j.sum()
+    steps = (
+        ApproximationStep(
+            "T1",
+            "T2",
+            "pauli_twirl",
+            ("coherent_error_components",),
+            error_bound=float(tw.twirl_infidelity),
+        ),
+        ApproximationStep(
+            "T2",
+            "T2",
+            "randomized_failure_basis" if randomize_failure_basis else "fixed_failure_basis",
+            ("failure_basis_choice",),
+            justification="which outcome a failure erases is randomized (Bartolucci 2023 App. B1)",
+        ),
+    )
+    return FusionOutcomeModel(j, name=getattr(instr, "name", "") or "fusion", trace=steps)
+
+
+def ghz_qubit_pauli_rates(prep: PreparationInstrument) -> tuple[float, float, float]:
+    """GHZ-n 製備態的每個 qubit Pauli 錯誤率 (p_x, p_y, p_z)（GHZ 基底 twirl）/ per-qubit Pauli rates.
+
+    GHZ 基底 |s, b⟩（s = X⊗n 的符號，b = 相鄰 ZZ 奇偶）上的對角權重 → 最小權重的 Pauli 代表：Z 錯誤
+    均分到 n 個 qubit，X 錯誤依 ZZ 型樣決定位置。這是標籤語意（目標態），不是閘矩陣。
+    Diagonal weights in the GHZ basis map to minimum-weight Pauli representatives: Z errors are spread
+    over the n qubits and X errors are located by the ZZ pattern. Target-state label semantics only.
+    """
+    n = prep.n_qubits
+    rho = np.asarray(prep.state_given_herald, dtype=np.complex128)
+    dim = 2**n
+    px = py = pz = 0.0
+    for xs in range(2 ** (n - 1)):  # X 型樣（qubit 0 固定為 0）/ X pattern with qubit 0 fixed to 0
+        xbits = [0] + [(xs >> k) & 1 for k in range(n - 1)]
+        alt = [1 - b for b in xbits]  # 補數等價（差一個 X⊗n 穩定子）/ complement is equivalent
+        pattern = xbits if sum(xbits) <= sum(alt) else alt
+        idx0 = sum(b << (n - 1 - k) for k, b in enumerate(xbits))
+        idx1 = (dim - 1) ^ idx0
+        for s in (0, 1):
+            v = np.zeros(dim, dtype=np.complex128)
+            v[idx0] = 1.0
+            v[idx1] = -1.0 if s else 1.0
+            w = float(np.real(v.conj() @ rho @ v)) / 2.0
+            k = sum(pattern)
+            zq = s / n  # Z 錯誤均分到 n 個 qubit / the Z error sits on a uniformly random qubit
+            py += w * k * zq / n
+            px += w * k * (1 - zq) / n
+            pz += w * (n - k) * zq / n
+    return max(0.0, px), max(0.0, py), max(0.0, pz)
+
+
+def _photon_flip_joint(p_x: float, p_y: float, p_z: float) -> NDArray[np.float64]:
+    """一個光子的 Pauli → (XX 翻轉, ZZ 翻轉) 的聯合分佈 / one photon's Pauli → (XX flip, ZZ flip)."""
+    q = np.zeros((2, 2))
+    q[0, 0] = 1.0 - p_x - p_y - p_z
+    q[1, 0] = p_z  # Z 翻轉 XX / Z flips XX
+    q[0, 1] = p_x  # X 翻轉 ZZ / X flips ZZ
+    q[1, 1] = p_y
+    return q
+
+
+def _xor_conv(a: NDArray[np.float64], b: NDArray[np.float64]) -> NDArray[np.float64]:
+    out = np.zeros((2, 2))
+    for i, j, k, l in itertools.product(range(2), repeat=4):  # noqa: E741
+        out[i ^ k, j ^ l] += a[i, j] * b[k, l]
+    return out
+
+
+def encoded22(phys: FusionOutcomeModel) -> FusionOutcomeModel:
+    """(2,2) Shor 編碼 fusion（Bartolucci et al. 2023 附錄 B2）的精確列舉 / exact encoded fusion.
+
+    區塊 (1,2)、(3,4)；穩定子 Z1Z2、Z3Z4、X1X2X3X4；X̄ = X1X2、Z̄ = Z1Z3。編碼 fusion 的 4 個物理
+    fusion 一一配對兩個編碼 qubit 的同號 qubit。Blocks (1,2), (3,4); X̄ = X1X2, Z̄ = Z1Z3; the 4
+    physical fusions pair equal-index qubits of the two encoded qubits.
+
+    * X̄X̄ = (X1X1)(X2X2) = (X3X3)(X4X4)：兩對中任一對兩個 XX 都存在即可；兩對都存在且不一致 → 偵測到
+      錯誤，視為 erasure / available from either pair; two disagreeing pairs herald an error (erased).
+    * Z̄Z̄ = (區塊 1 的任一 ZZ)(區塊 2 的任一 ZZ)：每個區塊至少一個；同區塊兩個不一致 → erasure /
+      one ZZ from each block; two disagreeing values within a block herald an error.
+
+    無翻轉時邊際 erasure 為 [1−(1−p0)²]² 與 1−(1−p0²)²，平均即論文的 p_enc / with no flips the
+    marginals reproduce the paper's formulas.
+    """
+    j = np.asarray(phys.joint)
+    states = np.arange(9)
+    combos = np.array(list(itertools.product(states, repeat=4)))  # [6561, 4]
+    w = np.prod(j.ravel()[combos], axis=1)
+    xx = combos // 3  # 每個物理 fusion 的 XX 狀態 / XX state per physical fusion
+    zz = combos % 3
+
+    def pair(a: NDArray[np.int64], b: NDArray[np.int64]) -> NDArray[np.int64]:
+        ok = (a != ERASE) & (b != ERASE)
+        return np.where(ok, (a ^ b) & 1, ERASE)
+
+    def merge(u: NDArray[np.int64], v: NDArray[np.int64]) -> NDArray[np.int64]:
+        """兩個等價的估計：一致取值、不一致 erasure、缺一取另一個 / combine two redundant estimates."""
+        both = (u != ERASE) & (v != ERASE)
+        out = np.where(u != ERASE, u, v)
+        return np.where(both & (u != v), ERASE, out)
+
+    x_l = merge(pair(xx[:, 0], xx[:, 1]), pair(xx[:, 2], xx[:, 3]))
+    b1 = merge(zz[:, 0], zz[:, 1])
+    b2 = merge(zz[:, 2], zz[:, 3])
+    z_l = np.where((b1 == ERASE) | (b2 == ERASE), ERASE, (b1 ^ b2) & 1)
+    out = np.zeros((3, 3))
+    np.add.at(out, (x_l, z_l), w)
+    step = ApproximationStep(
+        "T2",
+        "T2",
+        "encoded_fusion_22",
+        ("none",),
+        justification="exact enumeration over the 4 physical fusions (Bartolucci 2023 App. B2)",
+    )
+    return FusionOutcomeModel(out / out.sum(), name=f"encoded22({phys.name})", trace=(*phys.trace, step))
+
+
+# ------------------------------------------------------------------------------- edge-level models
+@dataclass(frozen=True)
+class CorrelatedErrorGroup:
+    """共同原因事件（§7.16）/ a shared-cause event.
+
+    Attributes:
+        edges: int64[k] 邊索引（晶格的串接邊空間：primal 邊在前、dual 邊在後）/ edge indices in the
+            lattice's concatenated edge space (primal first, then dual).
+        p_event: 每個 shot 中共同原因發生的機率 / probability the cause fires in a shot.
+        effect: ``erase``、``flip``、``erase_or_flip``（各 1/2）/ effect on the hit edges.
+        cause: 例如 ``photon_loss:...``、``env:pump_power`` / e.g. the physical cause.
+        p_conditional: 事件發生時每個單元被擊中的機率（延伸欄位，預設 1）/ per-unit hit probability
+            given the event (extension, default 1).
+        units: int64[k] 單元編號；同單元的邊一起被擊中（例如一個 fusion 的兩個結果）；None = 每條邊
+            自成一個單元 / unit id per edge; edges sharing a unit are hit together.
+    """
+
+    edges: NDArray[np.int64]
+    p_event: float
+    effect: Literal["erase", "flip", "erase_or_flip"]
+    cause: str
+    p_conditional: float = 1.0
+    units: NDArray[np.int64] | None = None
+
+    def unit_ids(self) -> tuple[NDArray[np.int64], int]:
+        if self.units is None:
+            return np.arange(len(self.edges), dtype=np.int64), len(self.edges)
+        u, inv = np.unique(np.asarray(self.units), return_inverse=True)
+        return inv.astype(np.int64), len(u)
+
+
+@dataclass(frozen=True)
+class EdgeErrorModel:
+    """一個 syndrome 圖的邊際錯誤率（解碼器權重）與相關群組 / marginals and groups of one graph.
+
+    Attributes:
+        p_erase: float64[E] 邊際 erasure 機率 / marginal erasure probability.
+        p_flip: float64[E] 未抹除時的翻轉機率 / flip probability given not erased.
+        correlated_groups: 作用在此圖的群組（邊索引為本圖的索引）/ groups acting on this graph (local
+            edge indices).
+        trace: 近似步驟 / approximation steps.
+    """
+
+    p_erase: NDArray[np.float64]
+    p_flip: NDArray[np.float64]
+    correlated_groups: tuple[CorrelatedErrorGroup, ...] = ()
+    trace: tuple[ApproximationStep, ...] = ()
+
+    def weights(self) -> NDArray[np.float64]:
+        """MWPM 權重 log((1−p)/p) / matching weights."""
+        p = np.clip(self.p_flip, 1e-12, 0.5 - 1e-12)
+        return np.asarray(np.log((1 - p) / p), dtype=np.float64)
+
+
+@dataclass(frozen=True)
+class LatticeErrorModel:
+    """整個晶格的錯誤模型：每個 fusion 的聯合分佈 + 相關群組（抽樣用）/ lattice-wide sampling model.
+
+    Attributes:
+        joint: float64[F, 3, 3] 每個 fusion 的聯合分佈 / per-fusion joint distribution.
+        groups: 相關群組（串接邊空間）/ correlated groups (concatenated edge space).
+        iid: True = 每條邊獨立抽樣（只保留邊際；宣告的 i.i.d. 近似）/ every edge sampled
+            independently from its marginals (declared i.i.d. approximation).
+        trace: 近似步驟 / approximation steps.
+    """
+
+    lattice: FBQCLattice
+    joint: NDArray[np.float64]
+    groups: tuple[CorrelatedErrorGroup, ...] = ()
+    iid: bool = False
+    trace: tuple[ApproximationStep, ...] = ()
+    _marg: dict[str, object] = field(default_factory=dict, repr=False, compare=False)
+
+    # -- marginals ------------------------------------------------------------------------------
+    def _edge_base(self) -> tuple[NDArray[np.float64], NDArray[np.float64]]:
+        """串接邊空間的 (p_erase, p_flip_given_not_erased)，不含群組 / base marginals without groups."""
+        lat = self.lattice
+        mp = self.joint.sum(axis=2)  # [F, 3] 第一個結果 / first outcome
+        md = self.joint.sum(axis=1)  # [F, 3]
+        m = np.concatenate([mp[lat.primal_fusion], md[lat.dual_fusion]], axis=0)
+        pe = m[:, ERASE]
+        pf = np.where(m[:, OK] + m[:, FLIP] > 0, m[:, FLIP] / np.maximum(m[:, OK] + m[:, FLIP], 1e-300), 0.5)
+        return pe, pf
+
+    def marginals(self) -> tuple[NDArray[np.float64], NDArray[np.float64]]:
+        """含群組的串接邊際 (p_erase, p_flip | 未抹除) / marginals including the groups."""
+        if "m" not in self._marg:
+            pe, pf = self._edge_base()
+            keep = 1.0 - pe
+            pf = pf.copy()
+            for g in self.groups:
+                hit = g.p_event * g.p_conditional
+                if g.effect == "erase":
+                    keep[g.edges] *= 1.0 - hit
+                elif g.effect == "flip":
+                    pf[g.edges] = pf[g.edges] + hit - 2 * pf[g.edges] * hit
+                else:
+                    keep[g.edges] *= 1.0 - hit / 2
+                    q = hit / 2
+                    pf[g.edges] = pf[g.edges] + q - 2 * pf[g.edges] * q
+            self._marg["m"] = (1.0 - keep, pf)
+        out = self._marg["m"]
+        assert isinstance(out, tuple)
+        return out
+
+    def edge_models(self) -> tuple[EdgeErrorModel, EdgeErrorModel]:
+        """(primal, dual) 的 :class:`EdgeErrorModel`（spec §14.2 的回傳）/ per-graph models."""
+        pe, pf = self.marginals()
+        ep = self.lattice.primal.n_edges
+        out = []
+        for lo, hi in ((0, ep), (ep, ep + self.lattice.dual.n_edges)):
+            gs = []
+            for g in self.groups:
+                sel = (g.edges >= lo) & (g.edges < hi)
+                if sel.any():
+                    gs.append(
+                        replace(
+                            g,
+                            edges=g.edges[sel] - lo,
+                            units=None if g.units is None else np.asarray(g.units)[sel],
+                        )
+                    )
+            out.append(EdgeErrorModel(pe[lo:hi].copy(), pf[lo:hi].copy(), tuple(gs), self.trace))
+        return out[0], out[1]
+
+    def iid_model(self) -> LatticeErrorModel:
+        """邊獨立、邊際相同的模型（§7.16 測試 (c) 的對照組）/ the i.i.d. model with equal marginals."""
+        step = ApproximationStep(
+            "T2",
+            "T2",
+            "independence_assumption",
+            ("inter_edge_correlations",),
+            justification="declared i.i.d. comparison model (§7.16 test (c))",
+        )
+        return replace(self, iid=True, groups=self.groups, trace=(*self.trace, step), _marg=dict(self._marg))
+
+    # -- sampling -------------------------------------------------------------------------------
+    def sample(
+        self, shots: int, rng: np.random.Generator
+    ) -> tuple[NDArray[np.bool_], NDArray[np.bool_], NDArray[np.bool_], NDArray[np.bool_]]:
+        """抽樣 (erased_primal, flips_primal, erased_dual, flips_dual)；被抹除的邊以 1/2 機率翻轉。
+        Sample erasures and flips; erased edges flip with probability 1/2 (random Pauli)."""
+        lat = self.lattice
+        ep = lat.primal.n_edges
+        e_tot = ep + lat.dual.n_edges
+        if self.iid:
+            pe, pf = self.marginals()
+            erased = rng.random((shots, e_tot)) < pe
+            flips = rng.random((shots, e_tot)) < pf
+        else:
+            f = self.joint.shape[0]
+            cdf = np.cumsum(self.joint.reshape(f, 9), axis=1)
+            cdf[:, -1] = 1.0
+            u = rng.random((shots, f, 1))
+            cat = (u > cdf[None, :, :]).sum(axis=2)  # [shots, F]
+            sa, sb = cat // 3, cat % 3
+            st = np.concatenate([sa[:, lat.primal_fusion], sb[:, lat.dual_fusion]], axis=1)
+            erased = st == ERASE
+            flips = st == FLIP
+            for g in self.groups:
+                fire = rng.random(shots) < g.p_event
+                if not fire.any():
+                    continue
+                uid, nu = g.unit_ids()
+                hit_u = rng.random((int(fire.sum()), nu)) < g.p_conditional
+                hit = hit_u[:, uid]
+                rows = np.flatnonzero(fire)
+                if g.effect == "erase":
+                    erased[np.ix_(rows, g.edges)] |= hit
+                elif g.effect == "flip":
+                    flips[np.ix_(rows, g.edges)] ^= hit
+                else:
+                    which = (rng.random(hit_u.shape) < 0.5)[:, uid]
+                    erased[np.ix_(rows, g.edges)] |= hit & which
+                    flips[np.ix_(rows, g.edges)] ^= hit & ~which
+        rnd = rng.random((shots, e_tot)) < 0.5
+        flips = np.where(erased, rnd, flips)
+        return erased[:, :ep], flips[:, :ep], erased[:, ep:], flips[:, ep:]
+
+
+def lattice_error_model(
+    lattice: FBQCLattice,
+    fusion: FusionOutcomeModel,
+    *,
+    eta_per_photon: float | tuple[float, float] = 1.0,
+    prep_pauli: tuple[float, float, float] = (0.0, 0.0, 0.0),
+    groups: Sequence[CorrelatedErrorGroup] = (),
+    symmetrize: bool = True,
+) -> LatticeErrorModel:
+    """組出晶格錯誤模型 / assemble the lattice error model.
+
+    Args:
+        fusion: 物理 fusion 的聯合分佈（:func:`fusion_outcome_model`）/ physical fusion model.
+        eta_per_photon: 每個光子到達 fusion 的透射（來源後的開關、延遲線、緩衝）；一個數 = 兩個
+            光子相同，或 (光子 1, 光子 2) / per-photon transmission up to the fusion, one value for
+            both photons or a pair.
+        prep_pauli: 每個資源態 qubit 的 (p_x, p_y, p_z)（:func:`ghz_qubit_pauli_rates`）/ per-qubit
+            preparation Pauli rates.
+        groups: 額外的相關群組（串接邊空間）/ extra correlated groups.
+    """
+    q = _photon_flip_joint(*prep_pauli)
+    etas = (
+        (eta_per_photon, eta_per_photon) if isinstance(eta_per_photon, int | float) else tuple(eta_per_photon)
+    )
+    phys = fusion.with_photon_loss(etas).with_flips(_xor_conv(q, q))
+    if symmetrize:
+        phys = phys.symmetrized()
+    steps = list(fusion.trace)
+    if lattice.resource == "ring6_encoded22":
+        phys = encoded22(phys).symmetrized() if symmetrize else encoded22(phys)
+        steps.extend(phys.trace[len(fusion.trace) :])
+    steps.append(
+        ApproximationStep(
+            "T2",
+            "T2",
+            "syndrome_graph_model",
+            ("resource_state_assembly_detail", "boundary_conditions"),
+            justification=(
+                "6-ring assembled from heralded, multiplexed GHZ-3 states (assembly errors folded into "
+                "prep_pauli); FCC realization of the 6-ring syndrome graph (Z^3 with ±e_i, ±(e_i−e_j)); "
+                "periodic boundaries in space and time"
+            ),
+        )
+    )
+    joint = np.broadcast_to(phys.joint, (lattice.n_fusions, 3, 3)).copy()
+    return LatticeErrorModel(lattice, joint, tuple(groups), False, tuple(steps))
+
+
+def syndrome_error_model(
+    lattice: FBQCLattice,
+    fusion_instr: Instrument,
+    prep: PreparationInstrument | None,
+    photon_delays_s: NDArray[np.float64] | float,
+    fiber_loss_db_per_m: float,
+    group_index: float = 1.468,
+    upstream_transmission: float = 1.0,
+) -> tuple[EdgeErrorModel, EdgeErrorModel]:
+    """spec §14.2 的介面：回傳 (primal, dual) 邊模型 / the spec's interface, (primal, dual) models.
+
+    ``photon_delays_s`` 為每個光子在光纖中的延遲（取平均）；``upstream_transmission`` 為來源之後到
+    延遲線之前的透射（開關樹等）/ fiber delay per photon (averaged) and transmission upstream of it.
+    """
+    from qcsope.qec.latency import buffer_transmission
+
+    t = float(np.mean(np.asarray(photon_delays_s, dtype=float)))
+    eta = upstream_transmission * buffer_transmission(t, fiber_loss_db_per_m, group_index)
+    rates = ghz_qubit_pauli_rates(prep) if prep is not None else (0.0, 0.0, 0.0)
+    if prep is not None:
+        eta *= 1.0 - prep.false_herald_fraction / max(1, prep.n_qubits)
+    lem = lattice_error_model(
+        lattice, fusion_outcome_model(fusion_instr), eta_per_photon=eta, prep_pauli=rates
+    )
+    return lem.edge_models()
