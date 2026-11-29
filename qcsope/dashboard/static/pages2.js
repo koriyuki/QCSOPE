@@ -4,6 +4,7 @@ import { $, getDoc, getJSON, postJSON, waitJob, layout, plot, empty, fmt, cards,
 import { Scene3D, webglAvailable } from "./scene.js";
 
 export const DEVICES = new Map(); // hash → {id, file, preset, …}
+export const SETUP = {}; // /api/status（搜尋的資料夾 / searched folders）
 const ZONE_COLOR = { cryo: "#6ea8ec", chip: "#5dbb87", room: "#d9a441" };
 let deviceScene = null;
 let qecScene = null;
@@ -42,7 +43,11 @@ export async function renderDevice(run) {
     sel.value = man.device_hash;
     sel.dataset.fromRun = run;
   }
-  if (!sel.value) { $("#device-note").textContent = "devices/ 中沒有裝置 / no devices"; return; }
+  if (!sel.value) {
+    const dir = SETUP.devices?.dir ?? "devices/";
+    $("#device-note").textContent = `${dir} 中沒有裝置 / no devices — ${SETUP.hints?.devices ?? "qcsope dashboard --devices <repo>/devices"}`;
+    return;
+  }
   await showDevice(sel.value);
 }
 

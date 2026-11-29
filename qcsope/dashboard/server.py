@@ -23,12 +23,51 @@ from qcsope.dashboard.devices import (
 )
 from qcsope.dashboard.jobs import JobError, JobManager
 
-__all__ = ["DEFAULT_DEVICES", "HOST", "create_app", "serve", "static_dir"]
+__all__ = [
+    "DEFAULT_DEVICES",
+    "HINTS",
+    "HOST",
+    "create_app",
+    "resolve_devices",
+    "serve",
+    "static_dir",
+    "status_doc",
+]
 
 #: 伺服器只綁定本機 / the server binds to localhost only.
 HOST = "127.0.0.1"
 #: 原始碼樹中的裝置目錄（安裝版可用 ``devices=`` 指定）/ the source tree's device directory.
 DEFAULT_DEVICES = Path(__file__).resolve().parents[2] / "devices"
+
+#: 沒有資料時建議的指令 / commands suggested when there is no data
+HINTS = {
+    "runs": "qcsope dashboard --demo",
+    "devices": "qcsope dashboard --devices <QCSOPE 資料夾 / repo folder>/devices",
+}
+
+
+def resolve_devices(devices: str | Path | None) -> Path:
+    """裝置目錄：明確指定者優先，其次是目前資料夾的 ``devices/``，最後是隨套件的 ``devices/``。
+
+    The device directory: an explicit path wins, then ``./devices`` if it holds QHDL files, then the
+    ``devices/`` folder next to the installed package (an editable install of the repository).
+    """
+    if devices is not None:
+        return Path(devices).expanduser().resolve()
+    here = Path.cwd() / "devices"
+    if here.is_dir() and any(here.rglob("*.qhdl.yaml")):
+        return here.resolve()
+    return DEFAULT_DEVICES
+
+
+def status_doc(store: RunStore, dstore: DeviceStore) -> dict[str, Any]:
+    """``GET /api/status``：搜尋的資料夾與數量，空的時候附上建議指令 / folders, counts and hints."""
+    runs_dir = store.root.resolve()
+    return {
+        "runs": {"dir": str(runs_dir), "exists": runs_dir.is_dir(), "n_runs": len(store.list_runs())},
+        "devices": dstore.status(),
+        "hints": HINTS,
+    }
 
 
 def static_dir() -> Path:
@@ -72,6 +111,11 @@ def create_app(runs: str | Path, devices: str | Path | None = DEFAULT_DEVICES) -
         return store.list_runs()
 
     app.add_api_route("/api/runs", list_runs, methods=["GET"])
+
+    def status() -> dict[str, Any]:
+        return status_doc(store, dstore)
+
+    app.add_api_route("/api/status", status, methods=["GET"])
 
     def route(kind: str) -> Any:
         def handler(run_id: str) -> dict[str, Any]:

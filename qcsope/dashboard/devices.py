@@ -208,6 +208,8 @@ class DeviceStore:
         self.root = Path(root).resolve() if root is not None else None
         self.presets = presets
         self.seed = int(seed)
+        #: 載入失敗的檔案（檔名、錯誤）/ files that failed to load (name, error)
+        self.errors: list[dict[str, str]] = []
 
     @cached_property
     def _devices(self) -> dict[str, tuple[Device, RealizedDevice, str]]:
@@ -219,10 +221,25 @@ class DeviceStore:
                 try:
                     dev = load_device(f, preset=preset)
                     rd = dev.realize(self.seed)
-                except Exception:
+                except Exception as e:
+                    if preset is None or preset == self.presets[0]:
+                        self.errors.append({"file": str(f.relative_to(self.root)), "error": str(e)[:300]})
                     continue
                 out.setdefault(dev.hash(), (dev, rd, f.name))
         return out
+
+    def status(self) -> dict[str, Any]:
+        """搜尋路徑、找到的檔案數、可載入的裝置數與錯誤 / searched path, files, devices and errors."""
+        exists = self.root is not None and self.root.is_dir()
+        n_files = len(list(self.root.rglob("*.qhdl.yaml"))) if exists and self.root is not None else 0
+        n_devices = len(self._devices)
+        return {
+            "dir": str(self.root) if self.root is not None else None,
+            "exists": exists,
+            "n_files": n_files,
+            "n_devices": n_devices,
+            "errors": list(self.errors),
+        }
 
     def list_devices(self) -> list[dict[str, Any]]:
         return [

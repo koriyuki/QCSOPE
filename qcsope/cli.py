@@ -8,7 +8,7 @@ Command-line interface ``qcsope`` (spec §19.3).
   List QHDL diagnostics and hashes; exit code 1 on errors.
 * ``qcsope resume <bundle>``：由 ``job.json`` 與 ``progress.json`` 續跑並寫出 run bundle。
   Resume from ``job.json`` and ``progress.json`` and write the run bundle.
-* ``qcsope dashboard [--port 8765] [--runs runs/] [--devices devices/]``：啟動本機儀表板（http://127.0.0.1:8765）。
+* ``qcsope dashboard [--port 8765] [--runs runs/] [--devices devices/] [--demo]``：啟動本機儀表板（http://127.0.0.1:8765）。
   Start the local dashboard (needs the ``dashboard`` extra).
 """
 
@@ -68,13 +68,43 @@ def _cmd_resume(args: argparse.Namespace) -> int:
     return 0
 
 
+def _dashboard_report(runs: Path, devices: Path) -> list[str]:
+    """啟動前檢查資料夾並給出建議 / check the folders before starting and suggest fixes."""
+    from qcsope.dashboard import DeviceStore, RunStore
+    from qcsope.dashboard.server import HINTS
+
+    lines: list[str] = []
+    n_runs = len(RunStore(runs).list_runs())
+    lines.append(f"  runs:    {runs}  ({n_runs} 個 run / runs)")
+    if n_runs == 0:
+        lines.append(
+            f"    ⚠ 沒有 run，多數頁面會是空的 / no runs, most pages will be empty → {HINTS['runs']}"
+        )
+    st = DeviceStore(devices, presets=(None,)).status()
+    lines.append(f"  devices: {devices}  ({st['n_devices']} 個裝置 / devices)")
+    if not st["exists"]:
+        lines.append(f"    ⚠ 資料夾不存在 / folder not found → {HINTS['devices']}")
+    elif st["n_devices"] == 0:
+        lines.append(f"    ⚠ 沒有可載入的 *.qhdl.yaml / no loadable *.qhdl.yaml → {HINTS['devices']}")
+    for err in st["errors"][:5]:
+        lines.append(f"    ✗ {err['file']}: {err['error']}")
+    return lines
+
+
 def _cmd_dashboard(args: argparse.Namespace) -> int:  # pragma: no cover - 互動 / interactive
     from qcsope.dashboard import HOST, serve
-    from qcsope.dashboard.server import DEFAULT_DEVICES
+    from qcsope.dashboard.server import resolve_devices
 
-    devices = args.devices or DEFAULT_DEVICES
-    print(f"QCSOPE dashboard: http://{HOST}:{args.port}  (runs: {args.runs}, devices: {devices})")
-    serve(args.runs, args.port, devices)
+    devices = resolve_devices(args.devices)
+    runs = Path(args.runs).expanduser().resolve()
+    if args.demo:
+        from qcsope.dashboard.demo import write_demo_runs
+
+        print(f"產生示範 run（約 1–2 分鐘）/ writing demo runs (about 1–2 minutes) → {runs}")
+        write_demo_runs(runs, progress=lambda m: print("  " + m))
+    print(f"QCSOPE dashboard: http://{HOST}:{args.port}")
+    print("\n".join(_dashboard_report(runs, devices)))
+    serve(runs, args.port, devices)
     return 0
 
 
@@ -118,7 +148,14 @@ def main(argv: Sequence[str] | None = None) -> int:
     p_dash = sub.add_parser("dashboard", help="啟動本機儀表板 / start the local dashboard")
     p_dash.add_argument("--port", type=int, default=8765)
     p_dash.add_argument("--runs", default="runs", help="run bundle 目錄 / run-bundle directory")
-    p_dash.add_argument("--devices", default=None, help="QHDL 裝置目錄 / QHDL device directory")
+    p_dash.add_argument(
+        "--devices",
+        default=None,
+        help="QHDL 裝置目錄（預設 ./devices，否則為套件旁的 devices/）/ QHDL device directory",
+    )
+    p_dash.add_argument(
+        "--demo", action="store_true", help="先產生示範 run（每頁都有內容）/ write demo runs first"
+    )
     p_dash.set_defaults(func=_cmd_dashboard)
     p_bench = sub.add_parser("bench", help="效能預算 bench（spec §24.6）/ performance-budget benchmarks")
     p_bench.add_argument("--mode", choices=("quick", "full"), default="quick")
