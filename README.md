@@ -27,7 +27,8 @@
 | CP10 Shor-15（無 QEC，含續跑）· Shor-15 without QEC, resumable runs | ✅ |
 | CP11 FBQC 表面碼（T2、6-ring、編碼 fusion、UF/MWPM、解碼延遲）· FBQC surface code | ✅ |
 | CP12 邏輯層與有 QEC 的演算法（T3、LogicalErrorModel、magic state、資源報告）· logical layer with QEC | ✅ |
-| CP13 | ⏳ |
+| CP13 實驗模式（故障注入、E1–E8）與儀表板 v2（3D、QEC、校正、provenance、twin）· experiment mode & dashboard v2 | ✅ |
+| CP14 | ⏳ |
 
 ## 安裝 · Install
 
@@ -54,6 +55,30 @@ rep = fbqc_report(vb, grover(2, "11"), shots=1000)
 print(rep.show())                  # accepted_fraction、P(success | accepted)、TVD、資源 / resources
 write_run_bundle("runs", rep.result, ideal=rep.ideal, success_keys=rep.success_keys)
 ```
+
+### 實驗模式 · Experiment mode
+
+```python
+from qcsope.backends import VirtualBackend
+from qcsope.experiment.presets import run_preset
+from qcsope.frontend import QuantumCircuit
+
+vb = VirtualBackend("devices/photonic/p1_single_qubit.qhdl.yaml", preset="literature_2026")
+exp = vb.experiment()
+exp.inject("qd0", "source_dephasing", 2.0, mode="scale")      # 元件 id、型別或 "*" / id, type or "*"
+exp.set_temperature(4.0, "cryo_epsilon")                       # 低溫 ε 旋鈕 / cryo ε knob
+exp.sweep("waveguide", "waveguide_loss", [0.0, 1.0, 3.0], unit="dB/cm")
+qc = QuantumCircuit(1, 1)
+qc.h(0)
+qc.measure_all()
+sw = exp.run(qc, 2000, seed=1)   # SweepResult：每點一個 Result / one Result per point
+print(sw.values, [r.accepted_fraction for r in sw.results])
+print(exp.changes())   # 每個參數的前後值與來源層 / before/after values and source layers
+print(run_preset("E3").trend_ok("photon_survival"))  # E1–E8 預設實驗 / presets E1–E8
+```
+
+**[中]** 注入寫在新的 `experiment` 來源層（runtime ≻ experiment ≻ calibration ≻ instance ≻ design），控制器的 `known()` 看不到；結果由物理引擎重算，manifest 記錄注入與參數變更。儀表板 v2 新增 Device（Three.js 3D，點選看參數）、QEC、Experiments（ε／晶片溫度旋鈕觸發後端重算）、Calibration、Provenance、Twin 頁；`qcsope dashboard --runs runs/ --devices devices/`。
+**[EN]** Injections live in a new `experiment` source layer that the controller's `known()` never sees; physics engines recompute the results and the manifest records the injections and parameter changes. Dashboard v2 adds Device (Three.js 3D with picking), QEC, Experiments (ε / chip-temperature knobs trigger a backend recompute), Calibration, Provenance and Twin pages.
 
 ### Shor-15
 

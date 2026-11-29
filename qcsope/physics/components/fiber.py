@@ -69,6 +69,7 @@ class FiberDelayLine(PhysicalComponent):
             dT = self.temperature(params, env) - T_REF_K
             phase += 2.0 * math.pi / wavelength_m * (dndt + n * FIBER_THERMAL_EXPANSION) * length * dT
             phase += env.scalar(f"{self.id}.vibration_phase", 0.0)
+            phase += 2.0 * math.pi * n * env.scalar(f"{self.id}.vibration_displacement", 0.0) / wavelength_m
         eta = math.exp(-(self._opt(params, "loss") or 0.0) * length)
         return self._transfer(
             np.array([[math.sqrt(eta) * np.exp(1j * phase)]]), ("in",), ("out",), wavelength_m, delay

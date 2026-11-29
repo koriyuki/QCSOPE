@@ -71,6 +71,8 @@ class FreeSpacePath(PhysicalComponent):
         if self.fidelity == "L0":
             return self._transfer(np.array([[1.0 + 0j]]), ("in",), ("out",), wavelength_m, length / C_LIGHT)
         phase = 2.0 * math.pi * n * length / wavelength_m + env.scalar(f"{self.id}.vibration_phase", 0.0)
+        if self.fidelity == "L2":  # 環境振動的光程位移 / vibration path displacement
+            phase += 2.0 * math.pi * n * env.scalar(f"{self.id}.vibration_displacement", 0.0) / wavelength_m
         return self._transfer(
             np.array([[np.exp(1j * phase)]]), ("in",), ("out",), wavelength_m, ng * length / C_LIGHT
         )

@@ -63,3 +63,78 @@ def runs_dir(tmp_path_factory: pytest.TempPathFactory) -> Path:
         success_keys=shor_success_keys(),
     )
     return root
+
+
+# ------------------------------------------------------------------------------ dashboard v2 (CP13)
+def _p2_below() -> object:
+    import copy
+
+    from fbqc_helpers import P2, _doc
+
+    from qcsope.hardware import device_from_mapping
+
+    ov = {"bf_d*.fidelity": "L1", "bf_d*.system_efficiency": 0.995}
+    return device_from_mapping(copy.deepcopy(_doc()), preset="ideal", overrides=ov, base_dir=P2.parent)
+
+
+@pytest.fixture(scope="session")
+def runs_v2(runs_dir: Path, tmp_path_factory: pytest.TempPathFactory) -> Path:
+    """QEC（T2）、T3、校正與實驗的 bundle / QEC (T2), T3, calibration and experiment bundles."""
+    from qcsope.algorithms import grover_circuit
+    from qcsope.backends import VirtualBackend
+    from qcsope.backends.mocklab import MockLab, reveal
+    from qcsope.calibration import run_calibration
+    from qcsope.compiler import QECOptions
+    from qcsope.dashboard import (
+        calibration_report,
+        experiments_doc,
+        qec_doc,
+        qec_provenance_doc,
+        write_document_bundle,
+        write_run_bundle,
+    )
+    from qcsope.experiment import Experiment
+    from qcsope.experiment.presets import device_path, run_preset
+    from qcsope.hardware import load_device
+
+    root = runs_dir
+    dev = _p2_below()
+    rd = dev.realize(1)  # type: ignore[attr-defined]
+    worse = Experiment(VirtualBackend(dev, seed=1)).inject(
+        "snspd", "detector_efficiency", 0.995, mode="scale"
+    )
+    q = qec_doc(
+        rd, 3, 3, 200, curve_devices=[("η 0.995", rd), ("η × 0.995", worse.realized())], curve_shots=150
+    )
+    write_document_bundle(
+        root,
+        "qec-p2",
+        "qec",
+        {**rd.manifest_fields(), "tier": "T2", "abstraction_level": "syndrome"},
+        {"qec": q, "provenance": qec_provenance_doc(q)},
+        name="qec memory d=3",
+    )
+    qec_dir = tmp_path_factory.mktemp("qec-model")
+    t3 = VirtualBackend(dev, tier="T3", seed=1, qec=QECOptions(d=3, shots=600, run_dir=str(qec_dir)))
+    res = t3.run(grover_circuit(2, 3), 200).result()
+    write_run_bundle(root, res, run_id="t3-grover2")
+    b1 = load_device(device_path("b1_polarization"), preset="literature_2026")
+    lab = MockLab(b1, seed=3)
+    model = b1.realize(0).known()
+    cal = run_calibration(lab.drivers, model, ["waveplate_offset", "detector_efficiency"])
+    write_document_bundle(
+        root,
+        "cal-b1",
+        "calibration",
+        {**model.as_mock().manifest_fields(), "tier": "T0"},
+        {"calibration": calibration_report(cal, model, reveal(lab).realized)},
+        name="MockLab calibration b1",
+    )
+    presets = [run_preset("E3"), run_preset("E5"), run_preset("E7")]
+    write_document_bundle(
+        root, "experiments-fast", "experiment", {"tier": "T0"}, {"experiments": experiments_doc(presets)}
+    )
+    # devices/ 目錄中的裝置（Device / Twin 頁可解析）/ a device from the devices directory
+    p2 = load_device(device_path("p2_fbqc_small"), preset="ideal").realize(0)
+    write_document_bundle(root, "device-p2", "device", {**p2.manifest_fields(), "tier": "T0"}, {})
+    return root

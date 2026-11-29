@@ -13,11 +13,22 @@ from pathlib import Path
 from typing import Any
 
 from qcsope.dashboard.api import RunNotFoundError, RunStore
+from qcsope.dashboard.bundle import SCHEMAS
+from qcsope.dashboard.devices import (
+    DeviceNotFoundError,
+    DeviceStore,
+    component_info,
+    device_layout,
+    device_twin,
+)
+from qcsope.dashboard.jobs import JobError, JobManager
 
-__all__ = ["HOST", "create_app", "serve", "static_dir"]
+__all__ = ["DEFAULT_DEVICES", "HOST", "create_app", "serve", "static_dir"]
 
 #: 伺服器只綁定本機 / the server binds to localhost only.
 HOST = "127.0.0.1"
+#: 原始碼樹中的裝置目錄（安裝版可用 ``devices=`` 指定）/ the source tree's device directory.
+DEFAULT_DEVICES = Path(__file__).resolve().parents[2] / "devices"
 
 
 def static_dir() -> Path:
@@ -35,17 +46,27 @@ def _require(module: str = "fastapi") -> Any:
         ) from e
 
 
-def create_app(runs: str | Path) -> Any:
+def create_app(runs: str | Path, devices: str | Path | None = DEFAULT_DEVICES) -> Any:
     """建立 FastAPI app / build the FastAPI app.
 
-    REST（全部 JSON）/ REST (all JSON):
-    ``GET /api/runs``、``GET /api/runs/{id}/{manifest|results|noise_budget|failure_rates}``。
+    REST（全部 JSON；spec §20.2）/ REST (all JSON):
+
+    * ``GET /api/runs``、``GET /api/runs/{id}/{manifest|results|noise_budget|failure_rates|qec|
+      calibration|experiments|provenance}``
+    * ``GET /api/devices``、``GET /api/devices/{hash}/layout``、``…/twin``、``…/components/{id}``
+    * ``POST /api/experiments`` → job、``GET /api/jobs/{id}`` → ``{status, progress, result}``
     """
     fastapi = _require()
     responses = _require("fastapi.responses")
     staticfiles = _require("fastapi.staticfiles")
     store = RunStore(runs)
-    app = fastapi.FastAPI(title="QCSOPE dashboard", version="1")
+    dstore = DeviceStore(devices, presets=(None, "ideal", "literature_2026"))
+    jobs = JobManager(dstore.by_file)
+    app = fastapi.FastAPI(title="QCSOPE dashboard", version="2")
+    app.state.jobs = jobs
+
+    def not_found(e: Exception) -> Any:
+        return fastapi.HTTPException(status_code=404, detail=f"not found: {e}")
 
     def list_runs() -> list[dict[str, Any]]:
         return store.list_runs()
@@ -57,13 +78,64 @@ def create_app(runs: str | Path) -> Any:
             try:
                 return store.document(run_id, kind)
             except RunNotFoundError as e:
-                raise fastapi.HTTPException(status_code=404, detail=f"not found: {e}") from e
+                raise not_found(e) from e
 
         handler.__name__ = f"get_{kind}"
         return handler
 
-    for kind in ("manifest", "results", "noise_budget", "failure_rates"):
+    for kind in SCHEMAS:
         app.add_api_route(f"/api/runs/{{run_id}}/{kind}", route(kind), methods=["GET"])
+
+    # -- devices --------------------------------------------------------------------------------------
+    def list_devices() -> list[dict[str, Any]]:
+        return dstore.list_devices()
+
+    def layout(device_hash: str) -> dict[str, Any]:
+        try:
+            return device_layout(dstore.realized(device_hash))
+        except DeviceNotFoundError as e:
+            raise not_found(e) from e
+
+    def twin(device_hash: str) -> dict[str, Any]:
+        try:
+            return device_twin(dstore.realized(device_hash))
+        except DeviceNotFoundError as e:
+            raise not_found(e) from e
+
+    def component(device_hash: str, cid: str) -> dict[str, Any]:
+        try:
+            return component_info(dstore.realized(device_hash), cid)
+        except DeviceNotFoundError as e:
+            raise not_found(e) from e
+
+    app.add_api_route("/api/devices", list_devices, methods=["GET"])
+    app.add_api_route("/api/devices/{device_hash}/layout", layout, methods=["GET"])
+    app.add_api_route("/api/devices/{device_hash}/twin", twin, methods=["GET"])
+    app.add_api_route("/api/devices/{device_hash}/components/{cid}", component, methods=["GET"])
+
+    # -- experiments / jobs -----------------------------------------------------------------------------
+    async def submit(request: Any) -> Any:
+        try:
+            body = await request.json()
+        except Exception as e:
+            raise fastapi.HTTPException(status_code=400, detail="body must be JSON / 需要 JSON") from e
+        if not isinstance(body, dict):
+            raise fastapi.HTTPException(status_code=400, detail="body must be an object / 需要物件")
+        try:
+            job = jobs.submit(body)
+        except JobError as e:
+            raise fastapi.HTTPException(status_code=422, detail=str(e)) from e
+        return responses.JSONResponse(job, status_code=202)
+
+    def get_job(job_id: str) -> dict[str, Any]:
+        try:
+            return jobs.get(job_id)
+        except KeyError as e:
+            raise not_found(e) from e
+
+    submit.__annotations__["request"] = fastapi.Request
+    app.add_api_route("/api/experiments", submit, methods=["POST"])
+    app.add_api_route("/api/jobs/{job_id}", get_job, methods=["GET"])
 
     static = static_dir()
 
@@ -75,8 +147,10 @@ def create_app(runs: str | Path) -> Any:
     return app
 
 
-def serve(runs: str | Path = "runs", port: int = 8765) -> None:  # pragma: no cover - 互動 / interactive
+def serve(
+    runs: str | Path = "runs", port: int = 8765, devices: str | Path | None = DEFAULT_DEVICES
+) -> None:  # pragma: no cover - 互動 / interactive
     """啟動伺服器（http://127.0.0.1:port）/ start the server."""
     _require()
     uvicorn = _require("uvicorn")
-    uvicorn.run(create_app(runs), host=HOST, port=int(port), log_level="warning")
+    uvicorn.run(create_app(runs, devices), host=HOST, port=int(port), log_level="warning")

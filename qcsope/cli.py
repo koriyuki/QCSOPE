@@ -8,7 +8,7 @@ Command-line interface ``qcsope`` (spec §19.3).
   List QHDL diagnostics and hashes; exit code 1 on errors.
 * ``qcsope resume <bundle>``：由 ``job.json`` 與 ``progress.json`` 續跑並寫出 run bundle。
   Resume from ``job.json`` and ``progress.json`` and write the run bundle.
-* ``qcsope dashboard [--port 8765] [--runs runs/]``：啟動本機儀表板（http://127.0.0.1:8765）。
+* ``qcsope dashboard [--port 8765] [--runs runs/] [--devices devices/]``：啟動本機儀表板（http://127.0.0.1:8765）。
   Start the local dashboard (needs the ``dashboard`` extra).
 """
 
@@ -70,9 +70,11 @@ def _cmd_resume(args: argparse.Namespace) -> int:
 
 def _cmd_dashboard(args: argparse.Namespace) -> int:  # pragma: no cover - 互動 / interactive
     from qcsope.dashboard import HOST, serve
+    from qcsope.dashboard.server import DEFAULT_DEVICES
 
-    print(f"QCSOPE dashboard: http://{HOST}:{args.port}  (runs: {args.runs})")
-    serve(args.runs, args.port)
+    devices = args.devices or DEFAULT_DEVICES
+    print(f"QCSOPE dashboard: http://{HOST}:{args.port}  (runs: {args.runs}, devices: {devices})")
+    serve(args.runs, args.port, devices)
     return 0
 
 
@@ -101,6 +103,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     p_dash = sub.add_parser("dashboard", help="啟動本機儀表板 / start the local dashboard")
     p_dash.add_argument("--port", type=int, default=8765)
     p_dash.add_argument("--runs", default="runs", help="run bundle 目錄 / run-bundle directory")
+    p_dash.add_argument("--devices", default=None, help="QHDL 裝置目錄 / QHDL device directory")
     p_dash.set_defaults(func=_cmd_dashboard)
     args = parser.parse_args(argv)
     if getattr(args, "func", None) is None:
