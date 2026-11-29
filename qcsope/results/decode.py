@@ -24,7 +24,7 @@ __all__ = ["SHOT_CLASSES", "DecodedShots", "classify_clicks", "decode_events"]
 SHOT_CLASSES = ("accepted", "aborted_herald", "erased", "invalid")
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class DecodedShots:
     """每個 shot 的分類與位元串 / per-shot class and bitstring."""
 

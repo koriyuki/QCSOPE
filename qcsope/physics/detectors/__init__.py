@@ -7,6 +7,6 @@ saturation arrive in CP4.
 
 from qcsope.physics.detectors.snspd import SNSPD
 from qcsope.physics.detectors.spad import SPAD
-from qcsope.physics.detectors.threshold import ThresholdDetector
+from qcsope.physics.detectors.threshold import threshold_response
 
-__all__ = ["SNSPD", "SPAD", "ThresholdDetector"]
+__all__ = ["SNSPD", "SPAD", "threshold_response"]

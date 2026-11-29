@@ -48,7 +48,7 @@ ComplexArray = NDArray[np.complex128]
 _AMP_TOL = 1e-14
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class AmplitudeTerms:
     """正交輸出項與其振幅 / orthogonal output terms and their amplitudes.
 

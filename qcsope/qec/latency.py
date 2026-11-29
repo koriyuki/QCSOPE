@@ -38,7 +38,7 @@ __all__ = [
 C_LIGHT = 299_792_458.0
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class DecoderLatencyModel:
     """FPGA union-find 解碼的時序模型 / FPGA timing model of union-find decoding.
 
@@ -69,7 +69,7 @@ class DecoderLatencyModel:
         return replace(self, f_clk_hz=self.f_clk_hz * factor)
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class FeedForwardChain:
     """feed-forward 鏈（不含解碼）/ the feed-forward chain except decoding.
 
@@ -101,7 +101,7 @@ def buffer_transmission(delta_t_s: float, alpha_db_per_m: float, group_index: fl
     return float(10.0 ** (-alpha_db_per_m * length / 10.0))
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class LatencyStats:
     """記憶實驗的解碼延遲統計 / decoder-latency statistics of a memory experiment.
 

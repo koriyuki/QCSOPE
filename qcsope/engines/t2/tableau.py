@@ -31,7 +31,7 @@ def _popcount(a: np.ndarray) -> np.ndarray:
     return np.bitwise_count(a)
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class PauliString:
     """±P_1 ⊗ … ⊗ P_n（x、z 為 bool[n]，sign ∈ {0, 1} 代表 (−1)^sign）/ a signed Pauli string."""
 

@@ -76,7 +76,7 @@ def overlay_from_entries(
     )
 
 
-@dataclass
+@dataclass(slots=True)  # mojo: mutable-state — 校正集合逐步累積 / a calibration set accumulates
 class CalibrationSet:
     """一組校正結果 / a set of calibration results.
 

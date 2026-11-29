@@ -68,7 +68,7 @@ ComplexArray = NDArray[np.complex128]
 
 
 # ------------------------------------------------------------------------------------- layout
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class GateModelLayout:
     """``gate_model`` 區塊 / the device's ``gate_model`` block.
 
@@ -145,7 +145,7 @@ def gate_model_layout(rd: RealizedDevice) -> GateModelLayout:
 
 
 # ------------------------------------------------------------------------------------- lowering
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class LayerPlan:
     """一層的編譯結果 / the compiled plan of one layer.
 
@@ -365,7 +365,7 @@ def _cz_diagonal(a: ComplexArray, b: ComplexArray, m: ComplexArray) -> ComplexAr
 
 
 # ------------------------------------------------------------------------------------- program
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class PostselectedProgram:
     """編譯後的 postselected CZ 程式 / a compiled post-selected CZ program.
 

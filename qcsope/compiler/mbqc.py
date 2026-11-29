@@ -47,7 +47,7 @@ from qcsope.hardware import RealizedDevice
 __all__ = ["MBQCProgram", "compile_mbqc", "solve_multiplexing"]
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class MBQCProgram:
     """MBQC/FBQC 編譯結果 / an MBQC/FBQC compilation."""
 

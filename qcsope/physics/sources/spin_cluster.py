@@ -36,7 +36,7 @@ _SY = np.array([[0.0, -1j], [1j, 0.0]], dtype=np.complex128)
 _SZ = np.array([[1.0, 0.0], [0.0, -1.0]], dtype=np.complex128)
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class SpinClusterParams:
     """自旋 cluster 源的參數 / parameters of the spin cluster source.
 

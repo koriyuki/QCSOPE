@@ -5,6 +5,16 @@
 
 ## [Unreleased]
 
+### CP16 — 效能、C++ kernel、Mojo 準備度與文件 · Performance, C++ kernels, Mojo readiness and docs
+
+- Kernel 契約（spec §8.6、§23.5）：新增 `sv_apply_1q`、`sv_apply_2q`、`sv_measure_project`、`frame_cz_layer`、`frame_inject`、`uf_decode`（確定性 Delfosse–Nickerson，erasure 優先）、`lindblad_rhs`；`NUMPY_KERNELS` 明確登錄；`qcsope/kernels/SPEC.md` 列出 dtype、容差、邊界情況與後端；`engines/lindblad` 改用 `lindblad_rhs` kernel；`frame_inject` 的亂數改為 f64[n, 64w, 4] 均勻數（已記於 SPEC）· kernel contracts
+- `tools/gen_conformance.py` 與 `tests/conformance/*.npz`（固定種子、語言中立的 NPZ）；AC-16.1 測試對每個（kernel、後端）比對向量 · conformance vectors
+- `cpp/`（AC-16.1）：pybind11 套件 `qcsope-cpp`，實作 permanent_glynn、sv_*、frame_*、uf_decode、lindblad_rhs 共 8 個；`register_cpp_backend` 在可匯入時登錄，`QCSOPE_DISABLE_CPP=1` 停用；CI 在 Windows 與 Linux 建置並以 `QCSOPE_REQUIRE_CPP=1` 強制測試 · C++ kernels
+- `tools/mojo_audit.py`（AC-16.3）：§23.5 規則 1–7 的 AST 稽核（kernel 匯入白名單、frozen/slots dataclass、繼承深度、無動態屬性、明確登錄、conformance 與 SPEC 覆蓋），CI lint job 執行；核心修正：124 個 dataclass 加上 `slots=True`、7 個可變狀態類別標註 `# mojo: mutable-state`、波片與閾值探測器改為組合（移除 `_WavePlate`、`ThresholdDetector` 基底類別 → `threshold_response`）、`cached_property` 與 `getattr` 改為明確欄位 · Mojo readiness audit
+- `qcsope.bench` 與 `qcsope bench`（AC-16.2）：spec §24.6 的 10 個工作負載，quick 模式線性外推，JSON 報告 `qcsope.bench/0.1`（機器資訊、kernel 後端）；CI bench job 上傳報告 · bench
+- 文件（AC-16.4）：`examples/01–12`（雙語 docstring、`QCSOPE_SMOKE=1`）、`tools/run_examples.py`（e2e job 執行）、`tools/gen_api_docs.py` → `docs/api.md`（雙語 API 參考，lint job 檢查是否最新）、README · docs
+- 已知限制：C++ 版本尚未實作 `permanent_ryser`、`permanent_glynn_batch`；bench 的 quick 模式是外推值，完整模式需一整晚；尚無 Mojo 實作（只有準備度稽核）· known limitations
+
 ### CP15 — 多架構 plugin · Cross-architecture plug-ins
 
 - 核心（不含任何架構）：`qcsope.hardware.registry.plugins`（五個 entry-point 群組、`ComponentPlugin`、`register_plugin_object`，只在邊界探索並填入明確字典）；`qcsope.physics.base.Hamiltonian` 動作（dims、h0、controls、Lindblad 算符、frame；`hermiticity_error`）；`qcsope.engines.lindblad`（么正特徵分解、d ≤ 12 的 Liouvillian 指數、較大系統的 RK4）；`qcsope.compiler.dialects`（`PIRDialect`、`DialectPIR`、`ArchitectureProgram`，內建 photonic）；`qcsope.channels.extractors`（`ProgramOutcome`）；`qcsope.backends.base.QuantumBackend` ABC（spec §12.1）、`qcsope.backends.architecture`；`VirtualBackend` 對非光子裝置委派給 plugin（T0）；`register_effects` 擴充效應詞彙 · core extension points

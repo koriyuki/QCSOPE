@@ -61,7 +61,7 @@ def _q(node: Any, dim: str) -> float | None:
         return None
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class EnvironmentModel:
     """準靜態環境模型 / quasi-static environment model.
 

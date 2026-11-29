@@ -18,7 +18,7 @@ __all__ = ["CAUSE_AFTERPULSE", "CAUSE_DARK", "CAUSE_MULTI", "CAUSE_PHOTON", "Eve
 CAUSE_PHOTON, CAUSE_DARK, CAUSE_AFTERPULSE, CAUSE_MULTI = 0, 1, 2, 3
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class EventBatch:
     """欄式事件表 / columnar event table.
 

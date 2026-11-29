@@ -210,7 +210,7 @@ class DetectorResponse:
         return off, on
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class Hamiltonian:
     """物質系統的 H(t) 與 Lindblad 算符（spec §6.5；量子點、transmon、離子）。
 

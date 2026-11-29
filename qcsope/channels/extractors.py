@@ -20,7 +20,7 @@ from qcsope.hardware.registry.plugins import plugin_objects
 __all__ = ["CHANNEL_EXTRACTORS", "ProgramOutcome", "channel_extractor", "load_extractor_plugins"]
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class ProgramOutcome:
     """程式的精確結果 / exact outcome of a program.
 

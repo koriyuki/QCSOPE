@@ -157,7 +157,7 @@ def ideal_settings(rd: RealizedDevice, groups: Iterable[str], env_batches: int =
     return ExecutionSettings(overrides=ov, env_batches=env_batches, environment=fixed_env)
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class NoiseBudget:
     """Noise budget 結果（spec §17）/ noise-budget result.
 

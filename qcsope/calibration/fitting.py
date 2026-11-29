@@ -33,7 +33,7 @@ class FitError(QCSOPEError):
     """擬合失敗（CAL-E001）/ a fit failed (CAL-E001)."""
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class CountFit:
     """擬合結果 / fit result.
 

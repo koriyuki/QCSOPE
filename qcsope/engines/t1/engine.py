@@ -63,7 +63,7 @@ class Preparation(Protocol):
     def state_given_herald(self) -> ComplexArray: ...
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class Outcome:
     """一次 instrument 作用的結果 / outcome of one instrument application."""
 
@@ -76,7 +76,7 @@ class Outcome:
     weight: float = 1.0
 
 
-@dataclass
+@dataclass(slots=True)  # mojo: mutable-state — 逐 shot 更新的 frame / per-shot frame
 class PauliFrame:
     """古典 signal 記錄（量測原始結果與 fusion 位元）/ classical signal record."""
 
@@ -86,7 +86,7 @@ class PauliFrame:
         return self.raw[name]
 
 
-@dataclass
+@dataclass(slots=True)  # mojo: mutable-state — 軌跡狀態 / trajectory state
 class TrajectoryState:
     """一條軌跡的量子態（spec §8.3）/ the quantum state of one trajectory.
 
@@ -107,7 +107,7 @@ class TrajectoryState:
 
 
 # ------------------------------------------------------------------------------------- program
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class PrepStep:
     """預告資源態製備 / heralded resource-state preparation.
 
@@ -123,7 +123,7 @@ class PrepStep:
     loss: tuple[float, ...]
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class FuseStep:
     """兩 qubit 破壞性 fusion；成功時記錄 (xx, zz) 位元 / destructive two-qubit fusion."""
 
@@ -132,7 +132,7 @@ class FuseStep:
     signals: tuple[str, str]
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class MeasStep:
     """單光子量測 / single-photon measurement.
 
@@ -161,7 +161,7 @@ PrepProvider = Callable[[str, Any], Preparation]
 FusionProvider = Callable[[str, Any], KrausInstrument]
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class ExecutablePattern:
     """T1 可執行的 MBQC 程式 / an MBQC program T1 can execute.
 
@@ -186,7 +186,7 @@ class ExecutablePattern:
     name: str = "pattern"
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class T1Result:
     """T1 執行結果 / T1 run result.
 

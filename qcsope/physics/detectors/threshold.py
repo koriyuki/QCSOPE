@@ -14,85 +14,89 @@ Detectors do not resolve internal modes, so the POVM is the identity on internal
 
 from __future__ import annotations
 
-from typing import ClassVar
+from collections.abc import Mapping
 
 from qcsope.hardware.registry import ValidityDomain
 from qcsope.physics.base import DetectorResponse, ParamMap, PhysicalComponent
-from qcsope.physics.environment import EnvironmentSample
 
-__all__ = ["FWHM_TO_SIGMA", "ThresholdDetector"]
+__all__ = [
+    "EFFECTS_BY_LEVEL",
+    "FAILURE_MODES",
+    "FIDELITY_LEVELS",
+    "FWHM_TO_SIGMA",
+    "VALIDITY_DOMAINS",
+    "threshold_response",
+]
 
 FWHM_TO_SIGMA = 1.0 / 2.354820045
 
 
-class ThresholdDetector(PhysicalComponent):
-    """門檻式探測器基底 / threshold-detector base."""
-
-    fidelity_levels: ClassVar[tuple[str, ...]] = ("L0", "L1", "L2")
-    effects_by_level: ClassVar[dict[str, tuple[str, ...]]] = {
-        "L0": (),
-        "L1": ("detector_inefficiency", "dark_counts", "timing_jitter"),
-        "L2": ("detector_inefficiency", "dark_counts", "timing_jitter", "dead_time_memory"),
-    }
-    memory_kind: ClassVar[str] = "none"
-    validity_domains: ClassVar[dict[str, ValidityDomain]] = {
-        "L0": ValidityDomain(assumptions_zh=("完美探測",), assumptions_en=("perfect detection",)),
-        "L1": ValidityDomain(
-            assumptions_zh=("門檻式 POVM", "泊松暗計數", "高斯抖動", "每個視窗至多一次點擊"),
-            assumptions_en=(
-                "threshold POVM",
-                "Poisson dark counts",
-                "Gaussian jitter",
-                "at most one click per window",
-            ),
-            neglected_effects=("dead_time_memory",),
-            references=("Hadfield2009",),
+#: SNSPD 與 SPAD 共用的類別常數（各自直接繼承 PhysicalComponent，繼承只有一層，spec §23.5 規則 3）
+#: class constants shared by SNSPD and SPAD (each subclasses PhysicalComponent directly)
+FIDELITY_LEVELS: tuple[str, ...] = ("L0", "L1", "L2")
+EFFECTS_BY_LEVEL: dict[str, tuple[str, ...]] = {
+    "L0": (),
+    "L1": ("detector_inefficiency", "dark_counts", "timing_jitter"),
+    "L2": ("detector_inefficiency", "dark_counts", "timing_jitter", "dead_time_memory"),
+}
+VALIDITY_DOMAINS: dict[str, ValidityDomain] = {
+    "L0": ValidityDomain(assumptions_zh=("完美探測",), assumptions_en=("perfect detection",)),
+    "L1": ValidityDomain(
+        assumptions_zh=("門檻式 POVM", "泊松暗計數", "高斯抖動", "每個視窗至多一次點擊"),
+        assumptions_en=(
+            "threshold POVM",
+            "Poisson dark counts",
+            "Gaussian jitter",
+            "at most one click per window",
         ),
-        "L2": ValidityDomain(
-            assumptions_zh=("門檻式或 PNR POVM", "泊松暗計數", "點擊後記憶以稀疏化實作（多光子事件為近似）"),
-            assumptions_en=(
-                "threshold or PNR POVM",
-                "Poisson dark counts",
-                "post-click memory by thinning (approximate for multi-photon events)",
-            ),
-            references=("Hadfield2009", "Cova1996"),
+        neglected_effects=("dead_time_memory",),
+        references=("Hadfield2009",),
+    ),
+    "L2": ValidityDomain(
+        assumptions_zh=("門檻式或 PNR POVM", "泊松暗計數", "點擊後記憶以稀疏化實作（多光子事件為近似）"),
+        assumptions_en=(
+            "threshold or PNR POVM",
+            "Poisson dark counts",
+            "post-click memory by thinning (approximate for multi-photon events)",
         ),
-    }
-    failure_modes_: ClassVar[tuple[str, ...]] = ("dark_count", "blind")
+        references=("Hadfield2009", "Cova1996"),
+    ),
+}
+FAILURE_MODES: tuple[str, ...] = ("dark_count", "blind")
 
-    def derive_dynamics(
-        self, params: ParamMap, env: EnvironmentSample, wavelength_m: float
-    ) -> DetectorResponse:
-        pnr = self.settings.get("pnr", "false") == "true"
-        levels = int(self._opt(params, "pnr_levels") or (8 if pnr else 1))
-        if self.fidelity == "L0":
-            # 理想：η = 1、無暗計數；PNR 設定保留（決定讀數空間）/ ideal, PNR setting kept
-            return DetectorResponse(1.0, 0.0, 0.0, self.id, self.fidelity, (), pnr, levels)
-        eta = self._get(params, "system_efficiency")
-        r_dc = self.dark_count_rate(params, env)
-        jitter = (self._opt(params, "timing_jitter_fwhm") or 0.0) * FWHM_TO_SIGMA
-        mem = self.memory_parameters(params) if self.fidelity == "L2" else {}
-        return DetectorResponse(
-            eta,
-            r_dc,
-            jitter,
-            self.id,
-            self.fidelity,
-            self.effects_included(),
-            pnr,
-            levels,
-            memory=str(mem.get("memory", "none")),
-            recovery_time_s=float(mem.get("recovery_time_s", 0.0)),
-            afterpulse_probability=float(mem.get("afterpulse_probability", 0.0)),
-            afterpulse_time_s=float(mem.get("afterpulse_time_s", 0.0)),
-            jitter_tail_weight=self._opt(params, "jitter_tail_weight") or 0.0,
-            jitter_tail_time_s=self._opt(params, "jitter_tail_time") or 0.0,
-        )
 
-    def dark_count_rate(self, params: ParamMap, env: EnvironmentSample) -> float:
-        """暗計數率 / dark-count rate."""
-        return self._opt(params, "dark_count_rate") or 0.0
+def threshold_response(
+    comp: PhysicalComponent, params: ParamMap, dark_count_rate: float, memory: Mapping[str, float | str]
+) -> DetectorResponse:
+    """門檻式／PNR 探測器的 ``DetectorResponse``（SNSPD、SPAD 共用）/ the shared detector response.
 
-    def memory_parameters(self, params: ParamMap) -> dict[str, float | str]:
-        """L2 記憶參數 / L2 memory parameters."""
-        return {"memory": "none"}
+    Args:
+        comp: 探測器元件 / the detector component.
+        params: 有效參數 / effective parameters.
+        dark_count_rate: 暗計數率（1/s）/ dark-count rate.
+        memory: L2 記憶參數（L0／L1 傳空字典）/ L2 memory parameters (empty below L2).
+    """
+    pnr = comp.settings.get("pnr", "false") == "true"
+    levels = int(comp._opt(params, "pnr_levels") or (8 if pnr else 1))
+    if comp.fidelity == "L0":
+        # 理想：η = 1、無暗計數；PNR 設定保留（決定讀數空間）/ ideal, PNR setting kept
+        return DetectorResponse(1.0, 0.0, 0.0, comp.id, comp.fidelity, (), pnr, levels)
+    eta = comp._get(params, "system_efficiency")
+    jitter = (comp._opt(params, "timing_jitter_fwhm") or 0.0) * FWHM_TO_SIGMA
+    mem = memory if comp.fidelity == "L2" else {}
+    return DetectorResponse(
+        eta,
+        dark_count_rate,
+        jitter,
+        comp.id,
+        comp.fidelity,
+        comp.effects_included(),
+        pnr,
+        levels,
+        memory=str(mem.get("memory", "none")),
+        recovery_time_s=float(mem.get("recovery_time_s", 0.0)),
+        afterpulse_probability=float(mem.get("afterpulse_probability", 0.0)),
+        afterpulse_time_s=float(mem.get("afterpulse_time_s", 0.0)),
+        jitter_tail_weight=comp._opt(params, "jitter_tail_weight") or 0.0,
+        jitter_tail_time_s=comp._opt(params, "jitter_tail_time") or 0.0,
+    )

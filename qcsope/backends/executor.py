@@ -57,7 +57,7 @@ __all__ = [
 ]
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class ExecutionSettings:
     """執行選項 / execution options.
 
@@ -81,7 +81,7 @@ class ExecutionSettings:
     max_source_occupation: int | None = None
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class BatchPhysics:
     """一個環境樣本下的物理結果 / physics for one environment sample.
 

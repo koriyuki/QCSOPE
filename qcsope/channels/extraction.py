@@ -64,7 +64,7 @@ _INPUTS: tuple[tuple[complex, complex], ...] = (
 )
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class Provenance:
     """萃取來源（spec §9.2）/ extraction provenance."""
 
@@ -77,7 +77,7 @@ class Provenance:
     seed: int
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class Instrument:
     """量子 instrument：outcome → Kraus 算符（spec §9.2）/ quantum instrument: outcome → Kraus ops.
 

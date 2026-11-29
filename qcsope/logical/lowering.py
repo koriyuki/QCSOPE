@@ -29,7 +29,7 @@ __all__ = ["OpCost", "lower_ir", "op_cost", "synthesis_t_count"]
 _TOL = 1e-9
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class OpCost:
     """一個降階後操作的錯誤來源 / what a lowered op costs.
 

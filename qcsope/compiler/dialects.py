@@ -39,7 +39,7 @@ __all__ = [
 ]
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class PIRDialect:
     """一種 PIR 方言 / one PIR dialect.
 
@@ -76,7 +76,7 @@ class PIRDialect:
             ) from exc
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class DialectPIR:
     """某個方言的 Physical IR 文件 / a Physical IR document in some dialect."""
 
@@ -97,7 +97,7 @@ class DialectPIR:
         return tuple(self.doc.get("instructions") or ())
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class ArchitectureProgram:
     """plugin 架構上編譯好的程式 / a compiled program on a plug-in architecture.
 

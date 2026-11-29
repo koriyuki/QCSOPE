@@ -156,9 +156,8 @@ def read_progress(bundle: str | Path) -> dict[str, Any]:
 
 def _options_json(opts: CompileOptions) -> dict[str, Any]:
     out = {}
-    for f in dataclasses.fields(opts):
-        v = getattr(opts, f.name)
-        out[f.name] = dict(v) if isinstance(v, Mapping) else v
+    for name, v in dataclasses.asdict(opts).items():
+        out[name] = dict(v) if isinstance(v, Mapping) else v
     return out
 
 

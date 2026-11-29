@@ -62,7 +62,7 @@ OK, FLIP, ERASE = 0, 1, 2
 
 
 # ------------------------------------------------------------------------------- per-fusion model
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class FusionOutcomeModel:
     """一個 fusion 兩個結果的聯合分佈 / joint distribution of one fusion's two outcomes.
 
@@ -291,7 +291,7 @@ def encoded22(phys: FusionOutcomeModel) -> FusionOutcomeModel:
 
 
 # ------------------------------------------------------------------------------- edge-level models
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class CorrelatedErrorGroup:
     """共同原因事件（§7.16）/ a shared-cause event.
 
@@ -321,7 +321,7 @@ class CorrelatedErrorGroup:
         return inv.astype(np.int64), len(u)
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class EdgeErrorModel:
     """一個 syndrome 圖的邊際錯誤率（解碼器權重）與相關群組 / marginals and groups of one graph.
 
@@ -344,7 +344,7 @@ class EdgeErrorModel:
         return np.asarray(np.log((1 - p) / p), dtype=np.float64)
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class LatticeErrorModel:
     """整個晶格的錯誤模型：每個 fusion 的聯合分佈 + 相關群組（抽樣用）/ lattice-wide sampling model.
 

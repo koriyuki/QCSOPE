@@ -53,7 +53,7 @@ def device_path(name: str) -> Path:
     return _DEVICES / f"{name}.qhdl.yaml"
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class PresetResult:
     """一個預設實驗的掃描結果 / the sweep result of one preset.
 
@@ -266,7 +266,7 @@ def e4_photon_bandwidth(
     頻譜取高斯（FWHM = 濾波頻寬），每個頻率分量用材料色散推導的 Jones 矩陣（spec §7.8）。
     Gaussian spectrum (FWHM = filter bandwidth); each component uses the dispersion-derived Jones matrix.
     """
-    from qcsope.physics.components.waveplate import polarization_density
+    from qcsope.physics.components.waveplate import HalfWavePlate, QuarterWavePlate, polarization_density
 
     exp = Experiment(_backend("b1_polarization", seed=seed))
     plate = "hwp0"
@@ -286,7 +286,8 @@ def e4_photon_bandwidth(
         params = dict(component_params(rd, plate))
         params.pop("fast_axis_angle", None)  # 快軸沿 H：ρ_HV 只受延遲色散影響 / fast axis along H
         env = EnvironmentModel.from_device(rd).nominal()
-        rho = polarization_density(model, params, env, C_LIGHT / nu, w, psi)  # type: ignore[arg-type]
+        assert isinstance(model, HalfWavePlate | QuarterWavePlate)
+        rho = polarization_density(model, params, env, C_LIGHT / nu, w, psi)
         coh.append(float(abs(rho[0, 1])))
         ch.append(_changes(exp))
     return PresetResult(

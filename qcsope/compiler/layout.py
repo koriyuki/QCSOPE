@@ -21,7 +21,7 @@ _SOURCE_TYPES = ("qd_single_photon_source", "spdc_source")
 _DETECTOR_TYPES = ("snspd", "spad")
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class QubitLayout:
     """一個 qubit 的物理路徑 / physical path of one qubit.
 

@@ -44,7 +44,7 @@ __all__ = ["Experiment", "Injection", "ParamChange", "SweepResult"]
 Mode = Literal["set", "add", "scale"]
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class Injection:
     """一次注入（值為效果空間的 SI 值）/ one injection (effect-space SI value).
 
@@ -65,7 +65,7 @@ class Injection:
         return {"component": self.component, "effect": self.effect, "value": self.value, "mode": self.mode}
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class ParamChange:
     """注入前後的一個物理參數（provenance 差異）/ one physical parameter before and after injection.
 
@@ -91,7 +91,7 @@ class ParamChange:
         }
 
 
-@dataclass
+@dataclass(slots=True)  # mojo: mutable-state — sweep 逐點填入 / filled point by point
 class SweepResult:
     """掃描的每一點結果 / results of every sweep point.
 

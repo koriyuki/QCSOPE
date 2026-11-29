@@ -170,7 +170,7 @@ def shor_success_keys(n_count: int = 3, N: int = 15, a: int = 7) -> tuple[str, .
 
 
 # ------------------------------------------------------------------------------------- post
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class ShorOutcome:
     """後處理結果 / post-processing result.
 
@@ -222,7 +222,7 @@ def shor_postprocess(measured: Sequence[int], n_count: int, N: int, a: int) -> S
     return ShorOutcome(tuple(measured), False, None, (), reason)
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class FactorReport:
     """``shor_factor`` 的結果 / result of ``shor_factor``."""
 

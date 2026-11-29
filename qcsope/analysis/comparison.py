@@ -71,7 +71,7 @@ def _tvd(p: Mapping[str, float], q: Mapping[str, float]) -> float:
 
 
 # --------------------------------------------------------------------------------- exact T0 runs
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class ExactRun:
     """postselected CZ 程式的精確結果 / exact outcome of a post-selected CZ program.
 
@@ -104,7 +104,7 @@ def postselected_exact(
 
 
 # ----------------------------------------------------------------------------------- AC-14.2
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class RouteRun:
     """一條路線上的一個電路 / one circuit on one route.
 
@@ -157,7 +157,7 @@ class RouteRun:
         }
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class RouteComparison:
     """FBQC 與 postselected CZ 的比較（AC-14.2）/ FBQC vs post-selected CZ (AC-14.2)."""
 
@@ -314,7 +314,7 @@ def source_multiphoton(backend: VirtualBackend, source: str, herald: str | None 
     }
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class SourceRun:
     """一種光源上的一個電路 / one circuit with one source type.
 
@@ -356,7 +356,7 @@ class SourceRun:
         }
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class SourceComparison:
     """量子點 vs SPDC（AC-14.1）/ quantum dot vs SPDC (AC-14.1).
 

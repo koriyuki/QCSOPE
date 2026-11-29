@@ -35,7 +35,7 @@ from qcsope.errors import CompileError
 __all__ = ["FFRule", "Schedule", "schedule_network"]
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class FFRule:
     """一條 feed-forward 規則（PIR ``feedforward``）/ one feed-forward rule.
 
@@ -70,7 +70,7 @@ class FFRule:
         }
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class Schedule:
     """P6 的結果 / result of P6.
 

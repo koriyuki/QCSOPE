@@ -47,7 +47,7 @@ ENTRY_POINT_GROUPS: tuple[str, ...] = (
 )
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class ComponentPlugin:
     """``qcsope.components`` 群組的內容 / content of the ``qcsope.components`` group.
 

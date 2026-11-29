@@ -54,7 +54,7 @@ class ExperimentError(QCSOPEError):
     """EXP-E001…：實驗設定錯誤 / experiment configuration error."""
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class Target:
     """一個效果在一種元件型別上的目標參數 / the target parameter of an effect on one component type.
 
@@ -72,7 +72,7 @@ class Target:
     default: float | None = None
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class Effect:
     """一個 §18 效果 / one §18 effect.
 

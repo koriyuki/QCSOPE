@@ -59,7 +59,7 @@ RING6_OFFSETS: tuple[tuple[int, int, int], ...] = (
 )
 
 
-@dataclass(frozen=True, eq=False)
+@dataclass(frozen=True, eq=False, slots=True)
 class SyndromeGraph:
     """Syndrome 圖 / a syndrome graph.
 

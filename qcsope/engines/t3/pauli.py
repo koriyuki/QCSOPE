@@ -57,7 +57,7 @@ def _sign_table(n: int) -> NDArray[np.float64]:
     return out
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class PauliChannel:
     """n qubit Pauli 通道 / an n-qubit Pauli channel.
 

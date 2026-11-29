@@ -51,7 +51,7 @@ __all__ = [
 ComplexArray = NDArray[np.complex128]
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class LinearOpticalNetwork:
     """有損線性光路 / lossy linear optical network.
 
@@ -75,7 +75,7 @@ class LinearOpticalNetwork:
             raise ValueError("S shape does not match mode labels / S 形狀與模式標籤不符")
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class MixedInput:
     """一個輸入組態：權重、光子（輸入模式上的振幅向量）與內部 Gram 矩陣（None = 全部相同）。
     One input configuration: a weight, its photons (amplitude vectors over input modes) and the

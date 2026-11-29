@@ -64,7 +64,7 @@ class CalibrationError(QCSOPEError):
     """校正流程無法執行（CAL-E002）/ a calibration routine cannot run (CAL-E002)."""
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class Parameter:
     """擬合參數 / a fitted parameter.
 
@@ -79,7 +79,7 @@ class Parameter:
     unit: str | None = None
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class RoutineResult:
     """一次校正流程的結果 / the result of one routine run.
 
@@ -222,7 +222,7 @@ def exact_cells(
 
 
 # ------------------------------------------------------------------------------------- mzi_fringe
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class _MZIPath:
     mzi: str
     source: str
@@ -556,7 +556,7 @@ def thermal_crosstalk(
 
 
 # ------------------------------------------------------------------------------------- eo_vpi
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class _EOPath:
     eo: str
     arm: str
@@ -691,7 +691,7 @@ def eo_vpi(session: LabSession, points: int = 41, shots: int = 20_000, **_: Any)
 
 
 # ------------------------------------------------------------------------------------- HOM pairs
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class _HOMPath:
     dc: str
     sources: tuple[str, str]
@@ -965,7 +965,7 @@ def source_tuning(
 
 
 # ------------------------------------------------------------------------------------- polarization
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class _PolPath:
     source: str
     plates: tuple[str, ...]  # 由光源往 PBS 的順序 / in order from the source to the PBS

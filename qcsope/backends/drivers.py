@@ -172,7 +172,7 @@ class TimingController(ABC):
         """[ext] 儀器身分；MockLab 回報 ``twin_level = "V3-mock"`` / identity (MockLab: V3-mock)."""
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class DriverSet:
     """一組實驗室驅動 / the drivers of one lab.
 

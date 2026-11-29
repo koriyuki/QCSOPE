@@ -34,7 +34,7 @@ MAX_RESIDUAL = 0.05  # 超過即 COMP-E050；之間為物理限制（例如有�
 Mode = Literal["prepare", "measure"]
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class SynthesisResult:
     """合成結果 / synthesis result.
 
