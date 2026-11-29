@@ -52,6 +52,7 @@ from qcsope.hardware.thermal import CrosstalkLink, parse_crosstalk
 from qcsope.rng import make_generator
 
 __all__ = [
+    "ENVIRONMENT_INJECTION_KEYS",
     "Device",
     "RealizedDevice",
     "ResolvedParam",
@@ -63,7 +64,16 @@ __all__ = [
     "validate_qhdl",
 ]
 
-SourceLayer = Literal["design", "fabrication_sampled", "instance_measured", "calibration", "runtime"]
+SourceLayer = Literal[
+    "design", "fabrication_sampled", "instance_measured", "calibration", "experiment", "runtime"
+]
+#: 實驗注入可設定的環境鍵（spec §18）/ environment keys an experiment may inject.
+ENVIRONMENT_INJECTION_KEYS = (
+    "chip_temperature",
+    "air_temperature",
+    "cryo_temperature",
+    "vibration_amplitude",
+)
 TwinLevel = Literal["V1", "V2", "V3-mock", "V3"]
 _DESIGN_COMPONENT_KEYS = ("id", "type", "design", "ports", "binding", "description")
 
@@ -283,8 +293,16 @@ class RealizedDevice:
         diagnostics: tuple[Diagnostic, ...],
         calibration_sources: tuple[str, ...] = (),
         thermal_calibration: tuple[CrosstalkLink, ...] = (),
+        injected: Mapping[str, Mapping[str, ResolvedParam]] | None = None,
+        environment_injections: Mapping[str, float] | None = None,
     ) -> None:
         self.device = device
+        # 實驗注入（spec §18）：只存在於「真實」實體，known() 會移除 / experiment injections exist only
+        # on the physical instance; known() drops them
+        self._injected: Mapping[str, Mapping[str, ResolvedParam]] = {
+            cid: dict(v) for cid, v in (injected or {}).items() if v
+        }
+        self.environment_injections: Mapping[str, float] = dict(environment_injections or {})
         self.thermal_calibration = thermal_calibration
         self.seed = seed
         self.instance_id = instance_id
@@ -297,8 +315,12 @@ class RealizedDevice:
 
     # -- resolution ----------------------------------------------------------------------------
     def resolve(self, path: str, runtime: RuntimeState | None = None) -> ResolvedParam:
-        """解析參數 ``元件.參數`` 的有效值（runtime ≻ calibration ≻ instance ≻ design）。
-        Resolve the effective value of ``component.param`` (runtime ≻ calibration ≻ instance ≻ design).
+        """解析參數 ``元件.參數`` 的有效值（runtime ≻ experiment ≻ calibration ≻ instance ≻ design）。
+        Resolve the effective value of ``component.param``
+        (runtime ≻ experiment ≻ calibration ≻ instance ≻ design).
+
+        ``experiment`` 是 :meth:`with_injections` 注入的故障（spec §18）/ faults injected with
+        :meth:`with_injections`.
 
         template 參照可穿透：``mzi_q0.coupler_a.gap`` 會讀取 ``coupler_a`` 指向的 template。
         Template refs are followed: ``mzi_q0.coupler_a.gap`` reads the template ``coupler_a`` names.
@@ -323,7 +345,11 @@ class RealizedDevice:
         if rt.has(path):
             ref = "runtime_state" if runtime is not None else "qhdl_runtime_initial"
             return ResolvedParam(path, rt.get(path), None, "runtime", ref)
-        hit = self._calibration.get(cid, {}).get(param) or self._instance.get(cid, {}).get(param)
+        hit = (
+            self._injected.get(cid, {}).get(param)
+            or self._calibration.get(cid, {}).get(param)
+            or self._instance.get(cid, {}).get(param)
+        )
         if hit is not None:
             return hit
         design = _design_numeric(comp)
@@ -363,6 +389,7 @@ class RealizedDevice:
         names = set(_design_numeric(comp))
         names.update(self._instance.get(component_id, {}))
         names.update(self._calibration.get(component_id, {}))
+        names.update(self._injected.get(component_id, {}))
         return {n: self.resolve(f"{component_id}.{n}") for n in sorted(names)}
 
     # -- calibration ---------------------------------------------------------------------------
@@ -422,6 +449,8 @@ class RealizedDevice:
             self.diagnostics,
             (*self.calibration_sources, cal.source),
             tuple(thermal.values()),
+            self._injected,
+            self.environment_injections,
         )
 
     # -- identity --------------------------------------------------------------------------------
@@ -437,12 +466,89 @@ class RealizedDevice:
             self.diagnostics,
             self.calibration_sources,
             self.thermal_calibration,
+            self._injected,
+            self.environment_injections,
+        )
+
+    # -- experiment injections (CP13, spec §18) ------------------------------------------------------
+    @property
+    def injections(self) -> Mapping[str, Mapping[str, ResolvedParam]]:
+        """實驗注入的參數（元件 id → 參數 → 值）/ injected parameters."""
+        return self._injected
+
+    def with_injections(
+        self,
+        params: Mapping[str, float] | None = None,
+        environment: Mapping[str, float] | None = None,
+        source_ref: str = "experiment",
+    ) -> RealizedDevice:
+        """回傳注入故障後的實體（spec §18）：修改物理參數，不修改任何結果。
+        Return the instance with injected faults: physical parameters change, never results.
+
+        Args:
+            params: ``元件.參數`` → SI 值；取代先前同一路徑的注入 / ``component.param`` → SI value.
+            environment: 環境鍵（:data:`ENVIRONMENT_INJECTION_KEYS`）→ SI 值 / environment keys.
+            source_ref: 記錄在 :class:`ResolvedParam` 的來源 / provenance reference.
+
+        Raises:
+            QHDLError: QHDL-E012，元件或環境鍵不存在 / unknown component or environment key.
+        """
+        new = {cid: dict(v) for cid, v in self._injected.items()}
+        for path, value in (params or {}).items():
+            cid, _, param = path.partition(".")
+            if cid not in self.device.components or not param:
+                raise QHDLError(
+                    "QHDL-E012",
+                    f"注入目標 '{path}' 不存在",
+                    f"injection target '{path}' does not exist",
+                    "格式為 <元件 id>.<參數>",
+                    "use <component id>.<param>",
+                )
+            new.setdefault(cid, {})[param] = ResolvedParam(path, float(value), None, "experiment", source_ref)
+        env = dict(self.environment_injections)
+        for key, value in (environment or {}).items():
+            if key not in ENVIRONMENT_INJECTION_KEYS:
+                raise QHDLError(
+                    "QHDL-E012",
+                    f"未知的環境鍵 '{key}'",
+                    f"unknown environment key '{key}'",
+                    f"可用：{', '.join(ENVIRONMENT_INJECTION_KEYS)}",
+                    f"available: {', '.join(ENVIRONMENT_INJECTION_KEYS)}",
+                )
+            env[key] = float(value)
+        return RealizedDevice(
+            self.device,
+            self.seed,
+            self.instance_id,
+            self._instance,
+            self._calibration,
+            self.twin_level,
+            self.diagnostics,
+            self.calibration_sources,
+            self.thermal_calibration,
+            new,
+            env,
+        )
+
+    def without_injections(self) -> RealizedDevice:
+        """移除所有實驗注入 / drop every experiment injection."""
+        return RealizedDevice(
+            self.device,
+            self.seed,
+            self.instance_id,
+            self._instance,
+            self._calibration,
+            self.twin_level,
+            self.diagnostics,
+            self.calibration_sources,
+            self.thermal_calibration,
         )
 
     def known(self) -> RealizedDevice:
         """控制系統「知道」的裝置：移除虛擬抽樣的製程值，保留量測（instance）與校正。
         The device as the control system knows it: virtual fabrication samples are removed, measured
-        (instance) and calibrated values are kept. 編譯器用它反解控制量，模擬則用完整實體，
+        (instance) and calibrated values are kept; experiment injections are unknown faults and are
+        removed too. 編譯器用它反解控制量，模擬則用完整實體，
         兩者之差就是真實機器上的未知製程誤差。The compiler inverts controls on this view while the
         simulation uses the full instance; the gap is the unknown fabrication error of a real machine.
         """
@@ -489,6 +595,13 @@ class RealizedDevice:
         }
         if self.thermal_calibration:
             payload["thermal_calibration"] = [ln.to_json() for ln in self.thermal_calibration]
+        if self._injected:
+            payload["injected"] = {
+                cid: {p: r.value_si for p, r in sorted(v.items())}
+                for cid, v in sorted(self._injected.items())
+            }
+        if self.environment_injections:
+            payload["environment_injections"] = dict(sorted(self.environment_injections.items()))
         return sha256_of(payload)
 
     def manifest_fields(self) -> dict[str, Any]:
@@ -506,6 +619,20 @@ class RealizedDevice:
             "fidelity_levels": dict(self.device.fidelity_levels()),
             "calibration_sources": list(self.calibration_sources),
             "model_validity_warnings": [d.code for d in self.diagnostics if d.code == "QHDL-W004"],
+            **(
+                {
+                    "injections": {
+                        "params": {
+                            f"{cid}.{p}": r.value_si
+                            for cid, v in sorted(self._injected.items())
+                            for p, r in sorted(v.items())
+                        },
+                        "environment": dict(sorted(self.environment_injections.items())),
+                    }
+                }
+                if self._injected or self.environment_injections
+                else {}
+            ),
         }
 
 

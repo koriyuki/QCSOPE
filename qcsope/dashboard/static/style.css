@@ -33,3 +33,28 @@ h1 { font-size: 1.25rem; margin: 8px 0 12px; }
 .empty { padding: 24px; color: var(--muted); }
 .warning { background: color-mix(in srgb, var(--bad) 14%, var(--panel)); border: 1px solid var(--bad);
   border-radius: 8px; padding: 8px 12px; }
+
+/* ---- dashboard v2（CP13）---- */
+h2 { font-size: 1.05rem; margin: 12px 0 8px; }
+.toolbar { display: flex; flex-wrap: wrap; gap: 8px 16px; align-items: center; margin: 8px 0; }
+.toolbar button, .side button { font: inherit; cursor: pointer; background: var(--panel); color: var(--text);
+  border: 1px solid var(--line); border-radius: 6px; padding: 4px 10px; }
+.split { display: grid; grid-template-columns: minmax(0, 3fr) minmax(220px, 1fr); gap: 12px; }
+@media (max-width: 800px) { .split { grid-template-columns: 1fr; } }
+.view3d { position: relative; height: 460px; background: var(--panel); border: 1px solid var(--line); border-radius: 8px; overflow: hidden; }
+.side { background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 8px; max-height: 460px; overflow: auto; }
+.list { list-style: none; margin: 0; padding: 0; }
+.list li { margin: 2px 0; }
+.side button { width: 100%; text-align: left; padding: 3px 8px; }
+.panel { background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 8px 12px; margin: 12px 0; overflow-x: auto; }
+table { border-collapse: collapse; width: 100%; font-size: 0.88rem; font-variant-numeric: tabular-nums; }
+th, td { text-align: left; padding: 4px 8px; border-bottom: 1px solid var(--line); vertical-align: top; }
+.table-wrap { overflow-x: auto; background: var(--panel); border: 1px solid var(--line); border-radius: 8px; }
+.knobs { display: flex; flex-wrap: wrap; gap: 16px; margin: 12px 0; }
+.knob { display: flex; flex-direction: column; gap: 4px; background: var(--panel); border: 1px solid var(--line);
+  border-radius: 8px; padding: 8px 12px; min-width: 260px; }
+.knob input { width: 100%; }
+.layer { font-size: 0.8rem; padding: 1px 6px; border-radius: 4px; border: 1px solid var(--line); }
+.layer-experiment { border-color: var(--bad); color: var(--bad); }
+.layer-calibration { border-color: var(--good); color: var(--good); }
+code { font-size: 0.85em; }

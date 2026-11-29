@@ -392,6 +392,25 @@ class VirtualBackend:
         other.seed = int(seed)
         return other
 
+    def with_realized(self, realized: RealizedDevice) -> VirtualBackend:
+        """模擬另一個實體（例如注入故障後，spec §18）的後端；控制模型（``model``）不變。
+        A backend simulating another instance (e.g. with injected faults); the control model is kept,
+        because ``known()`` drops fabrication samples and experiment injections."""
+        other = copy.copy(self)
+        other._realized = realized
+        other._logical_model = None
+        return other
+
+    def experiment(self) -> Any:
+        """故障注入實驗（spec §18、§19.1）/ a fault-injection experiment.
+
+        Returns:
+            :class:`qcsope.experiment.Experiment`.
+        """
+        from qcsope.experiment import Experiment
+
+        return Experiment(self)
+
     def _program(self, program: Program) -> CompiledProgram:
         return program if isinstance(program, CompiledProgram) else compile_circuit(program, self.model)
 

@@ -11,6 +11,7 @@ QHDL hardware description: parsing, validation, five-layer state resolution (spe
 """
 
 from qcsope.hardware.device import (
+    ENVIRONMENT_INJECTION_KEYS,
     Device,
     RealizedDevice,
     ResolvedParam,
@@ -32,6 +33,7 @@ from qcsope.hardware.overlays import (
 from qcsope.hardware.registry import REGISTRY, get_spec
 
 __all__ = [
+    "ENVIRONMENT_INJECTION_KEYS",
     "REGISTRY",
     "CalibrationOverlay",
     "Device",

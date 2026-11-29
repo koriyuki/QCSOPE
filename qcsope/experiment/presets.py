@@ -1,0 +1,501 @@
+"""預設實驗 E1–E8（spec §18）：每個都只經由注入修改物理參數，再以物理引擎計算指標。
+
+Preset experiments E1–E8 (spec §18): each changes physical parameters through injection only and
+computes its metric with the physics engines.
+
+| ID | 修改 Change | 指標 Metric | 預期 Expected |
+|---|---|---|---|
+| E1 | 晶片溫度偏離 TEC 設定 / chip temperature off set-point | H 閘過程保真度、等效相位誤差 | 保真度下降 |
+| E2 | 波片角度誤差 / waveplate angle error | 過程保真度 | ≈ 1 − c·δθ² |
+| E3 | 材料吸收 / absorption | 光子存活率 / survival | 指數下降 |
+| E4 | 光子頻寬 / photon bandwidth | 偏振相干 \\|ρ_HV\\| | 下降 |
+| E5 | 暗計數 / dark counts | 量測錯誤率 / readout error | 線性上升 |
+| E6 | 兩光子時間差 / two-photon delay | HOM 可見度 / visibility | 依波包重疊下降 |
+| E7 | 低溫 ε / cryo ε | M、HOM、Grover 成功率 | 下降 |
+| E8 | 解碼延遲 / decoder latency | 邏輯錯誤率 / logical error | 上升 |
+
+指標的理想參考（例如過程保真度的目標么正）來自 :mod:`qcsope.validation`：它只用來「評分」，
+從不進入模擬。The ideal references of the metrics (e.g. the target unitary) come from
+:mod:`qcsope.validation`; they only score results and never enter the simulation.
+"""
+
+from __future__ import annotations
+
+import copy
+import math
+from collections.abc import Callable, Mapping, Sequence
+from dataclasses import dataclass, field
+from functools import cache
+from pathlib import Path
+from typing import Any, Literal
+
+import numpy as np
+
+from qcsope.analysis import process_fidelity, process_tomography
+from qcsope.backends import VirtualBackend
+from qcsope.experiment.experiment import Experiment
+from qcsope.frontend import QuantumCircuit
+from qcsope.hardware import Device, RealizedDevice, device_from_mapping, load_device
+from qcsope.hardware.yamlio import safe_load
+from qcsope.physics.env_model import EnvironmentModel
+from qcsope.physics.models import build_component, component_params
+from qcsope.validation import circuit_unitary
+
+__all__ = ["PRESETS", "PresetResult", "device_path", "run_preset"]
+
+Trend = Literal["decreasing", "increasing"]
+_DEVICES = Path(__file__).resolve().parents[2] / "devices" / "photonic"
+C_LIGHT = 299_792_458.0
+
+
+def device_path(name: str) -> Path:
+    """``devices/photonic/<name>.qhdl.yaml``."""
+    return _DEVICES / f"{name}.qhdl.yaml"
+
+
+@dataclass(frozen=True)
+class PresetResult:
+    """一個預設實驗的掃描結果 / the sweep result of one preset.
+
+    Attributes:
+        id: ``"E1"`` … ``"E8"``.
+        title_zh / title_en: 標題 / title.
+        parameter / unit: 掃描量與顯示單位 / swept quantity and display unit.
+        values: 掃描值（顯示單位）/ swept values (display unit).
+        metrics: 指標名稱 → 每點的值 / metric → value per point.
+        errors: 指標名稱 → 每點的標準誤差（確定性計算為 0）/ standard errors (0 if deterministic).
+        expected: 指標名稱 → 預期趨勢 / expected trend per metric.
+        device: 使用的裝置 / device used.
+        changes: 每點的參數差異（provenance）/ parameter changes per point.
+    """
+
+    id: str
+    title_zh: str
+    title_en: str
+    parameter: str
+    unit: str
+    values: tuple[float, ...]
+    metrics: Mapping[str, tuple[float, ...]]
+    errors: Mapping[str, tuple[float, ...]]
+    expected: Mapping[str, Trend]
+    device: str
+    changes: tuple[tuple[dict[str, Any], ...], ...] = field(default=())
+
+    def trend_ok(self, metric: str, n_sigma: float = 3.0) -> bool:
+        """端點之差符合預期方向（超過 n_sigma 個合併標準誤差），且中間點不反向超過誤差。
+        The end-to-end change has the expected sign beyond ``n_sigma`` combined errors, and no step
+        reverses by more than its error."""
+        y = np.asarray(self.metrics[metric], dtype=float)
+        e = np.asarray(self.errors.get(metric, (0.0,) * len(y)), dtype=float)
+        sign = 1.0 if self.expected[metric] == "increasing" else -1.0
+        total = sign * (y[-1] - y[0])
+        if total <= n_sigma * math.hypot(e[0], e[-1]):
+            return False
+        steps = sign * np.diff(y)
+        tol = n_sigma * np.hypot(e[1:], e[:-1]) + 1e-12
+        return bool(np.all(steps > -tol))
+
+    def to_json(self) -> dict[str, Any]:
+        return {
+            "id": self.id,
+            "title_zh": self.title_zh,
+            "title_en": self.title_en,
+            "parameter": self.parameter,
+            "unit": self.unit,
+            "values": list(self.values),
+            "metrics": {k: list(v) for k, v in self.metrics.items()},
+            "errors": {k: list(v) for k, v in self.errors.items()},
+            "expected": dict(self.expected),
+            "trend_ok": {k: self.trend_ok(k) for k in self.expected},
+            "device": self.device,
+            "changes": [list(c) for c in self.changes],
+        }
+
+
+# --------------------------------------------------------------------------------------- helpers
+@cache
+def _device(name: str, preset: str | None) -> Device:
+    return load_device(device_path(name), preset=preset)
+
+
+def _backend(name: str, preset: str | None = "literature_2026", seed: int = 0) -> VirtualBackend:
+    return VirtualBackend(_device(name, preset), seed=seed)
+
+
+def _h_circuit() -> QuantumCircuit:
+    qc = QuantumCircuit(1, 1, name="h")
+    qc.h(0)
+    qc.measure(0, 0)
+    return qc
+
+
+def _changes(exp: Experiment) -> tuple[dict[str, Any], ...]:
+    return tuple(c.to_json() for c in exp.changes())
+
+
+def _process_fidelity(exp: Experiment, qc: QuantumCircuit) -> float:
+    res = process_tomography(exp.backend_for(), qc)  # 精確機率 / exact probabilities
+    return process_fidelity(res.choi, circuit_unitary(qc.to_ir()))
+
+
+def _hom_bench_visibility(rd: RealizedDevice, shots: int, seed: int) -> tuple[float, float]:
+    """校正台上兩個量子點的 HOM 可見度（T0 引擎經模擬實驗室量測）/ HOM visibility on the bench.
+
+    控制系統以未注入的實體對齊（Stark 電壓與零延遲位置），量測零延遲與遠離零延遲的符合計數；
+    V = 1 − C(0)/C(∞)。The controller aligns with the un-injected instance; V = 1 − C(0)/C(∞).
+    """
+    from qcsope.backends.lab import SimulatedLab
+    from qcsope.calibration.routines import _aligned_voltage, _hom_paths, _zero_delay
+    from qcsope.calibration.session import LabSession
+
+    lab = SimulatedLab(rd, seed=seed)
+    model = rd.without_injections()
+    s = LabSession(lab.drivers, model, 4e-9)
+    path = _hom_paths(model)[0]
+    if path.stage is None:  # pragma: no cover - the bench always has a stage
+        raise ValueError("HOM path without delay stage")
+    tune = _aligned_voltage(s, path)
+    x0, slope = _zero_delay(s, path, tune)
+    tau = model.resolve(f"{path.sources[0]}.radiative_lifetime").value_si
+    key = f"{path.stage}.delay_stage"
+    c0 = s.measure(list(path.sources), path.detectors, {**tune, key: x0}, shots).coincidences(*path.detectors)
+    far = {**tune, key: x0 + 20.0 * tau / slope}
+    cf = s.measure(list(path.sources), path.detectors, far, shots).coincidences(*path.detectors)
+    v = 1.0 - c0 / max(cf, 1)
+    err = math.sqrt(c0 + c0**2 / max(cf, 1)) / max(cf, 1)  # Poisson / Poisson
+    return float(v), float(err)
+
+
+def _qd_properties(rd: RealizedDevice, cid: str) -> Any:
+    env = EnvironmentModel.from_device(rd).nominal()
+    model = build_component(rd, cid)
+    return model.properties(component_params(rd, cid), env)  # type: ignore[attr-defined]
+
+
+# --------------------------------------------------------------------------------------- presets
+def e1_chip_temperature(offsets_k: Sequence[float] = (0.0, 0.5, 1.0, 2.0), seed: int = 0) -> PresetResult:
+    """E1：晶片溫度偏離 TEC 設定點（p1_small，MZI 為 L2 熱光模型）/ chip temperature off set-point."""
+    b = _backend("p1_small", seed=seed)
+    t0 = float(EnvironmentModel.from_device(b.realized).nominal().scalar("chip_temperature", 293.15))
+    qc = _h_circuit()
+    fid: list[float] = []
+    ch = []
+    exp = Experiment(b)
+    for d in offsets_k:
+        exp.reset()
+        exp.set_temperature(t0 + float(d), "chip")
+        fid.append(_process_fidelity(exp, qc))
+        ch.append(_changes(exp))
+    phase = [2.0 * math.acos(math.sqrt(min(1.0, f))) for f in fid]
+    z = (0.0,) * len(fid)
+    return PresetResult(
+        "E1",
+        "晶片溫度偏離 TEC 設定點",
+        "Chip temperature off the TEC set-point",
+        "ΔT_chip",
+        "K",
+        tuple(float(x) for x in offsets_k),
+        {"process_fidelity": tuple(fid), "equivalent_phase_error_rad": tuple(phase)},
+        {"process_fidelity": z, "equivalent_phase_error_rad": z},
+        {"process_fidelity": "decreasing", "equivalent_phase_error_rad": "increasing"},
+        "p1_small",
+        tuple(ch),
+    )
+
+
+def e2_waveplate_angle(angles_deg: Sequence[float] = (0.0, 0.5, 1.0, 2.0), seed: int = 0) -> PresetResult:
+    """E2：半波片角度誤差（b1_polarization）/ half-wave-plate angle error."""
+    exp = Experiment(_backend("b1_polarization", seed=seed))
+    qc = _h_circuit()
+    fid: list[float] = []
+    ch = []
+    for a in angles_deg:
+        exp.reset()
+        exp.inject("hwp0", "angular_misalignment", float(a), "deg", mode="set")
+        fid.append(_process_fidelity(exp, qc))
+        ch.append(_changes(exp))
+    return PresetResult(
+        "E2",
+        "波片角度誤差",
+        "Waveplate angle error",
+        "δθ",
+        "deg",
+        tuple(float(x) for x in angles_deg),
+        {"process_fidelity": tuple(fid)},
+        {"process_fidelity": (0.0,) * len(fid)},
+        {"process_fidelity": "decreasing"},
+        "b1_polarization",
+        tuple(ch),
+    )
+
+
+def e3_absorption(alphas_db_cm: Sequence[float] = (0.0, 1.0, 2.0, 4.0), seed: int = 0) -> PresetResult:
+    """E3：波導材料吸收（p1_single_qubit）/ waveguide material absorption."""
+    exp = Experiment(_backend("p1_single_qubit", seed=seed))
+    qc = QuantumCircuit(1, 1, name="prepare0")
+    qc.measure(0, 0)
+    surv: list[float] = []
+    ch = []
+    for a in alphas_db_cm:
+        exp.reset()
+        exp.inject("waveguide", "absorption", float(a), "dB/cm")
+        ex = exp.backend_for().exact(qc)
+        surv.append(float(ex.get("0", 0.0) + ex.get("1", 0.0)))
+        ch.append(_changes(exp))
+    return PresetResult(
+        "E3",
+        "材料吸收",
+        "Material absorption",
+        "α_abs",
+        "dB/cm",
+        tuple(float(x) for x in alphas_db_cm),
+        {"photon_survival": tuple(surv)},
+        {"photon_survival": (0.0,) * len(surv)},
+        {"photon_survival": "decreasing"},
+        "p1_single_qubit",
+        tuple(ch),
+    )
+
+
+def e4_photon_bandwidth(
+    bandwidths_thz: Sequence[float] = (0.1, 1.0, 3.0, 10.0), seed: int = 0, points: int = 61
+) -> PresetResult:
+    """E4：SPDC 濾波頻寬 → 半波片後的偏振相干 |ρ_HV|（b1_polarization，對角輸入）。
+    E4: SPDC filter bandwidth → polarization coherence |ρ_HV| after the half-wave plate (diagonal input).
+
+    頻譜取高斯（FWHM = 濾波頻寬），每個頻率分量用材料色散推導的 Jones 矩陣（spec §7.8）。
+    Gaussian spectrum (FWHM = filter bandwidth); each component uses the dispersion-derived Jones matrix.
+    """
+    from qcsope.physics.components.waveplate import polarization_density
+
+    exp = Experiment(_backend("b1_polarization", seed=seed))
+    plate = "hwp0"
+    coh: list[float] = []
+    ch = []
+    psi = np.array([1.0, 1.0], dtype=np.complex128) / math.sqrt(2.0)
+    for bw in bandwidths_thz:
+        exp.reset()
+        exp.inject("spdc0", "photon_bandwidth", float(bw), "THz", mode="set")
+        rd = exp.realized()
+        fwhm = rd.resolve("spdc0.filter_bandwidth").value_si
+        nu0 = C_LIGHT / (2.0 * rd.resolve("spdc0.pump_wavelength").value_si)
+        sigma = fwhm / (2.0 * math.sqrt(2.0 * math.log(2.0)))
+        nu = nu0 + np.linspace(-4.0, 4.0, points) * sigma
+        w = np.exp(-0.5 * ((nu - nu0) / sigma) ** 2)
+        model = build_component(rd, plate)
+        params = dict(component_params(rd, plate))
+        params.pop("fast_axis_angle", None)  # 快軸沿 H：ρ_HV 只受延遲色散影響 / fast axis along H
+        env = EnvironmentModel.from_device(rd).nominal()
+        rho = polarization_density(model, params, env, C_LIGHT / nu, w, psi)  # type: ignore[arg-type]
+        coh.append(float(abs(rho[0, 1])))
+        ch.append(_changes(exp))
+    return PresetResult(
+        "E4",
+        "光子頻寬",
+        "Photon bandwidth",
+        "Δν",
+        "THz",
+        tuple(float(x) for x in bandwidths_thz),
+        {"polarization_coherence": tuple(coh)},
+        {"polarization_coherence": (0.0,) * len(coh)},
+        {"polarization_coherence": "decreasing"},
+        "b1_polarization",
+        tuple(ch),
+    )
+
+
+def e5_dark_counts(rates_hz: Sequence[float] = (0.0, 1e4, 1e5, 1e6), seed: int = 0) -> PresetResult:
+    """E5：所有探測器的暗計數率（p1_single_qubit，準備 |0⟩）/ dark-count rate of every detector."""
+    exp = Experiment(_backend("p1_single_qubit", seed=seed))
+    qc = QuantumCircuit(1, 1, name="prepare0")
+    qc.measure(0, 0)
+    err: list[float] = []
+    ch = []
+    for r in rates_hz:
+        exp.reset()
+        exp.inject("*", "dark_count", float(r), "Hz", mode="set")
+        ex = exp.backend_for().exact(qc)
+        acc = ex.get("0", 0.0) + ex.get("1", 0.0)
+        err.append(float(ex.get("1", 0.0) / acc) if acc > 0 else 0.5)
+        ch.append(_changes(exp))
+    return PresetResult(
+        "E5",
+        "暗計數",
+        "Dark counts",
+        "R_dark",
+        "Hz",
+        tuple(float(x) for x in rates_hz),
+        {"readout_error": tuple(err)},
+        {"readout_error": (0.0,) * len(err)},
+        {"readout_error": "increasing"},
+        "p1_single_qubit",
+        tuple(ch),
+    )
+
+
+def e6_two_photon_delay(
+    delays_ps: Sequence[float] = (0.0, 50.0, 200.0, 500.0), shots: int = 20_000, seed: int = 1
+) -> PresetResult:
+    """E6：兩光子到達時間差 → HOM 可見度（校正台的兩個量子點，T0 引擎）/ two-photon delay → HOM."""
+    exp = Experiment(_backend("p1_calibration_bench", seed=0))
+    vis: list[float] = []
+    err: list[float] = []
+    ch = []
+    for d in delays_ps:
+        exp.reset()
+        exp.inject("path_h1", "timing_offset", float(d), "ps", mode="set")
+        v, e = _hom_bench_visibility(exp.realized(), shots, seed)
+        vis.append(v)
+        err.append(e)
+        ch.append(_changes(exp))
+    return PresetResult(
+        "E6",
+        "兩光子時間差",
+        "Two-photon delay",
+        "Δt",
+        "ps",
+        tuple(float(x) for x in delays_ps),
+        {"hom_visibility": tuple(vis)},
+        {"hom_visibility": tuple(err)},
+        {"hom_visibility": "decreasing"},
+        "p1_calibration_bench",
+        tuple(ch),
+    )
+
+
+# E7 的 Grover 裝置：P2 理想裝置，只有量子點為 L1（含 p1_small 的聲子參數）/ the Grover device for E7
+_E7_OVERRIDES: Mapping[str, Any] = {
+    "qd_gen.fidelity": "L1",
+    "qd_gen.phonon.alpha": {"value": 0.027, "unit": "ps^2"},  # [verify] 與 p1_small 相同 / as p1_small
+    "qd_gen.phonon.omega_c": {"value": 2.2, "unit": "1/ps"},
+}
+
+
+@cache
+def _e7_grover_device() -> Device:
+    p2 = device_path("p2_fbqc_small")
+    doc = dict(safe_load(p2.read_text(encoding="utf-8")))
+    return device_from_mapping(
+        copy.deepcopy(doc), preset="ideal", overrides=dict(_E7_OVERRIDES), base_dir=p2.parent
+    )
+
+
+def e7_cryo_epsilon(
+    epsilons_k: Sequence[float] = (0.5, 5.0, 10.0, 20.0),
+    *,
+    grover_shots: int = 0,
+    seed: int = 1,
+) -> PresetResult:
+    """E7：低溫 ε → 不可分辨度 M、HOM 可見度（p1_small 的量子點，含聲子 B²(T)），以及（``grover_shots``
+    > 0 時）P2 上 Grover-2 的成功率（T1，fusion 條件化抽樣）。
+    E7: cryo ε → indistinguishability M and HOM visibility (p1_small's QD with phonon B²(T)), plus the
+    Grover-2 success on P2 (T1, fusion-conditioned sampling) when ``grover_shots`` > 0."""
+    from qcsope.algorithms import grover
+    from qcsope.compiler import CompileOptions
+
+    exp = Experiment(_backend("p1_small", seed=0))
+    m: list[float] = []
+    hom: list[float] = []
+    ch = []
+    for eps in epsilons_k:
+        exp.reset()
+        exp.set_temperature(float(eps), "cryo_epsilon")
+        p = _qd_properties(exp.realized(), "qd0")
+        m.append(float(p.indistinguishability))
+        hom.append(float(p.indistinguishability - (1.0 + p.indistinguishability) * p.g2))
+        ch.append(_changes(exp))
+    metrics: dict[str, tuple[float, ...]] = {"indistinguishability_M": tuple(m), "hom_visibility": tuple(hom)}
+    z = (0.0,) * len(m)
+    errors: dict[str, tuple[float, ...]] = {"indistinguishability_M": z, "hom_visibility": z}
+    expected: dict[str, Trend] = {"indistinguishability_M": "decreasing", "hom_visibility": "decreasing"}
+    if grover_shots > 0:
+        gexp = Experiment(VirtualBackend(_e7_grover_device(), seed=seed))
+        ps: list[float] = []
+        es: list[float] = []
+        for eps in epsilons_k:
+            gexp.reset()
+            gexp.set_temperature(float(eps), "cryo_epsilon")
+            b = gexp.backend_for()
+            prog = b.compile(grover(2, "11"), CompileOptions(multiplexing=64))
+            est = b.run(prog, grover_shots, seed=seed).result().success_probability(lambda k: k == "11")
+            ps.append(float(est.value))
+            es.append(float(est.std_error))
+        metrics["grover2_success"] = tuple(ps)
+        errors["grover2_success"] = tuple(es)
+        expected["grover2_success"] = "decreasing"
+    return PresetResult(
+        "E7",
+        "低溫 ε",
+        "Cryostat ε",
+        "ε",
+        "K",
+        tuple(float(x) for x in epsilons_k),
+        metrics,
+        errors,
+        expected,
+        "p1_small" + (" + p2_fbqc_small" if grover_shots > 0 else ""),
+        tuple(ch),
+    )
+
+
+@cache
+def _e8_device() -> Device:
+    p2 = device_path("p2_fbqc_small")
+    doc = dict(safe_load(p2.read_text(encoding="utf-8")))
+    # 低於閾值的 P2（boosted fusion SNSPD L1、0.995），延遲線為 L1（3 dB/km）/ below-threshold P2
+    ov = {"bf_d*.fidelity": "L1", "bf_d*.system_efficiency": 0.995, "dl*.fidelity": "L1"}
+    return device_from_mapping(copy.deepcopy(doc), preset="ideal", overrides=ov, base_dir=p2.parent)
+
+
+def e8_decoder_latency(
+    latencies_us: Sequence[float] = (0.0, 0.2, 0.5), shots: int = 1500, d: int = 3, seed: int = 1
+) -> PresetResult:
+    """E8：解碼器固定延遲 → 光子在光纖中多等的時間 → 邏輯錯誤率（P2 記憶實驗，T2）。
+    E8: decoder latency → extra fiber buffering → logical error rate (P2 memory experiment, T2)."""
+    from qcsope.qec.experiment import memory_experiment
+
+    exp = Experiment(VirtualBackend(_e8_device(), seed=seed))
+    pl: list[float] = []
+    se: list[float] = []
+    ch = []
+    for lat in latencies_us:
+        exp.reset()
+        exp.inject("*", "decoder_latency", float(lat), "us")
+        r = memory_experiment(exp.realized(), d, d, shots, seed=seed)
+        pl.append(float(r.p_logical.value))
+        se.append(float(r.p_logical.std_error))
+        ch.append(_changes(exp))
+    return PresetResult(
+        "E8",
+        "解碼延遲",
+        "Decoder latency",
+        "Δt_decode",
+        "µs",
+        tuple(float(x) for x in latencies_us),
+        {"logical_error": tuple(pl)},
+        {"logical_error": tuple(se)},
+        {"logical_error": "increasing"},
+        "p2_fbqc_small",
+        tuple(ch),
+    )
+
+
+PRESETS: Mapping[str, Callable[..., PresetResult]] = {
+    "E1": e1_chip_temperature,
+    "E2": e2_waveplate_angle,
+    "E3": e3_absorption,
+    "E4": e4_photon_bandwidth,
+    "E5": e5_dark_counts,
+    "E6": e6_two_photon_delay,
+    "E7": e7_cryo_epsilon,
+    "E8": e8_decoder_latency,
+}
+
+
+def run_preset(preset_id: str, **kwargs: Any) -> PresetResult:
+    """執行一個預設實驗 / run one preset.
+
+    Raises:
+        KeyError: 未知 ID / unknown id.
+    """
+    return PRESETS[preset_id](**kwargs)

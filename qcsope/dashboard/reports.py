@@ -1,0 +1,198 @@
+"""儀表板 v2 的文件產生器：QEC、校正、provenance 與實驗（spec §20.2）。
+
+Document builders of dashboard v2: QEC, calibration, provenance and experiments (spec §20.2).
+
+每個函式回傳可寫入 run bundle 的 JSON 物件（:func:`~qcsope.dashboard.bundle.write_run_bundle`
+的 ``extra`` 參數），儀表板只讀取這些檔案，不在瀏覽器端計算物理。
+Each function returns a JSON document for a run bundle; the dashboard only reads these files and
+never computes physics in the browser.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Iterable, Mapping, Sequence
+from typing import Any
+
+import numpy as np
+
+from qcsope.hardware import RealizedDevice
+from qcsope.results import Result
+
+__all__ = [
+    "calibration_report",
+    "experiments_doc",
+    "provenance_doc",
+    "qec_doc",
+    "qec_provenance_doc",
+]
+
+
+# ------------------------------------------------------------------------------------------- QEC
+def _graph_json(graph: Any) -> dict[str, Any]:
+    n = int(graph.n_nodes)
+    coords = np.stack(np.unravel_index(np.arange(n), tuple(graph.shape)), axis=1) if n else np.zeros((0, 3))
+    if coords.shape[1] < 3:
+        coords = np.concatenate([coords, np.zeros((n, 3 - coords.shape[1]))], axis=1)
+    return {
+        "n_nodes": n,
+        "has_boundary": bool(graph.has_boundary),
+        "nodes": coords[:, :3].astype(float).tolist(),
+        "edges": np.asarray(graph.edges, dtype=int).tolist(),
+        "shape": list(graph.shape),
+    }
+
+
+def qec_doc(
+    device: RealizedDevice,
+    d: int = 3,
+    rounds: int = 3,
+    shots: int = 400,
+    seed: int = 0,
+    *,
+    curve_devices: Sequence[tuple[str, RealizedDevice]] = (),
+    curve_distances: tuple[int, ...] = (3, 5),
+    curve_shots: int = 300,
+    resource: str = "ring6_encoded22",
+) -> dict[str, Any]:
+    """QEC 頁的資料：syndrome 圖（primal）、一個樣本的 erasure / 翻轉 / syndrome / 修正、解碼延遲分布、
+    以及（可選）p_L vs p 曲線（每個 ``curve_devices`` 裝置在每個碼距各跑一次記憶實驗；p = 未編碼的
+    每層錯誤率）。
+    Data of the QEC page: the primal syndrome graph, one sample's erasures / flips / syndrome /
+    correction, the decoder-latency distribution and, optionally, p_L vs p (one memory experiment
+    per device and distance; p = the unencoded per-round error)."""
+    from qcsope.qec import UnionFindDecoder
+    from qcsope.qec.experiment import device_qec_model, lattice_model, memory_experiment
+    from qcsope.qec.lattice import build_fbqc_lattice
+
+    model = device_qec_model(device)
+    lattice = build_fbqc_lattice(d, rounds, resource)  # type: ignore[arg-type]
+    lem = lattice_model(lattice, model)
+    rng = np.random.default_rng(seed)
+    ep, fp, _ed, _fd = lem.sample(shots, rng)
+    graph = lattice.primal
+    dec = UnionFindDecoder()
+    syn = graph.syndrome(fp)
+    growth: list[float] = []
+    clusters: list[float] = []
+    sample: dict[str, Any] | None = None
+    for s in range(shots):
+        if not syn[s].any():
+            growth.append(0.0)
+            clusters.append(0.0)
+            continue
+        corr = dec.decode(graph, syn[s], ep[s])
+        st = dec.last_stats
+        growth.append(float(st.growth_steps))
+        clusters.append(float(st.clusters))
+        if sample is None and ep[s].any():
+            sample = {
+                "shot": s,
+                "erased": np.flatnonzero(ep[s]).tolist(),
+                "flipped": np.flatnonzero(fp[s] & ~ep[s]).tolist(),
+                "syndrome": np.flatnonzero(syn[s]).tolist(),
+                "correction": np.flatnonzero(corr).tolist(),
+                "logical_flip": bool(graph.logical_flips(fp[s] ^ corr, list(lattice.spatial_cuts)).any()),
+            }
+    lat = model.latency
+    t_dec = [lat.t_decode(g, c) for g, c in zip(growth, clusters, strict=True)]
+    res = memory_experiment(device, d, rounds, shots, seed=seed, model=model)
+    curve = []
+    for label, rd in curve_devices:
+        for dd in curve_distances:
+            r = memory_experiment(rd, dd, dd, curve_shots, seed=seed)
+            curve.append(
+                {"label": label, "d": dd, "p": r.p_unencoded_per_round, "p_logical": r.p_logical.to_json()}
+            )
+    return {
+        "d": d,
+        "rounds": rounds,
+        "resource": resource,
+        "graph": _graph_json(graph),
+        "sample": sample,
+        "latency_s": t_dec,
+        "result": res.to_json(),
+        "curve": curve,
+    }
+
+
+def qec_provenance_doc(qec: Mapping[str, Any]) -> dict[str, Any]:
+    """T2 記憶實驗的 provenance：近似鏈與各層丟棄的資訊 / T2 provenance: chain and discarded info."""
+    trace = list((qec.get("result") or {}).get("trace") or [])
+    discarded: dict[str, set[str]] = {}
+    for t in trace:
+        discarded.setdefault(f"{t['from']}→{t['to']}", set()).update(t["discarded"])
+    discarded.setdefault("T1→T2", set()).update({"syndrome_history"} if not trace else set())
+    return {
+        "tier": "T2",
+        "traces": [],
+        "approximations": trace,
+        "summary": {
+            "components": [],
+            "effects_included": [],
+            "discarded": {k: sorted(v) for k, v in discarded.items() if v},
+        },
+    }
+
+
+# ------------------------------------------------------------------------------------- provenance
+def provenance_doc(result: Result) -> dict[str, Any] | None:
+    """T3（或任何帶 op trace 的）結果的 provenance；沒有 trace 時回傳 None。
+    Provenance of a result with op traces (T3); None when there are none."""
+    if not result.op_traces:
+        return None
+    return {
+        "tier": result.manifest.get("tier"),
+        "traces": [t.to_json() for t in result.op_traces],
+        "approximations": [],
+        "summary": result.trace_summary(),
+    }
+
+
+# ------------------------------------------------------------------------------------ calibration
+def calibration_report(
+    calset: Any, before: RealizedDevice, truth: RealizedDevice | None = None
+) -> dict[str, Any]:
+    """MockLab 校正前後比較（spec §20.2 Calibration 頁）/ MockLab before/after calibration.
+
+    Args:
+        calset: :class:`~qcsope.calibration.CalibrationSet`.
+        before: 校正前的控制模型 / the control model before calibration.
+        truth: MockLab 的隱藏真值（``reveal(lab).realized``；只供比較）/ MockLab's hidden truth.
+    """
+    routine_of = {p: r.routine for r in calset.results for p in r.entries}
+    rows: list[dict[str, Any]] = []
+    for path, par in sorted(calset.entries().items()):
+        row: dict[str, Any] = {
+            "path": path,
+            "routine": routine_of.get(path, ""),
+            "after": float(par.value),
+            "sigma": float(par.sigma),
+            "unit": par.unit,
+        }
+        for key, rd in (("before", before), ("truth", truth)):
+            if rd is None:
+                row[key] = None
+                continue
+            try:
+                row[key] = float(rd.resolve(path).value_si)
+            except Exception:
+                row[key] = None
+        if row["truth"] is not None:
+            row["error_after"] = abs(row["after"] - row["truth"])
+            row["error_before"] = None if row["before"] is None else abs(row["before"] - row["truth"])
+            row["z_after"] = (row["after"] - row["truth"]) / row["sigma"] if row["sigma"] > 0 else None
+        rows.append(row)
+    return {
+        "routines": sorted({r.routine for r in calset.results}),
+        "shots": int(calset.shots),
+        "entries": rows,
+        "twin_level": "V3-mock",
+        "note_zh": "MockLab 是假裝的 V3（twin_level = V3-mock），不是真實機器的孿生。",
+        "note_en": "MockLab is a pretend V3 (twin_level = V3-mock), not a twin of a real machine.",
+    }
+
+
+# ------------------------------------------------------------------------------------ experiments
+def experiments_doc(presets: Iterable[Any]) -> dict[str, Any]:
+    """預設實驗結果（:class:`~qcsope.experiment.presets.PresetResult`）/ preset experiment results."""
+    return {"presets": [p.to_json() for p in presets]}

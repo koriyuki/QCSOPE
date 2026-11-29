@@ -1,58 +1,12 @@
-// QCSOPE 儀表板 v1（原生 ES module，無建置步驟）/ dashboard v1 (native ES module, no build step).
-const $ = (sel) => document.querySelector(sel);
-const css = (name) => getComputedStyle(document.documentElement).getPropertyValue(name).trim();
-const PAGES = { results: renderResults, noise: renderNoise, failures: renderFailures };
-const RUNS = new Map(); // id → {has: [...]}：只請求存在的文件，避免 404 / only fetch documents that exist
+// QCSOPE 儀表板 v2（原生 ES modules，無建置步驟）/ dashboard v2 (native ES modules, no build step).
+import { $, RUNS, getDoc, getJSON, layout, plot, empty, fmt, cards, css } from "./core.js";
+import { renderDevice, renderQEC, renderExperiments, renderCalibration, renderProvenance, renderTwin, DEVICES } from "./pages2.js";
 
-async function getDoc(run, kind) {
-  const info = RUNS.get(decodeURIComponent(run));
-  if (!info || !info.has.includes(kind)) return null;
-  return getJSON(`/api/runs/${run}/${kind}`);
-}
-
-async function getJSON(url) {
-  const r = await fetch(url);
-  if (r.status === 404) return null;
-  if (!r.ok) throw new Error(`${url}: HTTP ${r.status}`);
-  return r.json();
-}
-
-function layout(title, extra = {}) {
-  const { xaxis = {}, yaxis = {}, ...rest } = extra;
-  return {
-    title: { text: title, font: { size: 14 } },
-    paper_bgcolor: css("--panel"), plot_bgcolor: css("--panel"),
-    font: { color: css("--text") }, margin: { t: 48, r: 16, b: 110, l: 64 },
-    legend: { orientation: "h", y: -0.3 },
-    // 位元串是類別，不是數字 / bitstrings are categories, not numbers
-    xaxis: { type: "category", automargin: true, ...xaxis },
-    yaxis: { exponentformat: "power", automargin: true, ...yaxis },
-    ...rest,
-  };
-}
-
-function plot(id, traces, lay) {
-  const el = document.getElementById(id);
-  Plotly.react(el, traces, lay, { displaylogo: false, responsive: true });
-}
-
-function empty(id, msg) {
-  const el = document.getElementById(id);
-  Plotly.purge(el);
-  el.innerHTML = `<div class="empty">${msg}</div>`;
-}
-
-function fmt(x, digits = 4) {
-  if (x === null || x === undefined || Number.isNaN(x)) return "—";
-  if (x !== 0 && (Math.abs(x) < 1e-3 || Math.abs(x) >= 1e4)) return x.toExponential(2);
-  return Number(x).toFixed(digits);
-}
-
-function cards(id, items) {
-  $(id).innerHTML = items
-    .map(([label, value]) => `<div class="card"><div class="label">${label}</div><div class="value">${value}</div></div>`)
-    .join("");
-}
+const PAGES = {
+  results: renderResults, noise: renderNoise, failures: renderFailures,
+  device: renderDevice, qec: renderQEC, experiments: renderExperiments,
+  calibration: renderCalibration, provenance: renderProvenance, twin: renderTwin,
+};
 
 async function renderResults(run) {
   const [res, man] = await Promise.all([getDoc(run, "results"), getDoc(run, "manifest")]);
@@ -146,29 +100,38 @@ function currentPage() {
   return h in PAGES ? h : "results";
 }
 
+let showing = Promise.resolve();
 async function show() {
   const page = currentPage();
   document.querySelectorAll("section.page").forEach((s) => { s.hidden = s.dataset.page !== page; });
   document.querySelectorAll("nav a").forEach((a) => a.classList.toggle("active", a.dataset.page === page));
   const run = $("#run-select").value;
   const status = $("#status");
-  if (!run) { status.textContent = "runs/ 中沒有 run bundle / no run bundles in runs/"; return; }
+  delete document.body.dataset.ready;
+  const needsRun = !["device", "experiments"].includes(page);
+  if (!run && needsRun) { status.textContent = "runs/ 中沒有 run bundle / no run bundles in runs/"; return; }
   status.textContent = "載入中 / loading…";
-  await PAGES[page](encodeURIComponent(run));
+  await PAGES[page](encodeURIComponent(run || ""));
   status.textContent = "";
   document.body.dataset.ready = page;
 }
 
+function queueShow() {
+  showing = showing.then(show).catch((e) => { $("#status").textContent = `錯誤 / error: ${e.message}`; console.error(e); });
+  return showing;
+}
+
 async function init() {
-  const runs = (await getJSON("/api/runs")) || [];
-  runs.forEach((r) => RUNS.set(r.id, r));
+  const [runs, devices] = await Promise.all([getJSON("/api/runs"), getJSON("/api/devices")]);
+  (runs || []).forEach((r) => RUNS.set(r.id, r));
+  (devices || []).forEach((d) => DEVICES.set(d.hash, d));
   const sel = $("#run-select");
-  sel.innerHTML = runs.map((r) => `<option value="${r.id}">${r.name} · ${r.id}</option>`).join("");
+  sel.innerHTML = (runs || []).map((r) => `<option value="${r.id}">${r.name} · ${r.id}</option>`).join("");
   const want = new URLSearchParams(location.search).get("run");
-  if (want && runs.some((r) => r.id === want)) sel.value = want;
-  sel.addEventListener("change", show);
-  window.addEventListener("hashchange", show);
-  await show();
+  if (want && (runs || []).some((r) => r.id === want)) sel.value = want;
+  sel.addEventListener("change", queueShow);
+  window.addEventListener("hashchange", queueShow);
+  await queueShow();
 }
 
 init().catch((e) => { $("#status").textContent = `錯誤 / error: ${e.message}`; console.error(e); });

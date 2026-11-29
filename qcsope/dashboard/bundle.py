@@ -8,6 +8,8 @@ Writing and reading run bundles (spec §21.1; the subset dashboard v1 uses).
 * ``results.json``（``qcsope.results/0.1``）：計數、機率、shot 分類、信賴區間、理想分布、TVD
 * ``noise_budget.json``（``qcsope.noise_budget/0.1``，選填 / optional）
 * ``failure_rates.json``（``qcsope.failure_rates/0.1``，選填 / optional）
+* CP13（選填 / optional）：``qec.json``、``calibration.json``、``experiments.json``、
+  ``provenance.json``（T2/T3 的近似鏈與丟棄的資訊 / approximation chain and discarded information）
 
 只用 JSON；NaN / inf 寫成 null / JSON only; NaN and inf are written as null.
 """
@@ -32,6 +34,7 @@ __all__ = [
     "jsonable",
     "read_json",
     "valid_run_id",
+    "write_document_bundle",
     "write_run_bundle",
 ]
 
@@ -40,6 +43,10 @@ SCHEMAS = {
     "results": "qcsope.results/0.1",
     "noise_budget": "qcsope.noise_budget/0.1",
     "failure_rates": "qcsope.failure_rates/0.1",
+    "qec": "qcsope.qec_page/0.1",
+    "calibration": "qcsope.calibration_report/0.1",
+    "experiments": "qcsope.experiments/0.1",
+    "provenance": "qcsope.provenance/0.1",
 }
 BUNDLE_FILES = {k: f"{k}.json" for k in SCHEMAS}
 _ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$")
@@ -131,6 +138,7 @@ def write_run_bundle(
     noise_budget: Any = None,
     failure_rates: Mapping[str, Any] | None = None,
     model_uncertainty: Any = None,
+    extra: Mapping[str, Mapping[str, Any]] | None = None,
     now: Callable[[], _dt.datetime] | None = None,
 ) -> Path:
     """把結果寫成 ``root/<run_id>/`` / write a result as ``root/<run_id>/``.
@@ -140,6 +148,9 @@ def write_run_bundle(
         noise_budget: ``NoiseBudget``（或其 ``to_json()``）/ a noise budget.
         failure_rates: ``fbqc_failure_rates`` 的結果 / output of ``fbqc_failure_rates``.
         model_uncertainty: ``ModelUncertainty``（選填）/ optional model-uncertainty band.
+        extra: 其他文件 ``{kind: doc}``（kind 為 :data:`SCHEMAS` 的鍵）；帶 op trace 的結果（T3）自動
+            寫入 ``provenance`` / more documents; results with op traces (T3) get ``provenance``
+            automatically.
     Returns:
         bundle 目錄 / the bundle directory.
     Raises:
@@ -172,4 +183,57 @@ def write_run_bundle(
     if failure_rates is not None:
         fr = {**failure_rates, "abort_budget": result.manifest.get("abort_budget", {})}
         _write(out / BUNDLE_FILES["failure_rates"], SCHEMAS["failure_rates"], fr)
+    docs = dict(extra or {})
+    if "provenance" not in docs and result.op_traces:
+        from qcsope.dashboard.reports import provenance_doc
+
+        prov = provenance_doc(result)
+        if prov is not None:
+            docs["provenance"] = prov
+    _write_extra(out, docs)
+    return out
+
+
+def _write_extra(out: Path, docs: Mapping[str, Mapping[str, Any]]) -> None:
+    for kind, doc in docs.items():
+        if kind not in SCHEMAS or kind in ("manifest", "results"):
+            raise ValueError(f"未知的文件種類 / unknown document kind: {kind!r}")
+        _write(out / BUNDLE_FILES[kind], SCHEMAS[kind], doc)
+
+
+def write_document_bundle(
+    root: str | Path,
+    run_id: str,
+    kind: str,
+    manifest: Mapping[str, Any],
+    docs: Mapping[str, Mapping[str, Any]],
+    *,
+    name: str | None = None,
+    now: Callable[[], _dt.datetime] | None = None,
+) -> Path:
+    """沒有 ``Result`` 的 bundle（QEC 記憶實驗、校正、預設實驗）/ a bundle without a ``Result``.
+
+    Args:
+        kind: ``qec``、``calibration``、``experiment``… 顯示在 run 清單 / shown in the run list.
+        manifest: manifest 欄位（裝置欄位、tier 等）/ manifest fields.
+        docs: ``{kind: doc}``，kind 為 :data:`SCHEMAS` 的鍵 / documents by kind.
+    Raises:
+        ValueError: run id 或文件種類不合法 / invalid run id or document kind.
+    """
+    if not valid_run_id(run_id):
+        raise ValueError(f"run id 不合法 / invalid run id: {run_id!r}")
+    created = (now or (lambda: _dt.datetime.now(_dt.UTC)))()
+    out = Path(root) / run_id
+    out.mkdir(parents=True, exist_ok=True)
+    man = {
+        **manifest,
+        "run_id": run_id,
+        "name": name or run_id,
+        "created": created.isoformat(),
+        "kind": kind,
+        "status": "done",
+        "source": manifest.get("source", "simulation"),
+    }
+    _write(out / BUNDLE_FILES["manifest"], SCHEMAS["manifest"], man)
+    _write_extra(out, docs)
     return out

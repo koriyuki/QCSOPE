@@ -124,6 +124,8 @@ class EnvironmentModel:
         cryo = _cryostat(rd, env)
         if cryo is not None:
             means["cryo_temperature"] = cryo.temperature_k
+        _vibration(rd, env, means, stds)
+        _apply_injections(rd, means, aliases)
         return cls(means, stds, stages, aliases, _processes(rd, env))
 
     @property
@@ -171,6 +173,37 @@ class EnvironmentModel:
             vals[f"{plate}.angle_error"] = stage.sample_error(rng, target)
         seed_key = tuple(int(x) for x in np.atleast_1d(rng.integers(0, 2**31, 1)))
         return EnvironmentSample.of(vals, seed_key)
+
+
+def _vibration(
+    rd: RealizedDevice, env: Mapping[str, Any], means: dict[str, float], stds: dict[str, float]
+) -> None:
+    """環境振動：每個自由空間／光纖元件一個光程位移 N(0, A_rms²)（準靜態，每批一次）。
+    Environment vibration: one path-length displacement N(0, A_rms²) per free-space / fiber part."""
+    node = env.get("vibration")
+    amp: float | None = None
+    if isinstance(node, Mapping) and node.get("enabled", True):
+        amp = _q(node.get("amplitude_rms"), "length")
+    if "vibration_amplitude" in rd.environment_injections:
+        amp = rd.environment_injections["vibration_amplitude"]
+    if not amp:
+        return
+    for cid, comp in rd.device.components.items():
+        if comp.type in ("free_space_path", "fiber_delay_line"):
+            means[f"{cid}.vibration_displacement"] = 0.0
+            stds[f"{cid}.vibration_displacement"] = float(amp)
+
+
+def _apply_injections(rd: RealizedDevice, means: dict[str, float], aliases: dict[str, str]) -> None:
+    """實驗注入的環境值（spec §18）取代 QHDL 的設定值 / injected environment values (spec §18)."""
+    inj = rd.environment_injections
+    if "air_temperature" in inj:
+        means["air_temperature"] = inj["air_temperature"]
+    if "chip_temperature" in inj:
+        aliases.pop("chip_temperature", None)
+        means["chip_temperature"] = inj["chip_temperature"]
+    if "cryo_temperature" in inj:
+        means["cryo_temperature"] = inj["cryo_temperature"]
 
 
 def _cryostat(rd: RealizedDevice, env: Mapping[str, Any]) -> CryostatStage | None:

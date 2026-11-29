@@ -1,0 +1,377 @@
+"""``Experiment``：故障注入與掃描（spec §18）/ fault injection and sweeps (spec §18).
+
+::
+
+    exp = Experiment(backend).set_temperature(299.15, "chip").inject("det_q0_r0", "dark_count", 1e3, "Hz")
+    res = exp.run(qc, shots=10_000)              # Result；manifest["experiment"] 記錄注入與參數差異
+    sw = exp.sweep("hwp0", "angular_misalignment", [0, 0.01, 0.02]).run(qc, 4000)   # SweepResult
+
+注入只建立一個新的 :class:`~qcsope.hardware.RealizedDevice`（``experiment`` 狀態層），以它取代後端
+模擬的實體；控制系統的模型（``known()``）不知道注入的故障，就像真實機器上的未知漂移。結果仍由
+物理引擎產生，實驗模式從不修改任何結果欄位。
+Injection only builds a new realized device (the ``experiment`` state layer) that replaces the
+backend's simulated instance; the control model (``known()``) does not know the faults, like unknown
+drift on a real machine. Results are still produced by the physics engines; experiment mode never
+edits a result field.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Callable, Mapping, Sequence
+from dataclasses import dataclass, field
+from typing import TYPE_CHECKING, Any, Literal
+
+import numpy as np
+from numpy.typing import NDArray
+
+from qcsope.experiment.effects import (
+    EFFECTS,
+    ENVIRONMENT,
+    TEMPERATURE_KEYS,
+    Effect,
+    ExperimentError,
+)
+from qcsope.hardware import RealizedDevice
+from qcsope.physics.env_model import EnvironmentModel
+from qcsope.units import parse_quantity
+
+if TYPE_CHECKING:
+    from qcsope.backends.virtual import VirtualBackend
+    from qcsope.results import Result
+
+__all__ = ["Experiment", "Injection", "ParamChange", "SweepResult"]
+
+Mode = Literal["set", "add", "scale"]
+
+
+@dataclass(frozen=True)
+class Injection:
+    """一次注入（值為效果空間的 SI 值）/ one injection (effect-space SI value).
+
+    Attributes:
+        component: 元件 id、元件型別、``"*"``（所有適用元件）或 ``"environment"`` / a component id,
+            a component type, ``"*"`` (every applicable component) or ``"environment"``.
+        effect: §18 效果名稱，或 ``temperature:<where>`` / effect name or ``temperature:<where>``.
+        value: 效果值（SI；``scale`` 時為倍率）/ effect value (SI; a factor for ``scale``).
+        mode: ``set``、``add`` 或 ``scale``.
+    """
+
+    component: str
+    effect: str
+    value: float
+    mode: Mode = "add"
+
+    def to_json(self) -> dict[str, Any]:
+        return {"component": self.component, "effect": self.effect, "value": self.value, "mode": self.mode}
+
+
+@dataclass(frozen=True)
+class ParamChange:
+    """注入前後的一個物理參數（provenance 差異）/ one physical parameter before and after injection.
+
+    Attributes:
+        path: ``元件.參數`` 或 ``environment.<鍵>`` / parameter path.
+        before / after: SI 值（注入前不存在時 before 為 None）/ SI values (None if absent before).
+        before_layer / after_layer: 解析出的狀態層 / resolved state layers.
+    """
+
+    path: str
+    before: float | None
+    after: float
+    before_layer: str | None
+    after_layer: str
+
+    def to_json(self) -> dict[str, Any]:
+        return {
+            "path": self.path,
+            "before": self.before,
+            "after": self.after,
+            "before_layer": self.before_layer,
+            "after_layer": self.after_layer,
+        }
+
+
+@dataclass
+class SweepResult:
+    """掃描的每一點結果 / results of every sweep point.
+
+    Attributes:
+        component / effect: 掃描的目標 / sweep target.
+        values: 效果值（SI）/ effect values (SI).
+        results: 每點的 :class:`~qcsope.results.Result` / one result per point.
+        changes: 每點的參數差異 / parameter changes per point.
+    """
+
+    component: str
+    effect: str
+    values: tuple[float, ...]
+    results: list[Result]
+    changes: list[tuple[ParamChange, ...]] = field(default_factory=list)
+
+    def metric(self, fn: Callable[[Result], float]) -> NDArray[np.float64]:
+        """每點的指標 / one metric value per point."""
+        return np.array([float(fn(r)) for r in self.results])
+
+    def success_probability(
+        self, keys: Callable[[str], bool]
+    ) -> tuple[NDArray[np.float64], NDArray[np.float64]]:
+        """每點的成功率與標準誤差 / success probability and standard error per point."""
+        est = [r.success_probability(keys) for r in self.results]
+        return np.array([e.value for e in est]), np.array([e.std_error for e in est])
+
+    def to_json(self) -> dict[str, Any]:
+        return {
+            "component": self.component,
+            "effect": self.effect,
+            "values": list(self.values),
+            "results": [r.manifest.get("realized_hash") for r in self.results],
+            "changes": [[c.to_json() for c in ch] for ch in self.changes],
+        }
+
+
+class Experiment:
+    """實驗：一串注入 + 可選的一個掃描 / an experiment: injections plus an optional sweep.
+
+    Args:
+        backend: 要注入故障的 :class:`~qcsope.backends.VirtualBackend` / the backend to inject into.
+    """
+
+    def __init__(self, backend: VirtualBackend) -> None:
+        self.backend = backend
+        self._base: RealizedDevice = backend.realized.without_injections()
+        self._steps: list[Injection] = []
+        self._sweep: tuple[str, str, tuple[float, ...], Mode] | None = None
+
+    # -- building -------------------------------------------------------------------------------------
+    def set_temperature(
+        self, kelvin: float, where: Literal["room", "chip", "cryo_epsilon"] = "room"
+    ) -> Experiment:
+        """設定溫度（K）：室溫、晶片溫度（偏離 TEC 設定點）或低溫 ε / set a temperature.
+
+        Raises:
+            ExperimentError: EXP-E001，未知位置或負溫度 / unknown location or negative temperature.
+        """
+        if where not in TEMPERATURE_KEYS:
+            raise ExperimentError(
+                "EXP-E001",
+                f"未知的溫度位置 '{where}'",
+                f"unknown temperature location '{where}'",
+                f"可用：{', '.join(TEMPERATURE_KEYS)}",
+                f"use one of {', '.join(TEMPERATURE_KEYS)}",
+            )
+        if kelvin < 0.0:
+            raise ExperimentError("EXP-E003", "溫度不得為負", "temperature must be non-negative")
+        self._steps.append(Injection(ENVIRONMENT, f"temperature:{where}", float(kelvin), "set"))
+        return self
+
+    def inject(
+        self,
+        component: str,
+        effect: str,
+        value: float,
+        unit: str | None = None,
+        mode: Mode = "add",
+    ) -> Experiment:
+        """注入一個 §18 效果 / inject one §18 effect.
+
+        Args:
+            component: 元件 id、元件型別、``"*"`` 或 ``"environment"`` / id, type, ``"*"`` or environment.
+            effect: 效果名稱（:data:`~qcsope.experiment.EFFECTS`）/ effect name.
+            value: 效果值 / effect value.
+            unit: 單位（None = SI；``scale`` 時忽略）/ unit (None = SI; ignored for ``scale``).
+            mode: ``set``（取代）、``add``（加上，預設）、``scale``（乘上）/ replace, add, multiply.
+
+        Raises:
+            ExperimentError: EXP-E001，未知效果或沒有適用元件 / unknown effect or no applicable part.
+        """
+        eff = self._effect(effect)
+        if mode not in ("set", "add", "scale"):
+            raise ExperimentError("EXP-E001", f"未知的 mode '{mode}'", f"unknown mode '{mode}'")
+        v = float(value)
+        if unit is not None and mode != "scale":
+            v = float(parse_quantity({"value": value, "unit": unit}, eff.dimension))
+        self._targets(component, eff)  # 立即檢查 / validate now
+        self._steps.append(Injection(component, effect, v, mode))
+        return self
+
+    def sweep(
+        self,
+        component: str,
+        effect: str,
+        values: Sequence[float],
+        unit: str | None = None,
+        mode: Mode = "set",
+    ) -> Experiment:
+        """掃描一個效果（每點在其他注入之後套用；預設 ``set``）/ sweep one effect (applied last)."""
+        eff = self._effect(effect)
+        vs = tuple(
+            float(parse_quantity({"value": x, "unit": unit}, eff.dimension))
+            if unit is not None and mode != "scale"
+            else float(x)
+            for x in values
+        )
+        self._targets(component, eff)
+        self._sweep = (component, effect, vs, mode)
+        return self
+
+    def reset(self) -> None:
+        """清除所有注入與掃描 / clear every injection and the sweep."""
+        self._steps.clear()
+        self._sweep = None
+
+    @property
+    def injections(self) -> tuple[Injection, ...]:
+        return tuple(self._steps)
+
+    # -- devices --------------------------------------------------------------------------------------
+    def realized(self, extra: Sequence[Injection] = ()) -> RealizedDevice:
+        """套用全部注入後的實體 / the instance with every injection applied."""
+        rd = self._base
+        for inj in (*self._steps, *extra):
+            rd = self._apply(rd, inj)
+        return rd
+
+    def changes(self, extra: Sequence[Injection] = ()) -> tuple[ParamChange, ...]:
+        """注入造成的參數差異（provenance diff, AC-13.1）/ parameter differences caused by injection."""
+        rd = self.realized(extra)
+        out: list[ParamChange] = []
+        for cid, params in sorted(rd.injections.items()):
+            for p in sorted(params):
+                path = f"{cid}.{p}"
+                after = rd.resolve(path)
+                try:
+                    b = self._base.resolve(path)
+                    before, layer = float(b.value_si), str(b.source_layer)
+                except Exception:
+                    before, layer = None, None
+                out.append(ParamChange(path, before, float(after.value_si), layer, str(after.source_layer)))
+        env0 = EnvironmentModel.from_device(self._base).nominal()
+        for key, v in sorted(rd.environment_injections.items()):
+            before = env0.scalar(key, float("nan")) if env0.has(key) else None
+            out.append(ParamChange(f"{ENVIRONMENT}.{key}", before, float(v), "design", "experiment"))
+        return tuple(out)
+
+    def backend_for(self, extra: Sequence[Injection] = ()) -> VirtualBackend:
+        """模擬注入後實體的後端（控制模型不變）/ a backend simulating the injected instance."""
+        return self.backend.with_realized(self.realized(extra))
+
+    # -- running ----------------------------------------------------------------------------------------
+    def run(
+        self, circuit: Any, shots: int, seed: int | None = None, compile_options: Any = None
+    ) -> Result | SweepResult:
+        """執行；有 ``sweep`` 時回傳 :class:`SweepResult` / run; a sweep returns a SweepResult."""
+        if self._sweep is None:
+            return self._run_one(circuit, shots, seed, compile_options, ())
+        comp, effect, values, mode = self._sweep
+        results: list[Result] = []
+        changes: list[tuple[ParamChange, ...]] = []
+        for v in values:
+            extra = (Injection(comp, effect, v, mode),)
+            results.append(self._run_one(circuit, shots, seed, compile_options, extra))
+            changes.append(self.changes(extra))
+        return SweepResult(comp, effect, values, results, changes)
+
+    def _run_one(
+        self, circuit: Any, shots: int, seed: int | None, compile_options: Any, extra: Sequence[Injection]
+    ) -> Result:
+        b = self.backend_for(extra)
+        program = b.compile(circuit, compile_options) if compile_options is not None else circuit
+        res = b.run(program, shots, seed).result()
+        res.manifest["experiment"] = {
+            "injections": [i.to_json() for i in (*self._steps, *extra)],
+            "param_changes": [c.to_json() for c in self.changes(extra)],
+            "base_realized_hash": self._base.hash(),
+        }
+        return res
+
+    # -- internals -------------------------------------------------------------------------------------
+    @staticmethod
+    def _effect(name: str) -> Effect:
+        eff = EFFECTS.get(name)
+        if eff is None:
+            raise ExperimentError(
+                "EXP-E001",
+                f"未知的效果 '{name}'",
+                f"unknown effect '{name}'",
+                f"可用：{', '.join(EFFECTS)}",
+                f"available: {', '.join(EFFECTS)}",
+            )
+        return eff
+
+    def _targets(self, component: str, eff: Effect) -> list[str]:
+        if eff.environment_key is not None:
+            if component != ENVIRONMENT:
+                raise ExperimentError(
+                    "EXP-E001",
+                    f"{eff.name} 是環境效果，component 必須是 'environment'",
+                    f"{eff.name} is an environment effect; use component 'environment'",
+                )
+            return []
+        comps = self._base.device.components
+        types = {t.component_type for t in eff.targets}
+        if component == "*":
+            ids = [cid for cid, c in comps.items() if c.type in types]
+        elif component in comps:
+            ids = [component] if comps[component].type in types else []
+            if not ids:
+                eff._target(self._base, component)  # 拋出 EXP-E001 / raises EXP-E001
+        else:
+            ids = [cid for cid, c in comps.items() if c.type == component and component in types]
+        if not ids:
+            raise ExperimentError(
+                "EXP-E001",
+                f"'{component}' 沒有可套用 {eff.name} 的元件",
+                f"no component matching '{component}' accepts {eff.name}",
+                f"可用型別：{', '.join(sorted(types))}",
+                f"applicable types: {', '.join(sorted(types))}",
+            )
+        return sorted(ids)
+
+    def _apply(self, rd: RealizedDevice, inj: Injection) -> RealizedDevice:
+        if inj.effect.startswith("temperature:"):
+            where = inj.effect.split(":", 1)[1]
+            key = TEMPERATURE_KEYS[where]
+            rd = rd.with_injections(environment={key: inj.value})
+            if where == "cryo_epsilon":
+                # 低溫台元件的 ε 也記錄為注入的物理參數 / also record the cryostat-stage ε
+                stages = [c for c, x in rd.device.components.items() if x.type == "cryostat_stage"]
+                rd = rd.with_injections({f"{c}.epsilon": inj.value for c in stages}) if stages else rd
+            return rd
+        eff = EFFECTS[inj.effect]
+        if eff.environment_key is not None:
+            key = eff.environment_key
+            cur = rd.environment_injections.get(key, _environment_default(rd, key))
+            return rd.with_injections(environment={key: _combine(cur, inj)})
+        params: dict[str, float] = {}
+        for cid in self._targets(inj.component, eff):
+            t = eff._target(rd, cid)
+            x = _combine(eff.current(rd, self._base, cid), inj)
+            params[f"{cid}.{t.param}"] = eff.encode(rd, self._base, cid, x)
+        out = rd.with_injections(params, source_ref=f"experiment:{inj.effect}")
+        for path in params:
+            if out.resolve(path).source_layer != "experiment":
+                raise ExperimentError(
+                    "EXP-E004",
+                    f"{path} 由 runtime 層決定，注入會被覆蓋",
+                    f"{path} is set by the runtime layer; the injection would be shadowed",
+                    "改注入其他效果，或修改 runtime 設定",
+                    "inject another effect or change the runtime setting",
+                )
+        return out
+
+
+def _combine(current: float, inj: Injection) -> float:
+    if inj.mode == "set":
+        return inj.value
+    if inj.mode == "add":
+        return current + inj.value
+    return current * inj.value
+
+
+def _environment_default(rd: RealizedDevice, key: str) -> float:
+    if key == "vibration_amplitude":
+        node = (rd.device.raw.get("environment") or {}).get("vibration")
+        if isinstance(node, Mapping) and node.get("enabled", True) and node.get("amplitude_rms") is not None:
+            return float(parse_quantity(node["amplitude_rms"], "length"))
+        return 0.0
+    return float(EnvironmentModel.from_device(rd).nominal().scalar(key, 0.0))

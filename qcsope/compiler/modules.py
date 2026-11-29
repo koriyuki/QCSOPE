@@ -211,7 +211,8 @@ class ModuleInstruments:
 
     # -- preparations and fusions --------------------------------------------------------------------
     def preparation(self, kind: str, env: Any = None) -> PreparationInstrument:
-        """資源態製備（名義環境；產生器不含熱光元件）/ resource-state preparation (nominal env)."""
+        """資源態製備（裝置的名義環境，含低溫 ε；產生器不含熱光元件）/ resource-state preparation in the
+        device's nominal environment (including the cryo ε)."""
         del env
         if kind not in self._prep:
             prim = self.inv.generators[kind][0]
@@ -220,6 +221,7 @@ class ModuleInstruments:
                 lambda: extract_preparation(
                     self.rd,
                     P1_PRIMITIVES[prim],
+                    env=self._env_nominal,
                     wavelength_m=self.wavelength_m,
                     overrides=self.overrides or None,
                 ),
@@ -241,6 +243,7 @@ class ModuleInstruments:
                 lambda: extract_instrument(
                     self.rd,
                     P1_PRIMITIVES[prim],
+                    env=self._env_nominal,
                     wavelength_m=self.wavelength_m,
                     overrides=self.overrides or None,
                 ),
