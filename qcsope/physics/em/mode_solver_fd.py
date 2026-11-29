@@ -112,7 +112,10 @@ def _tridiag(lower: FloatArray, diag: FloatArray, upper: FloatArray) -> sp.csr_m
 def _solve(op: sp.csr_matrix, k0: float, n_max: float, n_modes: int) -> tuple[FloatArray, FloatArray]:
     sigma = (k0 * n_max) ** 2 * 1.0001
     k = min(n_modes, op.shape[0] - 2)
-    vals, vecs = eigs(op, k=k, sigma=sigma, which="LM")
+    # 固定的起始向量：ARPACK 預設的隨機起點會讓最後幾位數隨呼叫順序改變 / a fixed start vector keeps
+    # the result bit-for-bit reproducible (ARPACK's default random start depends on call order)
+    v0 = np.ones(op.shape[0], dtype=np.float64)
+    vals, vecs = eigs(op, k=k, sigma=sigma, which="LM", v0=v0)
     order = np.argsort(-vals.real)
     return vals.real[order], vecs[:, order].real
 

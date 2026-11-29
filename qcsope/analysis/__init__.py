@@ -1,8 +1,14 @@
 """分析：斷層掃描、noise budget 與敏感度（spec §13.3、§17）。
 
-Analysis: tomography, noise budget and sensitivity (spec §13.3, §17).
+Analysis: tomography, noise budget and sensitivity (spec §13.3, §17); CP14 route/source comparisons.
 """
 
+from qcsope.analysis.comparison import (
+    RouteComparison,
+    SourceComparison,
+    compare_routes,
+    compare_sources,
+)
 from qcsope.analysis.fbqc import FBQCReport, fbqc_noise_budget, fbqc_report
 from qcsope.analysis.noise_budget import (
     DEFAULT_GROUPS,
@@ -29,8 +35,12 @@ __all__ = [
     "NoiseBudget",
     "ProcessTomographyResult",
     "QECThresholdReport",
+    "RouteComparison",
+    "SourceComparison",
     "StateTomographyResult",
     "applicable_groups",
+    "compare_routes",
+    "compare_sources",
     "fbqc_noise_budget",
     "fbqc_report",
     "group_overrides",

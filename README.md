@@ -28,7 +28,8 @@
 | CP11 FBQC 表面碼（T2、6-ring、編碼 fusion、UF/MWPM、解碼延遲）· FBQC surface code | ✅ |
 | CP12 邏輯層與有 QEC 的演算法（T3、LogicalErrorModel、magic state、資源報告）· logical layer with QEC | ✅ |
 | CP13 實驗模式（故障注入、E1–E8）與儀表板 v2（3D、QEC、校正、provenance、twin）· experiment mode & dashboard v2 | ✅ |
-| CP14 | ⏳ |
+| CP14 光源與糾纏路線比較（SPDC vs 量子點、postselected CZ vs FBQC、自旋 cluster 插件）· source & route comparisons | ✅ |
+| CP15 | ⏳ |
 
 ## 安裝 · Install
 
@@ -131,6 +132,24 @@ print(res.trace(5).render())            # T0 → T1 → T2 → T3 的 provenance
 
 **[中]** `LogicalErrorModel` 由同一個模擬裝置的 FBQC 記憶實驗推導（d 與 d+2，run bundle 寫入 `run_dir`，`derived_from` 記錄其 id）：primal／dual 空間切面失敗 → 邏輯 X／Z，時間切面失敗 → lattice surgery 的 parity 量測錯誤；T 閘以 π/4 基底量測 instrument 注入 magic state，可選 15-to-1 蒸餾（35 p³）。電路先降階到 Clifford + T（任意角度以 Ross–Selinger 合成計 T 數），T3 以理想邏輯動作 ∘ 邏輯錯誤通道執行（`abstraction_level = "logical"`）。
 **[EN]** The `LogicalErrorModel` is derived from FBQC memory experiments on the same simulated device (d and d+2; run bundles under `run_dir`, ids in `derived_from`): primal/dual spatial-cut failures → logical X/Z, time-cut failures → lattice-surgery parity errors; T gates inject magic states through the π/4-basis measurement instrument, optionally with 15-to-1 distillation (35 p³). Circuits are lowered to Clifford + T (arbitrary angles counted by Ross–Selinger T counts) and T3 runs ideal logical action ∘ logical error channel (`abstraction_level = "logical"`).
+
+### 光源與路線比較 · Source and route comparisons (CP14)
+
+```python
+from qcsope.algorithms import grover
+from qcsope.analysis import compare_routes, compare_sources
+from qcsope.backends import VirtualBackend
+
+ps = VirtualBackend("devices/photonic/p1_postselected_cz.qhdl.yaml", tier="T0", fabrication="known")
+spdc = VirtualBackend("devices/photonic/p1_postselected_cz_spdc.qhdl.yaml", tier="T0", fabrication="known")
+fb = VirtualBackend("devices/photonic/p2_fbqc_small.qhdl.yaml", tier="T0")
+circs = {"grover2": grover(2, "11")}
+print(compare_sources(circs, ps, spdc, pump_powers_w=(5e-3, 20e-3, 80e-3)).show())  # 多光子差異 / multi-photon Δ
+print(compare_routes(circs, fb, ps).show())    # 接受率、P(success | acc)、資源 / acceptance, success, resources
+```
+
+**[中]** `p1_postselected_cz` 是閘模型 2-qubit 晶片（Ralph 1/3 耦合器 CZ，符合計數後選）；編譯器只用已知模型合成旋轉並把 CZ 的局部相位併入下一層。兩個串接的 postselected CZ 會洩漏（前一個 CZ 的聚束事件可在後一個 CZ 回到符合子空間），編譯器以 COMP-W062 警告；理想晶片上 Grover-2 的 P(11 | 接受) ≈ 0.64。`qd_spin_cluster` 產生器插件（`fbqc.generators.<名稱>: {plugin: qd_spin_cluster, count, config}`）產生 Lindner–Rudolph 線性 cluster，L0 為理想態。
+**[EN]** `p1_postselected_cz` is a gate-model 2-qubit chip (Ralph 1/3-coupler CZ, coincidence post-selection); the compiler synthesises rotations from the known model only and folds each CZ's local phases into the next layer. Two cascaded post-selected CZs leak (bunching in the first CZ can re-enter the coincidence subspace at the second), flagged as COMP-W062; on the ideal chip Grover-2 gives P(11 | accepted) ≈ 0.64. The `qd_spin_cluster` generator plugin (`fbqc.generators.<name>: {plugin: qd_spin_cluster, count, config}`) produces Lindner–Rudolph linear clusters, ideal at L0.
 
 ```python
 import qcsope as qs

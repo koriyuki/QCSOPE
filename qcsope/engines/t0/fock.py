@@ -156,6 +156,9 @@ class FockEngine:
         m_out, m_in = net.S.shape
         if n == 0:
             return {(0,) * m_out: 1.0}
+        blocks = _blocks(net.S, photons)
+        if len(blocks) > 1:
+            return self._product(net, photons, gram, blocks)
         if n > self.max_photons:
             raise SimulationError(
                 "SIM-E001",
@@ -195,6 +198,38 @@ class FockEngine:
             out[key] = out.get(key, 0.0) + p
         return out
 
+    def _product(
+        self,
+        net: LinearOpticalNetwork,
+        photons: Sequence[ComplexArray],
+        gram: ComplexArray | None,
+        blocks: list[tuple[list[int], list[int], list[int]]],
+    ) -> dict[tuple[int, ...], float]:
+        """互不相連的子光路各自計算再取乘積（不同區塊的光子不干涉，與內部態無關）。
+        Disconnected sub-networks are solved separately and multiplied: photons in different blocks
+        never interfere, whatever their internal states."""
+        m_out = net.S.shape[0]
+        total: dict[tuple[int, ...], float] = {(0,) * m_out: 1.0}
+        for rows, cols, ph in blocks:
+            sub = LinearOpticalNetwork(
+                net.S[np.ix_(rows, cols)],
+                tuple(net.modes_in[c] for c in cols),
+                tuple(net.modes_out[r] for r in rows),
+            )
+            vecs = [np.asarray(photons[k], dtype=np.complex128).reshape(-1)[cols] for k in ph]
+            g = None if gram is None else np.asarray(gram)[np.ix_(ph, ph)]
+            part = self.output_distribution(sub, vecs, g)
+            nxt: dict[tuple[int, ...], float] = {}
+            for occ, p in total.items():
+                for socc, sp in part.items():
+                    key = list(occ)
+                    for r, n_r in zip(rows, socc, strict=True):
+                        key[r] += n_r
+                    t = tuple(key)
+                    nxt[t] = nxt.get(t, 0.0) + p * sp
+            total = nxt
+        return total
+
     def mixed_output_distribution(
         self, net: LinearOpticalNetwork, inputs: Sequence[MixedInput]
     ) -> tuple[dict[tuple[int, ...], float], float]:
@@ -208,6 +243,51 @@ class FockEngine:
             for occ, p in self.output_distribution(net, inp.photons, inp.gram).items():
                 total[occ] = total.get(occ, 0.0) + inp.weight * p
         return total, truncated
+
+
+def _blocks(s: ComplexArray, photons: Sequence[ComplexArray]) -> list[tuple[list[int], list[int], list[int]]]:
+    """S 的連通區塊（輸入、輸出模式經非零元素相連）與各區塊的光子 / connected blocks of S.
+
+    Returns:
+        [(輸出列, 輸入欄, 光子索引)]，只含有光子的區塊 / (rows, cols, photon indices) of the blocks
+        that hold photons.
+    """
+    m_out, m_in = s.shape
+    parent = list(range(m_in + m_out))
+
+    def find(i: int) -> int:
+        while parent[i] != i:
+            parent[i] = parent[parent[i]]
+            i = parent[i]
+        return i
+
+    def union(a: int, b: int) -> None:
+        ra, rb = find(a), find(b)
+        if ra != rb:
+            parent[ra] = rb
+
+    nz = np.abs(s) > 0.0
+    for r, c in zip(*np.nonzero(nz), strict=True):
+        union(int(c), m_in + int(r))
+    supports = []
+    for v in photons:
+        cols = np.flatnonzero(np.abs(np.asarray(v).reshape(-1)) > 0.0)
+        for c in cols[1:]:
+            union(int(cols[0]), int(c))
+        supports.append(int(cols[0]) if cols.size else -1)
+    groups: dict[int, tuple[list[int], list[int], list[int]]] = {}
+    for k, c0 in enumerate(supports):
+        if c0 < 0:
+            continue
+        root = find(c0)
+        groups.setdefault(root, ([], [], []))[2].append(k)
+    for c in range(m_in):
+        if find(c) in groups:
+            groups[find(c)][1].append(c)
+    for r in range(m_out):
+        if find(m_in + r) in groups:
+            groups[find(m_in + r)][0].append(r)
+    return list(groups.values())
 
 
 def occupation_inputs(

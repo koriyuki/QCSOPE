@@ -22,12 +22,13 @@ from __future__ import annotations
 
 import math
 from collections.abc import Mapping
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from typing import Any
 
 import numpy as np
 
 from qcsope.channels.extraction import Instrument, extract_measurement
+from qcsope.channels.generators import resource_state
 from qcsope.channels.primitives import (
     P1_PRIMITIVES,
     InstrumentFamily,
@@ -83,6 +84,7 @@ class FBQCInventory:
     switch: tuple[str, int] | None
     delay_lines: tuple[DelayLine, ...]
     feedforward: Mapping[str, tuple[str, str]]
+    generator_config: Mapping[str, Mapping[str, Any]] = field(default_factory=dict)
 
     def counts(self) -> dict[str, dict[str, int]]:
         """資源檢查用的數量表 / counts for :func:`~qcsope.compiler.fusion.check_resources`."""
@@ -118,7 +120,14 @@ def inventory(rd: RealizedDevice) -> FBQCInventory:
             "使用含 fbqc 區塊的裝置，例如 devices/photonic/p2_fbqc_small.qhdl.yaml",
             "use a device with an fbqc block, e.g. devices/photonic/p2_fbqc_small.qhdl.yaml",
         )
-    gens = {k: (str(v["primitive"]), int(v["count"])) for k, v in (raw.get("generators") or {}).items()}
+    # ``plugin`` 產生器（CP14）以 "plugin:<名稱>" 記錄，設定放在 generator_config / plugin generators
+    gens = {
+        k: (str(v["primitive"]) if "primitive" in v else f"plugin:{v['plugin']}", int(v["count"]))
+        for k, v in (raw.get("generators") or {}).items()
+    }
+    gen_cfg = {
+        k: dict(v.get("config") or {}) for k, v in (raw.get("generators") or {}).items() if "plugin" in v
+    }
     fus = {k: (str(v["primitive"]), int(v["count"])) for k, v in (raw.get("fusion") or {}).items()}
     meas = {k: (tuple(v["modules"]), int(v["count"])) for k, v in (raw.get("measurement") or {}).items()}
     sw = raw.get("switch")
@@ -139,6 +148,7 @@ def inventory(rd: RealizedDevice) -> FBQCInventory:
         (str(sw["component"]), int(sw["count"])) if isinstance(sw, Mapping) else None,
         tuple(sorted(lines, key=lambda x: x.length_m)),
         ff,
+        gen_cfg,
     )
 
 
@@ -214,6 +224,13 @@ class ModuleInstruments:
         """資源態製備（裝置的名義環境，含低溫 ε；產生器不含熱光元件）/ resource-state preparation in the
         device's nominal environment (including the cryo ε)."""
         del env
+        if kind not in self._prep and self.inv.generators[kind][0].startswith("plugin:"):
+            name = self.inv.generators[kind][0].split(":", 1)[1]
+            cfg = self.inv.generator_config.get(kind, {})
+            self._prep[kind] = _shared(
+                ("plugin", self.rd.hash(), name, repr(sorted(cfg.items())), self._ov_key),
+                lambda: resource_state(self.rd, name, cfg, self._env_nominal),
+            )
         if kind not in self._prep:
             prim = self.inv.generators[kind][0]
             self._prep[kind] = _shared(

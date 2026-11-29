@@ -99,3 +99,36 @@ def test_network_assembly_follows_device_graph() -> None:
     total = float(np.sum(np.abs(net.S) ** 2))
     assert 0.5 < total < 1.0  # 有損 / lossy
     assert all(4.8e-9 < d < 6e-9 for d in net.delays_s)  # ≈ 1 m 光纖 + 晶片 / ≈ 1 m fibre + chip
+
+
+def _haar(m: int, rng: np.random.Generator) -> np.ndarray:
+    z = (rng.normal(size=(m, m)) + 1j * rng.normal(size=(m, m))) / math.sqrt(2)
+    q, r = np.linalg.qr(z)
+    return q * (np.diag(r) / np.abs(np.diag(r)))
+
+
+def test_fock_disconnected_blocks_match_weakly_coupled_network() -> None:
+    """CP14：互不相連的子光路分開計算（含損耗與部分可區分光子），與極弱耦合的整體計算一致。
+    CP14: disconnected sub-networks solved separately match a weakly coupled full solve."""
+    rng = np.random.default_rng(14)
+    a, b = 0.9 * _haar(3, rng), 0.8 * _haar(2, rng)
+    s = np.zeros((5, 5), dtype=np.complex128)
+    s[:3, :3], s[3:, 3:] = a, b
+    eye = np.eye(5, dtype=np.complex128)
+    photons = [eye[0], eye[1], eye[3], eye[4]]
+    gram = np.eye(4, dtype=np.complex128)
+    gram[0, 1] = gram[1, 0] = 0.7
+    gram[2, 3] = gram[3, 2] = 0.5
+    eng = FockEngine()
+    split = eng.output_distribution(_net(s), photons, gram)
+    eps = 1e-7
+    s2 = s.copy()
+    s2[0, 4] = s2[4, 0] = eps
+    full = eng.output_distribution(_net(s2), photons, gram)
+    keys = set(split) | set(full)
+    assert max(abs(split.get(k, 0.0) - full.get(k, 0.0)) for k in keys) < 1e-5
+    # 區塊分解也繞過整體的光子數上限 / blocks bypass the whole-network photon cap
+    small = FockEngine(max_photons=2)
+    assert sum(small.output_distribution(_net(s), photons, gram).values()) == pytest.approx(
+        sum(split.values())
+    )

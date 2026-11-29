@@ -116,6 +116,41 @@
         }
       }
     },
+    "gate_model": {
+      "description": "閘模型線性光學路線（spec §10.1 entangling_route = postselected_cz，CP14）/ gate-model linear-optics route",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["route", "qubits", "layers"],
+      "properties": {
+        "route": {"enum": ["postselected_cz"]},
+        "qubits": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["source", "detectors"],
+            "properties": {
+              "source": {"type": "string"},
+              "herald": {"type": "string"},
+              "detectors": {"type": "array", "items": {"type": "string"}, "minItems": 2, "maxItems": 2}
+            }
+          }
+        },
+        "layers": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["kind", "cells"],
+            "properties": {
+              "kind": {"enum": ["rotation", "cz"]},
+              "cells": {"type": "array", "items": {"type": "object", "additionalProperties": {"type": ["string", "integer"]}}}
+            }
+          }
+        }
+      }
+    },
     "presets": {"type": "object", "additionalProperties": {"type": "object"}}
   },
   "$defs": {
@@ -125,6 +160,8 @@
       "required": ["count"],
       "properties": {
         "primitive": {"type": "string"},
+        "plugin": {"type": "string", "description": "資源態產生器插件（CP14）/ resource-state generator plugin"},
+        "config": {"type": "object"},
         "modules": {"type": "array", "items": {"type": "string"}, "minItems": 1},
         "component": {"type": "string"},
         "count": {"type": "integer", "minimum": 0}

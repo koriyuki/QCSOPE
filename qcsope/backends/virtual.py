@@ -50,6 +50,7 @@ from qcsope.compiler import (
     validate_pir_against_device,
 )
 from qcsope.compiler.compile import COMPILER_VERSION
+from qcsope.compiler.linear_optics import PostselectedProgram, compile_postselected
 from qcsope.compiler.mbqc import MBQCProgram, compile_mbqc
 from qcsope.compiler.pir import PhysicalIR
 from qcsope.errors import BackendError
@@ -65,8 +66,8 @@ from qcsope.rng import make_generator
 
 __all__ = ["BackendCapabilities", "Job", "VirtualBackend"]
 
-Program = CompiledProgram | QuantumCircuit | LogicalIR
-Runnable = CompiledProgram | QuantumCircuit | LogicalIR | PhysicalIR | MBQCProgram
+Program = CompiledProgram | PostselectedProgram | QuantumCircuit | LogicalIR
+Runnable = CompiledProgram | PostselectedProgram | QuantumCircuit | LogicalIR | PhysicalIR | MBQCProgram
 _MULTI = {"cx", "cz", "ccx", "ccz", "swap", "cswap"}
 #: auto 抽樣：預期接受 shot 少於此數時改用重要性抽樣 / auto sampling threshold (expected accepted shots).
 _MIN_EXPECTED_ACCEPTED = 50.0
@@ -240,7 +241,9 @@ class VirtualBackend:
         notes = (f"{B1_LABEL_ZH} / {B1_LABEL_EN}",) if self.platform == "B1" else ()
         fbqc = isinstance(self.device.raw.get("fbqc"), Mapping)
         tiers = ("T0", "T1", "T3") if fbqc else ("T0",)
-        return BackendCapabilities(1, str(enc.get("primary", "")), tiers, self.platform, notes)
+        gm = self.device.raw.get("gate_model")
+        n_q = len(gm.get("qubits") or []) if isinstance(gm, Mapping) else 1
+        return BackendCapabilities(max(n_q, 1), str(enc.get("primary", "")), tiers, self.platform, notes)
 
     # -- QEC / T3 (CP12) ----------------------------------------------------------------------------
     def logical_error_model(self) -> Any:
@@ -280,10 +283,21 @@ class VirtualBackend:
         multi = ir.n_qubits > 1 or any(op.name in _MULTI for op in ir.ops)
         return multi and isinstance(self.device.raw.get("fbqc"), Mapping)
 
+    def _use_postselected(self, circuit: QuantumCircuit | LogicalIR, options: CompileOptions | None) -> bool:
+        if options is not None and options.entangling_route == "postselected_cz":
+            return True
+        if not isinstance(self.device.raw.get("gate_model"), Mapping) or self.requested_tier == "T1":
+            return False
+        return not isinstance(self.device.raw.get("fbqc"), Mapping)
+
     def compile(self, circuit: QuantumCircuit | LogicalIR, options: CompileOptions | None = None) -> Any:
-        """編譯（只用控制系統的模型）；多 qubit 電路在 FBQC 裝置上走 MBQC 路線（CP8）。
+        """編譯（只用控制系統的模型）；多 qubit 電路在 FBQC 裝置上走 MBQC 路線（CP8），在有 ``gate_model``
+        區塊的晶片上（或 ``entangling_route="postselected_cz"``）走 postselected CZ 路線（CP14）。
         Compile (the control system's model only); multi-qubit circuits on FBQC devices take the MBQC
-        route (CP8), returning an :class:`~qcsope.compiler.mbqc.MBQCProgram`."""
+        route (CP8), chips with a ``gate_model`` block (or ``entangling_route="postselected_cz"``) take the
+        post-selected CZ route (CP14)."""
+        if self._use_postselected(circuit, options):
+            return compile_postselected(circuit, self.model, options)
         if self._use_mbqc(circuit, options):
             return compile_mbqc(circuit, self.model, options)
         return compile_circuit(circuit, self.model, options)
@@ -411,8 +425,11 @@ class VirtualBackend:
 
         return Experiment(self)
 
-    def _program(self, program: Program) -> CompiledProgram:
-        return program if isinstance(program, CompiledProgram) else compile_circuit(program, self.model)
+    def _program(self, program: Program) -> CompiledProgram | PostselectedProgram:
+        if isinstance(program, CompiledProgram | PostselectedProgram):
+            return program
+        out: CompiledProgram | PostselectedProgram = self.compile(program)
+        return out
 
     def physics(
         self,
@@ -449,6 +466,12 @@ class VirtualBackend:
         """萃取程式的量測模組 instrument（dr_measure / pol_measure，spec §9.4）。
         Extract the instrument of the program's measurement module."""
         prog = self._program(program)
+        if isinstance(prog, PostselectedProgram):
+            raise BackendError(
+                "BACK-E003",
+                "postselected CZ 程式沒有獨立的量測模組 instrument",
+                "post-selected CZ programs have no separate measurement-module instrument",
+            )
         rd = self.realized
         pir = prog.physical_ir
         return extract_measurement(
@@ -521,11 +544,24 @@ class VirtualBackend:
         if isinstance(program, MBQCProgram):
             return self._run_mbqc(program, int(shots), seed, t0)
         opts = settings or ExecutionSettings(env_batches=self.env_batches)
+        extra: dict[str, Any] = {}
         if isinstance(program, PhysicalIR):
             pir = program
             n_clbits = max((b.clbit for b in pir.logical_bits), default=-1) + 1
             name = str(pir.metadata.get("circuit", "pir"))
             known_answer = bool(pir.metadata.get("compiled_with_known_answer", False))
+        elif isinstance(program, PostselectedProgram):
+            pir = program.physical_ir
+            n_clbits = program.logical_ir.n_clbits
+            name = program.logical_ir.name
+            known_answer = bool(program.logical_ir.metadata.get("compiled_with_known_answer", False))
+            extra = {
+                "route": "postselected_cz",
+                "n_cz": program.n_cz,
+                "resources": program.resources(),
+                "compile_diagnostics": list(program.diagnostics),
+                "conditioned_on": "coincidence (one photon per qubit) / 符合計數（每個 qubit 一個光子）",
+            }
         else:
             prog = self._program(program)
             pir = prog.physical_ir
@@ -560,6 +596,7 @@ class VirtualBackend:
             "pir_sha256": hashlib.sha256(pir.dumps().encode("utf-8")).hexdigest(),
             "wall_time_s": time.perf_counter() - t0,
             "simulated_machine_time_s": int(shots) * period,
+            **extra,
         }
         res = Result(decoded, manifest, events if self.keep_events else None, pir.to_json())
         return Job(res)

@@ -1,0 +1,594 @@
+"""閘模型線性光學路線：Ralph postselected CZ（spec §10.1 ``entangling_route = "postselected_cz"``，CP14）。
+
+Gate-model linear-optics route with Ralph post-selected CZs (spec §10.1, CP14).
+
+這是對照組，不是主要路線（spec D6）：每個 CZ 只在「每個 qubit 剛好一個光子」的符合計數下成功
+（理論 1/9），失敗不會被預告，所以無法擴展；它和 FBQC 用相同的元件參數，以比較兩種架構。
+This is a comparison baseline, not the primary route (spec D6): each CZ succeeds only in coincidence
+(exactly one photon per qubit, ideally 1/9) and failures are not heralded, so it does not scale.
+
+裝置以 ``gate_model`` 區塊描述一個固定的光路：旋轉層（MZI + rail 1 輸出相移器）與 CZ 層交錯，最後
+每軌一個探測器。編譯步驟 / compilation:
+
+1. 降階（P1–P2）：電路展開為 {單 qubit 旋轉, cz, 末端量測}（:func:`~qcsope.compiler.native.expand_macros`），
+   旋轉以四元數合併，依 CZ 切成層；CZ 數不得超過裝置的 CZ 層數。
+2. 控制合成（P5，只用控制系統的已知模型 ``known()``）：
+   * CZ 格的三個 MZI 以內部相位功率設定 bar 透射 1/3（使用中）或 1（直通）；以已知模型的元件轉換矩陣
+     計算該層在符合子空間的對角 Kraus D，取出局部相位並併入下一個旋轉層。
+   * 旋轉格：rail 1 輸入相移器 + MZI；以已知模型的 MZI 轉換矩陣 M(P_int, P_ext) 最大化與目標 U 的
+     過程保真度；相移 β 有閉式解（見 :func:`_synth_rotation`）。
+3. 排程（P6）：觸發光源、每個探測器的偵測視窗、邏輯位元 = 每個 qubit 的兩軌探測器；SPDC 的預告
+   探測器列為 heralds。
+
+目標旋轉以 :class:`~qcsope.compiler.angles.Rotation` 表示，只在編譯器中與已知模型的預測比較；
+物理引擎（T0）只看到元件控制量。
+Target rotations are quaternions compared against the known model's predictions inside the
+compiler only; the physics engine (T0) sees component controls only.
+"""
+
+from __future__ import annotations
+
+import math
+from collections.abc import Mapping
+from dataclasses import dataclass, field, replace
+from typing import Any
+
+import numpy as np
+from numpy.typing import NDArray
+from scipy.optimize import minimize
+
+from qcsope.compiler.angles import Rotation, rotation_of
+from qcsope.compiler.native import expand_macros
+from qcsope.compiler.pir import Instruction, LogicalBit, PhysicalIR, StaticSetting
+from qcsope.compiler.synthesis import _param
+from qcsope.engines.t0.network import NetworkBuilder, PortMode
+from qcsope.errors import CompileError
+from qcsope.frontend import LogicalIR, QuantumCircuit
+from qcsope.hardware import RealizedDevice
+from qcsope.physics import build_component, component_params
+from qcsope.physics.base import DetectorResponse, ModeTransfer, SourceEmission
+from qcsope.physics.env_model import EnvironmentModel
+from qcsope.physics.environment import EnvironmentSample
+
+__all__ = [
+    "CZ_BAR_FRACTION",
+    "GateModelLayout",
+    "LayerPlan",
+    "PostselectedProgram",
+    "compile_postselected",
+    "gate_model_layout",
+    "lower_gate_model",
+]
+
+#: Ralph CZ 的 bar 透射（1/3）/ bar transmission of the Ralph CZ couplers
+CZ_BAR_FRACTION = 1.0 / 3.0
+COMPILER_ROUTE = "postselected_cz"
+_MAX_ROTATION_INFIDELITY = 1e-6
+ComplexArray = NDArray[np.complex128]
+
+
+# ------------------------------------------------------------------------------------- layout
+@dataclass(frozen=True)
+class GateModelLayout:
+    """``gate_model`` 區塊 / the device's ``gate_model`` block.
+
+    Attributes:
+        sources: 每個 qubit 的光源 / source per qubit.
+        heralds: 預告探測器（SPDC；QD 為空）/ herald detectors.
+        detectors: 每個 qubit 的 (rail 0, rail 1) 探測器 / rail detectors per qubit.
+        layers: ``(kind, cells)``；旋轉格 ``{mzi, ps}``，CZ 格 ``{control, target, coupler, attenuator_c,
+            attenuator_t}`` / layers of cells.
+    """
+
+    sources: tuple[str, ...]
+    heralds: tuple[str, ...]
+    detectors: tuple[tuple[str, str], ...]
+    layers: tuple[tuple[str, tuple[Mapping[str, Any], ...]], ...]
+
+    @property
+    def n_qubits(self) -> int:
+        return len(self.sources)
+
+    @property
+    def n_cz_layers(self) -> int:
+        return sum(1 for k, _ in self.layers if k == "cz")
+
+    def components(self) -> tuple[str, ...]:
+        """所有可程式元件 / every programmable component."""
+        out: list[str] = []
+        for _, cells in self.layers:
+            for c in cells:
+                out.extend(str(v) for k, v in c.items() if k not in ("control", "target"))
+        return tuple(out)
+
+
+def gate_model_layout(rd: RealizedDevice) -> GateModelLayout:
+    """讀取並檢查 ``gate_model`` 區塊 / read and check the ``gate_model`` block.
+
+    Raises:
+        CompileError: COMP-E060（沒有區塊或格式錯誤）/ missing or malformed block.
+    """
+    raw = rd.device.raw.get("gate_model")
+    if not isinstance(raw, Mapping):
+        raise CompileError(
+            "COMP-E060",
+            "裝置沒有 gate_model 區塊，無法走 postselected CZ 路線",
+            "the device has no gate_model block, so the post-selected CZ route is unavailable",
+            "使用 devices/photonic/p1_postselected_cz.qhdl.yaml",
+            "use devices/photonic/p1_postselected_cz.qhdl.yaml",
+        )
+    comps = rd.device.components
+    qubits = list(raw.get("qubits") or [])
+    sources = tuple(str(q["source"]) for q in qubits)
+    heralds = tuple(str(q["herald"]) for q in qubits if q.get("herald"))
+    dets = tuple((str(q["detectors"][0]), str(q["detectors"][1])) for q in qubits)
+    layers = tuple(
+        (str(layer["kind"]), tuple(dict(c) for c in layer["cells"])) for layer in raw.get("layers") or []
+    )
+    lay = GateModelLayout(sources, heralds, dets, layers)
+    missing = [
+        c for c in (*sources, *heralds, *(d for p in dets for d in p), *lay.components()) if c not in comps
+    ]
+    if missing:
+        raise CompileError(
+            "COMP-E060",
+            f"gate_model 參照不存在的元件：{', '.join(sorted(set(missing)))}",
+            f"gate_model refers to missing components: {', '.join(sorted(set(missing)))}",
+        )
+    if not layers or layers[0][0] != "rotation" or layers[-1][0] != "rotation":
+        raise CompileError(
+            "COMP-E060",
+            "gate_model 的第一層與最後一層必須是旋轉層",
+            "the first and last gate_model layers must be rotation layers",
+        )
+    return lay
+
+
+# ------------------------------------------------------------------------------------- lowering
+@dataclass(frozen=True)
+class LayerPlan:
+    """一層的編譯結果 / the compiled plan of one layer.
+
+    Attributes:
+        kind: ``rotation`` 或 ``cz``。
+        rotations: 旋轉層：每個 qubit 的目標旋轉（不含併入的局部相位）/ target rotation per qubit.
+        active: CZ 層：是否使用（否則直通）/ whether the CZ cell is used (else pass-through).
+        local_phases: CZ 層：已知模型預測的局部相位（併入下一層）/ local phases folded into the next layer.
+        predicted_success: CZ 層：已知模型預測的每個基底態符合機率 / predicted coincidence probability per
+            basis input.
+        cz_phase_error: CZ 層：arg(D₁₁D₀₀ / D₀₁D₁₀) 與目標（π 或 0）的差 / CZ phase error.
+        infidelity: 旋轉層：每個 qubit 的合成過程不保真度 / synthesis process infidelity per qubit.
+    """
+
+    kind: str
+    rotations: tuple[Rotation, ...] = ()
+    active: bool = False
+    local_phases: tuple[float, ...] = ()
+    predicted_success: tuple[float, ...] = ()
+    cz_phase_error: float = 0.0
+    infidelity: tuple[float, ...] = ()
+
+
+def lower_gate_model(
+    circuit: QuantumCircuit | LogicalIR,
+) -> tuple[LogicalIR, list[tuple[Rotation, ...]], list[tuple[int, int]], dict[int, int]]:
+    """P1–P2：旋轉段、CZ 序列與量測對應 / rotation segments, CZ list and measurement map.
+
+    Returns:
+        (logical IR, 旋轉段（長度 = CZ 數 + 1）, CZ 的 (control, target), qubit → clbit)。
+
+    Raises:
+        CompileError: COMP-E001（未知閘）、COMP-E020（量測後還有操作、reset、古典控制）/ unknown gate;
+            operations after measurement, reset or classical control.
+    """
+    ir = circuit.to_ir() if isinstance(circuit, QuantumCircuit) else circuit
+    n = ir.n_qubits
+    pending = [Rotation() for _ in range(n)]
+    segments: list[tuple[Rotation, ...]] = []
+    czs: list[tuple[int, int]] = []
+    measured: dict[int, int] = {}
+    for lop in ir.ops:
+        if lop.name in ("reset", "rz_if"):
+            raise CompileError(
+                "COMP-E020",
+                f"postselected CZ 路線不支援 '{lop.name}'（沒有 feed-forward）",
+                f"the post-selected CZ route does not support '{lop.name}' (no feed-forward)",
+            )
+        for op in expand_macros(lop):
+            if op.name == "barrier":
+                continue
+            if any(w in measured for w in op.qubits):
+                raise CompileError(
+                    "COMP-E020",
+                    f"'{op.name}' 在量測之後；postselected CZ 路線只支援末端量測",
+                    f"'{op.name}' follows a measurement; the post-selected CZ route supports terminal "
+                    "measurements only",
+                )
+            if op.name == "cz":
+                segments.append(tuple(pending))
+                pending = [Rotation() for _ in range(n)]
+                a, b = op.qubits
+                czs.append((min(a, b), max(a, b)))  # CZ 對稱 / CZ is symmetric
+            elif op.name == "measure":
+                measured[op.qubits[0]] = op.clbits[0] if op.clbits else op.qubits[0]
+            else:
+                w = op.qubits[0]
+                pending[w] = pending[w].then(rotation_of(op))
+    segments.append(tuple(pending))
+    return ir, segments, czs, measured
+
+
+# ----------------------------------------------------------------------------------- matrices
+def _su2(r: Rotation) -> ComplexArray:
+    """四元數 → 2×2（編譯器內部的目標，物理引擎不使用）/ quaternion → 2×2 target (compiler only)."""
+    w, x, y, z = r.w, r.x, r.y, r.z
+    return np.array([[w - 1j * z, -y - 1j * x], [y - 1j * x, w + 1j * z]], dtype=np.complex128)
+
+
+def _transfer(
+    known: RealizedDevice, cid: str, values: Mapping[str, float], env: EnvironmentSample, lam: float
+) -> ComplexArray:
+    """已知模型下元件的模式轉換矩陣 / the component's transfer matrix in the known model."""
+    params = component_params(known, cid)
+    for name, v in values.items():
+        base = params.get(name)
+        params[name] = (
+            replace(base, value_si=float(v), source_layer="runtime")
+            if base is not None
+            else _param(cid, name, float(v))
+        )
+        if name.endswith(".power"):
+            params.pop(name.replace(".power", ".target"), None)  # 以功率驅動 / driven by power
+    act = build_component(known, cid).derive_dynamics(params, env, lam)
+    if not isinstance(act, ModeTransfer):
+        raise CompileError(
+            "COMP-E060", f"{cid} 不是被動光學元件", f"{cid} is not a passive optical component"
+        )
+    return np.asarray(act.matrix, dtype=np.complex128)
+
+
+def _power_range(known: RealizedDevice, mzi: str) -> tuple[float, float]:
+    fv = known.device.components[mzi].layer("design").get("control.internal_phase")
+    return fv.range_si if fv is not None and fv.range_si is not None else (0.0, 0.1)
+
+
+def _mzi(
+    known: RealizedDevice, mzi: str, p_int: float, p_ext: float, env: EnvironmentSample, lam: float
+) -> ComplexArray:
+    return _transfer(known, mzi, {"internal_phase.power": p_int, "external_phase.power": p_ext}, env, lam)
+
+
+def _synth_bar(
+    known: RealizedDevice, mzi: str, fraction: float, env: EnvironmentSample, lam: float
+) -> tuple[float, ComplexArray, float]:
+    """內部相位功率使 bar 透射比 = fraction（外部相位 0）/ internal power giving the bar fraction.
+
+    Returns:
+        (功率, 轉換矩陣, |殘差|) / (power, transfer matrix, residual).
+    """
+    lo, hi = _power_range(known, mzi)
+
+    def ratio(p: float) -> float:
+        m = _mzi(known, mzi, p, 0.0, env, lam)
+        a, b = abs(m[0, 0]) ** 2, abs(m[1, 0]) ** 2
+        return float(a / (a + b)) if a + b > 0 else 0.0
+
+    grid = np.linspace(lo, hi, 241)
+    vals = np.array([ratio(float(p)) for p in grid])
+    i = int(np.argmin(np.abs(vals - fraction) + 1e-3 * grid / max(hi, 1e-12)))
+
+    def cost(x: NDArray[np.float64]) -> float:
+        return (ratio(float(np.clip(x[0], lo, hi))) - fraction) ** 2
+
+    res = minimize(cost, np.array([grid[i]]), method="Nelder-Mead", options={"xatol": 1e-9, "fatol": 1e-16})
+    p = float(np.clip(res.x[0], lo, hi))
+    return p, _mzi(known, mzi, p, 0.0, env, lam), abs(ratio(p) - fraction)
+
+
+def _static_phase(known: RealizedDevice, ps: str, env: EnvironmentSample, lam: float) -> float:
+    return float(np.angle(_transfer(known, ps, {"target_phase": 0.0}, env, lam)[0, 0]))
+
+
+def _fidelity(u: ComplexArray, m: ComplexArray) -> float:
+    """過程保真度 |tr(U†M)|² / (2 tr(M†M))（對損耗正規化）/ loss-normalized process fidelity."""
+    norm = float(np.real(np.trace(m.conj().T @ m)))
+    return float(abs(np.trace(u.conj().T @ m)) ** 2 / (2.0 * norm)) if norm > 0 else 0.0
+
+
+def _synth_rotation(
+    known: RealizedDevice, mzi: str, ps: str, u: ComplexArray, env: EnvironmentSample, lam: float
+) -> tuple[dict[str, float], float]:
+    """旋轉格：rail 1 輸入相移 β，再經 MZI（外部相位在 rail 0 輸出）/ rotation cell: phase β on the
+    rail-1 input, then the MZI (external phase on the rail-0 output).
+
+    C = M(P_int, P_ext) · diag(1, e^{iβ})；tr(U†C) = A + e^{iβ} B，A = Σ_i conj(U_i0) M_i0、
+    B = Σ_i conj(U_i1) M_i1，最佳 β = arg A − arg B，F = (|A| + |B|)² / (2 tr M†M)。對兩個功率最小化
+    1 − F，加上極小的功率正則項使退化的解（例如 Rz）唯一且取低功率分支。
+    The optimal β is closed-form; 1 − F is minimized over the two powers with a tiny power
+    regularizer so that degenerate solutions (e.g. Rz) are unique and on the low-power branch.
+
+    Returns:
+        (控制量, 過程不保真度) / (controls, process infidelity).
+    """
+    lo, hi = _power_range(known, mzi)
+    span = max(hi - lo, 1e-12)
+
+    def best(m: ComplexArray) -> tuple[float, float]:
+        a = complex(np.sum(np.conj(u[:, 0]) * m[:, 0]))
+        b = complex(np.sum(np.conj(u[:, 1]) * m[:, 1]))
+        norm = float(np.real(np.trace(m.conj().T @ m)))
+        f = (abs(a) + abs(b)) ** 2 / (2.0 * norm) if norm > 0 else 0.0
+        return f, float(np.angle(a) - np.angle(b))
+
+    def cost(x: NDArray[np.float64]) -> float:
+        xi = np.clip(x, lo, hi)
+        f = best(_mzi(known, mzi, float(xi[0]), float(xi[1]), env, lam))[0]
+        return 1.0 - f + 1e-9 * float(xi.sum() - 2 * lo) / span
+
+    g_int = np.linspace(lo, hi, 25)
+    g_ext = np.linspace(lo, hi, 13)
+    trials = sorted((round(cost(np.array([a, b])), 12), a, b) for a in g_int for b in g_ext)[:4]
+    best_x, best_c = np.array([trials[0][1], trials[0][2]]), math.inf
+    for _, a, b in trials:
+        r = minimize(
+            cost, [a, b], method="Nelder-Mead", options={"xatol": 1e-11, "fatol": 1e-15, "maxiter": 4000}
+        )
+        c = round(float(r.fun), 12)
+        if c < best_c:
+            best_c, best_x = c, np.clip(r.x, lo, hi)
+    m = _mzi(known, mzi, float(best_x[0]), float(best_x[1]), env, lam)
+    _, beta = best(m)
+    off = _static_phase(known, ps, env, lam)
+    cmd = (beta - off) % (2.0 * math.pi)
+    # 以已知模型驗證（含相移器的實際響應）/ verify with the phase shifter's actual known response
+    p = _transfer(known, ps, {"target_phase": cmd}, env, lam)[0, 0]
+    cell = m @ np.diag([1.0, p]).astype(np.complex128)
+    inf = 1.0 - _fidelity(u, cell)
+    return {
+        f"{mzi}.internal_phase.power": float(best_x[0]),
+        f"{mzi}.external_phase.power": float(best_x[1]),
+        f"{ps}.target_phase": float(cmd),
+    }, max(inf, 0.0)
+
+
+def _cz_diagonal(a: ComplexArray, b: ComplexArray, m: ComplexArray) -> ComplexArray:
+    """CZ 格在符合子空間的對角 Kraus（|c t⟩ = 00, 01, 10, 11）/ coincidence-subspace diagonal.
+
+    c、t 的 rail 0 經衰減器 a、b 的 in0 → out0；兩個 rail 1 進 m（in0 = c1、in1 = t1）。|11⟩ 的振幅為
+    m 的 2×2 permanent（兩光子各自留在一軌）。/ rails 0 pass the attenuators; both rails 1 meet in m, and
+    the |11⟩ amplitude is the permanent of m.
+    """
+    return np.array(
+        [a[0, 0] * b[0, 0], a[0, 0] * m[1, 1], m[0, 0] * b[0, 0], m[0, 0] * m[1, 1] + m[0, 1] * m[1, 0]],
+        dtype=np.complex128,
+    )
+
+
+# ------------------------------------------------------------------------------------- program
+@dataclass(frozen=True)
+class PostselectedProgram:
+    """編譯後的 postselected CZ 程式 / a compiled post-selected CZ program.
+
+    Attributes:
+        logical_ir: 輸入電路 / the input circuit.
+        physical_ir: 供 T0 執行器使用的 PIR / the PIR for the T0 executor.
+        layout: 裝置的 gate_model / the device's gate_model.
+        layers: 每層的編譯結果 / per-layer plans.
+        n_cz: 電路使用的 CZ 數 / CZs used by the circuit.
+        diagnostics: 警告 / warnings.
+    """
+
+    logical_ir: LogicalIR
+    physical_ir: PhysicalIR
+    layout: GateModelLayout
+    layers: tuple[LayerPlan, ...]
+    n_cz: int
+    diagnostics: tuple[str, ...] = ()
+    metadata: dict[str, Any] = field(default_factory=dict)
+
+    @property
+    def ideal_success_probability(self) -> float:
+        """理想 CZ 的符合機率 (1/9)^n_CZ / ideal coincidence probability."""
+        return float(CZ_BAR_FRACTION ** (2 * self.n_cz))
+
+    def resources(self) -> dict[str, int | float]:
+        """硬體用量 / hardware resources."""
+        lay = self.layout
+        n_mzi = sum(len(cells) * (1 if k == "rotation" else 3) for k, cells in lay.layers)
+        return {
+            "photons": lay.n_qubits,
+            "sources": lay.n_qubits,
+            "detectors": 2 * lay.n_qubits + len(lay.heralds),
+            "mzis": n_mzi,
+            "phase_shifters": sum(len(cells) for k, cells in lay.layers if k == "rotation"),
+            "cz_cells_used": self.n_cz,
+            "fusions": 0,
+            "feedforward": 0,
+            "ideal_success_probability": self.ideal_success_probability,
+        }
+
+
+def compile_postselected(
+    circuit: QuantumCircuit | LogicalIR,
+    device: RealizedDevice,
+    options: Any = None,
+) -> PostselectedProgram:
+    """編譯到 postselected CZ 晶片（只用控制系統的已知模型）/ compile onto the post-selected CZ chip.
+
+    Raises:
+        CompileError: COMP-E060（裝置不支援）、COMP-E061（CZ 太多或 qubit 不符）、COMP-E001／COMP-E020
+            （降階）/ unsupported device, too many CZs or qubits, lowering.
+    """
+    del options
+    known = device.known()
+    lay = gate_model_layout(known)
+    ir, segments, czs, measured = lower_gate_model(circuit)
+    n = ir.n_qubits
+    if n > lay.n_qubits:
+        raise CompileError(
+            "COMP-E061",
+            f"電路有 {n} 個 qubit，晶片只有 {lay.n_qubits} 個",
+            f"the circuit has {n} qubits, the chip has {lay.n_qubits}",
+        )
+    cz_cells = [cells[0] for k, cells in lay.layers if k == "cz"]
+    if len(czs) > len(cz_cells):
+        raise CompileError(
+            "COMP-E061",
+            f"電路需要 {len(czs)} 個 CZ，晶片只有 {len(cz_cells)} 個 CZ 層",
+            f"the circuit needs {len(czs)} CZs, the chip has {len(cz_cells)} CZ layers",
+            "簡化電路或使用 FBQC 路線",
+            "simplify the circuit or use the FBQC route",
+        )
+    for (a, b), cell in zip(czs, cz_cells, strict=False):
+        if (a, b) != (int(cell["control"]), int(cell["target"])):
+            raise CompileError(
+                "COMP-E061",
+                f"CZ({a},{b}) 不在晶片的 CZ 格 ({cell['control']},{cell['target']})",
+                f"CZ({a},{b}) does not match the chip's CZ cell ({cell['control']},{cell['target']})",
+            )
+    env = EnvironmentModel.from_device(known).nominal()
+    lam = _wavelength(known, lay.sources[0], env)
+    # 旋轉段對應到旋轉層：未用的 CZ 層直通，其後的旋轉段為恆等 / map segments onto rotation layers
+    n_rot = sum(1 for k, _ in lay.layers if k == "rotation")
+    ident = tuple(Rotation() for _ in range(lay.n_qubits))
+    pad = [tuple(list(s) + [Rotation()] * (lay.n_qubits - n)) for s in segments]
+    rot_targets: list[tuple[Rotation, ...]] = [*pad[:-1], *([ident] * (n_rot - len(pad))), pad[-1]]
+    controls: dict[str, float] = {}
+    plans: list[LayerPlan] = []
+    diags: list[str] = []
+    frame = [0.0] * lay.n_qubits  # 待併入的 rail 1 局部相位 / pending rail-1 local phase per qubit
+    i_rot = i_cz = 0
+    for kind, cells in lay.layers:
+        if kind == "rotation":
+            targets = rot_targets[i_rot]
+            infs = []
+            for q, cell in enumerate(cells):
+                u = _su2(targets[q]) @ np.diag([1.0, np.exp(-1j * frame[q])]).astype(np.complex128)
+                ctrl, inf = _synth_rotation(known, str(cell["mzi"]), str(cell["ps"]), u, env, lam)
+                if inf > _MAX_ROTATION_INFIDELITY:
+                    diags.append(
+                        f"COMP-W060: {cell['mzi']} 旋轉只能近似（不保真度 {inf:.2e}）/ rotation only approximately "
+                        f"reachable (infidelity {inf:.2e})"
+                    )
+                controls.update(ctrl)
+                infs.append(inf)
+            frame = [0.0] * lay.n_qubits
+            plans.append(LayerPlan("rotation", targets, infidelity=tuple(infs)))
+            i_rot += 1
+        else:
+            cell = cells[0]
+            active = i_cz < len(czs)
+            frac = CZ_BAR_FRACTION if active else 1.0
+            mats = {}
+            for role in ("attenuator_c", "attenuator_t", "coupler"):
+                cid = str(cell[role])
+                p, m, resid = _synth_bar(known, cid, frac, env, lam)
+                if resid > 1e-6:
+                    diags.append(
+                        f"COMP-W061: {cid} 的分光比殘差 {resid:.2e} / split-ratio residual {resid:.2e}"
+                    )
+                controls[f"{cid}.internal_phase.power"] = p
+                controls[f"{cid}.external_phase.power"] = 0.0
+                mats[role] = m
+            d = _cz_diagonal(mats["attenuator_c"], mats["attenuator_t"], mats["coupler"])
+            c, t = int(cell["control"]), int(cell["target"])
+            frame[c] += float(np.angle(d[2] / d[0]))
+            frame[t] += float(np.angle(d[1] / d[0]))
+            chi = float(np.angle(d[3] * d[0] / (d[1] * d[2])))
+            err = abs(math.remainder(chi - (math.pi if active else 0.0), 2 * math.pi))
+            plans.append(
+                LayerPlan(
+                    "cz",
+                    active=active,
+                    local_phases=(frame[c], frame[t]),
+                    predicted_success=tuple(float(abs(x) ** 2) for x in d),
+                    cz_phase_error=err,
+                )
+            )
+            i_cz += 1
+    if len(czs) >= 2:
+        diags.append(
+            "COMP-W062: 串接的 postselected CZ：前一個 CZ 的失敗事件（光子聚束）可在後一個 CZ 回到符合子空間，"
+            "符合計數不再保證閘成功 / cascaded post-selected CZs: failure events (photon bunching) of an "
+            "earlier CZ can re-enter the coincidence subspace at a later CZ, so a coincidence no longer "
+            "guarantees the gates succeeded"
+        )
+    pir = _schedule(known, lay, controls, measured, n, ir, env, lam)
+    meta = {
+        "route": COMPILER_ROUTE,
+        "n_cz": len(czs),
+        "rotation_infidelity_max": max((x for p in plans for x in p.infidelity), default=0.0),
+        "cz_phase_error_max": max((p.cz_phase_error for p in plans if p.kind == "cz"), default=0.0),
+    }
+    return PostselectedProgram(ir, pir, lay, tuple(plans), len(czs), tuple(diags), meta)
+
+
+def _wavelength(known: RealizedDevice, source: str, env: EnvironmentSample) -> float:
+    act = build_component(known, source).derive_dynamics(component_params(known, source), env, 925e-9)
+    assert isinstance(act, SourceEmission)
+    return float(act.wavelength_m)
+
+
+def _schedule(
+    known: RealizedDevice,
+    lay: GateModelLayout,
+    controls: Mapping[str, float],
+    measured: Mapping[int, int],
+    n: int,
+    ir: LogicalIR,
+    env: EnvironmentSample,
+    lam: float,
+) -> PhysicalIR:
+    """P6：觸發、偵測視窗與解碼 / triggers, detection windows and decoding."""
+    from qcsope.compiler.compile import COMPILER_VERSION, CompileOptions
+
+    settings: list[StaticSetting] = []
+    runtime = known.device.runtime_state()
+    for key, v in sorted(controls.items()):
+        cid, fld = key.split(".", 1)
+        unit = "rad" if fld.endswith("target_phase") else "W"
+        settings.append(StaticSetting(cid, fld, float(v), unit))
+        runtime.set(key, float(v), 0.0)
+    nb = NetworkBuilder(known, runtime, env, lam)
+    instr: list[Instruction] = [Instruction(0, 0.0, "trigger_source", s) for s in lay.sources]
+    starts: list[PortMode] = []
+    emit = 0.0
+    for s in lay.sources:
+        em = nb.action(s)
+        assert isinstance(em, SourceEmission)
+        emit = max(emit, em.emission_delay_s)
+        starts.extend(PortMode(f"{s}.{m}", em.polarization.get(m, "")) for m in em.modes_out)
+    net = nb.network(starts)
+    arrival: dict[str, float] = {}
+    for label, d in zip(net.modes_out, net.delays_s, strict=True):
+        arrival.setdefault(label.split(":", 1)[0], float(d))
+    slot_s = 1.0 / known.device.f_rep_hz if known.device.f_rep_hz else 12.5e-9
+    width_min = CompileOptions().detection_window_s
+    for det in (*(d for pair in lay.detectors for d in pair), *lay.heralds):
+        resp = nb.action(det)
+        assert isinstance(resp, DetectorResponse)
+        width = max(width_min, 10.0 * resp.jitter_sigma_s)
+        t_arr = emit + arrival.get(det, 0.0)
+        slot = int(t_arr // slot_s)
+        instr.append(
+            Instruction(slot, t_arr - slot * slot_s - width / 2.0, "detect_window", det, None, None, width)
+        )
+    bits = tuple(LogicalBit(measured[q], "dual_rail", lay.detectors[q]) for q in range(n) if q in measured)
+    return PhysicalIR(
+        device_hash=known.device.hash(),
+        clock_source=str((known.device.raw.get("timing") or {}).get("clock_source", "pump_laser")),
+        slot_s=slot_s,
+        static_settings=tuple(settings),
+        instructions=tuple(instr),
+        logical_bits=tuple(sorted(bits, key=lambda b: b.clbit)),
+        heralds=lay.heralds,
+        metadata={
+            "compiler_version": COMPILER_VERSION,
+            "route": COMPILER_ROUTE,
+            "encoding": "dual_rail",
+            "circuit": ir.name,
+            "logical_ops": len(ir.ops),
+            "wavelength_m": lam,
+            "compiled_with_known_answer": bool(ir.metadata.get("compiled_with_known_answer", False)),
+        },
+    )
