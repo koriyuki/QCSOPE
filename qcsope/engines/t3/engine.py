@@ -1,0 +1,178 @@
+"""T3 邏輯引擎：批次軌跡態向量（spec §8.5）/ the T3 logical engine: batched trajectory state vectors.
+
+每個邏輯操作 = 理想邏輯動作（:mod:`qcsope.gatedefs`）∘ 邏輯錯誤通道。Pauli 通道以軌跡抽樣精確表示：
+每個 shot 一條態向量，所有 shot 一起向量化（``psi[S, 2, …, 2]``，qubit q 在軸 q + 1，qubit 0 為
+最高位）。中途量測、``reset`` 與古典控制的 ``rz_if`` 逐 shot 處理。
+Each logical op = ideal logical action ∘ logical error channel. Pauli channels are represented
+exactly by trajectory sampling: one state vector per shot, vectorized over shots. Mid-circuit
+measurement, ``reset`` and the classically controlled ``rz_if`` are handled per shot.
+
+這是唯一允許「理想閘 + 錯誤通道」的執行層；呼叫者 MUST 在 manifest 記錄
+``abstraction_level = "logical"``。This is the only tier allowed to use "ideal gate + error channel";
+callers MUST record ``abstraction_level = "logical"``.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Callable, Sequence
+from dataclasses import dataclass
+from typing import Any
+
+import numpy as np
+from numpy.typing import NDArray
+
+from qcsope.engines.t3.pauli import PauliChannel
+from qcsope.frontend.ir import LogicalIR, LogicalOp
+from qcsope.gatedefs import gate_matrix
+
+__all__ = ["NoiseFn", "T3Engine", "T3Run"]
+
+#: (op 索引, op) → [(qubits, 通道)]：在該 op 之後（量測與 reset 為之前）套用 / channels applied
+#: after the op (before it for measure and reset).
+NoiseFn = Callable[[int, LogicalOp], Sequence[tuple[tuple[int, ...], PauliChannel]]]
+
+_SINGLE = {"h", "x", "y", "z", "s", "sdg", "t", "tdg", "rx", "ry", "rz", "u"}
+_BEFORE = {"measure", "reset"}
+
+
+@dataclass(frozen=True)
+class T3Run:
+    """T3 的原始輸出 / raw T3 output.
+
+    Attributes:
+        bits: [shots, n_clbits] 的 0/1 / measured bits.
+        error_events: 每個 shot 抽到的非恆等 Pauli 數 / non-identity Paulis drawn per shot.
+    """
+
+    bits: NDArray[np.int8]
+    error_events: NDArray[np.int64]
+
+
+class T3Engine:
+    """批次軌跡 T3 引擎 / batched-trajectory T3 engine."""
+
+    def __init__(self, rng: np.random.Generator, max_qubits: int = 12) -> None:
+        self.rng = rng
+        self.max_qubits = int(max_qubits)
+
+    # -- state helpers ----------------------------------------------------------------------------------
+    @staticmethod
+    def _sl(n: int, fixed: dict[int, int], shots: slice | NDArray[np.bool_] = slice(None)) -> Any:
+        idx: list[Any] = [shots]
+        idx.extend(fixed.get(q, slice(None)) for q in range(n))
+        return tuple(idx)
+
+    @staticmethod
+    def _apply_1q(psi: NDArray[np.complex128], q: int, u: NDArray[np.complex128]) -> NDArray[np.complex128]:
+        out = np.tensordot(u, psi, axes=([1], [q + 1]))
+        return np.moveaxis(out, 0, q + 1)
+
+    def _controlled_x(self, psi: NDArray[np.complex128], controls: Sequence[int], target: int) -> None:
+        n = psi.ndim - 1
+        fixed = {c: 1 for c in controls}
+        a = self._sl(n, {**fixed, target: 0})
+        b = self._sl(n, {**fixed, target: 1})
+        tmp = psi[a].copy()
+        psi[a] = psi[b]
+        psi[b] = tmp
+
+    def _controlled_z(self, psi: NDArray[np.complex128], qubits: Sequence[int]) -> None:
+        n = psi.ndim - 1
+        psi[self._sl(n, {q: 1 for q in qubits})] *= -1.0
+
+    def _pauli(self, psi: NDArray[np.complex128], q: int, digit: NDArray[np.int64]) -> None:
+        """逐 shot 套用 Pauli（數字 0..3 = I, X, Y, Z；忽略整體相位）/ per-shot Pauli (phase ignored)."""
+        n = psi.ndim - 1
+        flip = (digit == 1) | (digit == 2)
+        phase = (digit == 2) | (digit == 3)
+        if flip.any():
+            psi[flip] = np.flip(psi[flip], axis=q + 1)
+        if phase.any():
+            psi[self._sl(n, {q: 1}, phase)] *= -1.0
+
+    def _measure(self, psi: NDArray[np.complex128], q: int) -> NDArray[np.int8]:
+        n = psi.ndim - 1
+        one = psi[self._sl(n, {q: 1})]
+        p1 = np.sum(np.abs(one.reshape(one.shape[0], -1)) ** 2, axis=1)
+        tot = np.sum(np.abs(psi.reshape(psi.shape[0], -1)) ** 2, axis=1)
+        p1 = np.clip(p1 / np.maximum(tot, 1e-300), 0.0, 1.0)
+        b = (self.rng.random(psi.shape[0]) < p1).astype(np.int8)
+        psi[self._sl(n, {q: 0}, b == 1)] = 0.0
+        psi[self._sl(n, {q: 1}, b == 0)] = 0.0
+        norm = np.sqrt(np.where(b == 1, p1, 1.0 - p1) * tot)
+        psi /= np.maximum(norm, 1e-300).reshape((-1,) + (1,) * n)
+        return b
+
+    # -- run -------------------------------------------------------------------------------------------
+    def run(self, ir: LogicalIR, shots: int, noise: NoiseFn | None = None) -> T3Run:
+        """執行邏輯電路 / run a logical circuit.
+
+        Raises:
+            ValueError: qubit 太多、未知操作，或 ``rz_if`` 讀取尚未量測的 clbit / too many qubits, an
+                unknown op, or ``rz_if`` on an unmeasured clbit.
+        """
+        n = ir.n_qubits
+        if n > self.max_qubits:
+            raise ValueError(f"T3 supports ≤ {self.max_qubits} logical qubits / T3 最多 {self.max_qubits} 個")
+        s = int(shots)
+        psi = np.zeros((s,) + (2,) * n, dtype=np.complex128)
+        psi[(slice(None),) + (0,) * n] = 1.0
+        bits = np.zeros((s, ir.n_clbits), dtype=np.int8)
+        measured = np.zeros(ir.n_clbits, dtype=bool)
+        events = np.zeros(s, dtype=np.int64)
+
+        def inject(i: int, op: LogicalOp) -> None:
+            if noise is None:
+                return
+            for qs, ch in noise(i, op):
+                if ch.error_probability <= 0.0:
+                    continue
+                dg = ch.sample(self.rng, s)
+                events[:] += np.any(dg > 0, axis=1)
+                for k, q in enumerate(qs):
+                    if np.any(dg[:, k]):
+                        self._pauli(psi, q, dg[:, k])
+
+        for i, op in enumerate(ir.ops):
+            name = op.name
+            if name == "barrier":
+                continue
+            if name in _BEFORE:
+                inject(i, op)
+            if name in _SINGLE:
+                psi = self._apply_1q(psi, op.qubits[0], gate_matrix(name, tuple(op.params)))
+            elif name == "rz_if":
+                c = op.clbits[0]
+                if not measured[c]:
+                    raise ValueError(f"rz_if 讀取尚未量測的 clbit {c} / unmeasured clbit")
+                on = bits[:, c] == 1
+                if on.any():
+                    sub = self._apply_1q(psi[on], op.qubits[0], gate_matrix("rz", (float(op.params[0]),)))
+                    psi[on] = sub
+            elif name in ("cx", "ccx"):
+                self._controlled_x(psi, op.qubits[:-1], op.qubits[-1])
+            elif name in ("cz", "ccz"):
+                self._controlled_z(psi, op.qubits)
+            elif name == "swap":
+                a, b = op.qubits
+                psi = np.swapaxes(psi, a + 1, b + 1).copy()
+            elif name == "cswap":
+                c, a, b = op.qubits
+                self._controlled_x(psi, (c, a), b)
+                self._controlled_x(psi, (c, b), a)
+                self._controlled_x(psi, (c, a), b)
+            elif name == "measure":
+                q = op.qubits[0]
+                c = op.clbits[0] if op.clbits else q
+                bits[:, c] = self._measure(psi, q)
+                measured[c] = True
+            elif name == "reset":
+                q = op.qubits[0]
+                outcome = self._measure(psi, q)
+                if outcome.any():
+                    self._pauli(psi, q, outcome.astype(np.int64))
+            else:
+                raise ValueError(f"T3 does not know op {name!r} / T3 不認識操作 {name!r}")
+            if name not in _BEFORE:
+                inject(i, op)
+        return T3Run(bits, events)

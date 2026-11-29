@@ -72,3 +72,37 @@ def test_dn_dt_zero_makes_hadamard_unreachable(preset: str | None) -> None:
     with pytest.raises(CompileError) as exc:
         b.compile(h_circuit())
     assert exc.value.code == "COMP-E050"
+
+
+def test_forbid_ideal_allows_the_t3_engine_started_by_a_backend(monkeypatch: pytest.MonkeyPatch) -> None:
+    """T3 是唯一允許理想閘的執行層（§8.5）：即使由後端啟動，T3 引擎的呼叫也允許；物理層經由
+    validation 呼叫仍然禁止。T3 is the one tier allowed ideal gates (§8.5), even when a backend starts
+    it; a physical tier going through validation is still refused."""
+    monkeypatch.setenv("QCSOPE_FORBID_IDEAL", "1")
+    ns: dict[str, object] = {"__name__": "qcsope.backends.fake_t3_entry"}
+    inner: dict[str, object] = {"__name__": "qcsope.engines.t3.fake_engine", "gatedefs": gatedefs}
+    exec("def apply():\n    return gatedefs.gate_matrix('t')\n", inner)
+    ns["apply"] = inner["apply"]
+    exec("def run():\n    return apply()\n", ns)
+    assert ns["run"]() is not None  # type: ignore[operator]
+    via: dict[str, object] = {"__name__": "qcsope.validation.fake", "gatedefs": gatedefs}
+    exec("def helper():\n    return gatedefs.gate_matrix('h')\n", via)
+    phys: dict[str, object] = {"__name__": "qcsope.physics.fake", "helper": via["helper"]}
+    exec("def leak():\n    return helper()\n", phys)
+    with pytest.raises(IdealLeakError):
+        phys["leak"]()  # type: ignore[operator]
+
+
+def test_t3_backend_runs_with_forbid_ideal(monkeypatch: pytest.MonkeyPatch) -> None:
+    """有 QEC 的 T3 執行在 QCSOPE_FORBID_IDEAL=1 下可運作 / a T3 run works with QCSOPE_FORBID_IDEAL=1."""
+    from fbqc_helpers import bell, p2_backend
+
+    from qcsope.backends import VirtualBackend
+    from qcsope.logical import LogicalErrorModel
+
+    monkeypatch.setenv("QCSOPE_FORBID_IDEAL", "1")
+    dev = p2_backend("ideal").device
+    b = VirtualBackend(dev, tier="T3", logical_error_model=LogicalErrorModel.ideal())
+    res = b.run(bell(), 200, seed=3).result()
+    assert set(res.counts) <= {"00", "11"}
+    assert res.manifest["abstraction_level"] == "logical"

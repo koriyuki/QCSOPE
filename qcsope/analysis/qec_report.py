@@ -25,12 +25,10 @@ from qcsope.compiler.modules import ModuleInstruments
 from qcsope.hardware import RealizedDevice
 from qcsope.physics import component_params
 from qcsope.qec import DeviceQECModel, device_qec_model, memory_experiment
-from qcsope.qec.experiment import crossing_threshold
+from qcsope.qec.experiment import RING6_ERASURE_THRESHOLD, crossing_threshold, threshold_verdict
 from qcsope.results import Estimate
 
 __all__ = ["GroupScan", "QECThresholdReport", "qec_threshold_report"]
-
-RING6_ERASURE_THRESHOLD = 0.1198  # C14（Bartolucci 2023）/ verified literature value
 
 
 @dataclass(frozen=True)
@@ -160,16 +158,7 @@ def _fraction_overrides(rd: RealizedDevice, groups: Sequence[str], x: float) -> 
 
 
 def _verdict(pl: Mapping[int, Estimate], mean_p_erase: float, distances: tuple[int, int]) -> str:
-    """2.5σ（兩個二項估計的合併標準誤，零計數以 1/n 下限）/ a 2.5σ two-sample decision."""
-    a, b = distances
-    se_a = max(pl[a].std_error, 1.0 / max(1, pl[a].n))
-    se_b = max(pl[b].std_error, 1.0 / max(1, pl[b].n))
-    se = math.hypot(se_a, se_b)
-    if pl[b].value + 2.5 * se < pl[a].value:
-        return "below"
-    if pl[b].value > pl[a].value + 2.5 * se or mean_p_erase >= RING6_ERASURE_THRESHOLD or pl[a].value > 0.5:
-        return "above"
-    return "inconclusive"
+    return threshold_verdict(pl, mean_p_erase, distances)
 
 
 def _point(

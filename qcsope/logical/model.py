@@ -1,0 +1,691 @@
+"""邏輯錯誤模型（spec §15）：由 FBQC 記憶實驗推導每個邏輯操作的 Pauli 通道。
+
+Logical error model (spec §15): per-logical-operation Pauli channels derived from FBQC memory
+experiments.
+
+推導 / derivation (``build_logical_error_model``)::
+
+    RealizedDevice ──device_qec_model──▶ fusion / GHZ-3 / switch / delay physics (T0 → T1 → T2)
+        ──d × d × d memory experiment (UF/MWPM, latency feedback)──▶ per-shot failures:
+              primal spatial cut → logical X,  dual spatial cut → logical Z,  both → Y
+              primal / dual time cut → error of a ZZ / XX lattice-surgery parity measurement
+        ──(d+2) run──▶ threshold verdict (QEC-W001 when above)
+        ──mx measurement instrument at π/4 + GHZ-3 Pauli rates──▶ p_inj ──(15-to-1: 35 p³)──▶ T
+        ──run bundles under run_dir──▶ derived_from
+
+建模選擇（皆記錄於 trace）/ modelling choices (all recorded in the trace):
+
+* 一個邏輯週期 = d 層 fusion；idle、H、S 各一個週期（H、S 以晶格變形／量測基底改變實作，錯誤率取
+  同一記憶實驗）/ one logical cycle = d fusion layers; idle, H and S take one cycle each.
+* CNOT = lattice surgery（Horsman et al. 2012）：控制、目標與輔助 patch 各 2 個週期；ZZ／XX 合併的
+  parity 量測錯誤（時間切面失敗）分別造成目標的 X 與控制的 Z；輔助 patch 的 X／Z 型錯誤同樣傳到
+  目標／控制 / CNOT by lattice surgery: 2 cycles; time-cut failures of the ZZ / XX merges give X on
+  the target / Z on the control; the ancilla patch's X / Z errors propagate the same way.
+* 量測 = 一層橫向量測 + 解碼：X 翻轉機率取每層的 primal 失敗率 / transversal measurement: one layer.
+* T = magic state 注入（1 個週期）+ 機率 1/2 的 S 修正（保守地計 1 個週期）；注入態的錯誤
+  p_inj = 在 π/4 基底量測的錯誤（instrument，扣除 erasure 後重試）+ GHZ-3 qubit 的 Pauli 錯誤率總和；
+  twirl 後為 Z 錯誤。15-to-1 蒸餾（Bravyi & Kitaev 2005）：p_out = 35 p³，接受率 1 − 15p。
+  T by injection (1 cycle) + the S correction (1 cycle, conservatively always); p_inj = the error of
+  the π/4-basis measurement instrument (erasures retried) + the GHZ-3 qubit Pauli rates; a Z error
+  after twirling. 15-to-1 distillation: p_out = 35 p³, acceptance 1 − 15p.
+* 不同操作與不同 patch 的邏輯錯誤彼此獨立（丟棄 ``logical_error_temporal_correlation``）/ logical
+  errors are independent between operations and patches.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import math
+from collections.abc import Mapping, Sequence
+from dataclasses import asdict, dataclass, field
+from pathlib import Path
+from typing import Any, Literal
+
+import numpy as np
+
+from qcsope.compiler.modules import ModuleInstruments
+from qcsope.engines.t3.pauli import PauliChannel
+from qcsope.frontend.ir import LogicalIR, LogicalOp
+from qcsope.hardware import RealizedDevice
+from qcsope.logical.lowering import lower_ir, op_cost
+from qcsope.provenance.trace import ApproximationStep, ProvenanceTrace
+from qcsope.provenance.version import qcsope_version
+from qcsope.provenance.vocabulary import PHYSICAL_EFFECTS
+from qcsope.qec.decoders import Decoder, MWPMDecoder, UnionFindDecoder
+from qcsope.qec.experiment import (
+    DeviceQECModel,
+    LogicalFailureSamples,
+    device_qec_model,
+    logical_failure_samples,
+    threshold_verdict,
+)
+from qcsope.qec.lattice import FBQCLattice, Resource, build_fbqc_lattice
+from qcsope.results.result import Estimate
+
+__all__ = [
+    "FACTORY_15TO1_CYCLES",
+    "FACTORY_15TO1_PATCHES",
+    "OP_KEYS",
+    "LogicalErrorModel",
+    "LogicalResourceReport",
+    "PatchCost",
+    "build_logical_error_model",
+    "distill_15to1",
+]
+
+OP_KEYS = ("idle", "h", "s", "cnot", "t", "measure")
+#: 每個操作的邏輯週期數（量測為一層 = 1/d 週期，於建立時換算）/ logical cycles per op.
+_CYCLES = {"idle": 1.0, "h": 1.0, "s": 1.0, "cnot": 2.0, "t": 2.0}
+#: 15-to-1 工廠的大小（建模假設：16 個 patch，6 個週期；與 Litinski 2019 的緊湊區塊同一量級）/
+#: size of a 15-to-1 factory (modelling assumption of the same order as Litinski 2019's blocks).
+FACTORY_15TO1_PATCHES = 16
+FACTORY_15TO1_CYCLES = 6.0
+W001 = "QEC-W001: above threshold — 邏輯錯誤模型由高於閾值的參數得到 / the logical error model comes from above-threshold parameters"
+W002 = "QEC-W002: threshold inconclusive — 碼距 d 與 d+2 的差異不顯著 / d vs d+2 not significant"
+_DECODERS: dict[str, type[Decoder]] = {"union_find": UnionFindDecoder, "mwpm": MWPMDecoder}
+
+
+def distill_15to1(p_in: float) -> tuple[float, float]:
+    """15-to-1 蒸餾（Bravyi & Kitaev, PRA 71, 022316 (2005)）→ (p_out, 接受率) / (p_out, acceptance)."""
+    return min(0.5, 35.0 * p_in**3), max(0.0, 1.0 - 15.0 * p_in)
+
+
+@dataclass(frozen=True)
+class PatchCost:
+    """一個邏輯 patch 在一個週期（d 層）內的硬體用量 / hardware use of one patch for one cycle.
+
+    Attributes:
+        fusions: 物理 fusion 數（(2,2) 編碼時每個編碼 fusion = 4 個）/ physical fusions.
+        photons: 被 fusion 量測的光子數 / photons consumed by fusions.
+        resource_states: 資源態數 / resource states.
+        generators: 同時運作的 GHZ-3 產生器（光源）數，含多工 / concurrent GHZ-3 generators incl.
+            multiplexing.
+        multiplexing: 每個 GHZ-3 位置的產生器數 M / generators per GHZ-3 slot.
+    """
+
+    fusions: int
+    photons: int
+    resource_states: int
+    generators: int
+    multiplexing: int
+
+    @staticmethod
+    def of(lattice: FBQCLattice, multiplexing: int) -> PatchCost:
+        phys = lattice.n_fusions * lattice.photons_per_fusion // 2
+        photons = 2 * phys
+        rs = max(1, lattice.n_resource_states)
+        ghz_per_cycle = photons // 3
+        per_layer = math.ceil(ghz_per_cycle / lattice.rounds)
+        return PatchCost(phys, photons, rs, per_layer * int(multiplexing), int(multiplexing))
+
+
+@dataclass(frozen=True)
+class LogicalResourceReport:
+    """有 QEC 執行的硬體資源（spec §16.2、AC-12.5）/ hardware resources of a run with QEC.
+
+    Attributes:
+        logical_qubits: 邏輯 qubit 數 / logical qubits.
+        peak_patches: 同時存在的 patch 數上限（資料 + lattice surgery 輔助 + 蒸餾工廠）/ peak patches.
+        cycles: 邏輯週期數（依序排程）/ logical cycles (sequential schedule).
+        machine_time_s: 一個 shot 的機器時間 / machine time per shot.
+        photons: fusion 消耗的光子數 / photons consumed by fusions.
+        photons_generated: 含多工的光子產生數 / photons generated including multiplexing.
+        fusions: 物理 fusion 數 / physical fusions.
+        resource_states: 資源態數 / resource states.
+        sources: 同時運作的光源（GHZ-3 產生器）數 / concurrent sources (GHZ-3 generators).
+        t_count: T 閘數 / T gates.
+        magic_states: 注入的 magic state 數（蒸餾時含拒絕）/ injected magic states.
+        distillation: ``"none"`` 或 ``"15to1"``.
+    """
+
+    logical_qubits: int
+    peak_patches: int
+    cycles: float
+    machine_time_s: float
+    photons: float
+    photons_generated: float
+    fusions: float
+    resource_states: float
+    sources: int
+    t_count: int
+    magic_states: float
+    distillation: str
+
+    def to_json(self) -> dict[str, Any]:
+        return asdict(self)
+
+
+@dataclass(frozen=True)
+class LogicalErrorModel:
+    """邏輯錯誤模型（spec §15）/ the logical error model.
+
+    Attributes:
+        per_op: ``"idle"``（每個週期）、``"h"``、``"s"``、``"cnot"``、``"t"``、``"measure"`` 的 Pauli
+            通道 / Pauli channel per logical op.
+        distillation: T 狀態蒸餾 / T-state distillation.
+        time_per_op_s: 每個操作的時間 / time per op.
+        derived_from: 使用的記憶實驗 run bundle id / run-bundle ids of the QEC experiments used.
+        d, resource: 碼距與資源態網路 / distance and network.
+        cycle_s: 一個邏輯週期（d 層）/ one logical cycle.
+        verdict: ``below``、``above``、``inconclusive`` 或 ``ideal``。
+        p_injection: 注入態錯誤率 / injected-state error.
+        p_t: T 閘使用的 magic state 錯誤率（蒸餾後）/ magic-state error after distillation.
+        distillation_acceptance: 15-to-1 的接受率 / 15-to-1 acceptance.
+        injection_attempts: 每次注入的平均嘗試數（erasure 重試）/ mean attempts per injection.
+        patch: 每個 patch·週期的硬體用量 / hardware per patch-cycle.
+        op_sources: 每個操作通道 → run bundle id / channel → bundle ids.
+        traces: 每個操作通道的 provenance trace / provenance trace per channel.
+        summary: 報告用數值 / numbers for reports.
+        bundle_root: run bundle 的根目錄 / bundle root directory.
+        synthesis_epsilon: 任意角度的合成誤差 / synthesis error of arbitrary angles.
+    """
+
+    per_op: Mapping[str, PauliChannel]
+    distillation: Literal["none", "15to1"]
+    time_per_op_s: Mapping[str, float]
+    derived_from: tuple[str, ...]
+    d: int = 3
+    resource: str = "ring6_encoded22"
+    cycle_s: float = 3 * 12.5e-9
+    verdict: str = "ideal"
+    p_injection: float = 0.0
+    p_t: float = 0.0
+    distillation_acceptance: float = 1.0
+    injection_attempts: float = 1.0
+    patch: PatchCost = field(default_factory=lambda: PatchCost(0, 0, 0, 0, 1))
+    op_sources: Mapping[str, tuple[str, ...]] = field(default_factory=dict)
+    traces: Mapping[str, ProvenanceTrace] = field(default_factory=dict)
+    summary: Mapping[str, float] = field(default_factory=dict)
+    bundle_root: str = ""
+    synthesis_epsilon: float = 1e-4
+
+    # -- constructors ------------------------------------------------------------------------------
+    @staticmethod
+    def ideal(
+        d: int = 3,
+        layer_period_s: float = 12.5e-9,
+        resource: Resource = "ring6_encoded22",
+        distillation: Literal["none", "15to1"] = "none",
+    ) -> LogicalErrorModel:
+        """邏輯錯誤率為 0 的模型（AC-12.2 的理想極限）/ the zero-error model (AC-12.2)."""
+        per_op = {k: PauliChannel.identity(2 if k == "cnot" else 1) for k in OP_KEYS}
+        cycle = d * layer_period_s
+        lat = build_fbqc_lattice(d, d, resource)
+        return LogicalErrorModel(
+            per_op,
+            distillation,
+            _times(cycle, d),
+            (),
+            d,
+            resource,
+            cycle,
+            "ideal",
+            patch=PatchCost.of(lat, 1),
+        )
+
+    # -- warnings ----------------------------------------------------------------------------------
+    @property
+    def above_threshold(self) -> bool:
+        return self.verdict == "above"
+
+    def warnings(self) -> tuple[str, ...]:
+        """Result manifest 的警告（spec §15）/ warnings for the result manifest."""
+        if self.verdict == "above":
+            return (W001,)
+        if self.verdict == "inconclusive":
+            return (W002,)
+        return ()
+
+    # -- per-op noise ------------------------------------------------------------------------------
+    def cycles(self, key: str) -> float:
+        return self.time_per_op_s.get(key, 0.0) / self.cycle_s if self.cycle_s > 0 else 0.0
+
+    def _idle(self, cycles: float, cache: dict[float, PauliChannel]) -> PauliChannel:
+        if cycles not in cache:
+            cache[cycles] = self.per_op["idle"].power(cycles)
+        return cache[cycles]
+
+    def op_channels(
+        self, op: LogicalOp, n_qubits: int, cache: dict[float, PauliChannel] | None = None
+    ) -> list[tuple[tuple[int, ...], PauliChannel]]:
+        """一個降階操作的錯誤通道（含其他 qubit 的 idle）/ channels of one lowered op incl. idle."""
+        cache = {} if cache is None else cache
+        cost = op_cost(op, self.synthesis_epsilon)
+        if cost.key == "pauli":
+            return []
+        out: list[tuple[tuple[int, ...], PauliChannel]] = []
+        q = op.qubits
+        if cost.key == "rz_synth":
+            ch = (
+                self.per_op["t"]
+                .power(cost.t_count)
+                .then(PauliChannel.from_xyz(0.0, 0.0, cost.synthesis_error))
+            )
+            out.append(((q[0],), ch))
+            dur = self.cycles("t") * cost.t_count
+        else:
+            ch = self.per_op[cost.key]
+            if cost.s_count:
+                ch = ch.then(self.per_op["s"])
+            out.append((tuple(q), ch))
+            dur = self.cycles(cost.key) + (self.cycles("s") if cost.s_count else 0.0)
+        if dur > 0:
+            idle = self._idle(dur, cache)
+            if idle.error_probability > 0:
+                out.extend(((k,), idle) for k in range(n_qubits) if k not in q)
+        return out
+
+    def noise(self, lowered: LogicalIR) -> Any:
+        """T3 引擎的 noise 函式 / the noise function for the T3 engine."""
+        cache: dict[float, PauliChannel] = {}
+        per = [self.op_channels(op, lowered.n_qubits, cache) for op in lowered.ops]
+
+        def fn(i: int, op: LogicalOp) -> list[tuple[tuple[int, ...], PauliChannel]]:
+            del op
+            return per[i]
+
+        return fn
+
+    # -- time and resources ------------------------------------------------------------------------
+    def op_time_s(self, op: LogicalOp) -> float:
+        cost = op_cost(op, self.synthesis_epsilon)
+        if cost.key == "pauli":
+            return 0.0
+        if cost.key == "rz_synth":
+            return self.time_per_op_s["t"] * cost.t_count
+        return self.time_per_op_s[cost.key] + (self.time_per_op_s["s"] if cost.s_count else 0.0)
+
+    def total_resources(self, circuit: LogicalIR) -> LogicalResourceReport:
+        """電路的硬體資源（依序排程；所有邏輯 qubit 全程存在）/ resources of a circuit (sequential
+        schedule; all logical qubits live throughout)."""
+        low = circuit if circuit.metadata.get("lowered_to") == "clifford+t" else lower_ir(circuit)[0]
+        n = low.n_qubits
+        patch_cycles = 0.0
+        cycles = 0.0
+        t_count = 0
+        has_cnot = False
+        for op in low.ops:
+            cost = op_cost(op, self.synthesis_epsilon)
+            c = self.op_time_s(op) / self.cycle_s if self.cycle_s > 0 else 0.0
+            cycles += c
+            extra = 1 if cost.key == "cnot" else 0
+            has_cnot |= cost.key == "cnot"
+            patch_cycles += c * (n + extra)
+            t_count += cost.t_count
+        magic = t_count * self.injection_attempts
+        factories = 0
+        if self.distillation == "15to1" and t_count:
+            per_t = 15.0 / max(self.distillation_acceptance, 1e-12)
+            magic = t_count * per_t * self.injection_attempts
+            patch_cycles += t_count * per_t / 15.0 * FACTORY_15TO1_PATCHES * FACTORY_15TO1_CYCLES
+            factories = FACTORY_15TO1_PATCHES
+        peak = n + (1 if has_cnot else 0) + factories
+        p = self.patch
+        return LogicalResourceReport(
+            logical_qubits=n,
+            peak_patches=peak,
+            cycles=cycles,
+            machine_time_s=cycles * self.cycle_s,
+            photons=patch_cycles * p.photons,
+            photons_generated=patch_cycles * p.photons * p.multiplexing,
+            fusions=patch_cycles * p.fusions,
+            resource_states=patch_cycles * p.resource_states,
+            sources=peak * p.generators,
+            t_count=t_count,
+            magic_states=magic,
+            distillation=self.distillation,
+        )
+
+    # -- provenance --------------------------------------------------------------------------------
+    def op_trace(
+        self, keys: str | Sequence[str], op_index: int | None = None, logical_op: str | None = None
+    ) -> ProvenanceTrace:
+        """一個或多個操作通道合併的 trace（T0 → T1 → T2 → T3）：元件、參數、instrument 與效應取聯集，
+        最後一步（T2 → T3）的丟棄資訊取聯集。The trace of one or several channels merged: union of
+        components, parameters, instruments and effects; the final T2 → T3 step unions the discarded
+        information."""
+        ks = [keys] if isinstance(keys, str) else list(keys)
+        parts = [self.traces[k] for k in ks]
+        base = parts[0]
+
+        def union(items: Sequence[Sequence[Any]]) -> tuple[Any, ...]:
+            out: list[Any] = []
+            for seq in items:
+                out.extend(x for x in seq if x not in out)
+            return tuple(out)
+
+        last = base.approximations[-1]
+        discarded = union([p.approximations[-1].discarded for p in parts])
+        step = ApproximationStep(
+            last.from_tier,
+            last.to_tier,
+            last.method,
+            discarded,
+            last.error_bound,
+            "; ".join(p.approximations[-1].justification for p in parts),
+        )
+        params: list[Any] = []
+        seen: set[str] = set()
+        for p in parts:
+            for prm in p.params:
+                if prm.path not in seen:
+                    seen.add(prm.path)
+                    params.append(prm)
+        fid: dict[str, str] = {}
+        for p in parts:
+            fid.update(dict(p.fidelity_levels))
+        return ProvenanceTrace(
+            op_index,
+            logical_op or "+".join(ks),
+            union([p.components for p in parts]),
+            "+".join(p.compiled_path_id for p in parts),
+            tuple(params),
+            union([p.effects_included for p in parts]),
+            union([p.effects_excluded for p in parts]),
+            union([p.instrument_hashes for p in parts]),
+            (*base.approximations[:-1], step),
+            union([p.independence_assumptions for p in parts]),
+            base.twin_level,
+            fid,
+        )
+
+    def to_json(self) -> dict[str, Any]:
+        return {
+            "schema": "qcsope.logical_error_model/0.1",
+            "d": self.d,
+            "resource": self.resource,
+            "distillation": self.distillation,
+            "verdict": self.verdict,
+            "cycle_s": self.cycle_s,
+            "per_op": {k: v.to_json() for k, v in self.per_op.items()},
+            "time_per_op_s": dict(self.time_per_op_s),
+            "derived_from": list(self.derived_from),
+            "op_sources": {k: list(v) for k, v in self.op_sources.items()},
+            "p_injection": self.p_injection,
+            "p_t": self.p_t,
+            "distillation_acceptance": self.distillation_acceptance,
+            "injection_attempts": self.injection_attempts,
+            "patch": asdict(self.patch),
+            "summary": dict(self.summary),
+            "bundle_root": self.bundle_root,
+        }
+
+
+def _times(cycle: float, d: int) -> dict[str, float]:
+    out = {k: v * cycle for k, v in _CYCLES.items()}
+    out["measure"] = cycle / d
+    return out
+
+
+# ------------------------------------------------------------------------------ run bundles
+def _save_bundle(
+    root: Path, manifest: Mapping[str, Any], payload: Mapping[str, Any], trace: Sequence[ApproximationStep]
+) -> str:
+    key = json.dumps(
+        {k: manifest[k] for k in sorted(manifest) if k != "wall_time_s"}, sort_keys=True, default=str
+    )
+    bid = "qec-" + hashlib.sha256(key.encode("utf-8")).hexdigest()[:16]
+    d = root / bid
+    (d / "qec").mkdir(parents=True, exist_ok=True)
+    (d / "manifest.json").write_text(
+        json.dumps({**manifest, "id": bid}, indent=1, sort_keys=True, ensure_ascii=False, default=str),
+        encoding="utf-8",
+    )
+    (d / "qec" / "memory.json").write_text(json.dumps(payload, indent=1, sort_keys=True), encoding="utf-8")
+    with (d / "provenance.jsonl").open("w", encoding="utf-8") as fh:
+        for step in trace:
+            fh.write(json.dumps(step.to_json(), ensure_ascii=False) + "\n")
+    return bid
+
+
+def _rates(s: LogicalFailureSamples) -> dict[str, float]:
+    ps, ds = s.spatial()
+    tp, td = s.temporal()
+    n = max(1, s.shots)
+    return {
+        "p_x": float(np.sum(ps & ~ds)) / n,
+        "p_z": float(np.sum(~ps & ds)) / n,
+        "p_y": float(np.sum(ps & ds)) / n,
+        "p_time_primal": float(np.sum(tp)) / n,
+        "p_time_dual": float(np.sum(td)) / n,
+    }
+
+
+def _bundle(
+    root: Path,
+    device: RealizedDevice,
+    s: LogicalFailureSamples,
+    lattice: FBQCLattice,
+    decoder: Decoder,
+    seed: int,
+    fusion_kind: str,
+) -> tuple[str, Estimate]:
+    ps, ds = s.spatial()
+    k = int(np.sum(ps | ds))
+    p_l = Estimate.proportion(k, s.shots)
+    pe, pf = s.lattice_model.marginals()
+    manifest = {
+        "schema": "qcsope.run_manifest/0.1",
+        **device.manifest_fields(),
+        "qcsope_version": qcsope_version(),
+        "source": "simulation",
+        "tier": "T2",
+        "abstraction_level": "syndrome",
+        "experiment": "fbqc_memory",
+        "d": lattice.d,
+        "rounds": lattice.rounds,
+        "resource": lattice.resource,
+        "decoder": decoder.name,
+        "fusion_kind": fusion_kind,
+        "seed": int(seed),
+        "shots_requested": s.shots,
+        "shots_completed": s.shots,
+        "warnings": [],
+    }
+    payload = {
+        "schema": "qcsope.qec_memory/0.1",
+        "p_logical": p_l.to_json(),
+        **_rates(s),
+        "mean_p_erase": float(pe.mean()),
+        "mean_p_flip": float(pf.mean()),
+        "decoder_latency": s.latency.to_json(),
+        "lattice": lattice.summary(),
+    }
+    return _save_bundle(root, manifest, payload, s.lattice_model.trace), p_l
+
+
+# ------------------------------------------------------------------------------ build
+def _injection_error(
+    mi: ModuleInstruments, prep_pauli: tuple[float, float, float]
+) -> tuple[float, float, Any]:
+    """(p_inj, 平均嘗試數, 量測 instrument)：π/4 基底量測的錯誤（排除 erasure）+ GHZ-3 qubit 錯誤。
+    (p_inj, mean attempts, measurement instrument)."""
+    kind = next((k for k in ("mx_eo", "mx_static") if k in mi.inv.measurement), None)
+    if kind is None:
+        return min(0.5, sum(prep_pauli)), 1.0, None
+    meas = mi.measurement(kind, math.pi / 4)
+    wrong, erased = [], []
+    for s in (0, 1):
+        v = np.array([1.0, (-1) ** s * np.exp(1j * math.pi / 4)], dtype=np.complex128) / math.sqrt(2)
+        rho = np.outer(v, v.conj())
+        p_ok = meas.probability(str(s), rho)
+        p_bad = meas.probability(str(1 - s), rho)
+        wrong.append(p_bad / max(p_ok + p_bad, 1e-300))
+        erased.append(1.0 - p_ok - p_bad)
+    attempts = 1.0 / max(1e-12, 1.0 - float(np.mean(erased)))
+    return min(0.5, float(np.mean(wrong)) + float(sum(prep_pauli))), attempts, meas
+
+
+def _trace(
+    key: str,
+    device: RealizedDevice,
+    instruments: Sequence[Any],
+    lattice_trace: Sequence[ApproximationStep],
+    bundles: Sequence[str],
+    justification: str,
+    extra_discarded: tuple[str, ...] = (),
+) -> ProvenanceTrace:
+    comps: list[str] = []
+    params: list[Any] = []
+    hashes: list[str] = []
+    effects: list[str] = []
+    fid: dict[str, str] = {}
+    first: tuple[ApproximationStep, ...] = ()
+    for ins in instruments:
+        if ins is None:
+            continue
+        comps.extend(c for c in ins.provenance.component_ids if c not in comps)
+        params.extend(ins.params)
+        hashes.append(ins.instrument_hash() if hasattr(ins, "instrument_hash") else ins.preparation_hash())
+        effects.extend(e for e in ins.effects_included if e not in effects)
+        fid.update(dict(ins.provenance.fidelity_levels))
+        if not first and ins.approximations:
+            first = tuple(ins.approximations)
+    effects.extend(e for e in ("switch_loss", "delay_line_loss", "decoder_latency") if e not in effects)
+    step = ApproximationStep(
+        "T2",
+        "T3",
+        "logical_channel",
+        ("syndrome_history", "logical_error_temporal_correlation", *extra_discarded),
+        justification=justification,
+    )
+    return ProvenanceTrace(
+        None,
+        key,
+        tuple(comps),
+        f"fbqc_logical:{key}:" + ",".join(bundles),
+        tuple(params),
+        tuple(e for e in effects if e in PHYSICAL_EFFECTS),
+        (),
+        tuple(hashes),
+        (*first, *lattice_trace, step),
+        ("logical errors independent between operations and patches",),
+        device.twin_level,
+        fid,
+    )
+
+
+def build_logical_error_model(
+    device: RealizedDevice,
+    d: int = 3,
+    decoder: Decoder | str | None = None,
+    shots: int = 2000,
+    *,
+    resource: Resource = "ring6_encoded22",
+    distillation: Literal["none", "15to1"] = "none",
+    fusion_kind: str = "II_boosted",
+    seed: int = 0,
+    run_dir: str | Path = "runs",
+    synthesis_epsilon: float = 1e-4,
+    model: DeviceQECModel | None = None,
+    mods: ModuleInstruments | None = None,
+) -> LogicalErrorModel:
+    """由裝置推導邏輯錯誤模型（spec §15）/ derive the logical error model from a device.
+
+    Args:
+        device: 模擬的裝置實體 / the simulated device instance.
+        d: 碼距；另以 d + 2 執行一次以判定是否低於閾值 / distance; a d + 2 run decides the verdict.
+        decoder: :class:`Decoder` 或 ``"union_find"`` / ``"mwpm"``（預設 UF）。
+        shots: 每個記憶實驗的 shot 數 / shots per memory experiment.
+        run_dir: 記憶實驗 run bundle 寫入的目錄 / where the memory-experiment bundles are written.
+        model: 預先計算的 :class:`DeviceQECModel`（重用）/ a precomputed device model.
+    """
+    if isinstance(decoder, str):
+        dec: Decoder = _DECODERS[decoder]()
+    else:
+        dec = decoder if decoder is not None else UnionFindDecoder()
+    mi = mods if mods is not None else ModuleInstruments(device, known=device.known())
+    mdl = model if model is not None else device_qec_model(device, fusion_kind=fusion_kind, mods=mi)
+    rng = np.random.default_rng(seed)
+    root = Path(run_dir)
+    lat = build_fbqc_lattice(d, d, resource)
+    lat2 = build_fbqc_lattice(d + 2, d + 2, resource)
+    s1 = logical_failure_samples(lat, mdl, dec, shots, rng)
+    s2 = logical_failure_samples(lat2, mdl, dec, shots, rng)
+    b1, pl1 = _bundle(root, device, s1, lat, dec, seed, fusion_kind)
+    b2, pl2 = _bundle(root, device, s2, lat2, dec, seed, fusion_kind)
+    pe, pf = s1.lattice_model.marginals()
+    verdict = threshold_verdict({d: pl1, d + 2: pl2}, float(pe.mean()), (d, d + 2))
+
+    r = _rates(s1)
+    idle = PauliChannel.from_xyz(r["p_x"], r["p_y"], r["p_z"])
+    idle2 = idle.power(2)
+    ax = idle2.probability("X") + idle2.probability("Y")
+    az = idle2.probability("Z") + idle2.probability("Y")
+    cnot = (
+        idle2.tensor(idle2)
+        .then(PauliChannel.from_errors(2, {"IX": r["p_time_primal"]}))
+        .then(PauliChannel.from_errors(2, {"ZI": r["p_time_dual"]}))
+        .then(PauliChannel.from_errors(2, {"IX": ax}))
+        .then(PauliChannel.from_errors(2, {"ZI": az}))
+    )
+    p_flip_layer = 1.0 - (1.0 - (r["p_x"] + r["p_y"])) ** (1.0 / d)
+    measure = PauliChannel.from_xyz(p_flip_layer, 0.0, 0.0)
+    p_inj, attempts, meas = _injection_error(mi, mdl.prep_pauli)
+    p_t, acc = (p_inj, 1.0)
+    if distillation == "15to1":
+        p_t, acc = distill_15to1(p_inj)
+    t = PauliChannel.from_xyz(0.0, 0.0, p_t).then(idle.power(_CYCLES["t"]))
+    per_op = {"idle": idle, "h": idle, "s": idle, "cnot": cnot, "t": t, "measure": measure}
+    cycle = d * mdl.layer_period_s
+
+    fusion = mi.fusion(fusion_kind)
+    prep = mi.preparation("ghz3")
+    ltrace = tuple(s1.lattice_model.trace)
+    bundles = (b1,)
+    why = {
+        "idle": "one logical cycle = d fusion layers; primal spatial failure → X, dual → Z, both → Y",
+        "h": "lattice deformation / basis change over one cycle; error rate of the same memory experiment",
+        "s": "lattice deformation / basis change over one cycle; error rate of the same memory experiment",
+        "cnot": "lattice surgery, 2 cycles; time-cut failures of the ZZ / XX merges → X_target / Z_control",
+        "measure": "transversal single-layer measurement + decoding; per-layer primal failure rate",
+        "t": "magic-state injection via a π/4-basis measurement instrument; twirled to a Z error"
+        + ("; 15-to-1 distillation p_out = 35 p^3" if distillation == "15to1" else ""),
+    }
+    traces = {
+        k: _trace(
+            k,
+            device,
+            (fusion, prep, meas) if k == "t" else (fusion, prep),
+            ltrace,
+            bundles,
+            why[k],
+            ("coherent_error_components",) if k == "t" else (),
+        )
+        for k in OP_KEYS
+    }
+    summary = {
+        **{k: float(v) for k, v in mdl.summary.items()},
+        **r,
+        f"p_logical_d{d}": pl1.value,
+        f"p_logical_d{d + 2}": pl2.value,
+        "p_logical": pl1.value,
+        "p_logical_std_error": pl1.std_error,
+        "mean_p_erase": float(pe.mean()),
+        "mean_p_flip": float(pf.mean()),
+        "buffer_time_s": s1.latency.buffer_time_s,
+        "backlog_ok": float(s1.latency.backlog_ok),
+        "p_injection": p_inj,
+        "p_t": p_t,
+    }
+    return LogicalErrorModel(
+        per_op=per_op,
+        distillation=distillation,
+        time_per_op_s=_times(cycle, d),
+        derived_from=(b1, b2),
+        d=d,
+        resource=resource,
+        cycle_s=cycle,
+        verdict=verdict,
+        p_injection=p_inj,
+        p_t=p_t,
+        distillation_acceptance=acc,
+        injection_attempts=attempts,
+        patch=PatchCost.of(lat, round(mdl.summary.get("multiplexing", 1.0))),
+        op_sources={k: bundles for k in OP_KEYS},
+        traces=traces,
+        summary=summary,
+        bundle_root=str(root),
+        synthesis_epsilon=synthesis_epsilon,
+    )

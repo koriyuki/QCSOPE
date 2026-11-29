@@ -26,7 +26,8 @@
 | CP9 Grover（無 QEC）+ noise budget + 儀表板 v1 · Grover, noise budget, dashboard v1 | ✅ |
 | CP10 Shor-15（無 QEC，含續跑）· Shor-15 without QEC, resumable runs | ✅ |
 | CP11 FBQC 表面碼（T2、6-ring、編碼 fusion、UF/MWPM、解碼延遲）· FBQC surface code | ✅ |
-| CP12 | ⏳ |
+| CP12 邏輯層與有 QEC 的演算法（T3、LogicalErrorModel、magic state、資源報告）· logical layer with QEC | ✅ |
+| CP13 | ⏳ |
 
 ## 安裝 · Install
 
@@ -86,6 +87,25 @@ print(rep.to_markdown())                                    # below threshold? +
 
 **[中]** 6-ring fusion 網路的 syndrome 圖以 FCC 晶格實作（鍵滲流閾值 0.1202 與論文的 11.98 % 一致）；每個 fusion 的 XX／ZZ 結果由 fusion instrument 推導，(2,2) Shor 編碼 fusion 以 4 個物理 fusion 精確列舉。以 `literature_2026` 參數，每個 fusion 結果的 erasure 約 89 %，遠高於閾值，報告會如實說明。
 **[EN]** The 6-ring network's syndrome graph is realized as an FCC lattice (bond-percolation threshold 0.1202, matching the paper's 11.98 %); each fusion's XX/ZZ outcomes come from the fusion instrument, and the (2,2)-Shor encoded fusion is an exact enumeration over 4 physical fusions. With `literature_2026` parameters each fusion outcome is erased about 89 % of the time, far above threshold, and the report says so.
+
+### 有 QEC 的演算法 · Algorithms with QEC (T3)
+
+```python
+from qcsope.algorithms import shor_circuit, shor_success_keys
+from qcsope.backends import VirtualBackend
+from qcsope.compiler import QECOptions
+
+vb = VirtualBackend("devices/photonic/p2_fbqc_small.qhdl.yaml", preset="literature_2026", tier="T3",
+                    qec=QECOptions(d=3, distillation="15to1", run_dir="runs"))
+res = vb.run(shor_circuit(15, 7, "iterative"), 2000).result()
+keys = set(shor_success_keys(3, 15, 7))
+print(res.success_probability(lambda k: k in keys), res.manifest["warnings"])   # QEC-W001 高於閾值時
+print(res.manifest["resources"])        # 光子、光源、fusion、機器時間 / photons, sources, fusions, time
+print(res.trace(5).render())            # T0 → T1 → T2 → T3 的 provenance trace
+```
+
+**[中]** `LogicalErrorModel` 由同一個模擬裝置的 FBQC 記憶實驗推導（d 與 d+2，run bundle 寫入 `run_dir`，`derived_from` 記錄其 id）：primal／dual 空間切面失敗 → 邏輯 X／Z，時間切面失敗 → lattice surgery 的 parity 量測錯誤；T 閘以 π/4 基底量測 instrument 注入 magic state，可選 15-to-1 蒸餾（35 p³）。電路先降階到 Clifford + T（任意角度以 Ross–Selinger 合成計 T 數），T3 以理想邏輯動作 ∘ 邏輯錯誤通道執行（`abstraction_level = "logical"`）。
+**[EN]** The `LogicalErrorModel` is derived from FBQC memory experiments on the same simulated device (d and d+2; run bundles under `run_dir`, ids in `derived_from`): primal/dual spatial-cut failures → logical X/Z, time-cut failures → lattice-surgery parity errors; T gates inject magic states through the π/4-basis measurement instrument, optionally with 15-to-1 distillation (35 p³). Circuits are lowered to Clifford + T (arbitrary angles counted by Ross–Selinger T counts) and T3 runs ideal logical action ∘ logical error channel (`abstraction_level = "logical"`).
 
 ```python
 import qcsope as qs

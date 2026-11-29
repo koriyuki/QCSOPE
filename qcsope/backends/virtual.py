@@ -42,7 +42,13 @@ from qcsope.backends.executor import (
     wavelength_of,
 )
 from qcsope.channels.extraction import Instrument, extract_measurement
-from qcsope.compiler import CompiledProgram, CompileOptions, compile_circuit, validate_pir_against_device
+from qcsope.compiler import (
+    CompiledProgram,
+    CompileOptions,
+    QECOptions,
+    compile_circuit,
+    validate_pir_against_device,
+)
 from qcsope.compiler.compile import COMPILER_VERSION
 from qcsope.compiler.mbqc import MBQCProgram, compile_mbqc
 from qcsope.compiler.pir import PhysicalIR
@@ -119,6 +125,9 @@ class VirtualBackend:
             automatic (importance sampling when fewer than 50 accepted shots are expected).
         checkpoint_every_s: 可續跑執行（:func:`~qcsope.backends.longrun.run_resumable`）的存檔間隔 /
             checkpoint interval of resumable runs.
+        qec: ``tier="T3"`` 的 QEC 選項（預設 ``QECOptions()``，d = 3）/ QEC options of ``tier="T3"``.
+        logical_error_model: 直接使用的 :class:`~qcsope.logical.LogicalErrorModel`（例如理想極限），
+            不由裝置推導 / a logical error model to use instead of deriving one (e.g. the ideal limit).
     """
 
     def __init__(
@@ -133,17 +142,21 @@ class VirtualBackend:
         calibration: Overlay | Sequence[Overlay] | None = None,
         sampling: Literal["auto", "direct", "fusions"] = "auto",
         checkpoint_every_s: float = 600.0,
+        qec: QECOptions | None = None,
+        logical_error_model: Any = None,
     ) -> None:
-        if tier not in ("auto", "T0", "T1"):
+        if tier not in ("auto", "T0", "T1", "T3"):
             raise BackendError(
                 "BACK-E003",
-                f"目前只提供 T0 與 T1 引擎（要求 {tier}）",
-                f"only the T0 and T1 engines are available so far ({tier} requested)",
-                "使用 tier='auto'、'T0' 或 'T1'",
-                "use tier='auto', 'T0' or 'T1'",
+                f"直接執行只提供 T0、T1 與 T3 引擎（要求 {tier}；T2 只用於 QEC 記憶實驗）",
+                f"direct runs use the T0, T1 or T3 engines ({tier} requested; T2 serves QEC memory experiments)",
+                "使用 tier='auto'、'T0'、'T1' 或 'T3'",
+                "use tier='auto', 'T0', 'T1' or 'T3'",
             )
         self.requested_tier = tier
-        self.tier = "T1" if tier == "T1" else "T0"
+        self.tier = tier if tier in ("T1", "T3") else "T0"
+        self.qec = qec if qec is not None else (QECOptions() if tier == "T3" else None)
+        self._logical_model = logical_error_model
         self.seed = int(seed)
         self.env_batches = int(env_batches)
         self.keep_events = keep_events
@@ -226,8 +239,35 @@ class VirtualBackend:
         enc = (self.device.raw.get("device") or {}).get("encoding") or {}
         notes = (f"{B1_LABEL_ZH} / {B1_LABEL_EN}",) if self.platform == "B1" else ()
         fbqc = isinstance(self.device.raw.get("fbqc"), Mapping)
-        tiers = ("T0", "T1") if fbqc else ("T0",)
+        tiers = ("T0", "T1", "T3") if fbqc else ("T0",)
         return BackendCapabilities(1, str(enc.get("primary", "")), tiers, self.platform, notes)
+
+    # -- QEC / T3 (CP12) ----------------------------------------------------------------------------
+    def logical_error_model(self) -> Any:
+        """T3 使用的 :class:`~qcsope.logical.LogicalErrorModel`（第一次呼叫時由模擬的裝置推導並快取）。
+        The logical error model used by T3 (derived from the simulated device on first use, cached)."""
+        if self._logical_model is None:
+            from qcsope.backends.t3 import logical_model_for
+
+            self._logical_model = logical_model_for(self.realized, self.qec or QECOptions())
+        return self._logical_model
+
+    def _run_t3(self, circuit: QuantumCircuit | LogicalIR, shots: int, seed: int | None) -> Job:
+        from qcsope.backends.t3 import run_t3
+
+        if not isinstance(shots, int | np.integer) or shots <= 0:
+            raise BackendError(
+                "BACK-E003",
+                f"shots 必須為正整數（得到 {shots!r}）",
+                f"shots must be a positive integer (got {shots!r})",
+            )
+        run_seed = self.seed if seed is None else int(seed)
+        model = self.logical_error_model()
+        return Job(
+            run_t3(
+                self.realized, model, circuit, int(shots), run_seed, self.qec or QECOptions(), self.platform
+            )
+        )
 
     # -- compile & run ---------------------------------------------------------------------------
     def _use_mbqc(self, circuit: QuantumCircuit | LogicalIR, options: CompileOptions | None) -> bool:
@@ -420,6 +460,14 @@ class VirtualBackend:
             PIRError: PIR-E002/E003/E005（PIR 與裝置不符 / PIR does not match the device）。
             BackendError: BACK-E002（光路無法組裝）、BACK-E003（shots 不合法 / invalid shots）。
         """
+        if self.tier == "T3":
+            if not isinstance(program, QuantumCircuit | LogicalIR):
+                raise BackendError(
+                    "BACK-E003",
+                    "T3 執行邏輯電路（QuantumCircuit 或 LogicalIR），不執行已編譯的物理程式",
+                    "T3 runs logical circuits (QuantumCircuit or LogicalIR), not compiled physical programs",
+                )
+            return self._run_t3(program, shots, seed)
         if isinstance(program, QuantumCircuit | LogicalIR):
             program = self.compile(program)
         job = self._run_impl(program, shots, seed, settings)
