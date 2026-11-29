@@ -72,6 +72,8 @@ def t1_to_json(r: T1Result) -> dict[str, Any]:
         "weights": None if r.weights is None else dict(sorted(r.weights.items())),
         "weight_sq_sum": r.weight_sq_sum,
         "weights_sq": None if r.weights_sq is None else dict(sorted(r.weights_sq.items())),
+        "log_presurvival": r.log_presurvival,
+        "log_weight_scale": r.log_weight_scale,
     }
 
 
@@ -87,6 +89,8 @@ def t1_from_json(d: Mapping[str, Any]) -> T1Result:
         None if d.get("weights") is None else {str(k): float(v) for k, v in d["weights"].items()},
         float(d.get("weight_sq_sum", 0.0)),
         None if d.get("weights_sq") is None else {str(k): float(v) for k, v in d["weights_sq"].items()},
+        float(d.get("log_presurvival", 0.0)),
+        float(d.get("log_weight_scale", 0.0)),
     )
 
 
@@ -107,16 +111,19 @@ def merge_t1_results(parts: Sequence[T1Result]) -> T1Result:
     weights: dict[str, float] = {}
     weights_sq: dict[str, float] = {}
     wsq = 0.0
+    # 各區塊的權重單位不同，換到最大的單位 / chunks store weights in different units; use the largest
+    scale = max((p.log_weight_scale for p in parts if p.weights), default=0.0)
     for p in parts:
+        f = math.exp(p.log_weight_scale - scale) if weighted else 1.0
         for k, v in p.counts.items():
             counts[k] = counts.get(k, 0) + v
         for k, v in p.aborts.items():
             aborts[k] = aborts.get(k, 0) + v
         for k, w in (p.weights or {}).items():
-            weights[k] = weights.get(k, 0.0) + w
+            weights[k] = weights.get(k, 0.0) + w * f
         for k, w in (p.weights_sq or {}).items():
-            weights_sq[k] = weights_sq.get(k, 0.0) + w
-        wsq += p.weight_sq_sum
+            weights_sq[k] = weights_sq.get(k, 0.0) + w * f * f
+        wsq += p.weight_sq_sum * f * f
     return T1Result(
         counts,
         sum(p.shots for p in parts),
@@ -127,6 +134,8 @@ def merge_t1_results(parts: Sequence[T1Result]) -> T1Result:
         weights if weighted else None,
         wsq,
         weights_sq if weighted else None,
+        first.log_presurvival,
+        scale if weighted else 0.0,
     )
 
 

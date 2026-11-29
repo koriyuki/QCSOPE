@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import copy
 import hashlib
+import math
 import time
 import uuid
 from collections.abc import Mapping, Sequence
@@ -316,6 +317,8 @@ class VirtualBackend:
             "predicted_shot_success": prog.predicted_shot_success,
             "predicted_log_success": prog.cost.log_success,
             "accepted_fraction": res.accepted_fraction,
+            # 接受率可能小到浮點下溢 / the accepted fraction may underflow a float
+            "log10_accepted_fraction": res.log_accepted_fraction() / math.log(10.0),
             "accepted_fraction_sigma": res.accepted_fraction_sigma(),
             "abort_budget": dict(abort_budget(res)),
             "abort_budget_conditioned": res.conditioned,

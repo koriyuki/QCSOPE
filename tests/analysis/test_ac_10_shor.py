@@ -221,8 +221,10 @@ def _report(preset: str, variant: str, shots: int, budget_shots: int | None) -> 
     rep = fbqc_report(vb, prog.logical_ir, shots, success_keys=keys, options=OPTS, seed=7, program=prog)
     assert rep.success_keys == keys
     assert rep.sampling == "fusions"
-    assert 0 < rep.accepted_fraction < 1e-20
-    assert abs(math.log10(rep.accepted_fraction) - rep.log10_accepted) < 0.5
+    # 接受率小到可能下溢，以對數比較量測值與成本模型 / compare in log10 (the fraction may underflow)
+    log10_measured = rep.result.manifest["log10_accepted_fraction"]
+    assert log10_measured < -20
+    assert abs(log10_measured - rep.log10_accepted) < 0.5
     s = rep.success  # P(r 正確 | accepted)
     assert 0.0 <= s.low <= s.value <= s.high <= 1.0
     for k in ("resource_states", "fusions", "multiplexing", "delay_length_m"):
@@ -253,7 +255,11 @@ def test_ac_10_5_compiled_noise_budget(preset: str) -> None:
 @pytest.mark.slow
 @pytest.mark.parametrize("preset", ["literature_2026", "projected_10x"])
 def test_ac_10_5_iterative_reports(preset: str) -> None:
-    _report(preset, "iterative", 30, 12)
+    """iterative 的完整報告；它的 ablation noise budget 每個群組都要重跑 T1（約 10 秒/軌跡），超過
+    nightly 的時間預算，所以 noise budget 由上面的 compiled 測試涵蓋。
+    Full iterative report; its ablation budget would re-run T1 per group (~10 s per trajectory) beyond
+    the nightly budget, so the budget is covered by the compiled test above."""
+    _report(preset, "iterative", 20, None)
 
 
 def test_ac_10_5_projected_10x_improves_loss() -> None:

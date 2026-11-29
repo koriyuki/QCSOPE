@@ -10,6 +10,7 @@ import json
 from functools import cache
 from pathlib import Path
 
+import numpy as np
 import pytest
 from fbqc_helpers import p2_backend
 
@@ -137,3 +138,26 @@ def test_logical_ir_from_json_round_trip() -> None:
     back = LogicalIR.from_json(json.loads(ir.dumps()))
     assert back == ir
     assert back.metadata == ir.metadata
+
+
+def test_log_domain_weights_survive_underflow() -> None:
+    """約 2000 個 fusion 的權重乘積會下溢；以 e^scale 為單位儲存，對數接受率仍正確，合併時換單位。
+    Products over ~2000 fusions underflow; weights are stored in units of e^scale, the log accepted
+    fraction stays exact, and merging converts units."""
+    from qcsope.engines.t1 import T1Result
+
+    a = T1Result(
+        {"0": 1, "1": 1}, 4, {}, 3, (), 0.0, {"0": 1.0, "1": 0.5}, 1.25, {"0": 1.0, "1": 0.25}, -800.0, -900.0
+    )
+    b = T1Result({"0": 1}, 2, {}, 3, (), 0.0, {"0": 1.0}, 1.0, {"0": 1.0}, -800.0, -901.0)
+    assert a.accepted_fraction == 0.0  # 浮點下溢 / float underflow
+    assert a.log_accepted_fraction() == pytest.approx(-1700.0 + np.log(1.5 / 4))
+    assert a.conditional(["0"])[0] == pytest.approx(1.0 / 1.5)
+    m = merge_t1_results([a, b])
+    assert m.log_weight_scale == -900.0
+    assert m.weights is not None
+    assert m.weights["0"] == pytest.approx(1.0 + np.exp(-1.0))
+    assert m.log_accepted_fraction() == pytest.approx(-1700.0 + np.log((1.5 + np.exp(-1.0)) / 6))
+    back = t1_from_json(json.loads(json.dumps(t1_to_json(m))))
+    assert back.log_weight_scale == m.log_weight_scale
+    assert back.log_presurvival == m.log_presurvival
