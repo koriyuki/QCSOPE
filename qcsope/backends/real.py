@@ -235,4 +235,12 @@ class RealBackend:
         return self.twin().exact(self._program(program))
 
     def _program(self, program: Program) -> CompiledProgram:
-        return program if isinstance(program, CompiledProgram) else self.compile(program)
+        if isinstance(program, CompiledProgram):
+            return program
+        if not isinstance(program, (QuantumCircuit, LogicalIR)):
+            raise BackendError(
+                "BACK-E003",
+                "RealBackend 尚不支援 postselected CZ 程式",
+                "RealBackend does not run post-selected CZ programs yet",
+            )
+        return self.compile(program)

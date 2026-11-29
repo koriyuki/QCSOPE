@@ -66,7 +66,11 @@ class ExecutionSettings:
         fidelity: 元件 → 精度層級覆蓋 / per-component fidelity override.
         env_batches: 環境抽樣批數（上限）/ maximum number of environment draws.
         environment: 固定環境（不抽樣）/ fixed environment (no sampling).
-        max_photons: Fock 引擎的光子上限 / photon cap of the Fock engine.
+        max_photons: Fock 引擎的光子上限；超過的光源組態計入截斷權重 / photon cap of the Fock engine;
+            source configurations above it count as truncated weight.
+        max_source_occupation: 每個光源輸出埠的光子數上限（None = 不限）；用於多光子 ablation，被丟棄
+            的組態計入截斷權重並重新正規化 / cap on photons per source port (None = none), for
+            multi-photon ablations; dropped configurations count as truncated and are renormalized.
     """
 
     overrides: Mapping[str, Mapping[str, float]] = field(default_factory=dict)
@@ -74,6 +78,7 @@ class ExecutionSettings:
     env_batches: int = 16
     environment: EnvironmentSample | None = None
     max_photons: int = 8
+    max_source_occupation: int | None = None
 
 
 @dataclass(frozen=True)
@@ -193,6 +198,12 @@ def batch_physics(
     t_arrive = [float(np.mean(in_delay[offsets[k] : offsets[k + 1]])) for k in range(len(emissions))]
     for combo in itertools.product(*[sorted(e.distribution.items()) for e in emissions]):
         w = math.prod(p for _, p in combo)
+        n_ph = sum(sum(config) for config, _ in combo)
+        if n_ph > opts.max_photons or (
+            opts.max_source_occupation is not None
+            and any(max(config, default=0) > opts.max_source_occupation for config, _ in combo)
+        ):
+            continue  # 權重計入截斷 / the weight counts as truncated
         photons = []
         origin: list[int] = []
         for k, (config, _) in enumerate(combo):

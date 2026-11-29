@@ -5,6 +5,18 @@
 
 ## [Unreleased]
 
+### CP14 — 光源與糾纏路線比較 · Source and entangling-route comparisons
+
+- 閘模型線性光學路線（spec §10.1 `entangling_route = postselected_cz`）：QHDL 頂層 `gate_model` 區塊（qubits：光源、預告、兩軌探測器；layers：旋轉層 `{mzi, ps}` 與 CZ 層 `{control, target, coupler, attenuator_c, attenuator_t}`）；`qcsope.compiler.linear_optics.compile_postselected` → `PostselectedProgram`（只用已知模型：旋轉 = MZI · 輸入相移器，Nelder–Mead 合成；Ralph CZ 的 bar 透射 1/3，未使用的 CZ 直通；各 CZ 的符合對角相位併入下一層；COMP-E060／E061、COMP-W060／W061／W062）；`VirtualBackend` 在有 `gate_model`、無 `fbqc` 的裝置上自動選此路線，manifest 加入 `route`、`n_cz`、`resources`、`conditioned_on` · post-selected CZ route
+- 裝置 `devices/photonic/p1_postselected_cz.qhdl.yaml`（量子點）與 `p1_postselected_cz_spdc.qhdl.yaml`（兩個預告 SPDC），由 `tools/gen_p1_cz.py` 產生 · devices
+- `qcsope.analysis.compare_sources`（AC-14.1）：量子點 vs SPDC 的 P(success | 接受)、每個光源埠至多一個光子時的對照（`ExecutionSettings.max_source_occupation`）、多光子差異、TVD、P(n ≥ 2)、泵浦功率掃描；`compare_routes`（AC-14.2）：postselected CZ（精確 T0）vs FBQC（`fbqc_report`，預設 M = 64）的接受率、成功率、是否預告、資源 · comparisons
+- 發現：兩個串接的 postselected CZ 會洩漏（前一個 CZ 的聚束事件在下一個 CZ 回到符合子空間）；理想晶片上 Grover-2 的 P(11 | 接受) = 0.64，以 COMP-W062 與報告註記呈現 · finding
+- `qcsope.physics.sources.spin_cluster`（AC-14.3，選配）：Lindner–Rudolph 自旋–光子線性 cluster（Larmor 進動 exp(−iHt)、選擇定則錯誤、角度抖動、T2* 去相位、收集效率）；`qcsope.channels.generators`：產生器插件註冊（`register_generator`、`resource_state`），內建 `qd_spin_cluster`；`fbqc.generators` 項目可用 `plugin` + `config` 取代 `primitive`，`ModuleInstruments.preparation` 呼叫插件 · spin-cluster plugin
+- 引擎：`FockEngine` 把互不相連的子光路分開計算再相乘（SPDC idler → 預告探測器不再計入整體光子上限）；超過光子上限或光源佔據上限的組態計入截斷權重 · engine
+- 修正：FD 模態求解器以固定起始向量呼叫 ARPACK，結果與呼叫順序、`PYTHONHASHSEED` 無關（先前最後幾位數會變）；RealBackend 對 postselected 程式回報 BACK-E003 · fixes
+- 測試 AC-14.1–AC-14.3（`tests/comparison`）：理想 Bell 精確 = 1、接受率 1/9；串接 CZ 的洩漏與警告；文獻預設的資源與接受率；SPDC 的多光子差異大於量子點並隨泵浦功率增加（nightly）；路線比較（nightly）；自旋 cluster L0 保真度 = 1（n = 2–4）、各效應降低保真度、插件註冊與 `ModuleInstruments`；編譯與雜湊種子無關；區塊分解與弱耦合整體計算一致 · acceptance tests
+- 已知限制：postselected 路線最多 2 qubit、2 個 CZ（裝置佈局決定）；成功不被預告，無法串接成更大的電路；FBQC 的 fusion 規劃器尚未使用插件產生的線性 cluster（插件只提供 instrument）· known limitations
+
 ### CP13 — 實驗模式與儀表板 v2 · Experiment mode and dashboard v2
 
 - `qcsope.experiment`：`Experiment(backend)`（`VirtualBackend.experiment()`）的 `inject(component, effect, value, unit, mode)`（元件 id、型別、`"*"` 或 `"environment"`；`add`／`scale`／`set`）、`set_temperature(K, "room" | "chip" | "cryo_epsilon")`、`sweep` → `SweepResult`、`reset`、`changes()`（每個參數的前後值與來源層）、`run` → manifest `experiment` 欄位（注入、參數變更、基準裝置雜湊）· experiment API
