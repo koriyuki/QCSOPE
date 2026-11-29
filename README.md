@@ -42,9 +42,13 @@ python -c "import qcsope; print(qcsope.__version__)"
 ### 儀表板 · Dashboard
 
 ```bash
-pip install -e ".[dashboard]"
-qcsope dashboard --runs runs/     # http://127.0.0.1:8765（只綁定本機 / localhost only）
+pip install -e ".[dashboard]"     # 在 QCSOPE 資料夾內執行 / run inside the QCSOPE folder
+qcsope dashboard --demo           # 先產生示範 run，再開 http://127.0.0.1:8765（只綁定本機 / localhost only）
+qcsope dashboard --runs runs/     # 之後只開儀表板 / afterwards just open the dashboard
 ```
+
+**[中]** `--demo` 會在 `runs/` 寫入 6 個由物理引擎實際計算的示範 run（約 1 分鐘），讓每一頁都有內容。裝置資料夾預設為目前資料夾的 `devices/`，否則為套件旁的 `devices/`；啟動時會印出兩個資料夾與數量，資料缺少時頁面頂端也會顯示搜尋的路徑與要執行的指令。
+**[EN]** `--demo` writes six demo runs computed by the physics engines (about a minute) so every page has content. The device folder defaults to `./devices`, else the `devices/` next to the package; startup prints both folders and counts, and the page shows the searched path and the command to run when data is missing.
 
 ```python
 from qcsope.algorithms import grover

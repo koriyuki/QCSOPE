@@ -5,6 +5,12 @@
 
 ## [Unreleased]
 
+### 儀表板開箱即用 · Dashboard works out of the box
+
+- `qcsope dashboard --demo`：先寫入 6 個示範 run（P1 H 閘 + noise budget、P2 Bell T1 + fusion 失敗率、d = 3 QEC、B1 MockLab 校正、預設實驗 E3／E5／E7、P2 裝置），每一頁都有內容 · demo runs
+- 裝置資料夾預設為 `./devices`（有 QHDL 時），否則為套件旁的 `devices/`；啟動時印出 runs 與 devices 的路徑、數量與載入錯誤 · device-folder resolution and startup report
+- `GET /api/status` 與頁面頂端的提示：沒有 run 或裝置時顯示搜尋的路徑與要執行的指令；`DeviceStore.status()` 記錄載入失敗的檔案 · setup banner
+
 ### CP16 — 效能、C++ kernel、Mojo 準備度與文件 · Performance, C++ kernels, Mojo readiness and docs
 
 - Kernel 契約（spec §8.6、§23.5）：新增 `sv_apply_1q`、`sv_apply_2q`、`sv_measure_project`、`frame_cz_layer`、`frame_inject`、`uf_decode`（確定性 Delfosse–Nickerson，erasure 優先）、`lindblad_rhs`；`NUMPY_KERNELS` 明確登錄；`qcsope/kernels/SPEC.md` 列出 dtype、容差、邊界情況與後端；`engines/lindblad` 改用 `lindblad_rhs` kernel；`frame_inject` 的亂數改為 f64[n, 64w, 4] 均勻數（已記於 SPEC）· kernel contracts

@@ -1,6 +1,6 @@
 // QCSOPE 儀表板 v2（原生 ES modules，無建置步驟）/ dashboard v2 (native ES modules, no build step).
-import { $, RUNS, getDoc, getJSON, layout, plot, empty, fmt, cards, css } from "./core.js";
-import { renderDevice, renderQEC, renderExperiments, renderCalibration, renderProvenance, renderTwin, DEVICES } from "./pages2.js";
+import { $, RUNS, getDoc, getJSON, layout, plot, empty, fmt, cards, css, esc } from "./core.js";
+import { renderDevice, renderQEC, renderExperiments, renderCalibration, renderProvenance, renderTwin, DEVICES, SETUP } from "./pages2.js";
 
 const PAGES = {
   results: renderResults, noise: renderNoise, failures: renderFailures,
@@ -121,8 +121,33 @@ function queueShow() {
   return showing;
 }
 
+// 沒有 run 或裝置時，說明搜尋了哪個資料夾、該執行什麼指令 / say which folder was searched and what to run
+function setupBanner(st) {
+  if (!st) return;
+  Object.assign(SETUP, st);
+  const msgs = [];
+  if (st.runs.n_runs === 0) {
+    msgs.push(`<p>⚠ <code>${esc(st.runs.dir)}</code> 中沒有 run，所以多數頁面是空的。先在 QCSOPE 資料夾執行
+      <code>${esc(st.hints.runs)}</code> 產生示範資料。<br>No runs in that folder, so most pages are empty: run
+      <code>${esc(st.hints.runs)}</code> to write demo runs.</p>`);
+  }
+  const d = st.devices;
+  if (!d.n_devices) {
+    const why = d.exists ? `沒有可載入的 *.qhdl.yaml（找到 ${d.n_files} 個檔案）/ no loadable *.qhdl.yaml (${d.n_files} files)`
+      : "資料夾不存在 / folder not found";
+    msgs.push(`<p>⚠ 裝置資料夾 <code>${esc(d.dir ?? "—")}</code>：${why}。請指定：<code>${esc(st.hints.devices)}</code></p>`);
+  }
+  if (!d.n_devices) (d.errors || []).slice(0, 5).forEach((e) => msgs.push(`<p>✗ <code>${esc(e.file)}</code>: ${esc(e.error)}</p>`));
+  const el = $("#setup-banner");
+  el.innerHTML = msgs.join("");
+  el.hidden = msgs.length === 0;
+}
+
 async function init() {
-  const [runs, devices] = await Promise.all([getJSON("/api/runs"), getJSON("/api/devices")]);
+  const [runs, devices, st] = await Promise.all([
+    getJSON("/api/runs"), getJSON("/api/devices"), getJSON("/api/status").catch(() => null),
+  ]);
+  setupBanner(st);
   (runs || []).forEach((r) => RUNS.set(r.id, r));
   (devices || []).forEach((d) => DEVICES.set(d.hash, d));
   const sel = $("#run-select");
