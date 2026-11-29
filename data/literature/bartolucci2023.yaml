@@ -1,0 +1,59 @@
+# Bartolucci et al., "Fusion-based quantum computation", Nat. Commun. 14, 912 (2023)；arXiv:2101.09310
+#（核對於 2026-11-29 / checked 2026-11-29）。C14 = 6-ring 網路在「硬體無關」模型下的邊際 erasure 閾值：
+# 每個 fusion 量測結果以 p_erasure 獨立抹除、以 p_error 翻轉；L×L×L 三維週期邊界、MWPM（erasure 權重 0）。
+# C14 is the 6-ring network's marginal erasure threshold in the hardware-agnostic model (i.i.d. erasure
+# and flips of every fusion outcome; L×L×L periodic boundaries; MWPM with erased edges at weight 0).
+paper: Bartolucci2023
+doi: 10.1038/s41467-023-36493-1
+arxiv: "2101.09310"
+data:
+  - key: C14
+    quantity: ring6_marginal_erasure_threshold
+    value: 0.1198
+    uncertainty: null
+    tolerance: 0.015
+    conditions:
+      network: 6-ring fusion network
+      model: hardware-agnostic (i.i.d. per-outcome erasure, no Pauli error)
+      boundaries: periodic in all three dimensions
+    source: "Fig. 6 / Sec. 'Fusion networks' thresholds: 6-ring 11.98 % erasure, 1.07 % Pauli"
+    verified: true
+    verified_by: Claude (Nat. Commun. full text, arXiv 2101.09310)
+    verified_on: 2026-11-29
+  - key: ring6_pauli_threshold
+    quantity: ring6_marginal_pauli_threshold
+    value: 0.0107
+    uncertainty: null
+    tolerance: 0.002
+    conditions: {network: 6-ring fusion network, model: hardware-agnostic, erasure: 0}
+    source: "Sec. 'Fusion networks': 6-ring Pauli threshold 1.07 %"
+    verified: true
+    verified_by: Claude (Nat. Commun. full text, arXiv 2101.09310)
+    verified_on: 2026-11-29
+  - key: star4_erasure_threshold
+    quantity: star4_marginal_erasure_threshold
+    value: 0.069
+    uncertainty: null
+    tolerance: 0.01
+    conditions: {network: 4-star fusion network, model: hardware-agnostic}
+    source: "Sec. 'Fusion networks': 4-star 6.90 % erasure, 0.75 % Pauli"
+    verified: true
+    verified_by: Claude (Nat. Commun. full text, arXiv 2101.09310)
+    verified_on: 2026-11-29
+  - key: encoded22_penc
+    quantity: encoded22_fusion_erasure
+    value: 0.043
+    uncertainty: null
+    tolerance: 0.001
+    conditions:
+      p0: 0.125
+      formula: "p_enc = ([1−(1−p0)²]² + 1−(1−p0²)²)/2"
+      physical_fusion: "boosted, η = 1, p_fail = 1/4 → p0 = 1/8 (randomized failure basis)"
+    source: "Appendix B2 (encoded fusion with the (2,2)-Shor code)"
+    verified: true
+    verified_by: Claude (Nat. Commun. full text, arXiv 2101.09310)
+    verified_on: 2026-11-29
+model:
+  from_paper:
+    linear_optics_p0: "1 − (1 − p_fail/2) η^(1/p_fail) (Appendix B1, randomized failure basis)"
+  fitted: {}

@@ -1,0 +1,20 @@
+# Liyanage et al., "Scalable quantum error correction for surface codes using FPGA"（Helios 分散式
+# union-find 解碼器）, arXiv:2301.08419 (2023)（核對於 2026-11-29 / checked 2026-11-29）。只作為延遲
+# 模型的量級參考，不是 CI 閘門（係數未擬合）/ an order-of-magnitude reference for the latency model only.
+paper: Liyanage2023
+doi: 10.48550/arXiv.2301.08419
+arxiv: "2301.08419"
+data:
+  - key: helios_latency_per_round
+    quantity: decoder_mean_latency_per_round_s
+    value: 11.5e-9
+    uncertainty: null
+    tolerance: order_of_magnitude
+    conditions: {distance: 21, noise: "phenomenological, p = 0.1 %", decoder: "distributed union-find (Helios)"}
+    source: "Abstract: average 11.5 ns per measurement round at d = 21, 0.1 % phenomenological noise"
+    verified: true
+    verified_by: Claude (arXiv 2301.08419)
+    verified_on: 2026-11-29
+model:
+  from_paper: {}
+  fitted: {}

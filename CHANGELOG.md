@@ -5,6 +5,24 @@
 
 ## [Unreleased]
 
+### CP11 — FBQC 表面碼 · FBQC surface code
+
+- `qcsope.engines.t2`：Aaronson–Gottesman stabilizer tableau（uint64 位元封裝，一般 Pauli 量測）與向量化 Pauli-frame 模擬器（X／Z／erasure 遮罩為 uint64[n, ⌈shots/64⌉]，Pauli 與 erasure 注入，量測回傳相對無雜訊參考的翻轉）· T2 tableau and frame simulator
+- `qcsope.qec.graph`：syndrome 圖（邊界節點 = `n_nodes`、多個邏輯切面、平行邊的多重圖）；2D 未旋轉平面碼、週期 RHG 立方晶格、6-ring 網路（以 Z³ 上 ±e_i、±(e_i − e_j) 的 FCC 晶格實作，鍵滲流閾值 0.1202 對應論文的 11.98 %；這是記錄在 trace 中的模型選擇）· syndrome graphs
+- `qcsope.qec.decoders`：union-find（erasure 先長滿、奇 cluster 半邊同步成長、向量化 peeling）、MWPM（Dijkstra + 每個 defect 一個邊界複本 + 自寫 blossom `qcsope.qec.blossom`，erasure 權重 0）、窮舉查表（E ≤ 16）；成長步數與 cluster 數供 FPGA 延遲模型使用 · decoders
+- `qcsope.qec.errors`：fusion instrument → 每個 fusion 兩個結果的聯合分佈（OK／FLIP／ERASE）²（Pauli–erasure twirl、失敗基底隨機化、光子遺失、GHZ 製備的 Pauli 錯誤）；(2,2) Shor 編碼 fusion 對 4 個物理 fusion 精確列舉，p0 = 1/8 時重現論文的 p_enc = 0.043；`CorrelatedErrorGroup`（新增 `p_conditional` 與 `units` 延伸欄位）、`EdgeErrorModel`、`LatticeErrorModel`（按群組抽樣、宣告的 i.i.d. 對照模型）、spec 介面 `syndrome_error_model` · physics → syndrome-graph error model
+- `qcsope.qec.lattice.build_fbqc_lattice(d, rounds, "ring6" | "ring6_encoded22" | "rhg")`：週期時空晶格，primal 軸向邊 ↔ dual 對角邊配對成同一個 fusion · lattices
+- `qcsope.qec.experiment`：`device_qec_model`（fusion、GHZ-3 製備、多工開關樹、延遲線損耗、feed-forward 鏈、泵浦漂移的 Gauss–Hermite 節點）、`memory_experiment` → `QECResult`（p_L、每層 p_L、同層數的未編碼錯誤率、延遲統計、`backlog_ok`、sweep 與 d=3/d=5 閾值交點）、`crossing_threshold`（參數 bootstrap）、`erasure_only_threshold`、`direct_fusion_erasures` · memory experiments
+- `qcsope.qec.latency`：`DecoderLatencyModel`（t_fixed + (c0 + c1·成長 + c2·cluster)/f_clk）、`FeedForwardChain`、依賴光子的緩衝 Δt → η_buffer 回饋到錯誤模型（一次固定點迭代）、backlog 檢查 · decoder latency coupling
+- `qcsope.qec.circuit`：週期 RHG 叢集態的電路層模擬（tableau 完整 shot 與 frame 模擬），X 錯誤經 CZ 傳成 4 個鄰居翻轉的相關群組 · circuit-level cross-check
+- `ModuleInstruments.fusion(kind, env)`：裝置有泵浦漂移（所有量子點共用的 OU 過程）時以泵浦功率網格內插；`pump_drift_std`、`pump_env`、`fusion_family` · pump-dependent fusion instruments
+- `qcsope.analysis.qec_report.qec_threshold_report`：如實判定 below／above／inconclusive，對每個 noise-budget 群組（以及全部一起）做「往理想值改善比例 x」的一維掃描，回報交點 x* 或「單獨改善不足以達到閾值」，並比較相關與 i.i.d. 模型 · honest threshold report
+- 文獻資料：`data/literature/bartolucci2023.yaml`（C14 11.98 %、Pauli 1.07 %、4-star、B2 p_enc）、`stace2009.yaml`（C15 0.5）、`liyanage2023.yaml`（Helios 11.5 ns／輪，延遲量級參考）· literature data
+- Provenance 詞彙（spec §27.H）新增 `failure_basis_choice`、`inter_edge_correlations`、`resource_state_assembly_detail`、`boundary_conditions` · vocabulary
+- import-linter 分層改為 `logical` > `qec` > `compiler`（qec 使用編譯器的模組 instrument）；`qcsope.engines.t2`、`qcsope.qec` 加入「不得匯入理想閘」合約 · layer order
+- 測試 AC-11.1–AC-11.9（`tests/qec`、`tests/analysis/test_ac_11_8_qec_report.py`）：tableau 對狀態向量（n ≤ 8）與 frame 對 tableau；peeling 在 < d 個 erasure 時永不失敗、UF／MWPM 比值、blossom 對暴力 DP、MWPM 對窮舉的最小權重、單一錯誤；閾值：平面碼 0.493（C15 0.5 ± 0.02）、6-ring 12.05 %（C14 11.98 % ± 1.5 %）、RHG 24.5 %；RHG 電路層 vs syndrome 模型 < 1.5σ；同一裝置（SNSPD 99.5 %）未編碼高於閾值、(2,2) 編碼低於閾值的兩種順序；f_clk／10 使緩衝損耗與 p_L 上升且 backlog 失敗；泵浦漂移的邊 erasure 共變異數與直接抽樣一致、相關 vs i.i.d. 差異 > 3σ；`literature_2026` 報告（nightly）· acceptance tests
+- 已知限制：電路層交叉驗證使用 RHG 叢集而非 6-ring 網路（6-ring 的 syndrome 圖以 FCC 抽象）；邊界為週期（環面），不是開放的平面碼邊界；6-ring 由預告、多工的 GHZ-3 組成，組裝 fusion 的錯誤併入製備 Pauli 率；泵浦漂移群組只保留「兩個結果都抹除」部分的變異；延遲係數 c0–c2 未對 Liyanage 2023 擬合 · known limitations
+
 ### CP10 — Shor-15（無 QEC）· Shor-15 without QEC
 
 - `qcsope.algorithms.revsynth`：transformation-based synthesis（Miller, Maslov & Dueck 2003）把排列 y ↦ a·y mod N 合成為 MCT 網路；`append_mct`／`append_mcz`（≥ 3 個控制的多控制 Z 以相位多項式 cx 鏈 + rz 分解，Clifford + T 等級）· reversible synthesis

@@ -1,0 +1,167 @@
+"""向量化的 Pauli-frame 模擬器（spec §8.4）：每個 qubit 的 X、Z frame 以 uint64 封裝、跨 shot 並行。
+
+Vectorized Pauli-frame simulator (spec §8.4): per-qubit X and Z frames packed into uint64 words, in
+parallel across shots.
+
+frame 記錄「相對於無雜訊參考執行」的 Pauli 誤差；Clifford 閘以共軛傳遞 frame，量測回傳結果相對
+參考值是否翻轉。這是 Stim（Gidney 2021）的同一個想法 / the frame records the Pauli error relative to
+a noiseless reference run; Cliffords propagate it by conjugation and measurements report flips relative
+to the reference (the idea behind Stim, Gidney 2021).
+"""
+
+from __future__ import annotations
+
+from collections.abc import Sequence
+from dataclasses import dataclass
+
+import numpy as np
+
+__all__ = ["CliffordLayer", "FrameSimulator", "pack_bits", "unpack_bits"]
+
+
+def pack_bits(b: np.ndarray) -> np.ndarray:
+    """bool[..., shots] → uint64[..., ⌈shots/64⌉]（shot k 在字 k//64 的位元 k%64）/ pack shot bits."""
+    b = np.asarray(b, dtype=bool)
+    shots = b.shape[-1]
+    words = max(1, (shots + 63) // 64)
+    pad = np.zeros((*b.shape[:-1], words * 64), dtype=bool)
+    pad[..., :shots] = b
+    by = np.packbits(pad.reshape(*b.shape[:-1], words, 64), axis=-1, bitorder="little")
+    return by.view(np.uint64).reshape(*b.shape[:-1], words)
+
+
+def unpack_bits(w: np.ndarray, shots: int) -> np.ndarray:
+    """:func:`pack_bits` 的反函數 / inverse of :func:`pack_bits`."""
+    w = np.ascontiguousarray(w, dtype=np.uint64)
+    by = w.view(np.uint8).reshape(*w.shape[:-1], w.shape[-1] * 8)
+    bits = np.unpackbits(by, axis=-1, bitorder="little").astype(bool)
+    return bits[..., :shots]
+
+
+@dataclass(frozen=True)
+class CliffordLayer:
+    """一層 Clifford 操作 ``(name, qubits)``；name ∈ {h, s, sdg, x, y, z, cx, cz, i} / one layer of ops."""
+
+    ops: tuple[tuple[str, tuple[int, ...]], ...]
+
+    @staticmethod
+    def of(*ops: tuple[str, Sequence[int]]) -> CliffordLayer:
+        return CliffordLayer(tuple((name, tuple(int(q) for q in qs)) for name, qs in ops))
+
+
+class FrameSimulator:
+    """``shots`` 個 shot 的 Pauli frame（X、Z、erasure 遮罩皆為 uint64[n_qubits, ⌈shots/64⌉]）。
+    Pauli frames for ``shots`` shots (X, Z and the erasure mask are uint64[n_qubits, ⌈shots/64⌉])."""
+
+    def __init__(self, n_qubits: int, shots: int) -> None:
+        if n_qubits < 1 or shots < 1:
+            raise ValueError("n_qubits ≥ 1 and shots ≥ 1")
+        self.n = int(n_qubits)
+        self.shots = int(shots)
+        self.words = (self.shots + 63) // 64
+        self.fx = np.zeros((self.n, self.words), dtype=np.uint64)
+        self.fz = np.zeros((self.n, self.words), dtype=np.uint64)
+        self.erased = np.zeros((self.n, self.words), dtype=np.uint64)
+        # 最後一個字中不存在的 shot 位元保持 0 / bits beyond ``shots`` stay 0
+        self._valid = pack_bits(np.ones(self.shots, dtype=bool))[0]
+
+    # -- Clifford propagation ------------------------------------------------------------------
+    def apply_clifford_layer(self, layer: CliffordLayer) -> None:
+        for name, qs in layer.ops:
+            self.apply(name, qs)
+
+    def apply(self, name: str, qs: Sequence[int]) -> None:
+        fx, fz = self.fx, self.fz
+        if name in ("x", "y", "z", "i"):
+            return  # Pauli 閘不改變 frame（只改變參考）/ Paulis leave the frame unchanged
+        if name == "h":
+            (q,) = qs
+            fx[q], fz[q] = fz[q].copy(), fx[q].copy()
+        elif name in ("s", "sdg"):
+            (q,) = qs
+            fz[q] ^= fx[q]
+        elif name == "cx":
+            a, b = qs
+            fx[b] ^= fx[a]
+            fz[a] ^= fz[b]
+        elif name == "cz":
+            a, b = qs
+            fz[a] ^= fx[b]
+            fz[b] ^= fx[a]
+        else:
+            raise ValueError(f"未支援的閘 / unsupported gate: {name}")
+
+    # -- noise ---------------------------------------------------------------------------------
+    def inject_pauli(
+        self,
+        qubits: np.ndarray,
+        p_x: np.ndarray,
+        p_y: np.ndarray,
+        p_z: np.ndarray,
+        rng: np.random.Generator,
+    ) -> None:
+        """每個 qubit 各自以 (p_x, p_y, p_z) 抽 Pauli 誤差（每個 shot 獨立）/ draw one Pauli per qubit
+        and shot."""
+        qubits = np.asarray(qubits, dtype=np.int64)
+        px, py, pz = (np.broadcast_to(np.asarray(v, dtype=float), qubits.shape) for v in (p_x, p_y, p_z))
+        u = rng.random((len(qubits), self.shots))
+        is_x = u < px[:, None]
+        is_y = (u >= px[:, None]) & (u < (px + py)[:, None])
+        is_z = (u >= (px + py)[:, None]) & (u < (px + py + pz)[:, None])
+        mx = pack_bits(is_x | is_y)
+        mz = pack_bits(is_z | is_y)
+        np.bitwise_xor.at(self.fx, qubits, mx)
+        np.bitwise_xor.at(self.fz, qubits, mz)
+
+    def inject_erasure(self, qubits: np.ndarray, p_e: np.ndarray, rng: np.random.Generator) -> None:
+        """以 p_e 抹除：設定 erasure 遮罩並套用均勻隨機的 Pauli（I、X、Y、Z 各 1/4）/ erase with
+        probability p_e: set the mask and apply a uniformly random Pauli."""
+        qubits = np.asarray(qubits, dtype=np.int64)
+        pe = np.broadcast_to(np.asarray(p_e, dtype=float), qubits.shape)
+        hit = rng.random((len(qubits), self.shots)) < pe[:, None]
+        rx = rng.random((len(qubits), self.shots)) < 0.5
+        rz = rng.random((len(qubits), self.shots)) < 0.5
+        np.bitwise_or.at(self.erased, qubits, pack_bits(hit))
+        np.bitwise_xor.at(self.fx, qubits, pack_bits(hit & rx))
+        np.bitwise_xor.at(self.fz, qubits, pack_bits(hit & rz))
+
+    def inject_pauli_mask(self, qubits: np.ndarray, x: np.ndarray, z: np.ndarray) -> None:
+        """依給定的 bool[k, shots] 遮罩套用 X / Z（相關錯誤群組用）/ apply given X / Z masks."""
+        qubits = np.asarray(qubits, dtype=np.int64)
+        np.bitwise_xor.at(self.fx, qubits, pack_bits(np.asarray(x, dtype=bool)))
+        np.bitwise_xor.at(self.fz, qubits, pack_bits(np.asarray(z, dtype=bool)))
+
+    # -- measurement ---------------------------------------------------------------------------
+    def measure(
+        self, qubits: np.ndarray, basis: np.ndarray | str = "Z", rng: np.random.Generator | None = None
+    ) -> np.ndarray:
+        """量測結果相對參考值的翻轉 bool[k, shots]；basis 每個 qubit 為 'Z' 或 'X'。
+        Flips relative to the reference, bool[k, shots]; basis per qubit is 'Z' or 'X'.
+
+        量測後，與量測基底共軛的 frame 分量被隨機化（塌縮後該分量無意義）；``rng`` 為 None 時清零。
+        After measuring, the frame component conjugate to the basis is randomized (it is meaningless
+        after the collapse); cleared when ``rng`` is None.
+        """
+        qubits = np.asarray(qubits, dtype=np.int64)
+        bases = np.broadcast_to(
+            np.asarray(list(basis) if isinstance(basis, str) and len(basis) > 1 else basis), qubits.shape
+        )
+        out = np.zeros((len(qubits), self.shots), dtype=bool)
+        for k, (q, b) in enumerate(zip(qubits, bases, strict=True)):
+            if b == "Z":
+                out[k] = unpack_bits(self.fx[q], self.shots)
+                self.fz[q] = self._random(rng)
+            elif b == "X":
+                out[k] = unpack_bits(self.fz[q], self.shots)
+                self.fx[q] = self._random(rng)
+            else:
+                raise ValueError(f"basis 必須是 Z 或 X / basis must be Z or X: {b!r}")
+        return out
+
+    def erased_mask(self, qubits: np.ndarray) -> np.ndarray:
+        return unpack_bits(self.erased[np.asarray(qubits, dtype=np.int64)], self.shots)
+
+    def _random(self, rng: np.random.Generator | None) -> np.ndarray:
+        if rng is None:
+            return np.zeros(self.words, dtype=np.uint64)
+        return np.asarray(pack_bits(rng.random(self.shots) < 0.5)[0], dtype=np.uint64)

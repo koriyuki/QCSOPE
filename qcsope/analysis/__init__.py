@@ -12,6 +12,7 @@ from qcsope.analysis.noise_budget import (
     ideal_settings,
     noise_budget,
 )
+from qcsope.analysis.qec_report import GroupScan, QECThresholdReport, qec_threshold_report
 from qcsope.analysis.tomography import (
     ProcessTomographyResult,
     StateTomographyResult,
@@ -24,8 +25,10 @@ from qcsope.analysis.tomography import (
 __all__ = [
     "DEFAULT_GROUPS",
     "FBQCReport",
+    "GroupScan",
     "NoiseBudget",
     "ProcessTomographyResult",
+    "QECThresholdReport",
     "StateTomographyResult",
     "applicable_groups",
     "fbqc_noise_budget",
@@ -35,6 +38,7 @@ __all__ = [
     "noise_budget",
     "process_fidelity",
     "process_tomography",
+    "qec_threshold_report",
     "state_fidelity",
     "state_tomography",
 ]

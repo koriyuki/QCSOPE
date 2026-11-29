@@ -197,7 +197,7 @@ class ModuleInstruments:
         self._prep: dict[str, PreparationInstrument] = {}
         self._fus: dict[str, Instrument] = {}
         self._meas: dict[tuple[str, int, float], Instrument] = {}
-        self._fam: dict[tuple[str, int, float], InstrumentFamily] = {}
+        self._fam: dict[tuple[Any, ...], InstrumentFamily] = {}
         self._ctrl: dict[tuple[str, int, float], dict[str, float]] = {}
         self._xsyn: dict[str, Any] = {}
 
@@ -227,8 +227,13 @@ class ModuleInstruments:
         return self._prep[kind]
 
     def fusion(self, kind: str, env: Any = None) -> Instrument:
-        """fusion instrument（名義環境）/ fusion instrument (nominal env)."""
-        del env
+        """fusion instrument。裝置有泵浦漂移（§7.16 共享過程 ``pump_power_factor``）且給定環境樣本時，
+        以泵浦功率網格內插（§9.6）；否則為名義環境。
+        Fusion instrument; with a pump-drift shared process and an environment sample it is
+        interpolated on a pump-power grid (§9.6), otherwise the nominal environment is used."""
+        fam = self.fusion_family(kind) if env is not None else None
+        if fam is not None:
+            return fam.at(env)
         if kind not in self._fus:
             prim = self.inv.fusion[kind][0]
             self._fus[kind] = _shared(
@@ -241,6 +246,47 @@ class ModuleInstruments:
                 ),
             )
         return self._fus[kind]
+
+    def pump_drift_std(self) -> float:
+        """泵浦功率因子的標準差（無泵浦漂移時為 0）/ std of the shared pump-power factor (0 if none)."""
+        for proc in self.env_model.processes:
+            if proc.name == "pump_power_factor":
+                return float(getattr(proc, "std", 0.0))
+        return 0.0
+
+    def pump_env(self, factor: float) -> EnvironmentSample:
+        """泵浦功率因子為 ``factor`` 的環境樣本（其他鍵為名義值）/ an environment with the given pump factor."""
+        vals = {k: float(np.ravel(v)[0]) for k, v in self._env_nominal.values.items()}
+        vals["pump_power_factor"] = float(factor)
+        for proc in self.env_model.processes:
+            if proc.name == "pump_power_factor":
+                for cid in proc.affects:
+                    vals[f"{cid}.pump_power_factor"] = float(factor)
+        return EnvironmentSample.of(vals)
+
+    def fusion_family(self, kind: str) -> InstrumentFamily | None:
+        """泵浦功率網格（±4σ，``env_points`` 點）上的 fusion instrument family / pump-grid family."""
+        sd = self.pump_drift_std()
+        if sd <= 0:
+            return None
+        key = ("fusion_family", kind, 0, 0.0)
+        if key not in self._fam:
+            prim = self.inv.fusion[kind][0]
+            # 泵浦響應（π 脈衝面積 ∝ √f）在 f = 1 附近強烈非線性：用 2·env_points − 1 點 / the pump
+            # response is strongly nonlinear around f = 1, so the grid is twice as fine
+            axis = np.linspace(max(1e-3, 1.0 - 4 * sd), 1.0 + 4 * sd, 2 * self.env_points - 1)
+            grid = tuple(
+                extract_instrument(
+                    self.rd,
+                    P1_PRIMITIVES[prim],
+                    env=self.pump_env(float(f)),
+                    wavelength_m=self.wavelength_m,
+                    overrides=self.overrides or None,
+                )
+                for f in axis
+            )
+            self._fam[key] = InstrumentFamily({"pump_power_factor": axis}, grid, 0.0, self._env_nominal)
+        return self._fam[key]
 
     # -- measurement modules --------------------------------------------------------------------------
     def _ports(

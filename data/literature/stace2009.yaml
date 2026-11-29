@@ -1,0 +1,21 @@
+# Stace, Barrett & Doherty, "Thresholds for topological codes in the presence of loss",
+# PRL 102, 200501 (2009)；arXiv:0904.3556（核對於 2026-11-29 / checked 2026-11-29）。
+# 純遺失（erasure）時表面碼閾值 = 正方晶格鍵滲流 0.5 / the pure-loss threshold equals square-lattice
+# bond percolation, 0.5.
+paper: Stace2009
+doi: 10.1103/PhysRevLett.102.200501
+arxiv: "0904.3556"
+data:
+  - key: C15
+    quantity: surface_code_erasure_threshold
+    value: 0.5
+    uncertainty: null
+    tolerance: 0.02
+    conditions: {code: 2D surface code, noise: "loss only (heralded)", decoder: "maximum likelihood (peeling)"}
+    source: "Abstract and main text: loss threshold 50 % set by bond percolation on the square lattice"
+    verified: true
+    verified_by: Claude (arXiv 0904.3556)
+    verified_on: 2026-11-29
+model:
+  from_paper: {}
+  fitted: {}
