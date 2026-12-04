@@ -4,8 +4,8 @@
 
 | 欄位 Field | 值 Value |
 |---|---|
-| 文件版本 Document version | 0.2.0 (revised after review 1, see §27.G) |
-| 日期 Date | 2026-11-28 |
+| 文件版本 Document version | 0.2.1 (EDR-2026-001 amendment, see §27.G) |
+| 日期 Date | 2026-12-04 |
 | 狀態 Status | 待審核 Under review |
 | 授權 License | MIT |
 | Repo | https://github.com/koriyuki/QCSOPE |
@@ -125,7 +125,7 @@
 | D20 | 真實硬體路線 Real-hardware roadmap | 短期 MockLab；CP17–CP19 加入版圖/製程、BOM/型號、真實 Driver、真實資料 Digital Twin、閉環校正，皆以 plugin 設計（§12.6）· MockLab short-term; CP17–CP19 add layout/process, BOM/parts, real drivers, real-data digital twin, closed-loop calibration, all as plug-ins (§12.6) |
 | D21 | Digital Twin 等級 Levels | V1 概念模型 / V2 具體硬體 / V3 真實校正（§4.5）· V1 concept / V2 concrete hardware / V3 calibrated-to-real (§4.5) |
 | D22 | 物理溯源 Provenance | 每個邏輯操作都有 Physical Provenance Trace，記錄元件、物理效應、近似與被丟棄的資訊（§9.5）· every logical op carries a Physical Provenance Trace (§9.5) |
-| D23 | QHDL 狀態分層 State layers | design / fabrication / instance / calibration / runtime 五層分開（§6.1）· five separate layers (§6.1) |
+| D23 | QHDL 狀態分層 State layers | design / fabrication / instance / calibration / runtime 五層持久化狀態分開（§6.1），另加第 6 層暫態實驗注入層 `experiment`：只供 §18 故障注入在記憶體中使用，不得寫入任何 QHDL 檔案，不得用於繞過測試或修改 Result（§6.3、§18）· five separate persisted layers (§6.1) plus a sixth, transient experiment-injection layer `experiment`: in-memory only for §18 fault injection, never written to any QHDL file, never used to bypass tests or modify a Result (§6.3, §18) |
 | D24 | 編譯器 Compiler | 硬體感知的物理路徑搜尋與成本模型（§10.6）· hardware-aware physical path search with a cost model (§10.6) |
 
 ---
@@ -420,6 +420,10 @@ PhysicalIR + QHDL(+calibration) ──▶ VirtualBackend
 
 **[EN]** Cross-architecture plug-ins: new architectures are added as plug-in packages without core changes, registered via entry points: `qcsope.components` (ComponentSpec + PhysicalComponent), `qcsope.physics_models` (Hamiltonian/Lindblad models), `qcsope.path_generators` (§10.6 architecture-specific path generators), `qcsope.channel_extractors`, `qcsope.pir_dialects` (architecture-specific PIR instruction sets). Plug-ins MUST pass the shared conformance suite (`qcsope.testing.plugin_suite`).
 
+**[中]** Plugin 效應詞彙：§27.H 只列核心詞彙。plugin 的架構專屬物理效應（例如 transmon 漏能、離子加熱）MUST 使用帶命名空間的詞彙 `<namespace>:<term>`（namespace = plugin 的架構名，例如 `superconducting:leakage`、`trapped_ion:motional_heating`），由 `qcsope.components` entry point 的 `ComponentPlugin.effects` 登錄，並在 plugin 文件列出定義。namespace 不得與其他 plugin 重複；未登錄的詞彙（無論有無 namespace）一律報錯，不得靜默過濾；plugin 不得以無 namespace 的方式加入或改寫核心詞彙。
+
+**[EN]** Plug-in effect vocabulary: §27.H lists core terms only. Architecture-specific effects of a plug-in (e.g. transmon leakage, ion heating) MUST use namespaced terms `<namespace>:<term>` (namespace = the plug-in's architecture name, e.g. `superconducting:leakage`, `trapped_ion:motional_heating`), registered through `ComponentPlugin.effects` of the `qcsope.components` entry point and defined in the plug-in's documentation. Namespaces MUST be unique across plug-ins; any unregistered term (namespaced or not) raises and is never silently filtered; plug-ins MUST NOT add or alter un-namespaced core terms.
+
 ---
 
 ## 6. QHDL 硬體描述語言 v0.1 · QHDL v0.1
@@ -600,6 +604,7 @@ special   := "dB/cm" | "dB/km" | "dB/m"          # loss, converted to 1/m (power
 
 ```
 effective(p) = runtime(p)      if defined          # e.g. current temperature, motor position
+             ≻ experiment(p)   if defined          # transient fault injection (§18), in memory only
              ≻ calibration(p)  if defined          # measured, with uncertainty and timestamp
              ≻ instance(p)     if defined          # as-built measurement, or sampled by realize(seed)
              ≻ design(p).nominal                    # with fabrication(p) only used to sample instance(p)
@@ -612,6 +617,7 @@ effective(p) = runtime(p)      if defined          # e.g. current temperature, m
 4. `runtime` 層不寫在設計檔中，而由 `RuntimeState` 物件在執行時維護（模擬器或真實驅動回報），可匯出為快照。
 5. 每個有效值都記得它來自哪一層（`ResolvedParam.source_layer`），並寫入 provenance trace（§9.5）。
 6. 某一層不得寫入屬於其他層的欄位（例如在 `design` 寫 `measured_length`）：QHDL-E013。
+7. `experiment` 層只由 `RealizedDevice.with_injections()` 在記憶體中建立（§18），不得出現在 design / fabrication / instance / calibration 檔案；`RealizedDevice.known()`（控制系統所知的裝置，供編譯器反解控制量）MUST 剝除 `experiment` 層與 `fabrication_sampled` 值，使注入的故障對編譯器而言是未知的。所有讀取 `source_layer` 的程式 MUST 依上列完整優先序處理，不得只檢查 `calibration` 而忽略 `experiment`。
 
 **[EN]** Rules:
 1. `design` uses `nominal`; `fabrication` uses `distribution` (`normal`, `lognormal`, `uniform`, `truncated_normal`, `table`) for deviations or absolute values, optionally with `lot` and `correlation` (e.g. a common gap offset for all couplers on one wafer, §7.16).
@@ -620,17 +626,23 @@ effective(p) = runtime(p)      if defined          # e.g. current temperature, m
 4. `runtime` is not written in design files; it is maintained by a `RuntimeState` object during execution (simulated, or reported by drivers) and can be exported as a snapshot.
 5. Every effective value remembers its source layer (`ResolvedParam.source_layer`), recorded in the provenance trace (§9.5).
 6. A layer MUST NOT contain fields belonging to another layer (e.g. `measured_length` in `design`): QHDL-E013.
+7. The `experiment` layer is created only in memory by `RealizedDevice.with_injections()` (§18) and MUST NOT appear in design / fabrication / instance / calibration files; `RealizedDevice.known()` (the device as the control system knows it, used by the compiler to invert controls) MUST strip the `experiment` layer and `fabrication_sampled` values, so injected faults are unknown to the compiler. Any code reading `source_layer` MUST honour the full precedence above and MUST NOT check only `calibration` while ignoring `experiment`.
 
 ```python
 @dataclass(frozen=True, slots=True)
 class ResolvedParam:
     path: str; value_si: float; uncertainty_si: float | None
-    source_layer: Literal["design", "fabrication_sampled", "instance_measured", "calibration", "runtime"]
+    source_layer: Literal["design", "fabrication_sampled", "instance_measured", "calibration", "experiment",
+                          "runtime"]
     source_ref: str                                   # file + key, or driver id
 class Device:                                         # design (+ fabrication overlays)
     def realize(self, seed: int, instance: InstanceOverlay | None = None) -> "RealizedDevice": ...
 class RealizedDevice:                                 # design + fabrication + instance
     def with_calibration(self, cal: CalibrationOverlay) -> "RealizedDevice": ...
+    def with_injections(self, params: Mapping[str, float] | None = None,
+                        environment: Mapping[str, float] | None = None) -> "RealizedDevice": ...   # §18
+    def without_injections(self) -> "RealizedDevice": ...
+    def known(self) -> "RealizedDevice": ...          # strips fabrication_sampled and experiment (rule 7)
     def resolve(self, path: str, runtime: "RuntimeState | None" = None) -> ResolvedParam: ...
     twin_level: Literal["V1", "V2", "V3-mock", "V3"]
 class RuntimeState:
@@ -2104,6 +2116,17 @@ def noise_budget(backend: VirtualBackend, circuit: QuantumCircuit, metric: Calla
 
 **[EN]** `inject` modifies component physical parameters or fault models, never the output directly.
 
+**[中]** 注入契約：`Experiment` 透過 `RealizedDevice.with_injections(params, environment)` 建立帶 `experiment` 層（§6.3）的新實體，原實體不變；`without_injections()` 移除全部注入。注入只存在於記憶體，MUST NOT 寫入 QHDL 檔案。`qcsope.experiment` 的程式 MUST NOT 寫入 `Result` 的計數或機率欄位（以 AST 測試檢查）。除 `tests/experiment/` 與 `tests/dashboard/` 外，任何測試 MUST NOT 呼叫 `with_injections()`（CI 靜態稽核）。每個結果的 manifest 記錄注入：
+
+**[EN]** Injection contract: `Experiment` builds a new instance carrying the `experiment` layer (§6.3) through `RealizedDevice.with_injections(params, environment)`, leaving the original unchanged; `without_injections()` drops every injection. Injections live in memory only and MUST NOT be written to QHDL files. Code in `qcsope.experiment` MUST NOT write `Result` count or probability fields (checked by an AST test). Apart from `tests/experiment/` and `tests/dashboard/`, no test may call `with_injections()` (static CI audit). Each result's manifest records the injections:
+
+```json
+"device": {"injections": {"params": {"<component>.<param>": <SI value>}, "environment": {"<key>": <SI value>}}},
+"experiment": {"injections": [{"component": "...", "effect": "...", "value": 0.0, "mode": "set|add|scale"}],
+               "param_changes": [{"path": "...", "before": 0.0, "after": 0.0, "unit": "..."}],
+               "base_realized_hash": "sha256:…"}
+```
+
 ```python
 class Experiment:
     def set_temperature(self, kelvin: float, where: Literal["room", "chip", "cryo_epsilon"] = "room") -> "Experiment": ...
@@ -2133,9 +2156,9 @@ class Experiment:
 | `decoder_latency` | 解碼器 f_clk / c 係數 · decoder f_clk / cycle coefficients |
 | `vibration_amplitude` | 環境振動 rms · environment vibration rms |
 
-**[中]** 預設實驗（草稿 E1–E6）以 `qcsope.experiment.presets` 提供，每個都有自動測試驗證趨勢方向：
+**[中]** 預設實驗（草稿 E1–E6）以 `qcsope.experiment.presets` 提供，每個都有自動測試驗證趨勢方向。全部預設實驗 E1–E8 MUST 經由 `Experiment` → `VirtualBackend` → 模擬引擎（T0/T1/T2/T3）計算指標，不得以手寫公式或繞過引擎的捷徑得出（AST 與執行期測試檢查）：
 
-**[EN]** Preset experiments (draft E1–E6) are in `qcsope.experiment.presets`, each with an automated test of the trend direction:
+**[EN]** Preset experiments (draft E1–E6) are in `qcsope.experiment.presets`, each with an automated test of the trend direction. Every preset E1–E8 MUST compute its metric through `Experiment` → `VirtualBackend` → the simulation engines (T0/T1/T2/T3), never through hand-written formulas or shortcuts that bypass the engines (AST and runtime tests):
 
 | ID | 修改 Change | 指標 Metric | 預期趨勢 Expected trend |
 |---|---|---|---|
@@ -2357,7 +2380,8 @@ QCSOPE/
 │   ├── logical/                 # error_model.py, magic.py
 │   ├── algorithms/              # grover.py, shor.py, reversible_synth.py
 │   ├── analysis/                # noise_budget.py, sensitivity.py
-│   ├── experiment/              # experiment.py, effects.py, presets.py
+│   ├── experiment/              # experiment.py, effects.py（注入核心 / injection core, §23.4）
+│   │   └── presets/             # E1–E8（使用 algorithms / analysis，位於上層 / upper layer, §23.4）
 │   ├── calibration/             # routines.py, fitting.py
 │   ├── validation/              # ideal.py, consistency.py, comparison.py
 │   ├── dashboard/               # server.py, api.py
@@ -2436,9 +2460,11 @@ forbidden_modules = qcsope.gatedefs, qcsope.validation
 name = Layered architecture
 type = layers
 layers = qcsope.dashboard | qcsope.cli
-         qcsope.algorithms | qcsope.experiment | qcsope.analysis
+         qcsope.experiment.presets
+         qcsope.algorithms | qcsope.analysis
          qcsope.integration
          qcsope.backends
+         qcsope.experiment.core
          qcsope.compiler | qcsope.qec | qcsope.logical
          qcsope.channels
          qcsope.engines
@@ -2453,9 +2479,9 @@ source_modules = qcsope
 forbidden_modules = qutip, stim, networkx, qiskit
 ```
 
-**[中]** 注意：`channels.extraction` 的 L0 對照測試在 `tests/` 中進行（測試可匯入 validation），不在核心內。
+**[中]** 注意：`channels.extraction` 的 L0 對照測試在 `tests/` 中進行（測試可匯入 validation），不在核心內。`qcsope.experiment.core`（`Experiment`、效果表、注入）只透過傳入的後端物件的公開方法回呼後端，不匯入 `qcsope.backends`，因此 `VirtualBackend.experiment()`（§19.1）可直接匯入它；需要演算法與分析的預設實驗放在上層的 `qcsope.experiment.presets`。契約 MUST 不帶任何 `ignore_imports` 豁免。
 
-**[EN]** Note: the L0 comparison for `channels.extraction` lives in `tests/` (tests may import validation), not in the core.
+**[EN]** Note: the L0 comparison for `channels.extraction` lives in `tests/` (tests may import validation), not in the core. `qcsope.experiment.core` (`Experiment`, the effect table, injection) calls back into a backend only through the public methods of the backend object it is given and never imports `qcsope.backends`, so `VirtualBackend.experiment()` (§19.1) may import it; presets that need algorithms and analysis live in the upper-layer `qcsope.experiment.presets`. The contracts MUST NOT carry any `ignore_imports` exemption.
 
 ### 23.5 Mojo / C++ 移植準備 · Mojo / C++ Readiness
 
@@ -2912,6 +2938,10 @@ Fiber delay           L = c Δt / n_g
 | SIM-E004 | Instrument 違反 CP、單一 outcome TNI 或整體 TP 條件 · instrument violates CP, per-outcome TNI or whole-instrument TP | §9 |
 | PIR-E001..E005 | PIR schema / 目標不存在 / 範圍 / 版本 / 雜湊不符 · schema / target / range / version / hash mismatch | §11 |
 | QEC-W001 | 高於閾值 · above threshold | §15 |
+| EXP-E001 | 實驗模式：未知的效果、溫度位置或 mode，或效果不作用在該元件型別 · experiment mode: unknown effect, temperature location or mode, or effect not applicable to the component type | §18 |
+| EXP-E002 | 實驗模式：元件缺少效果所需的參數，無法求得目前值 · experiment mode: the component lacks the parameter the effect needs | §18 |
+| EXP-E003 | 實驗模式：注入值超出物理範圍（例如負溫度、非正頻寬、負 g2）· experiment mode: injected value outside the physical range | §18 |
+| EXP-E004 | 實驗模式：注入路徑由 runtime 層決定，注入會被覆蓋 · experiment mode: the path is set by the runtime layer and the injection would be shadowed | §18 |
 | HW-E001..E010 | 安全限制、driver 版本、transport、零件綁定、profile 不符 · safety limit, driver version, transport, part binding, profile mismatch | §12.6 |
 | IdealLeakError | 物理層呼叫理想閘 · ideal gate called from a physical tier | §24.3 |
 
@@ -3006,6 +3036,7 @@ Fiber delay           L = c Δt / n_g
 | 版本 Version | 日期 Date | 變更 Changes |
 |---|---|---|
 | 0.1.0 | 2026-11-28 | 初版 · initial draft |
+| 0.2.1 | 2026-12-04 | 工程缺失書 EDR-2026-001 第 5 章修憲 · EDR-2026-001 ch. 5 amendment: 第 6 層暫態 `experiment` 狀態層（D23、§6.3 規則 7、§18 注入契約與 manifest、E1–E8 必經模擬引擎、§23.1、§23.4 拆分 `experiment.core` / `experiment.presets` 且無 `ignore_imports`、§27.B EXP-E001–E004）；plugin 命名空間效應詞彙（§5.5、§27.H）；量子點自旋源詞彙 `spin_dephasing`、`spin_rotation_jitter`、`selection_rule_error`（§27.H） · transient experiment layer, plug-in namespaced vocabulary, QD spin-source terms |
 | 0.2.0 | 2026-11-28 | 依審核意見 1 修訂 · revised per review 1: 真實硬體路線圖 CP17–CP19 與整合層（§1.2、§12.6）；V1/V2/V3 Digital Twin（§4.5）；QHDL 五層狀態（§6.1、§6.3）；Physical Provenance Trace（P9、§4.3、§9.5）；環境相關性與記憶效應（P10、§7.16、§9.6、§14.2）；Instrument CP-TNI/TP 條件修正（§9.2、§9.3）；硬體感知成本模型（§10.6）；B1/P1 角色（§5.3.1）；模型適用範圍與不確定度（P11、§7.17）；跨架構 plugin（§5.5） · real-hardware roadmap and integration layer, digital-twin levels, five-layer QHDL state, provenance trace, correlated noise, instrument CP-TNI/TP fix, cost model, B1/P1 roles, validity domains, cross-architecture plug-ins |
 
 ### H. Provenance 受控詞彙 · Provenance Controlled Vocabulary
@@ -3014,9 +3045,13 @@ Fiber delay           L = c Δt / n_g
 
 **[EN]** `effects_included`, `effects_excluded` and `ApproximationStep.discarded` may only use terms defined in `qcsope/provenance/vocabulary.py`; adding a term requires updating this table.
 
+**[中]** 例外：跨架構 plugin 的物理效應使用 §5.5 的命名空間詞彙 `<namespace>:<term>`，由 plugin 登錄，不列於本表。
+
+**[EN]** Exception: physical effects of cross-architecture plug-ins use the namespaced terms `<namespace>:<term>` of §5.5, registered by the plug-in and not listed in this table.
+
 | 類別 Category | 詞彙 Terms |
 |---|---|
-| 物理效應 Physical effects | `material_dispersion`, `waveguide_loss`, `material_absorption`, `surface_scattering`, `coupler_imbalance`, `thermal_crosstalk`, `temperature_drift`, `vibration_phase_noise`, `fab_variation`, `source_inefficiency`, `multiphoton_emission`, `phonon_dephasing`, `spectral_diffusion`, `blinking`, `remote_source_mismatch`, `detector_inefficiency`, `dark_counts`, `dead_time_memory`, `timing_jitter`, `switch_loss`, `switch_crosstalk`, `delay_line_loss`, `feedforward_latency`, `decoder_latency` |
+| 物理效應 Physical effects | `material_dispersion`, `waveguide_loss`, `material_absorption`, `surface_scattering`, `coupler_imbalance`, `thermal_crosstalk`, `temperature_drift`, `vibration_phase_noise`, `fab_variation`, `source_inefficiency`, `multiphoton_emission`, `phonon_dephasing`, `spectral_diffusion`, `blinking`, `remote_source_mismatch`, `detector_inefficiency`, `dark_counts`, `dead_time_memory`, `timing_jitter`, `switch_loss`, `switch_crosstalk`, `delay_line_loss`, `feedforward_latency`, `decoder_latency`, `spin_dephasing`, `spin_rotation_jitter`, `selection_rule_error` |
 | 丟棄的資訊 Discarded information | `spatial_field_profile`, `internal_thermal_field`, `internal_spectral_modes`, `fine_grained_timing_correlations`, `inter_primitive_mode_entanglement`, `coherent_error_components`, `non_clifford_detail`, `syndrome_history`, `logical_error_temporal_correlation`, `environment_fast_fluctuations_averaged`, `none` |
 
 ---
