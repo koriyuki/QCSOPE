@@ -29,7 +29,9 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-dashboard = ["fastapi>=0.110", "uvicorn>=0.29"]
+# opentelemetry-api 1.46.0 改了 get_logger 的簽章，fastapi 0.165 的 ASGI telemetry 呼叫失敗（TypeError）
+# opentelemetry-api 1.46.0 changed get_logger's signature and breaks fastapi 0.165's ASGI telemetry
+dashboard = ["fastapi>=0.110", "uvicorn>=0.29", "opentelemetry-api<1.46"]
 reference = ["qutip>=5.0", "stim>=1.13", "networkx>=3.2"]
 dev = [
     "pytest>=8.0",
