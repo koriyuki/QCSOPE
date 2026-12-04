@@ -41,7 +41,7 @@ from qcsope.errors import CompileError, PhysicsError
 from qcsope.hardware import RealizedDevice
 from qcsope.physics import NOMINAL_ENVIRONMENT, EnvironmentSample, build_component, component_params
 from qcsope.physics.base import ModeTransfer
-from qcsope.physics.electronics import device_feedforward
+from qcsope.physics.electronics import FeedForwardTiming, device_feedforward
 from qcsope.physics.env_model import EnvironmentModel
 
 __all__ = ["FBQCInventory", "ModuleInstruments", "inventory"]
@@ -211,6 +211,7 @@ class ModuleInstruments:
         self._fam: dict[tuple[Any, ...], InstrumentFamily] = {}
         self._ctrl: dict[tuple[str, int, float], dict[str, float]] = {}
         self._xsyn: dict[str, Any] = {}
+        self._ff: dict[str, FeedForwardTiming] = {}
 
     # -- inventory helpers -------------------------------------------------------------------------
     def module_prefix(self, kind: str, copy: int = 0) -> str:
@@ -444,7 +445,9 @@ class ModuleInstruments:
         """
         # §5.4 鏈：讀出 → 時間標記 → 控制器（或解碼器）→ DAC → 致動器；數值由 QHDL 元件讀取
         # （EDR DEF-PHYS-001）/ the §5.4 chain read from the QHDL components
-        ff = device_feedforward(self.rd, route)
+        ff = self._ff.get(route)
+        if ff is None:  # 每條路線讀一次（排程每個跳躍都會查詢）/ read once per route; queried per hop
+            ff = self._ff[route] = device_feedforward(self.rd, route)
         lat = ff.readout_s + ff.tagger_s + ff.dac_s
         lat += ff.decoder_fixed_s if ff.controller_s == 0.0 else ff.controller_s
         if actuator == "thermo":

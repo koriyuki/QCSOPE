@@ -18,6 +18,7 @@
 - SPEC-PROV-001 / SPEC-PROV-002（spec v0.2.1 §5.5、§27.H）：plugin 效應詞彙改為命名空間 `<namespace>:<term>`（`register_effects`、`ComponentPlugin.namespace`），核心詞彙不再被 plugin 擴充；自旋 cluster 源使用 §27.H 的 `spin_dephasing`、`spin_rotation_jitter`、`selection_rule_error`；未登錄的詞彙一律報錯 · namespaced plug-in vocabulary
 - SPEC-EXP-002 / SPEC-EXP-003 / EDR §010.7：§18 注入依元件精度層級作用在模型真正使用的參數（`Target.levels`）；模型不含該效果的層級拋出 EXP-E001，`"*"` 也不靜默略過。`source_g2`：L1 → 再激發係數，L2 → 反解主方程式 g2(t_p) 得到脈寬（`QuantumDotSource.intrinsic_g2`）；`phase_drift` 改以相位 Δφ（rad）表示、以 ΔT = Δφ/(dφ/dT) 注入，只作用於 L2/L3；`absorption` 是波導／光纖的獨立參數 `absorption`（α = loss + absorption，效應 `material_absorption`）；`timing_offset` 也可作用於晶片波導（依群延遲 ∝ 長度）；`decoder_latency` 作用於 `realtime_decoder` 的時脈 f_clk（參考層 1 成長步、1 cluster，週期係數取自 QHDL），FPGA 解碼時為 I/O 延遲 · fidelity-aware fault injection
 - 完整 bench 改在 GitHub 上每個工作負載一個 job（`bench-full.yml`）；QEC 記憶實驗分批抽樣與解碼（每批 20 000 shot），d = 5、10⁶ shot 的記憶體不再隨 shot 數成長（原本約需 46 GB）· full bench on GitHub, batched QEC sampling
+- 編譯效能：feed-forward 鏈每條路線只讀一次（排程原本每個跳躍都重讀 QHDL，iterative Shor 呼叫 9 千次）、stabilizer 交換判斷改用單次 popcount；iterative Shor 編譯 53 s → 26 s，CI 的 coverage 執行不再超過 600 s 時限 · compiler speed-ups
 - 單位：角度不再是無因次（`rad` 偽維度），新增 `angular_rate` 維度（旋轉台速度）· angles carry a dimension
 - CI：測試 job 時限 60 分鐘（Windows py3.11 約 29 分鐘）· CI timeout
 
