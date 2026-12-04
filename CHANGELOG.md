@@ -5,6 +5,11 @@
 
 ## [Unreleased]
 
+### 工程缺失書 EDR-2026-001 修正 · Engineering deficiency fixes
+
+- DEF-SPEC-001（程式部分）：移除 PR #13 未經核准加入受控詞彙的 `failure_basis_choice`、`inter_edge_correlations`、`resource_state_assembly_detail`、`boundary_conditions`；失敗基底隨機化是精確建模的協定選擇（`discarded: none` 附理由）；i.i.d. 對照模型改以 `independence_assumptions` 宣告（§7.16 規則 5），`QECResult.independence_assumptions` 與 JSON 一併輸出；6-ring 組裝誤差折入製備 Pauli 記為 `inter_primitive_mode_entanglement` · removed unapproved vocabulary terms
+- DEF-ENG-012（部分）：`channels.primitives` 與 `logical.model` 不再以 `if e in PHYSICAL_EFFECTS` 靜默丟棄未定義詞彙，改為 `check_effects` 報錯；自旋 cluster 源的 `photon_loss` 改為 §27.H 的 `source_inefficiency` · no silent vocabulary filtering
+
 ### 儀表板開箱即用 · Dashboard works out of the box
 
 - `qcsope dashboard --demo`：先寫入 6 個示範 run（P1 H 閘 + noise budget、P2 Bell T1 + fusion 失敗率、d = 3 QEC、B1 MockLab 校正、預設實驗 E3／E5／E7、P2 裝置），每一頁都有內容 · demo runs
