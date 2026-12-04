@@ -51,7 +51,7 @@ from qcsope.hardware import RealizedDevice
 from qcsope.logical.lowering import lower_ir, op_cost
 from qcsope.provenance.trace import ApproximationStep, ProvenanceTrace
 from qcsope.provenance.version import qcsope_version
-from qcsope.provenance.vocabulary import PHYSICAL_EFFECTS
+from qcsope.provenance.vocabulary import check_effects
 from qcsope.qec.decoders import Decoder, MWPMDecoder, UnionFindDecoder
 from qcsope.qec.experiment import (
     DeviceQECModel,
@@ -222,6 +222,7 @@ class LogicalErrorModel:
             cycle,
             "ideal",
             patch=PatchCost.of(lat, 1),
+            synthesis_epsilon=0.0,  # 理想：任意角度也精確 / ideal: arbitrary angles are exact too
         )
 
     # -- warnings ----------------------------------------------------------------------------------
@@ -556,7 +557,7 @@ def _trace(
         tuple(comps),
         f"fbqc_logical:{key}:" + ",".join(bundles),
         tuple(params),
-        tuple(e for e in effects if e in PHYSICAL_EFFECTS),
+        check_effects(effects),  # 未登錄詞彙報錯，不靜默過濾 / undefined terms raise (§27.H)
         (),
         tuple(hashes),
         (*first, *lattice_trace, step),

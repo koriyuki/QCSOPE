@@ -58,8 +58,9 @@ jobs:
   test:
     name: test (${{ matrix.os }}, py${{ matrix.python }})
     runs-on: ${{ matrix.os }}
-    # CP10 的 Shor 編譯讓快速層變長；Windows runner 較慢 / CP10 Shor compiles lengthen the fast tier
-    timeout-minutes: 30
+    # CP10 的 Shor 編譯讓快速層變長；Windows py3.11 runner 實測約 29 分鐘，30 分鐘時限會被取消 /
+    # CP10 Shor compiles lengthen the fast tier; Windows py3.11 measured ~29 min, so 30 min cancelled it
+    timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix:

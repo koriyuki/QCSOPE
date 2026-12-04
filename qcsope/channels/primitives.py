@@ -58,7 +58,7 @@ from qcsope.physics.base import DetectorResponse, SourceEmission
 from qcsope.physics.environment import NOMINAL_ENVIRONMENT, EnvironmentSample
 from qcsope.provenance.trace import ApproximationStep, ProvenanceTrace
 from qcsope.provenance.version import qcsope_version
-from qcsope.provenance.vocabulary import PHYSICAL_EFFECTS
+from qcsope.provenance.vocabulary import check_effects
 
 __all__ = [
     "P1_PRIMITIVES",
@@ -480,8 +480,10 @@ def _simulate(
     params: list[ResolvedParam] = list(src_params)
     for c in comps:
         params.extend(nb.params(c).values())
+    # 不得靜默過濾未登錄詞彙（§27.H）：check_effects 遇到未定義詞彙即報錯 / never silently drop
+    # undefined terms: check_effects raises on them.
     effects = sorted(
-        {e for c in comps for e in nb.model(c).effects_included() if e in PHYSICAL_EFFECTS}
+        set(check_effects(e for c in comps for e in nb.model(c).effects_included()))
         | ({"source_inefficiency", "multiphoton_emission"} if src_params else set())
     )
     return _Simulation(
