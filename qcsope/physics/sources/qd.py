@@ -266,16 +266,13 @@ class QuantumDotSource(PhysicalComponent):
         area = self._area(params, env)
         t_p = self._opt(params, "excitation.pulse_fwhm") or DEFAULT_PULSE_FWHM_S
         leak = self._opt(params, "laser_leakage_fraction") or 0.0
+        g2_qd = self.intrinsic_g2(params, env, delay_s=delay_s)
         if self.fidelity == "L2":
             res = _l2(tau, g_star + g_sd, math.pi if area is None else area, t_p)
             p_exc = min(res.emission_probability, 1.0)
-            g2_qd = res.g2
             m_zpl = res.indistinguishability
         else:
             p_exc = 1.0 if area is None else math.sin(area / 2.0) ** 2
-            c_re = self._opt(params, "reexcitation_coefficient")
-            c_re = DEFAULT_REEXCITATION if c_re is None else c_re
-            g2_qd = c_re * t_p / tau
             m_zpl = gamma / (gamma + 2.0 * g_star + 2.0 * g_sd)
         g2 = min(g2_qd + 2.0 * leak, 1.0)
         eta = p_exc * self._chain(params)
@@ -286,6 +283,42 @@ class QuantumDotSource(PhysicalComponent):
         else:
             m = b2 * b2 * m_zpl
         return QDPhotonProperties(eta, p_exc, g2, m, m_zpl, b2, gamma, g_star, g_sd, temp)
+
+    def intrinsic_g2(
+        self,
+        params: ParamMap,
+        env: EnvironmentSample | None = None,
+        *,
+        pulse_fwhm_s: float | None = None,
+        delay_s: float | None = None,
+    ) -> float:
+        """量子點本身的 g2(0)（不含雷射洩漏）/ the QD's own g2(0), without laser leakage.
+
+        * L1：g2 = c_re · t_p / τ（再激發係數 c_re）/ re-excitation coefficient model.
+        * L2：脈衝激發二能階主方程式的 g2（依脈寬 t_p、脈衝面積、去相位）/ the pulsed two-level
+          master-equation g2, which depends on the pulse width, area and dephasing.
+
+        Args:
+            pulse_fwhm_s: 以此脈寬取代 ``excitation.pulse_fwhm``（供實驗注入反解）/ evaluate at this
+                pulse width instead of ``excitation.pulse_fwhm`` (used to invert injections).
+            delay_s: 頻譜擴散的兩光子時間差 / emission-time separation for spectral diffusion.
+        """
+        if self.fidelity == "L0":
+            return 0.0
+        env = env if env is not None else EnvironmentSample()
+        tau = self._get(params, "radiative_lifetime")
+        t_p = pulse_fwhm_s
+        if t_p is None:
+            t_p = self._opt(params, "excitation.pulse_fwhm") or DEFAULT_PULSE_FWHM_S
+        if self.fidelity == "L2":
+            temp = self.temperature(params, env)
+            g_star = self.pure_dephasing(params, temp)
+            g_sd = self.spectral_diffusion_rate(params, 1.0 / tau, delay_s)
+            area = self._area(params, env)
+            return float(_l2(tau, g_star + g_sd, math.pi if area is None else area, t_p).g2)
+        c_re = self._opt(params, "reexcitation_coefficient")
+        c_re = DEFAULT_REEXCITATION if c_re is None else c_re
+        return c_re * t_p / tau
 
     # ------------------------------------------------------------------ public API
     def efficiency(self, params: ParamMap, env: EnvironmentSample | None = None) -> float:

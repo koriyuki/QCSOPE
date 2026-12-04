@@ -15,6 +15,8 @@
 - DEF-PHYS-010.4：重要性抽樣結果的 `probabilities(include_rejected=True)` 依權重與接受率計算 · weighted probabilities
 - DEF-PHYS-010.5：`sv_measure_project`（NumPy 與 C++）改為秩 1 投影語意，可處理 |1⟩⟨1| 等任意秩 1 投影，秩 ≥ 2 報錯；conformance 向量重產 · rank-1 projector semantics
 - DEF-PHYS-010.6：探測器 afterpulse 也會重啟 paralyzable dead time、afterpulse 裁切到紀錄長度；SNSPD 效率溫度模型 η(ε)（`efficiency_half_temperature`、`efficiency_temperature_width`）· detector event logic and η(ε)
+- SPEC-PROV-001 / SPEC-PROV-002（spec v0.2.1 §5.5、§27.H）：plugin 效應詞彙改為命名空間 `<namespace>:<term>`（`register_effects`、`ComponentPlugin.namespace`），核心詞彙不再被 plugin 擴充；自旋 cluster 源使用 §27.H 的 `spin_dephasing`、`spin_rotation_jitter`、`selection_rule_error`；未登錄的詞彙一律報錯 · namespaced plug-in vocabulary
+- SPEC-EXP-002 / SPEC-EXP-003 / EDR §010.7：§18 注入依元件精度層級作用在模型真正使用的參數（`Target.levels`）；模型不含該效果的層級拋出 EXP-E001，`"*"` 也不靜默略過。`source_g2`：L1 → 再激發係數，L2 → 反解主方程式 g2(t_p) 得到脈寬（`QuantumDotSource.intrinsic_g2`）；`phase_drift` 改以相位 Δφ（rad）表示、以 ΔT = Δφ/(dφ/dT) 注入，只作用於 L2/L3；`absorption` 是波導／光纖的獨立參數 `absorption`（α = loss + absorption，效應 `material_absorption`）；`timing_offset` 也可作用於晶片波導（依群延遲 ∝ 長度）；`decoder_latency` 作用於 `realtime_decoder` 的時脈 f_clk（參考層 1 成長步、1 cluster，週期係數取自 QHDL），FPGA 解碼時為 I/O 延遲 · fidelity-aware fault injection
 - 單位：角度不再是無因次（`rad` 偽維度），新增 `angular_rate` 維度（旋轉台速度）· angles carry a dimension
 - CI：測試 job 時限 60 分鐘（Windows py3.11 約 29 分鐘）· CI timeout
 

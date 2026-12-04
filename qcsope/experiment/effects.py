@@ -22,8 +22,13 @@ from typing import Literal
 
 from qcsope.errors import QCSOPEError
 from qcsope.hardware import RealizedDevice
+from qcsope.physics.base import ClassicalTiming, ModeTransfer
+from qcsope.physics.components.phase_shifter import heater_from_params
 from qcsope.physics.env_model import EnvironmentModel
-from qcsope.physics.sources.qd import DEFAULT_PULSE_FWHM_S, DEFAULT_REEXCITATION
+from qcsope.physics.environment import EnvironmentSample
+from qcsope.physics.models import build_component, component_params
+from qcsope.physics.sources.qd import DEFAULT_PULSE_FWHM_S, DEFAULT_REEXCITATION, QuantumDotSource
+from qcsope.qec.latency import DecoderLatencyModel
 
 __all__ = [
     "EFFECTS",
@@ -35,7 +40,6 @@ __all__ = [
     "effect_names",
 ]
 
-C_LIGHT = 299_792_458.0
 #: 環境「元件」的名稱（``inject("environment", "vibration_amplitude", …)``）/ the environment pseudo-component.
 ENVIRONMENT = "environment"
 #: ``set_temperature(where=…)`` → 環境鍵 / environment key.
@@ -46,8 +50,17 @@ TEMPERATURE_KEYS: Mapping[str, str] = {
 }
 
 Encoding = Literal[
-    "identity", "temperature_offset", "bandwidth_to_lifetime", "time_to_length", "g2_to_reexcitation"
+    "identity",
+    "temperature_offset",
+    "phase_to_temperature",
+    "bandwidth_to_lifetime",
+    "time_to_length",
+    "g2_to_reexcitation",
+    "g2_to_pulse_width",
+    "latency_to_clock",
 ]
+#: L2 量子點脈寬反解的搜尋範圍 = L2 適用範圍（spec §7.10）/ pulse-width search range = L2 validity domain.
+PULSE_FWHM_RANGE_S = (0.1e-12, 50e-12)
 
 
 class ExperimentError(QCSOPEError):
@@ -64,12 +77,19 @@ class Target:
         encoding: 效果值 → 參數值的轉換 / effect value → parameter value.
         default: 參數不存在時的效果值（例如未校正的角度偏移 = 0）/ effect value when the parameter is
             absent.
+        levels: 此目標適用的精度層級；空 = 全部。其他層級的模型不含此效果，注入會拋出 EXP-E001
+            而非靜默無效 / fidelity levels whose model contains the effect; empty = all. Injecting at
+            another level raises EXP-E001 instead of silently doing nothing.
     """
 
     component_type: str
     param: str
     encoding: Encoding = "identity"
     default: float | None = None
+    levels: tuple[str, ...] = ()
+
+    def applies_at(self, fidelity: str) -> bool:
+        return not self.levels or fidelity in self.levels
 
 
 @dataclass(frozen=True, slots=True)
@@ -91,8 +111,16 @@ class Effect:
     description_en: str
     environment_key: str | None = None
 
-    def target_for(self, component_type: str) -> Target | None:
-        return next((t for t in self.targets if t.component_type == component_type), None)
+    def target_for(self, component_type: str, fidelity: str | None = None) -> Target | None:
+        """型別（與精度層級）對應的目標 / the target for a type (and fidelity level)."""
+        return next(
+            (
+                t
+                for t in self.targets
+                if t.component_type == component_type and (fidelity is None or t.applies_at(fidelity))
+            ),
+            None,
+        )
 
     # -- effect space ↔ parameter space --------------------------------------------------------------
     def current(self, rd: RealizedDevice, base: RealizedDevice, cid: str) -> float:
@@ -106,12 +134,18 @@ class Effect:
         if t.encoding == "temperature_offset":
             chip = _chip_temperature(rd)
             return (p if p is not None else chip) - chip
+        if t.encoding == "phase_to_temperature":
+            chip = _chip_temperature(rd)
+            return ((p if p is not None else chip) - chip) * _phase_per_kelvin(rd, cid)
         if t.encoding == "time_to_length":
-            p0 = _value(base, f"{cid}.{t.param}")
-            return 0.0 if p is None or p0 is None else (p - p0) / C_LIGHT
+            return _group_delay(rd, cid) - _group_delay(base, cid)
         if t.encoding == "g2_to_reexcitation":
             c_re = DEFAULT_REEXCITATION if p is None else p
             return c_re * _pulse_over_lifetime(rd, cid)
+        if t.encoding == "g2_to_pulse_width":
+            return _qd_g2(rd, cid, None)
+        if t.encoding == "latency_to_clock":
+            return _decoder_reference_latency(rd, cid)
         if p is None:
             if t.default is None:
                 raise ExperimentError(
@@ -143,29 +177,44 @@ class Effect:
                     f"the bandwidth of {self.name} must be positive (got {x})",
                 )
             return 1.0 / (2.0 * math.pi * x)
+        if t.encoding == "phase_to_temperature":
+            return _chip_temperature(rd) + x / _phase_per_kelvin(rd, cid)
         if t.encoding == "time_to_length":
-            p0 = _value(base, f"{cid}.{t.param}")
-            if p0 is None:
-                raise ExperimentError("EXP-E002", f"{cid} 沒有 {t.param}", f"{cid} has no {t.param}")
-            return p0 + C_LIGHT * x
+            return _length_for_delay(rd, base, cid, t.param, x)
         if t.encoding == "g2_to_reexcitation":
             if x < 0.0:
                 raise ExperimentError("EXP-E003", "g2 不得為負", "g2 must be non-negative")
             return x / _pulse_over_lifetime(rd, cid)
+        if t.encoding == "g2_to_pulse_width":
+            return _pulse_width_for_g2(rd, cid, x)
+        if t.encoding == "latency_to_clock":
+            return _clock_for_latency(rd, cid, x)
         return x
 
     def _target(self, rd: RealizedDevice, cid: str) -> Target:
-        ctype = rd.device.components[cid].type
-        t = self.target_for(ctype)
-        if t is None:
+        comp = rd.device.components[cid]
+        ctype, level = comp.type, comp.fidelity
+        t = self.target_for(ctype, level)
+        if t is not None:
+            return t
+        typed = [x for x in self.targets if x.component_type == ctype]
+        if typed:
+            levels = sorted({lv for x in typed for lv in x.levels})
             raise ExperimentError(
                 "EXP-E001",
-                f"效果 {self.name} 不作用在 {ctype}（{cid}）",
-                f"effect {self.name} does not apply to {ctype} ({cid})",
-                f"可用型別：{', '.join(x.component_type for x in self.targets)}",
-                f"types: {', '.join(x.component_type for x in self.targets)}",
+                f"{cid}（{ctype}）的 {level} 模型不含效果 {self.name}；注入不會有任何物理作用",
+                f"the {level} model of {cid} ({ctype}) does not contain {self.name}; the injection "
+                "would have no physical effect",
+                f"把 {cid} 的精度層級設為 {', '.join(levels)}",
+                f"set the fidelity of {cid} to one of {', '.join(levels)}",
             )
-        return t
+        raise ExperimentError(
+            "EXP-E001",
+            f"效果 {self.name} 不作用在 {ctype}（{cid}）",
+            f"effect {self.name} does not apply to {ctype} ({cid})",
+            f"可用型別：{', '.join(x.component_type for x in self.targets)}",
+            f"types: {', '.join(x.component_type for x in self.targets)}",
+        )
 
 
 def _value(rd: RealizedDevice, path: str) -> float | None:
@@ -182,6 +231,121 @@ def _pulse_over_lifetime(rd: RealizedDevice, cid: str) -> float:
     if not tau:
         raise ExperimentError("EXP-E002", f"{cid} 沒有輻射壽命", f"{cid} has no radiative lifetime")
     return t_p / tau
+
+
+_SOURCES = ("qd_single_photon_source", "spdc_source")
+#: decoder_latency 的參考層：一個成長步、一個 cluster（MWPM：一個循序運算）/ reference decoding layer.
+REFERENCE_LAYER = (1.0, 1.0, 1.0)
+
+
+def _wavelength(rd: RealizedDevice) -> float:
+    """裝置的工作波長：第一個光源的中心波長 / operating wavelength: the first source's centre."""
+    from qcsope.compiler.compile import source_wavelength
+
+    srcs = sorted(cid for cid, c in rd.device.components.items() if c.type in _SOURCES)
+    if not srcs:
+        raise ExperimentError(
+            "EXP-E002", "裝置沒有光源，無法決定波長", "the device has no source to fix the wavelength"
+        )
+    return float(source_wavelength(rd, srcs[0]))
+
+
+def _phase_per_kelvin(rd: RealizedDevice, cid: str) -> float:
+    """熱光相移器（MZI：內部相位）的 dφ/dT = 2π (dn/dT) L / λ / dφ/dT of the shifter (MZI: internal)."""
+    model = build_component(rd, cid)
+    params = component_params(rd, cid)
+    prefix = "control.internal_phase." if rd.device.components[cid].type == "mzi" else ""
+    if f"{prefix}thermal_resistance" not in params or f"{prefix}length" not in params:
+        raise ExperimentError(
+            "EXP-E002",
+            f"{cid} 沒有熱光相移器模型（{prefix}length、{prefix}thermal_resistance），無法把 Δφ 換成 ΔT",
+            f"{cid} has no heater model ({prefix}length, {prefix}thermal_resistance); cannot map Δφ to ΔT",
+        )
+    k = heater_from_params(params, prefix, model.settings).phase_per_kelvin(_wavelength(rd))
+    if k == 0.0:
+        raise ExperimentError("EXP-E003", f"{cid} 的 dφ/dT = 0", f"dφ/dT of {cid} is zero")
+    return k
+
+
+def _group_delay(rd: RealizedDevice, cid: str) -> float:
+    """元件的群延遲（最長的輸出模式）/ the component's group delay (longest output mode)."""
+    env = EnvironmentModel.from_device(rd).nominal()
+    act = build_component(rd, cid).derive_dynamics(component_params(rd, cid), env, _wavelength(rd))
+    assert isinstance(act, ModeTransfer)
+    return max(act.group_delay_s, default=0.0)
+
+
+def _length_for_delay(rd: RealizedDevice, base: RealizedDevice, cid: str, param: str, x: float) -> float:
+    """群延遲 ∝ 長度：L' = L · (τ_base + Δt) / τ（n_g 不隨長度變）/ delay is proportional to length."""
+    tau, length = _group_delay(rd, cid), _value(rd, f"{cid}.{param}")
+    if length is None or tau <= 0.0:
+        raise ExperimentError(
+            "EXP-E002", f"{cid} 沒有群延遲或 {param}", f"{cid} has no group delay or {param}"
+        )
+    target = _group_delay(base, cid) + x
+    if target < 0.0:
+        raise ExperimentError(
+            "EXP-E003",
+            f"{cid} 的延遲不得為負（{target:.3e} s）",
+            f"the delay of {cid} cannot be negative ({target:.3e} s)",
+        )
+    return length * target / tau
+
+
+def _qd_g2(rd: RealizedDevice, cid: str, pulse_fwhm_s: float | None) -> float:
+    model = build_component(rd, cid)
+    assert isinstance(model, QuantumDotSource)
+    env = EnvironmentModel.from_device(rd).nominal()
+    return model.intrinsic_g2(component_params(rd, cid), env, pulse_fwhm_s=pulse_fwhm_s)
+
+
+def _pulse_width_for_g2(rd: RealizedDevice, cid: str, g2: float) -> float:
+    """L2：反解主方程式 g2(t_p) = g2 得到脈寬（g2 隨 t_p 單調上升）/ invert the master-equation g2."""
+    from scipy.optimize import brentq
+
+    lo, hi = PULSE_FWHM_RANGE_S
+    g_lo, g_hi = _qd_g2(rd, cid, lo), _qd_g2(rd, cid, hi)
+    if not g_lo <= g2 <= g_hi:
+        raise ExperimentError(
+            "EXP-E003",
+            f"{cid} 的 L2 模型在脈寬 {lo * 1e12:g}–{hi * 1e12:g} ps 內只能得到 g2 ∈ [{g_lo:.3g}, {g_hi:.3g}]"
+            f"（要求 {g2:.3g}）",
+            f"the L2 model of {cid} reaches only g2 ∈ [{g_lo:.3g}, {g_hi:.3g}] for pulse widths "
+            f"{lo * 1e12:g}–{hi * 1e12:g} ps (asked {g2:.3g})",
+        )
+    if g2 == g_lo:
+        return lo
+    if g2 == g_hi:
+        return hi
+    ln_t = brentq(lambda u: _qd_g2(rd, cid, math.exp(u)) - g2, math.log(lo), math.log(hi), xtol=1e-9)
+    return math.exp(float(ln_t))
+
+
+def _decoder_model(rd: RealizedDevice, cid: str) -> DecoderLatencyModel:
+    act = build_component(rd, cid).derive_dynamics(component_params(rd, cid), EnvironmentSample(), 0.0)
+    assert isinstance(act, ClassicalTiming)
+    dflt = DecoderLatencyModel()
+    c0, c1, c2 = (
+        d if math.isnan(v) else v for v, d in zip(act.cycles, (dflt.c0, dflt.c1, dflt.c2), strict=True)
+    )
+    return DecoderLatencyModel(act.latency_s, act.clock_hz, c0, c1, c2, act.algorithm)
+
+
+def _decoder_reference_latency(rd: RealizedDevice, cid: str) -> float:
+    """t_ref = t_fixed + n_cycles(參考層) / f_clk / decoder latency of the reference layer."""
+    return _decoder_model(rd, cid).t_decode(*REFERENCE_LAYER)
+
+
+def _clock_for_latency(rd: RealizedDevice, cid: str, x: float) -> float:
+    """保留固定延遲，以 f_clk = n_cycles / (t − t_fixed) 達成參考層延遲 t / solve f_clk for latency t."""
+    m = _decoder_model(rd, cid)
+    if x <= m.t_fixed_s:
+        raise ExperimentError(
+            "EXP-E003",
+            f"{cid} 的解碼延遲 {x:.3e} s 不大於固定延遲 {m.t_fixed_s:.3e} s，時脈無法達成",
+            f"decoder latency {x:.3e} s of {cid} does not exceed its fixed latency {m.t_fixed_s:.3e} s",
+        )
+    return m.cycles(*REFERENCE_LAYER) / (x - m.t_fixed_s)
 
 
 def _chip_temperature(rd: RealizedDevice) -> float:
@@ -206,11 +370,14 @@ EFFECTS: Mapping[str, Effect] = {
         ),
         _e(
             "phase_drift",
-            "temperature",
-            "熱光相移器的局部溫升 ΔT（Δφ = dφ/dT · ΔT）",
-            "local temperature rise ΔT of a thermo-optic shifter (Δφ = dφ/dT · ΔT)",
-            Target("thermo_optic_phase_shifter", "temperature", "temperature_offset"),
-            Target("mzi", "temperature", "temperature_offset"),
+            "angle",
+            "熱光相移器的相位漂移 Δφ，以等效局部溫升 ΔT = Δφ / (dφ/dT) 注入（dφ/dT = 2π (dn/dT) L / λ；"
+            "MZI 為內部相移器，溫升同時作用於兩個相移器）；只有含 temperature_drift 的 L2/L3 模型",
+            "thermo-optic phase drift Δφ, injected as the equivalent local temperature rise "
+            "ΔT = Δφ / (dφ/dT) (dφ/dT = 2π (dn/dT) L / λ; for an MZI, of the internal shifter, the rise "
+            "acting on both shifters); only the L2/L3 models that contain temperature_drift",
+            Target("thermo_optic_phase_shifter", "temperature", "phase_to_temperature", levels=("L2",)),
+            Target("mzi", "temperature", "phase_to_temperature", levels=("L2", "L3")),
         ),
         _e(
             "coupler_split_error",
@@ -231,10 +398,11 @@ EFFECTS: Mapping[str, Effect] = {
         _e(
             "absorption",
             "attenuation",
-            "材料吸收係數（加入波導／光纖的衰減 α）",
-            "material absorption coefficient (added to the waveguide / fiber attenuation α)",
-            Target("waveguide", "loss", default=0.0),
-            Target("fiber_delay_line", "loss", default=0.0),
+            "材料吸收係數 α_abs（獨立參數 ``absorption``；總衰減 α = loss + absorption）",
+            "material absorption coefficient α_abs (its own ``absorption`` parameter; total "
+            "attenuation α = loss + absorption)",
+            Target("waveguide", "absorption", default=0.0, levels=("L1", "L2", "L3")),
+            Target("fiber_delay_line", "absorption", default=0.0, levels=("L1", "L2")),
         ),
         _e(
             "source_efficiency",
@@ -246,10 +414,15 @@ EFFECTS: Mapping[str, Effect] = {
         _e(
             "source_g2",
             "dimensionless",
-            "g2(0)：L1 的再激發係數 c_re（g2 = c_re · t_p / τ；脈寬是 runtime 控制量，不注入）",
-            "g2(0) via the L1 re-excitation coefficient c_re (g2 = c_re · t_p / τ; the pulse width is a "
-            "runtime control and is not injected)",
-            Target("qd_single_photon_source", "reexcitation_coefficient", "g2_to_reexcitation"),
+            "量子點本身的 g2(0)（不含雷射洩漏）：L1 經再激發係數 c_re（g2 = c_re · t_p / τ）；"
+            "L2 經脈寬 t_p（反解脈衝主方程式的 g2(t_p)）",
+            "the QD's own g2(0) (without laser leakage): at L1 through the re-excitation coefficient "
+            "c_re (g2 = c_re · t_p / τ); at L2 through the pulse width t_p (inverting the pulsed "
+            "master-equation g2(t_p))",
+            Target(
+                "qd_single_photon_source", "reexcitation_coefficient", "g2_to_reexcitation", levels=("L1",)
+            ),
+            Target("qd_single_photon_source", "excitation.pulse_fwhm", "g2_to_pulse_width", levels=("L2",)),
         ),
         _e(
             "source_dephasing",
@@ -276,9 +449,11 @@ EFFECTS: Mapping[str, Effect] = {
         _e(
             "timing_offset",
             "time",
-            "光子到達時間差（自由空間光程 L + c·Δt）",
-            "photon arrival-time offset (free-space path L + c·Δt)",
+            "光子到達時間差：改變光程長度使群延遲 τ_g = n_g L / c 增加 Δt（自由空間或晶片波導）",
+            "photon arrival-time offset: the path length changes so that the group delay "
+            "τ_g = n_g L / c grows by Δt (free space or on-chip waveguide)",
             Target("free_space_path", "length", "time_to_length"),
+            Target("waveguide", "length", "time_to_length", levels=("L1", "L2", "L3")),
         ),
         _e(
             "detector_efficiency",
@@ -326,9 +501,13 @@ EFFECTS: Mapping[str, Effect] = {
         _e(
             "decoder_latency",
             "time",
-            "解碼器固定延遲（I/O + 管線）",
-            "decoder fixed latency (I/O + pipeline)",
-            Target("fpga_controller", "io_latency", default=30e-9),
+            "解碼延遲：專用解碼器以時脈 f_clk 達成參考層延遲 t_fixed + n_cycles(1 成長步, 1 cluster) / "
+            "f_clk（週期係數 c0–c2 取自 QHDL）；在 FPGA 上解碼時為 I/O 固定延遲",
+            "decoder latency: a dedicated decoder reaches the reference-layer latency t_fixed + "
+            "n_cycles(1 growth step, 1 cluster) / f_clk through its clock f_clk (cycle coefficients "
+            "c0–c2 from the QHDL); when decoding runs on the FPGA, its fixed I/O latency",
+            Target("realtime_decoder", "clock_frequency", "latency_to_clock", levels=("L1",)),
+            Target("fpga_controller", "io_latency", default=30e-9, levels=("L1",)),
         ),
         _e(
             "vibration_amplitude",

@@ -312,11 +312,13 @@ class Experiment:
         if component == "*":
             ids = [cid for cid, c in comps.items() if c.type in types]
         elif component in comps:
-            ids = [component] if comps[component].type in types else []
-            if not ids:
-                eff._target(self._base, component)  # 拋出 EXP-E001 / raises EXP-E001
+            ids = [component]
         else:
             ids = [cid for cid, c in comps.items() if c.type == component and component in types]
+        # 每個元件的精度層級都必須含此效果；否則拋出 EXP-E001，不靜默略過（spec §18）
+        # every selected component's fidelity level must contain the effect: EXP-E001, never skipped
+        for cid in ids:
+            eff._target(self._base, cid)
         if not ids:
             raise ExperimentError(
                 "EXP-E001",

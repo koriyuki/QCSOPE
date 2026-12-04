@@ -34,8 +34,14 @@ class FiberDelayLine(PhysicalComponent):
     fidelity_levels: ClassVar[tuple[str, ...]] = ("L0", "L1", "L2")
     effects_by_level: ClassVar[dict[str, tuple[str, ...]]] = {
         "L0": (),
-        "L1": ("delay_line_loss",),
-        "L2": ("delay_line_loss", "material_dispersion", "temperature_drift", "vibration_phase_noise"),
+        "L1": ("delay_line_loss", "material_absorption"),
+        "L2": (
+            "delay_line_loss",
+            "material_absorption",
+            "material_dispersion",
+            "temperature_drift",
+            "vibration_phase_noise",
+        ),
     }
     validity_domains: ClassVar[dict[str, ValidityDomain]] = {
         "L0": ValidityDomain(assumptions_zh=("無損延遲",), assumptions_en=("lossless delay",)),
@@ -70,7 +76,8 @@ class FiberDelayLine(PhysicalComponent):
             phase += 2.0 * math.pi / wavelength_m * (dndt + n * FIBER_THERMAL_EXPANSION) * length * dT
             phase += env.scalar(f"{self.id}.vibration_phase", 0.0)
             phase += 2.0 * math.pi * n * env.scalar(f"{self.id}.vibration_displacement", 0.0) / wavelength_m
-        eta = math.exp(-(self._opt(params, "loss") or 0.0) * length)
+        alpha = (self._opt(params, "loss") or 0.0) + (self._opt(params, "absorption") or 0.0)
+        eta = math.exp(-alpha * length)
         return self._transfer(
             np.array([[math.sqrt(eta) * np.exp(1j * phase)]]), ("in",), ("out",), wavelength_m, delay
         )
