@@ -74,7 +74,7 @@ CASES: list[tuple[Any, str, float]] = [
     (q(1.2e4, "K/W"), "K/W", 1.2e4),
     (q(2.45e-5, "1/K"), "K^-1", 2.45e-5),
     (q(1.0, "m^-1"), "attenuation", 1.0),
-    (q(20.0, "deg/s"), "rate", math.radians(20.0)),
+    (q(20.0, "deg/s"), "angular_rate", math.radians(20.0)),
     (q(3.0, "kg*m/s^2"), "kg*m*s^-2", 3.0),
     (q(1.0, "W/m^2"), "kg*s^-3", 1.0),
     (q(1.0, "mW/mA"), "V", 1.0),
@@ -205,3 +205,21 @@ def test_ac_00_3_round_trip_property(value: float, unit: str) -> None:
     si = parse_quantity(q(value, unit), unit)
     back = format_quantity(si, unit)["value"]
     assert back == pytest.approx(value, rel=1e-12, abs=1e-300)
+
+
+@pytest.mark.parametrize(
+    ("obj", "dim"),
+    [
+        (45, "angle"),
+        ({"value": 45}, "angle"),
+        ({"value": 90, "unit": "deg"}, "dimensionless"),
+        ({"value": 1.0, "unit": "rad"}, "dimensionless"),
+        ({"value": 1.0, "unit": "1/s"}, "angular_rate"),
+    ],
+)
+def test_edr_angle_is_not_dimensionless(obj: object, dim: str) -> None:
+    """EDR DEF-ENG-007：無單位角度與角度／無因次互換一律 QHDL-E010 / unitless angles and
+    angle↔dimensionless mix-ups raise QHDL-E010."""
+    with pytest.raises(QHDLUnitError) as exc:
+        parse_quantity(obj, dim)
+    assert exc.value.code == "QHDL-E010"

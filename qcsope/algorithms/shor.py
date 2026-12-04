@@ -8,12 +8,12 @@ Shor factoring of 15 (spec §16.2, CP10).
   只用排列 y ↦ a^{2^k}·y mod N（不需要週期）；最後是相干的逆 QFT。
   Counting + 4 work qubits; controlled modular multiplication from reversible synthesis of the
   permutation alone (no period); coherent inverse QFT at the end.
-* ``iterative``（預設）：Kitaev 迭代相位估計／半古典 QFT（Griffiths & Niu 1996）。每輪使用一個新的
-  控制 qubit（光量子硬體上即新光子），量測後的相位修正是**古典控制**的 ``rz_if``，由 PIR 的
-  feed-forward 規則執行。
-  Kitaev iterative phase estimation / semiclassical QFT. Each round uses a fresh control qubit (a fresh
-  photon); the phase corrections after each measurement are classically controlled ``rz_if`` gates,
-  executed by PIR feed-forward rules.
+* ``iterative``（預設）：Kitaev 迭代相位估計／半古典 QFT（Griffiths & Niu 1996）。共 5 個 qubit：
+  1 個控制 qubit（qubit 0）每輪量測後 ``reset`` 重用（光量子硬體上即新光子）+ 4 個工作 qubit；量測後的
+  相位修正是**古典控制**的 ``rz_if``，由 PIR 的 feed-forward 規則執行。
+  Kitaev iterative phase estimation / semiclassical QFT on 5 qubits: one control qubit (qubit 0),
+  measured and ``reset`` every round (a fresh photon on photonic hardware), plus 4 work qubits; the
+  phase corrections are classically controlled ``rz_if`` gates executed by PIR feed-forward rules.
 * ``compiled``：利用已知週期 r 把工作暫存器換成 log₂ r 個 qubit 的指數暫存器（U^{2^k} 變成加 2^k mod r），
   只作對照；結果標示 ``compiled_with_known_answer = True``（Smolin, Smith & Vargo 2013）。
   Uses the known period r (work register replaced by a log₂ r index register, U^{2^k} becomes
@@ -26,7 +26,6 @@ Bit convention: x = Σ_j x_j 2^j with x_j in clbit j (character j of the bitstri
 from __future__ import annotations
 
 import math
-import random
 from collections.abc import Sequence
 from dataclasses import dataclass, field
 from fractions import Fraction
@@ -34,6 +33,7 @@ from typing import Any, Literal
 
 from qcsope.algorithms.revsynth import append_mct, modmul_permutation, tbs
 from qcsope.frontend import QuantumCircuit
+from qcsope.rng import make_generator
 
 __all__ = [
     "SUPPORTED_A",
@@ -49,6 +49,8 @@ __all__ = [
 #: 與 15 互質且非平凡的底數 / bases coprime with 15 that are non-trivial.
 SUPPORTED_A = (2, 4, 7, 8, 11, 13)
 _WORK = 4
+#: qcsope.rng 子串流鍵（選底數）/ qcsope.rng spawn key for choosing the base
+_SHOR_STREAM = 1016
 
 
 def bits_to_int(key: str) -> int:
@@ -119,6 +121,11 @@ def shor_circuit(
         work = list(range(n, n + m))
         qc = QuantumCircuit(n + m, n, name=f"shor{N}_a{a}_compiled")
         qc.metadata.update({"compiled_with_known_answer": True, "period_used": r})
+    elif variant == "iterative":
+        work = list(range(1, 1 + _WORK))  # qubit 0 為唯一的控制 qubit / qubit 0 is the only control
+        qc = QuantumCircuit(1 + _WORK, n, name=f"shor{N}_a{a}_{variant}")
+        qc.x(work[0])  # |y = 1⟩
+        qc.metadata["compiled_with_known_answer"] = False
     else:
         work = list(range(n, n + _WORK))
         qc = QuantumCircuit(n + _WORK, n, name=f"shor{N}_a{a}_{variant}")
@@ -126,11 +133,14 @@ def shor_circuit(
         qc.metadata["compiled_with_known_answer"] = False
     qc.metadata.update({"algorithm": "shor", "N": N, "a": a, "variant": variant, "n_count": n})
 
+    def ctrl(k: int) -> int:
+        return 0 if variant == "iterative" else k
+
     def cu(k: int) -> None:
         if variant == "compiled":
             _controlled_add(qc, k, work, 2**k, r)
         else:
-            _controlled_modmul(qc, k, work, pow(a, 2**k, N), N)
+            _controlled_modmul(qc, ctrl(k), work, pow(a, 2**k, N), N)
 
     if variant == "textbook":
         for k in range(n):
@@ -140,8 +150,11 @@ def shor_circuit(
     # 半古典／相干的逆 QFT：控制 qubit k 帶有相位 e^{2πi 2^k φ}，其位元為 x_{n−1−k}
     # semiclassical / coherent inverse QFT: control k carries e^{2πi 2^k φ} and yields x_{n−1−k}
     for k in reversed(range(n)):
+        c = ctrl(k)
         if variant != "textbook":
-            qc.h(k)
+            if variant == "iterative" and k != n - 1:
+                qc.reset(c)  # 重用控制 qubit（新光子）/ reuse the control qubit (fresh photon)
+            qc.h(c)
             cu(k)
         bit = n - 1 - k
         for j in range(bit):  # 已知的較低位元 x_j / already known lower bits
@@ -149,10 +162,10 @@ def shor_circuit(
             if variant == "textbook":
                 _cphase(qc, n - 1 - j, k, theta)
             else:
-                qc.rz_if(theta, k, j)
-        qc.h(k)
+                qc.rz_if(theta, c, j)
+        qc.h(c)
         if variant != "textbook":
-            qc.measure(k, bit)
+            qc.measure(c, bit)
     if variant == "textbook":  # 相干版本：所有量測在末端 / coherent version: all measurements at the end
         for k in range(n):
             qc.measure(k, n - 1 - k)
@@ -224,7 +237,26 @@ def shor_postprocess(measured: Sequence[int], n_count: int, N: int, a: int) -> S
 
 @dataclass(frozen=True, slots=True)
 class FactorReport:
-    """``shor_factor`` 的結果 / result of ``shor_factor``."""
+    """``shor_factor`` 的結果（spec §16.2）/ result of ``shor_factor``.
+
+    兩種成功必須分開（EDR DEF-PHYS-002）/ the two kinds of success are kept apart:
+
+    * ``success``：實際（無條件）抽到的 shot 中有一個分解成功。條件化（重要性）抽樣的計數不是實際的
+      shot，因此 ``conditioned`` 為 True 時 ``success`` 一律為 False。
+      A really (unconditionally) sampled shot factored N. Importance-sampled counts are not real shots,
+      so ``success`` is always False when ``conditioned`` is True.
+    * ``conditional_success``：在「shot 被接受」條件下的樣本中找到因數（後驗）。
+      Factors found among the samples conditioned on acceptance (posterior).
+
+    Attributes:
+        p_success_given_accepted: P(分解成功 | 接受) 的估計 / estimate of P(factored | accepted).
+        accepted_fraction: 每 shot 被接受（無預告中止）的機率 / per-shot acceptance probability.
+        log10_accepted_fraction: 同上的 log10（接受率可能下溢為 0）/ its log10 (it may underflow).
+        p_success_per_shot: 每個 shot 實際分解成功的機率 = 接受率 × P(成功 | 接受)。
+            Per-shot probability of factoring = acceptance × P(success | accepted).
+        log10_p_success_per_shot: 同上的 log10 / its log10.
+        shots: 用於估計的樣本數 / samples behind the estimates.
+    """
 
     N: int
     a: int
@@ -235,26 +267,58 @@ class FactorReport:
     measured: tuple[int, ...]
     outcomes: tuple[ShorOutcome, ...] = field(default=(), repr=False)
     compiled_with_known_answer: bool = False
-    #: 每個 shot 被接受（沒有預告中止）的機率，取各次執行 manifest 的平均 / probability that a shot
-    #: is accepted (no heralded abort), averaged over the runs' manifests
     p_success_per_shot: float | None = None
     #: 執行使用條件化（重要性）抽樣：計數是「fusion 都成功」條件下的分布，不是實際接受的 shot /
     #: the runs used conditioned (importance) sampling: counts are conditional on fusion success
     conditioned: bool = False
+    conditional_success: bool = False
+    p_success_given_accepted: float | None = None
+    accepted_fraction: float | None = None
+    log10_accepted_fraction: float | None = None
+    log10_p_success_per_shot: float | None = None
+    shots: int = 0
 
     def to_json(self) -> dict[str, Any]:
         return {
             "p_success_per_shot": self.p_success_per_shot,
+            "log10_p_success_per_shot": self.log10_p_success_per_shot,
+            "p_success_given_accepted": self.p_success_given_accepted,
+            "accepted_fraction": self.accepted_fraction,
+            "log10_accepted_fraction": self.log10_accepted_fraction,
             "conditioned": self.conditioned,
+            "conditional_success": self.conditional_success,
             "N": self.N,
             "a": self.a,
             "variant": self.variant,
             "success": self.success,
             "factors": list(self.factors),
             "runs": self.runs,
+            "shots": self.shots,
             "measured": list(self.measured),
             "compiled_with_known_answer": self.compiled_with_known_answer,
         }
+
+
+def _log10_acceptance(res: Any, shots: int) -> float:
+    """一次執行的 log10 接受率：manifest 的值優先（可能下溢），否則以接受的 shot 數計算。
+    log10 acceptance of one run: the manifest's value first (it may underflow), else accepted / shots."""
+    manifest = getattr(res, "manifest", {}) or {}
+    if "log10_accepted_fraction" in manifest:
+        return float(manifest["log10_accepted_fraction"])
+    if "accepted_fraction" in manifest:
+        acc = float(manifest["accepted_fraction"])
+    else:
+        acc = sum(res.counts.values()) / shots
+    return math.log10(acc) if acc > 0 else -math.inf
+
+
+def _p_success(res: Any, n_count: int, N: int, a: int) -> float:  # noqa: N803
+    """P(分解成功 | 接受)：以結果的（含權重的）條件機率逐鍵後處理 / P(success | accepted) from the
+    result's (weighted) conditional probabilities, post-processing each key."""
+    probs = res.probabilities()
+    return float(
+        sum(p for k, p in probs.items() if shor_postprocess([bits_to_int(k)], n_count, N, a).success)
+    )
 
 
 def shor_factor(
@@ -269,34 +333,62 @@ def shor_factor(
     seed: int = 0,
     options: Any = None,
 ) -> FactorReport:
-    """反覆執行直到找到因數（每次只看被接受的 shot）/ run until factors are found.
+    """反覆執行直到找到因數，並回報每 shot 的真實成功機率（spec §16.2）。
+    Run until factors are found and report the true per-shot success probability.
+
+    條件化抽樣（``manifest["sampling"] == "fusions"``）時，計數只描述「被接受」條件下的分布：找到因數只
+    記為 ``conditional_success``，``success`` 維持 False，``p_success_per_shot`` 為接受率 ×
+    P(成功 | 接受)。With conditioned sampling the counts describe the accepted branch only: factors
+    found there count as ``conditional_success``, ``success`` stays False, and
+    ``p_success_per_shot`` = acceptance × P(success | accepted).
 
     Args:
         backend: 有 ``compile`` 與 ``run`` 的後端 / a backend with ``compile`` and ``run``.
-        a: None 時由 ``seed`` 從支援的底數中選 / chosen from the supported bases when None.
+        a: None 時由 ``seed``（:mod:`qcsope.rng`）從支援的底數中選 / chosen from the supported bases
+            with ``seed`` (via :mod:`qcsope.rng`) when None.
     """
-    rng = random.Random(seed)
-    base = a if a is not None else rng.choice(SUPPORTED_A)
+    rng = make_generator(seed, (_SHOR_STREAM,))
+    base = a if a is not None else SUPPORTED_A[int(rng.integers(len(SUPPORTED_A)))]
     qc = shor_circuit(N, base, variant, n_count)
     prog = backend.compile(qc, options)
     measured: list[int] = []
     outcomes: list[ShorOutcome] = []
-    accepted: list[float] = []
+    log_acc: list[float] = []
+    p_cond: list[float] = []
     conditioned = False
 
-    def report(ok: bool, factors: tuple[int, ...], runs: int) -> FactorReport:
-        p = sum(accepted) / len(accepted) if accepted else None
+    def report(found: bool, factors: tuple[int, ...], runs: int) -> FactorReport:
+        if not log_acc:
+            return FactorReport(N, base, variant, False, (), runs, tuple(measured), tuple(outcomes),
+                                variant == "compiled", conditioned=conditioned)  # fmt: skip
+        # 各次執行等量 shot：接受率取線性平均（以 log 計算避免下溢）/ equal shots per run: the
+        # acceptance is the linear mean, computed in log space against underflow
+        top = max(log_acc)
+        l10_acc = (
+            top + math.log10(sum(10 ** (x - top) for x in log_acc) / len(log_acc)) if top > -math.inf else top
+        )
+        ps = sum(p_cond) / len(p_cond)
+        l10_ps = l10_acc + math.log10(ps) if ps > 0 and l10_acc > -math.inf else -math.inf
         return FactorReport(
-            N, base, variant, ok, factors, runs, tuple(measured), tuple(outcomes), variant == "compiled",
-            p, conditioned,
+            N, base, variant,
+            found and not conditioned,
+            factors, runs, tuple(measured), tuple(outcomes), variant == "compiled",
+            10**l10_ps if l10_ps > -math.inf else 0.0,
+            conditioned,
+            found and conditioned,
+            ps,
+            10**l10_acc if l10_acc > -math.inf else 0.0,
+            l10_acc,
+            l10_ps,
+            len(measured),
         )  # fmt: skip
 
     for run in range(1, max_runs + 1):
         res = backend.run(prog, shots_per_run, seed + run).result()
         manifest = getattr(res, "manifest", {}) or {}
-        if "accepted_fraction" in manifest:
-            accepted.append(float(manifest["accepted_fraction"]))
         conditioned = conditioned or manifest.get("sampling") == "fusions"
+        log_acc.append(_log10_acceptance(res, shots_per_run))
+        p_cond.append(_p_success(res, n_count, N, base) if res.counts else 0.0)
         xs = [bits_to_int(k) for k, v in sorted(res.counts.items()) for _ in range(v)]
         measured.extend(xs)
         out = shor_postprocess(xs, n_count, N, base)

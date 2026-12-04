@@ -48,10 +48,14 @@ def test_ac_16_2_extrapolation_is_linear_in_run_phase(monkeypatch: pytest.Monkey
     (r,) = bench.run_bench("quick")
     assert r.extrapolated
     assert r.estimated_s == pytest.approx(1.0 + 0.1 * 100)
-    assert not r.within_budget
+    # 外推只是估計，不是預算判定（EDR DEF-PHYS-003）/ an extrapolation is no budget verdict
+    assert r.within_budget is None
+    assert r.verdict == "unverified_extrapolation"
     (r,) = bench.run_bench("full")
     assert not r.extrapolated
     assert r.units_run == 1000
+    assert r.within_budget is False
+    assert r.verdict == "over_budget"
 
 
 @pytest.mark.perf
@@ -66,3 +70,27 @@ def test_ac_16_2_fast_workloads_within_budget(tmp_path: Path) -> None:
     assert {r["key"] for r in doc["results"]} == {"h_mvp", "hom_scan", "ghz3_extraction"}
     assert code == 0, doc
     assert doc["all_within_budget"]
+    assert doc["verified"]  # 三項都是完整量測 / all three are full measurements
+    assert doc["preset"] == "literature_2026"
+
+
+def test_edr_bench_never_uses_the_ideal_preset() -> None:
+    """EDR DEF-PHYS-003：bench 原始碼不得出現 ideal 預設 / the bench never selects the ideal preset."""
+    import inspect
+
+    src = inspect.getsource(bench)
+    assert 'preset="ideal"' not in src
+    assert '"ideal")' not in src
+    assert bench.PRESET == "literature_2026"
+
+
+def test_edr_cli_quick_extrapolation_is_not_a_pass(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    w = bench.Workload("fake", "假", "fake", 1e9, 1000, 10, "shots")
+    monkeypatch.setattr(bench, "WORKLOADS", (w,))
+    monkeypatch.setattr(bench, "RUNNERS", {"fake": lambda units: (0.0, 0.0, "note")})
+    out = tmp_path / "b.json"
+    assert cli_main(["bench", "--mode", "quick", "--out", str(out)]) == 0
+    doc = json.loads(out.read_text(encoding="utf-8"))
+    assert doc["verified"] is False
+    assert doc["all_within_budget"] is False  # 外推不算達標 / an extrapolation is not a pass
+    assert doc["results"][0]["verdict"] == "unverified_extrapolation"

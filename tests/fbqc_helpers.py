@@ -19,6 +19,12 @@ ROOT = Path(__file__).resolve().parent.parent
 P2 = ROOT / "devices/photonic/p2_fbqc_small.qhdl.yaml"
 
 
+#: P2 的時序電子學設為 L1：ideal 預設下 L0 電子學是瞬時的（§4.4），測試 feed-forward 延遲時需要真實的鏈 /
+#: P2 timing electronics at L1: under the ideal preset L0 electronics are instantaneous (§4.4), so
+#: feed-forward latency tests need the real chain
+REAL_ELECTRONICS: dict[str, Any] = {"tt0.fidelity": "L1", "fpga0.fidelity": "L1", "dec0.fidelity": "L1"}
+
+
 @cache
 def _doc() -> dict[str, Any]:
     return dict(safe_load(P2.read_text(encoding="utf-8")))

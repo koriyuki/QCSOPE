@@ -164,7 +164,7 @@ def test_ac_12_5_resource_report_with_and_without_distillation() -> None:
             "resource_states",
         ):
             assert r[key] > 0, key
-        assert r["logical_qubits"] == 7
+        assert r["logical_qubits"] == 5  # iterative：1 控制 + 4 工作（spec §16.2、R3）/ 1 control + 4 work
         assert r["t_count"] > 0
     assert plain["distillation"] == "none"
     assert dist["distillation"] == "15to1"

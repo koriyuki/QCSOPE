@@ -118,9 +118,14 @@ def _cmd_bench(args: argparse.Namespace) -> int:
         return 2
     results = run_bench(args.mode, keys, progress=print)
     path = write_report(results, args.out, args.mode)
-    ok = all(r.within_budget for r in results)
-    print(f"{'✓' if ok else '✗'} report → {path}")
-    return 0 if ok else 1
+    # 外推（quick）不是達標證明；只有完整量測超標才失敗 / an extrapolation proves nothing; only a
+    # full measurement over budget fails
+    over = [r.key for r in results if r.within_budget is False]
+    unverified = [r.key for r in results if r.within_budget is None]
+    if unverified:
+        print(f"? 未驗證（外推）/ unverified (extrapolated): {', '.join(unverified)}")
+    print(f"{'✗' if over else '✓'} report → {path}")
+    return 1 if over else 0
 
 
 def main(argv: Sequence[str] | None = None) -> int:

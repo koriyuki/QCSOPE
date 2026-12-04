@@ -443,8 +443,17 @@ def e7_cryo_epsilon(
 def _e8_device() -> Device:
     p2 = device_path("p2_fbqc_small")
     doc = dict(safe_load(p2.read_text(encoding="utf-8")))
-    # 低於閾值的 P2（boosted fusion SNSPD L1、0.995），延遲線為 L1（3 dB/km）/ below-threshold P2
-    ov = {"bf_d*.fidelity": "L1", "bf_d*.system_efficiency": 0.995, "dl*.fidelity": "L1"}
+    # 低於閾值的 P2（boosted fusion SNSPD L1、0.995），延遲線為 L1（3 dB/km）；電子學為 L1，否則 L0
+    # 理想電子學是瞬時的，解碼延遲無從作用 / below-threshold P2; electronics at L1, since ideal (L0)
+    # electronics are instantaneous and the decoder latency would have nothing to act on
+    ov = {
+        "bf_d*.fidelity": "L1",
+        "bf_d*.system_efficiency": 0.995,
+        "dl*.fidelity": "L1",
+        "tt0.fidelity": "L1",
+        "fpga0.fidelity": "L1",
+        "dec0.fidelity": "L1",
+    }
     return device_from_mapping(copy.deepcopy(doc), preset="ideal", overrides=ov, base_dir=p2.parent)
 
 

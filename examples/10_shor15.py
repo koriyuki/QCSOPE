@@ -26,6 +26,12 @@ rep = shor_factor(
     shots_per_run=2 if SMOKE else 64,
     options=CompileOptions(multiplexing=64),
 )
+# 條件化抽樣只給出條件後驗（conditional_success），每 shot 的實際成功率 = 接受率 × P(成功 | 接受) /
+# conditioned sampling yields a posterior only; the real per-shot success = acceptance × P(success | acc.)
+print("factors:", rep.factors, " conditioned:", rep.conditioned, " success (real):", rep.success)
 print(
-    "factors:", rep.factors, " p_success_per_shot:", rep.p_success_per_shot, " conditioned:", rep.conditioned
+    "P(success | accepted):",
+    rep.p_success_given_accepted,
+    " log10 p_success_per_shot:",
+    rep.log10_p_success_per_shot,
 )

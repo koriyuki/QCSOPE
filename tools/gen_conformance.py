@@ -79,7 +79,13 @@ def cases_sv_measure(rng: np.random.Generator) -> list[Case]:
     z1 = np.array([[0, 1], [0, 0]], dtype=np.complex128)
     for n in (1, 2, 4, 6):
         for q in sorted({0, n - 1}):
-            out.append([("psi", _state(rng, n)), ("q", np.int64(q)), ("p", _crand(rng, 2, 2))])
+            # 秩 1 的隨機量測算符 |u⟩⟨v| 與完整投影 |1⟩⟨1|（EDR DEF-PHYS-010.5）/ random rank-1 operator
+            # and the full projector |1⟩⟨1|
+            rank1 = np.outer(_crand(rng, 2), _crand(rng, 2).conj())
+            out.append([("psi", _state(rng, n)), ("q", np.int64(q)), ("p", rank1)])
+            out.append(
+                [("psi", _state(rng, n)), ("q", np.int64(q)), ("p", np.diag([0, 1]).astype(np.complex128))]
+            )
             out.append([("psi", _state(rng, n)), ("q", np.int64(q)), ("p", z1)])
     zero = np.zeros(4, dtype=np.complex128)
     zero[0] = 1.0

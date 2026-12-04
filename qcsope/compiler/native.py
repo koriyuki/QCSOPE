@@ -314,8 +314,14 @@ def decompose(
             once). None disables the cap.
 
     Raises:
-        CompileError: COMP-E001（未知閘）、COMP-E020（量測後還有操作、reset 或量測多次）/ unknown gate;
-            operations after a measurement, reset, or repeated measurement.
+        CompileError: COMP-E001（未知閘）、COMP-E020（量測後還有操作、對尚未量測的 qubit reset）/ unknown
+            gate; operations after a measurement, or a reset of a qubit that is still live.
+
+    ``reset`` 接在量測之後時，該邏輯 qubit 換成一條新的 wire（一顆新的光子，|0⟩ 輸入），例如 iterative
+    Shor 每輪重用同一個控制 qubit（spec §16.2）；尚未被使用的 qubit 上的 reset 不做事。
+    A ``reset`` after a measurement maps the logical qubit to a fresh wire (a new photon entering in
+    |0⟩), e.g. the single reused control qubit of iterative Shor (spec §16.2); a reset of a qubit that
+    has not been used yet is a no-op.
     """
     ir = _frontend(circuit)
     rule_set = tuple(rules) if rules is not None else load_rules()
@@ -336,16 +342,36 @@ def decompose(
         pending[w] = Rotation()
         prefix[w] = []
 
+    wire = list(range(n))  # 邏輯 qubit → wire / logical qubit → wire
+    touched = [False] * n
+
     for idx, lop in enumerate(ir.ops):
         if lop.name == "reset":
-            raise CompileError(
-                "COMP-E020",
-                "MBQC 路線不支援 reset（CP8）",
-                "reset is not supported on the MBQC route (CP8)",
-            )
-        for op in expand_macros(lop):
-            if op.name == "barrier":
+            q = lop.qubits[0]
+            w = wire[q]
+            if w in measured:
+                wire[q] = len(pending)  # 新光子 / a fresh photon
+                pending.append(Rotation())
+                prefix.append([0.0] if prepare_zero else [])
+                src.append(-1)
+                deg.append(0)
+                touched.append(False)
+            elif touched[w]:
+                raise CompileError(
+                    "COMP-E020",
+                    f"qubit {q} 尚未量測就 reset；MBQC 路線只支援量測後的 reset",
+                    f"qubit {q} is reset while still live; the MBQC route supports reset only after "
+                    "a measurement",
+                    "先量測該 qubit 再 reset",
+                    "measure the qubit before resetting it",
+                )
+            continue
+        for op0 in expand_macros(lop):
+            if op0.name == "barrier":
                 continue
+            op = LogicalOp(op0.name, tuple(wire[q] for q in op0.qubits), op0.params, op0.clbits)
+            for w in op.qubits:
+                touched[w] = True
             for w in op.qubits:
                 if w in measured:
                     raise CompileError(
@@ -395,7 +421,7 @@ def decompose(
                 clbit = op.clbits[0] if op.clbits else w
                 measured[w] = clbit
                 ops.append(NativeOp("MZ", (w,), 0.0, clbit, idx))
-    for w in range(n):
+    for w in range(len(pending)):
         if w not in measured:
             flush(w)
-    return NativeLogicalIR(n, ir.n_clbits, tuple(ops), ir.name, prepare_zero, ir, counts)
+    return NativeLogicalIR(len(pending), ir.n_clbits, tuple(ops), ir.name, prepare_zero, ir, counts)

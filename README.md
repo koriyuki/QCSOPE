@@ -94,7 +94,7 @@ from qcsope.backends import VirtualBackend, run_resumable
 
 vb = VirtualBackend("devices/photonic/p2_fbqc_small.qhdl.yaml", preset="literature_2026", tier="T1")
 rep = shor_factor(vb, N=15, a=7, variant="iterative")   # textbook / iterative / compiled
-print(rep.factors, rep.p_success_per_shot, rep.conditioned)
+print(rep.factors, rep.success, rep.conditional_success, rep.log10_p_success_per_shot)
 # 一整晚的執行：可中斷，之後 `qcsope resume runs/shor` 繼續 / overnight run, resumable
 res = run_resumable(vb, shor_circuit(15, 7, "iterative"), 2000, "runs/shor", seed=1)
 ```

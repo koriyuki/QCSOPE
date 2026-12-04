@@ -15,7 +15,7 @@ import math
 from typing import Any
 
 import pytest
-from fbqc_helpers import P2, bell, binomial_sigma, ghz3, p2_cached, p2_device, ry_wires
+from fbqc_helpers import P2, REAL_ELECTRONICS, bell, binomial_sigma, ghz3, p2_cached, p2_device, ry_wires
 
 from qcsope.backends import VirtualBackend
 from qcsope.backends.fbqc import abort_budget, run_t1
@@ -65,7 +65,11 @@ def test_ac_08_4_l0_counts_and_multiplexed_success(make: Any, keys: tuple[str, s
 
 # ------------------------------------------------------------------------------------- AC-08.6
 def _ff_device(io_latency_ns: float) -> Any:
-    ov = {"dl_*.fidelity": "L1", "fpga0.design.io_latency": {"value": io_latency_ns, "unit": "ns"}}
+    ov = {
+        **REAL_ELECTRONICS,
+        "dl_*.fidelity": "L1",
+        "fpga0.design.io_latency": {"value": io_latency_ns, "unit": "ns"},
+    }
     return p2_device("ideal", overrides=ov)
 
 
@@ -142,7 +146,7 @@ def test_ac_08_8_a_two_candidates_for_h_and_explain() -> None:
 
 
 def test_ac_08_8_b_max_latency_excludes_long_feedforward() -> None:
-    rd = p2_device("ideal")
+    rd = p2_device("ideal", overrides=REAL_ELECTRONICS)
     free = compile_mbqc(ry_wires(1), rd, CompileOptions(multiplexing=8))
     ids = {c.id for alts in free.plan.alternatives.values() for c in alts}
     assert any("host" in i for i in ids), ids

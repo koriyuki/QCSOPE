@@ -128,7 +128,21 @@ py::tuple sv_measure_project(const CArr &psi_in, std::int64_t q, const CArr &p_i
   if (q < 0 || q >= n) throw py::value_error("qubit index out of range / qubit 索引超出範圍");
   if (p_in.size() != 4) throw py::value_error("P must be 2x2");
   const cd *psi = psi_in.data();
-  const cd r0 = p_in.data()[0], r1 = p_in.data()[1];
+  // 秩 1 的 K = s|u><v|：剩餘態為 w·psi，w = u^† K（u 取 K 範數最大的行）/ rank-1 K: w = u^dagger K
+  const cd *k = p_in.data();
+  const double c0 = std::norm(k[0]) + std::norm(k[2]);
+  const double c1 = std::norm(k[1]) + std::norm(k[3]);
+  const double nrm2 = c0 + c1;
+  cd r0 = 0.0, r1 = 0.0;
+  if (nrm2 > 0.0) {
+    if (std::abs(k[0] * k[3] - k[1] * k[2]) > 1e-12 * nrm2)
+      throw py::value_error("measurement operator must have rank 1 / 量測算符的秩必須為 1");
+    const bool first = c0 >= c1;
+    const double cn = std::sqrt(first ? c0 : c1);
+    const cd u0 = (first ? k[0] : k[1]) / cn, u1 = (first ? k[2] : k[3]) / cn;
+    r0 = std::conj(u0) * k[0] + std::conj(u1) * k[2];
+    r1 = std::conj(u0) * k[1] + std::conj(u1) * k[3];
+  }
   const py::ssize_t stride = py::ssize_t(1) << (n - 1 - q);
   const py::ssize_t hi_n = py::ssize_t(1) << q;
   CArr out(size / 2);

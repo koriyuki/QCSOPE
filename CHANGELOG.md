@@ -9,6 +9,14 @@
 
 - DEF-SPEC-001（程式部分）：移除 PR #13 未經核准加入受控詞彙的 `failure_basis_choice`、`inter_edge_correlations`、`resource_state_assembly_detail`、`boundary_conditions`；失敗基底隨機化是精確建模的協定選擇（`discarded: none` 附理由）；i.i.d. 對照模型改以 `independence_assumptions` 宣告（§7.16 規則 5），`QECResult.independence_assumptions` 與 JSON 一併輸出；6-ring 組裝誤差折入製備 Pauli 記為 `inter_primitive_mode_entanglement` · removed unapproved vocabulary terms
 - DEF-ENG-012（部分）：`channels.primitives` 與 `logical.model` 不再以 `if e in PHYSICAL_EFFECTS` 靜默丟棄未定義詞彙，改為 `check_effects` 報錯；自旋 cluster 源的 `photon_loss` 改為 §27.H 的 `source_inefficiency` · no silent vocabulary filtering
+- DEF-PHYS-001：解碼延遲自洽 —— 緩衝時間 Δt → 延遲損耗 → 錯誤模型 → 解碼統計 → Δt 以 pilot shot 定點迭代（`decoder_latency_fixed_point` 近似步驟），回報的 Δt 與 η 就是模擬所用的值；MWPM 成本 k(E+V)⌈log₂V⌉ + k³ 與 union-find／查表分開；佇列以 Lindley 遞迴；feed-forward 鏈（讀出 → 時間標記 → 控制器 → DAC → EO）改由 QHDL 元件讀取（`qcsope.physics.electronics`：`time_tagger`、`fpga_controller`、`realtime_decoder` 模型，`device_feedforward`），L0 電子學為瞬時；排程每個 feed-forward 跳躍至少一個時槽（因果下限）· self-consistent decoder latency and device-derived feed-forward chain
+- DEF-PHYS-002：Shor `FactorReport` 分列 `p_success_given_accepted`、`accepted_fraction`（含 log10）與 `p_success_per_shot` = 接受率 × P(成功 | 接受)；條件化抽樣只記 `conditional_success`，`success` 只代表實際抽到的 shot；`iterative` 改為 5 qubit（1 個控制 qubit 每輪量測後 `reset` 重用）；MBQC 路線支援量測後的 `reset`（新光子 = 新 wire）；T3 的 `compile()` 回傳 LogicalIR，compile → run 不再拋 BACK-E003；底數選擇改用 `qcsope.rng` · honest Shor reporting, 5-qubit iterative, T3 path
+- DEF-PHYS-003：bench 全部工作負載改用 `literature_2026`（不再用 ideal）；quick 模式的外推只標為 `unverified_extrapolation`（`within_budget = None`），不算達標；只有完整量測能判定預算 · bench without ideal preset or extrapolated passes
+- DEF-PHYS-010.4：重要性抽樣結果的 `probabilities(include_rejected=True)` 依權重與接受率計算 · weighted probabilities
+- DEF-PHYS-010.5：`sv_measure_project`（NumPy 與 C++）改為秩 1 投影語意，可處理 |1⟩⟨1| 等任意秩 1 投影，秩 ≥ 2 報錯；conformance 向量重產 · rank-1 projector semantics
+- DEF-PHYS-010.6：探測器 afterpulse 也會重啟 paralyzable dead time、afterpulse 裁切到紀錄長度；SNSPD 效率溫度模型 η(ε)（`efficiency_half_temperature`、`efficiency_temperature_width`）· detector event logic and η(ε)
+- 單位：角度不再是無因次（`rad` 偽維度），新增 `angular_rate` 維度（旋轉台速度）· angles carry a dimension
+- CI：測試 job 時限 60 分鐘（Windows py3.11 約 29 分鐘）· CI timeout
 
 ### 儀表板開箱即用 · Dashboard works out of the box
 

@@ -201,7 +201,14 @@ def schedule_network(
     by_clbit = {m.clbit: m for m in net.measurements if m.role == "output" and m.clbit is not None}
     lines = list(inv.delay_lines)
     caps = {d.component: d.count for d in lines}
-    lat_default = mods.ff_latency("fpga", "eo") if "fpga" in inv.feedforward else 0.0
+
+    # 因果下限：量測結果最早只能作用在下一個時槽的光子上，即使 L0 理想電子學延遲為 0 /
+    # causal floor: an outcome can act at the earliest on the next slot's photon, even with ideal
+    # (zero-latency, L0) electronics
+    def hop_latency(route: str) -> float:
+        return max(mods.ff_latency(route, "eo"), slot_s)
+
+    lat_default = hop_latency("fpga") if "fpga" in inv.feedforward else 0.0
     slot_of: dict[tuple[str, int], int] = {}
 
     def line_for(wait: float, what: str) -> Any:
@@ -318,7 +325,7 @@ def schedule_network(
                     "use an mx_eo (electro-optic) module, or avoid adaptive non-Pauli angles",
                 )
             route = route_of.get(i, "fpga")
-            lat = mods.ff_latency(route, "eo")
+            lat = hop_latency(route)
             inputs = _closure(m, by_signal, by_clbit)
             ready = max((sig_t.get(s, 0.0) for s in inputs), default=0.0)
             need = max(ready + lat, b)

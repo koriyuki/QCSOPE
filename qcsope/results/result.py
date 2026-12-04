@@ -238,6 +238,17 @@ class Result:
         Probabilities; with ``include_rejected`` the denominator is all shots and rejected classes
         are listed."""
         counts = self.counts
+        if include_rejected and self.weights is not None:
+            # 重要性抽樣（EDR DEF-PHYS-010.4）：P(key, accepted) = 接受率 × 加權條件機率；被拒絕的
+            # 總機率 1 − 接受率。條件化抽樣只產生被接受的路徑，拒絕無法再細分，全部記為
+            # aborted_herald / importance sampling: P(key, accepted) = accepted fraction × weighted
+            # conditional probability; the rejected mass 1 − accepted fraction cannot be split
+            # further under conditioned sampling and is reported as aborted_herald.
+            acc = self.accepted_fraction
+            tot = sum(w for w, _ in self.weights.values())
+            out = {k: acc * w / tot for k, (w, _) in sorted(self.weights.items())} if tot > 0 else {}
+            out["aborted_herald"] = max(0.0, 1.0 - acc)
+            return out
         if include_rejected:
             n = self.n_shots
             out = {k: v / n for k, v in counts.items()}

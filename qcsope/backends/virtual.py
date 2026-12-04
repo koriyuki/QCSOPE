@@ -293,6 +293,10 @@ class VirtualBackend(QuantumBackend):
         post-selected CZ route (CP14); other architectures go to their plug-in path generator (CP15)."""
         if self.architecture != "photonic":
             return compile_architecture(circuit, self.model, options)
+        if self.tier == "T3":
+            # T3 執行邏輯電路：編譯結果就是 LogicalIR，降階到 Clifford + T 在 run 內進行（spec §8.5）/
+            # T3 runs logical circuits: the compiled program is the LogicalIR, lowered inside run
+            return circuit.to_ir() if isinstance(circuit, QuantumCircuit) else circuit
         if self._use_postselected(circuit, options):
             return compile_postselected(circuit, self.model, options)
         if self._use_mbqc(circuit, options):

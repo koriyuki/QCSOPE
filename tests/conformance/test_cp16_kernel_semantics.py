@@ -192,8 +192,9 @@ def test_cp16_cpp_matches_numpy_on_random_inputs() -> None:
         k = _crand(rng, 2, 2)
         q = int(rng.integers(0, n))
         assert np.allclose(get_kernel("sv_apply_1q", "cpp")(psi, q, k), sv_apply_1q(psi, q, k), atol=1e-12)
-        out_c, p_c = get_kernel("sv_measure_project", "cpp")(psi, q, k)
-        out_n, p_n = sv_measure_project(psi, q, k)
+        k1 = np.outer(k[:, 0], k[0].conj())  # 秩 1 / rank 1
+        out_c, p_c = get_kernel("sv_measure_project", "cpp")(psi, q, k1)
+        out_n, p_n = sv_measure_project(psi, q, k1)
         assert np.allclose(out_c, out_n, atol=1e-12)
         assert math.isclose(p_c, p_n, rel_tol=1e-12)
         if n >= 2:
@@ -212,5 +213,31 @@ def test_cp16_kernel_inputs_are_not_modified() -> None:
     before = psi.copy()
     for b in BACKENDS:
         get_kernel("sv_apply_1q", b)(psi, 1, k)  # type: ignore[arg-type]
-        get_kernel("sv_measure_project", b)(psi, 1, k)  # type: ignore[arg-type]
+        get_kernel("sv_measure_project", b)(psi, 1, np.outer(k[:, 0], k[0]))  # type: ignore[arg-type]
     assert np.array_equal(psi, before)
+
+
+@pytest.mark.parametrize("backend", BACKENDS)
+def test_edr_sv_measure_project_full_projector(backend: str) -> None:
+    """DEF-PHYS-010.5：投影算符 |1⟩⟨1| 與 |−⟩⟨−| 不再靜默得到機率 0；秩 2 拒絕。
+    Projectors |1⟩⟨1| and |−⟩⟨−| no longer silently give probability 0; rank 2 is rejected."""
+    f = get_kernel("sv_measure_project", backend)  # type: ignore[arg-type]
+    rng = np.random.default_rng(11)
+    psi = rng.normal(size=8) + 1j * rng.normal(size=8)
+    psi /= np.linalg.norm(psi)
+    minus = np.array([1, -1], dtype=np.complex128) / math.sqrt(2)
+    for proj in (np.diag([0, 1]).astype(np.complex128), np.outer(minus, minus.conj())):
+        for q in range(3):
+            out, p = f(psi, q, proj)
+            full = np.moveaxis((proj @ np.moveaxis(psi.reshape(2, 2, 2), q, 0).reshape(2, 4)), 0, 0)
+            assert math.isclose(p, float(np.vdot(full, full).real), rel_tol=1e-12)
+            assert p > 0.0
+            # 剩餘態與投影後的 qubit 狀態相乘還原 (P ⊗ I)ψ / reconstructs (P ⊗ I)ψ up to phase
+            u = proj[:, 1] if abs(proj[1, 1]) > 0 else proj[:, 0]
+            u = u / np.linalg.norm(u)
+            rec = np.moveaxis(np.tensordot(u, out.reshape(2, 2), axes=0) * math.sqrt(p), 0, q).reshape(-1)
+            ref = np.moveaxis(full.reshape(2, 2, 2), 0, q).reshape(-1)
+            ph = np.vdot(rec, ref)
+            assert abs(abs(ph) - p) < 1e-10
+    with pytest.raises(ValueError, match="rank 1"):
+        f(psi, 0, np.eye(2, dtype=np.complex128))
