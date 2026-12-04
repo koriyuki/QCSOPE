@@ -3017,7 +3017,7 @@ Fiber delay           L = c Δt / n_g
 | 類別 Category | 詞彙 Terms |
 |---|---|
 | 物理效應 Physical effects | `material_dispersion`, `waveguide_loss`, `material_absorption`, `surface_scattering`, `coupler_imbalance`, `thermal_crosstalk`, `temperature_drift`, `vibration_phase_noise`, `fab_variation`, `source_inefficiency`, `multiphoton_emission`, `phonon_dephasing`, `spectral_diffusion`, `blinking`, `remote_source_mismatch`, `detector_inefficiency`, `dark_counts`, `dead_time_memory`, `timing_jitter`, `switch_loss`, `switch_crosstalk`, `delay_line_loss`, `feedforward_latency`, `decoder_latency` |
-| 丟棄的資訊 Discarded information | `spatial_field_profile`, `internal_thermal_field`, `internal_spectral_modes`, `fine_grained_timing_correlations`, `inter_primitive_mode_entanglement`, `coherent_error_components`, `non_clifford_detail`, `syndrome_history`, `logical_error_temporal_correlation`, `environment_fast_fluctuations_averaged`, `failure_basis_choice`, `inter_edge_correlations`, `resource_state_assembly_detail`, `boundary_conditions`, `none` |
+| 丟棄的資訊 Discarded information | `spatial_field_profile`, `internal_thermal_field`, `internal_spectral_modes`, `fine_grained_timing_correlations`, `inter_primitive_mode_entanglement`, `coherent_error_components`, `non_clifford_detail`, `syndrome_history`, `logical_error_temporal_correlation`, `environment_fast_fluctuations_averaged`, `none` |
 
 ---
 
