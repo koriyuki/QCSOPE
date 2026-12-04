@@ -54,12 +54,15 @@ class ComponentPlugin:
     Attributes:
         specs: 元件型別規格 / component-type specs.
         models: type 名稱 → PhysicalComponent 子類別 / type name → PhysicalComponent subclass.
-        effects: 此 plugin 使用的物理效應詞彙 / physical-effect terms the plug-in uses.
+        effects: 此 plugin 的物理效應詞彙，皆為 ``<namespace>:<term>``（spec §5.5）/ the plug-in's
+            physical-effect terms, all ``<namespace>:<term>`` (spec §5.5).
+        namespace: 效應詞彙的命名空間 = plugin 的架構名 / effect namespace = the architecture name.
     """
 
     specs: tuple[ComponentSpec, ...]
     models: Mapping[str, Any] = field(default_factory=dict)
     effects: tuple[str, ...] = ()
+    namespace: str = ""
 
 
 _MANUAL: dict[str, dict[str, Any]] = {g: {} for g in ENTRY_POINT_GROUPS}
@@ -113,7 +116,14 @@ def load_component_specs(registry: dict[str, ComponentSpec]) -> tuple[str, ...]:
             raise TypeError(
                 "qcsope.components entry points must yield a ComponentPlugin / 須回傳 ComponentPlugin"
             )
-        register_effects(plugin.effects)
+        if plugin.effects:
+            archs = {spec.architecture for spec in plugin.specs}
+            if archs != {plugin.namespace}:
+                raise ValueError(
+                    f"effect namespace {plugin.namespace!r} must be the plug-in's architecture {sorted(archs)} "
+                    "(spec §5.5) / 效應 namespace 須為 plugin 的架構名"
+                )
+            register_effects(plugin.namespace, plugin.effects)
         for spec in plugin.specs:
             if spec.type_name not in registry:
                 register_spec(spec, registry)

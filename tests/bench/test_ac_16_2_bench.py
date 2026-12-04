@@ -94,3 +94,20 @@ def test_edr_cli_quick_extrapolation_is_not_a_pass(monkeypatch: pytest.MonkeyPat
     assert doc["verified"] is False
     assert doc["all_within_budget"] is False  # 外推不算達標 / an extrapolation is not a pass
     assert doc["results"][0]["verdict"] == "unverified_extrapolation"
+
+
+def test_edr_full_bench_workflow_covers_every_workload() -> None:
+    """完整 bench workflow 為每個工作負載各開一個 job（不外推）/ the full-bench workflow has one job per
+    workload, run in full mode."""
+    from pathlib import Path
+
+    import yaml
+
+    from qcsope.bench import WORKLOADS
+
+    wf = Path(__file__).resolve().parents[2] / ".github/workflows/bench-full.yml"
+    job = yaml.safe_load(wf.read_text(encoding="utf-8"))["jobs"]["workload"]
+    assert job["strategy"]["matrix"]["key"] == [w.key for w in WORKLOADS]
+    run = " ".join(str(s.get("run", "")) for s in job["steps"])
+    assert "--mode full" in run
+    assert "--mode quick" not in run

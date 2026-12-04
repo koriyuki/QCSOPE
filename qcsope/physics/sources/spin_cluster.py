@@ -65,7 +65,7 @@ class SpinClusterParams:
         if self.branching_error > 0:
             out.append("selection_rule_error")
         if self.rotation_angle_std > 0:
-            out.append("precession_jitter")
+            out.append("spin_rotation_jitter")
         if math.isfinite(self.t2_star_s):
             out.append("spin_dephasing")
         if self.efficiency < 1:

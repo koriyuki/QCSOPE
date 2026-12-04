@@ -32,7 +32,7 @@ from qcsope.hardware.registry.plugins import ENTRY_POINT_GROUPS, plugin_objects
 from qcsope.physics.base import Hamiltonian
 from qcsope.physics.environment import NOMINAL_ENVIRONMENT
 from qcsope.physics.models import MODEL_REGISTRY, build_component, component_params, load_model_plugins
-from qcsope.provenance.vocabulary import PHYSICAL_EFFECTS
+from qcsope.provenance.vocabulary import is_effect
 
 __all__ = ["PluginReport", "bell_circuit", "check_plugin", "run_plugin_suite"]
 
@@ -106,7 +106,7 @@ def _check_specs(arch: str) -> list[str]:
         for lvl in cls.fidelity_levels:
             if lvl not in cls.validity_domains:
                 errs.append(f"{name}: no validity domain for {lvl}")
-            unknown = set(cls.effects_by_level.get(lvl, ())) - PHYSICAL_EFFECTS
+            unknown = {e for e in cls.effects_by_level.get(lvl, ()) if not is_effect(e)}
             if unknown:
                 errs.append(f"{name} {lvl}: unregistered effects {sorted(unknown)}")
     return errs

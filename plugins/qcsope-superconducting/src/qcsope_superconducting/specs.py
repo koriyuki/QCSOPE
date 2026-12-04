@@ -12,18 +12,21 @@ import math
 from qcsope.hardware.registry import ComponentSpec, FieldSpec, PortSpec, ValidityDomain
 from qcsope.hardware.registry.plugins import ComponentPlugin
 
-__all__ = ["EFFECTS", "SPECS", "component_plugin"]
+__all__ = ["EFFECTS", "NAMESPACE", "SPECS", "component_plugin"]
 
 INF = math.inf
 
-#: 此 plugin 的物理效應詞彙 / physical-effect terms of this plug-in
+#: 效應詞彙的命名空間（spec §5.5）/ effect namespace (spec §5.5)
+NAMESPACE = "superconducting"
+
+#: 此 plugin 的物理效應詞彙，皆帶命名空間 / physical-effect terms of this plug-in, all namespaced
 EFFECTS: tuple[str, ...] = (
-    "energy_relaxation",
-    "pure_dephasing",
-    "leakage",
-    "readout_assignment_error",
-    "readout_relaxation",
-    "flux_detuning",
+    "superconducting:energy_relaxation",
+    "superconducting:pure_dephasing",
+    "superconducting:leakage",
+    "superconducting:readout_assignment_error",
+    "superconducting:readout_relaxation",
+    "superconducting:flux_detuning",
 )
 
 
@@ -197,4 +200,4 @@ def component_plugin() -> ComponentPlugin:
     """``qcsope.components`` entry point."""
     from qcsope_superconducting.models import MODELS
 
-    return ComponentPlugin(SPECS, MODELS, EFFECTS)
+    return ComponentPlugin(SPECS, MODELS, EFFECTS, NAMESPACE)

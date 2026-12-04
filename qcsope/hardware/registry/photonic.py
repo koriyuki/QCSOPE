@@ -329,6 +329,9 @@ _SPECS: list[ComponentSpec] = [
             "core": enum(*_MATERIALS),
             "cladding": enum(*_MATERIALS),
             "loss": q("attenuation", phys=NON_NEG, typ=(0.0, 1000.0)),
+            # 材料吸收（與散射損耗 loss 分開；總衰減 α = loss + absorption）/ material absorption, kept
+            # apart from the scattering loss; total attenuation α = loss + absorption
+            "absorption": q("attenuation", phys=NON_NEG, typ=(0.0, 1000.0)),
             # L1 n_eff(λ) = n_eff + slope (λ − λ0) + curvature (λ − λ0)²
             "n_eff": num(phys=(1.0, 5.0)),
             "n_eff_slope": q("1/m"),
@@ -525,6 +528,7 @@ _SPECS: list[ComponentSpec] = [
         design={
             "length": q("length", req=True, phys=NON_NEG, typ=(0.0, 1e5)),
             "loss": q("attenuation", phys=NON_NEG, typ=(0.0, 0.01)),
+            "absorption": q("attenuation", phys=NON_NEG, typ=(0.0, 0.01)),  # 材料吸收 / material
             "group_index": num(phys=(1.0, 5.0), typ=(1.4, 1.6)),
             "dn_dT": q("1/K"),
         },

@@ -377,6 +377,10 @@ class _Decoded:
     wall: float
 
 
+#: 每批抽樣／解碼的 shot 數 / shots sampled and decoded per batch
+_SHOT_BATCH = 20_000
+
+
 def _decode_both(
     lattice: FBQCLattice,
     lem: LatticeErrorModel,
@@ -386,12 +390,25 @@ def _decode_both(
     use_weights: bool,
     cut: Sequence[int],
 ) -> _Decoded:
-    ep_, fp_, ed_, fd_ = lem.sample(shots, rng)
     wp, wd = (m.weights() for m in lem.edge_models()) if use_weights else (None, None)
-    t0 = time.perf_counter()
-    lp, sp = decode_batch(decoder, lattice.primal, fp_, ep_, wp, list(cut))
-    ld, sd = decode_batch(decoder, lattice.dual, fd_, ed_, wd, list(cut))
-    wall = (time.perf_counter() - t0) / max(1, shots)
+    lps, lds, sp, sd = [], [], [], []
+    wall = 0.0
+    # 分批抽樣與解碼，記憶體與 shot 數無關（d = 5、10⁶ shot 一次抽樣需約 46 GB）
+    # sample and decode in batches so memory does not grow with the shot count (10⁶ d = 5 shots at
+    # once need about 46 GB)
+    for start in range(0, shots, _SHOT_BATCH):
+        n = min(_SHOT_BATCH, shots - start)
+        ep_, fp_, ed_, fd_ = lem.sample(n, rng)
+        t0 = time.perf_counter()
+        lp_k, sp_k = decode_batch(decoder, lattice.primal, fp_, ep_, wp, list(cut))
+        ld_k, sd_k = decode_batch(decoder, lattice.dual, fd_, ed_, wd, list(cut))
+        wall += time.perf_counter() - t0
+        lps.append(lp_k)
+        lds.append(ld_k)
+        sp.extend(sp_k)
+        sd.extend(sd_k)
+    lp, ld = np.concatenate(lps), np.concatenate(lds)
+    wall /= max(1, shots)
     growth = np.array([max(a.growth_steps, b.growth_steps) for a, b in zip(sp, sd, strict=True)], dtype=float)
     clusters = np.array([a.clusters + b.clusters for a, b in zip(sp, sd, strict=True)], dtype=float)
     # 兩個圖並行：MWPM 工作量取較大者 / the two graphs run in parallel: the larger MWPM work

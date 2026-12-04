@@ -12,18 +12,21 @@ import math
 from qcsope.hardware.registry import ComponentSpec, FieldSpec, PortSpec, ValidityDomain
 from qcsope.hardware.registry.plugins import ComponentPlugin
 
-__all__ = ["EFFECTS", "REFERENCES", "SPECS", "component_plugin"]
+__all__ = ["EFFECTS", "NAMESPACE", "REFERENCES", "SPECS", "component_plugin"]
 
 INF = math.inf
 
-#: 此 plugin 的物理效應詞彙 / physical-effect terms of this plug-in
+#: 效應詞彙的命名空間（spec §5.5）/ effect namespace (spec §5.5)
+NAMESPACE = "trapped_ion"
+
+#: 此 plugin 的物理效應詞彙，皆帶命名空間 / physical-effect terms of this plug-in, all namespaced
 EFFECTS: tuple[str, ...] = (
-    "spin_dephasing",
-    "motional_heating",
-    "thermal_motion",
-    "debye_waller",
-    "spontaneous_raman_scattering",
-    "detection_error",
+    "trapped_ion:spin_dephasing",
+    "trapped_ion:motional_heating",
+    "trapped_ion:thermal_motion",
+    "trapped_ion:debye_waller",
+    "trapped_ion:spontaneous_raman_scattering",
+    "trapped_ion:detection_error",
 )
 
 
@@ -177,4 +180,4 @@ def component_plugin() -> ComponentPlugin:
     """``qcsope.components`` entry point."""
     from qcsope_trapped_ion.models import MODELS
 
-    return ComponentPlugin(SPECS, MODELS, EFFECTS)
+    return ComponentPlugin(SPECS, MODELS, EFFECTS, NAMESPACE)

@@ -25,7 +25,7 @@ ROOT = Path(__file__).resolve().parents[2]
 # 效果 → (裝置, 元件, 值, 單位, mode) / effect → (device, component, value, unit, mode)
 CASES: dict[str, tuple[str, str, float, str | None, str]] = {
     "angular_misalignment": ("b1_polarization", "hwp0", 1.0, "deg", "add"),
-    "phase_drift": ("p1_small", "mzi_q0", 0.5, "K", "add"),
+    "phase_drift": ("p1_small", "mzi_q0", 0.05, "rad", "add"),
     "coupler_split_error": ("p1_calibration_bench", "dc_h", 10.0, "nm", "add"),
     "waveguide_loss": ("p1_single_qubit", "rail0", 1.0, "dB/cm", "add"),
     "absorption": ("p1_single_qubit", "waveguide", 0.5, "dB/cm", "add"),

@@ -2,13 +2,13 @@
 
 * L0：理想（無損、無相位）/ ideal (lossless, no phase).
 * L1：n_eff(λ) = n0 + s (λ − λ0) + c (λ − λ0)²（使用者係數；未提供時以 L2 求得 n0）、損耗 α、
-  熱光 dn/dT（核心材料）。φ = 2π n_eff L / λ，t = exp(−αL/2)，τ_g = n_g L / c。
+  熱光 dn/dT（核心材料）。φ = 2π n_eff L / λ，t = exp(−αL/2)（α = loss + absorption），τ_g = n_g L / c。
   user polynomial (falls back to L2 for n0), loss α, thermo-optic shift of the core material.
 * L2：Sellmeier + 有效折射率法，含溫度 / Sellmeier + effective-index method with temperature.
 * L3：2D 有限差分模式求解 / 2D finite-difference mode solve.
 
 參數名（元件或 ``cross_section`` template）/ parameters (component or its ``cross_section``
-template): ``length``, ``width``, ``height``, ``loss``, ``n_eff``, ``n_eff_slope``,
+template): ``length``, ``width``, ``height``, ``loss``, ``absorption``, ``n_eff``, ``n_eff_slope``,
 ``n_eff_curvature``, ``reference_wavelength``；設定 / settings: ``core``, ``cladding``.
 """
 
@@ -109,9 +109,21 @@ class Waveguide(PhysicalComponent):
     fidelity_levels: ClassVar[tuple[str, ...]] = ("L0", "L1", "L2", "L3")
     effects_by_level: ClassVar[dict[str, tuple[str, ...]]] = {
         "L0": (),
-        "L1": ("waveguide_loss", "temperature_drift"),
-        "L2": ("waveguide_loss", "material_dispersion", "temperature_drift", "fab_variation"),
-        "L3": ("waveguide_loss", "material_dispersion", "temperature_drift", "fab_variation"),
+        "L1": ("waveguide_loss", "material_absorption", "temperature_drift"),
+        "L2": (
+            "waveguide_loss",
+            "material_absorption",
+            "material_dispersion",
+            "temperature_drift",
+            "fab_variation",
+        ),
+        "L3": (
+            "waveguide_loss",
+            "material_absorption",
+            "material_dispersion",
+            "temperature_drift",
+            "fab_variation",
+        ),
     }
     validity_domains: ClassVar[dict[str, ValidityDomain]] = {
         "L0": ValidityDomain(assumptions_zh=("理想無損波導",), assumptions_en=("ideal lossless waveguide",)),
@@ -149,7 +161,8 @@ class Waveguide(PhysicalComponent):
         if self.fidelity == "L0":
             return self._transfer(np.array([[1.0 + 0j]]), ("in",), ("out",), wavelength_m)
         length = self._get(params, "length")
-        alpha = _pick(params, "loss") or 0.0
+        # α = 散射等傳播損耗 + 材料吸收 / propagation loss plus material absorption
+        alpha = (_pick(params, "loss") or 0.0) + (_pick(params, "absorption") or 0.0)
         neff = self.n_eff(params, env, wavelength_m)
         ng = group_index_numeric(lambda lam: self.n_eff(params, env, lam), wavelength_m)
         phase = 2.0 * math.pi * neff * length / wavelength_m

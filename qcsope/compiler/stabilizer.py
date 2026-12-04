@@ -38,7 +38,8 @@ class Pauli:
         return Pauli(x, z)
 
     def commutes(self, other: Pauli) -> bool:
-        return (bin(self.x & other.z).count("1") + bin(self.z & other.x).count("1")) % 2 == 0
+        # 符號積的奇偶 = XOR 的 popcount 奇偶 / parity of the symplectic product via one popcount
+        return ((self.x & other.z) ^ (self.z & other.x)).bit_count() & 1 == 0
 
     def times(self, other: Pauli) -> Pauli:
         """self · other（兩者須對易）/ product of two commuting Paulis."""
@@ -46,7 +47,7 @@ class Pauli:
         y1, xo1, zo1 = x1 & z1, x1 & ~z1, ~x1 & z1
         plus = (y1 & z2 & ~x2) | (xo1 & z2 & x2) | (zo1 & x2 & ~z2)
         minus = (y1 & x2 & ~z2) | (xo1 & z2 & ~x2) | (zo1 & x2 & z2)
-        g = (bin(plus).count("1") - bin(minus).count("1")) % 4
+        g = (plus.bit_count() - minus.bit_count()) % 4
         if g % 2:
             raise ValueError("anticommuting product / 反對易的乘積")
         return Pauli(x1 ^ x2, z1 ^ z2, self.const ^ other.const ^ (g // 2), self.mask ^ other.mask)
@@ -109,7 +110,8 @@ class SymbolicTableau:
         Raises:
             ValueError: 結果已被決定時（不支援以結果為條件的後選）/ the outcome is already determined.
         """
-        anti = [i for i, g in enumerate(self.gens) if not g.commutes(p)]
+        px, pz = p.x, p.z  # 內聯 commutes（熱點）/ commutes inlined (hot loop)
+        anti = [i for i, g in enumerate(self.gens) if ((g.x & pz) ^ (g.z & px)).bit_count() & 1]
         if not anti:
             raise ValueError("deterministic measurement / 結果已被決定")
         self._basis = None

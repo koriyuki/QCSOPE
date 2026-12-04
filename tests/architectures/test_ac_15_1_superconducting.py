@@ -88,5 +88,8 @@ def test_ac_15_1_literature_bell_has_relaxation_and_readout_error() -> None:
     be = _backend("literature_2026")
     res = be.run(be.compile(bell()), shots=200, seed=3).result()
     effects = set(res.manifest["effects"])
-    assert {"energy_relaxation", "pure_dephasing", "leakage", "readout_assignment_error"} <= effects
+    assert {
+        f"superconducting:{t}"
+        for t in ("energy_relaxation", "pure_dephasing", "leakage", "readout_assignment_error")
+    } <= effects
     assert any(k.endswith(".leakage") for k in res.manifest["populations"])
