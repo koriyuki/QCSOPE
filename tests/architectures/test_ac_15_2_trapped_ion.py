@@ -148,5 +148,7 @@ def test_ac_15_2_literature_bell_is_imperfect_and_hotter_traps_are_worse() -> No
     be = _backend("literature_2026")
     res = be.run(be.compile(bell()), shots=100, seed=1).result()
     effects = set(res.manifest["effects"])
-    assert {"spin_dephasing", "motional_heating", "debye_waller", "detection_error"} <= effects
+    assert {
+        f"trapped_ion:{t}" for t in ("spin_dephasing", "motional_heating", "debye_waller", "detection_error")
+    } <= effects
     assert res.manifest["populations"]["trap.mean_phonons_final"] > 0.05

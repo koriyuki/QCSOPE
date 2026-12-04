@@ -36,6 +36,7 @@ from qcsope.hardware import RealizedDevice
 from qcsope.physics.base import SourceEmission
 from qcsope.physics.environment import NOMINAL_ENVIRONMENT, EnvironmentSample
 from qcsope.physics.sources.spin_cluster import SpinClusterParams, spin_cluster_state
+from qcsope.provenance.trace import ApproximationStep
 from qcsope.provenance.version import qcsope_version
 
 __all__ = ["GENERATOR_PLUGINS", "linear_cluster_target", "register_generator", "resource_state"]
@@ -162,4 +163,17 @@ def qd_spin_cluster(
         prov,
         effects_included=params.effects(),
         name="qd_spin_cluster",
+        approximations=(
+            ApproximationStep(
+                "T0",
+                "T1",
+                "spin_cluster_extraction",
+                ("internal_spectral_modes", "fine_grained_timing_correlations"),
+                None,
+                justification=(
+                    "each photon is one time-bin qubit (spectral envelope and emission-time jitter dropped); "
+                    "the spin is measured and its Pauli frame applied exactly"
+                ),
+            ),
+        ),
     )

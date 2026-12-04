@@ -13,3 +13,14 @@ from qcsope.backends import VirtualBackend
 vb = VirtualBackend("devices/superconducting/sc_minimal.qhdl.yaml", preset="ideal", fabrication="known")
 print(vb.compile(bell).physical_ir.dumps())   # superconducting PIR dialect
 ```
+
+## 效應詞彙 · Effect vocabulary (spec §5.5)
+
+| 詞彙 Term | 定義 Definition |
+|---|---|
+| `superconducting:energy_relaxation` | T1 能量弛豫（Lindblad 降階算符 √(1/T1)·a）· T1 energy relaxation |
+| `superconducting:pure_dephasing` | Tφ 純去相位（√(2/Tφ)·n）· pure dephasing |
+| `superconducting:leakage` | 跳出計算子空間到 \|2⟩ 以上 · population leaving the computational subspace |
+| `superconducting:readout_assignment_error` | 有限 SNR 造成的讀出指派錯誤 · assignment error from finite SNR |
+| `superconducting:readout_relaxation` | 讀出期間的 T1 弛豫 · relaxation during readout |
+| `superconducting:flux_detuning` | 磁通偏移造成的頻率失諧 · frequency detuning from flux offset |

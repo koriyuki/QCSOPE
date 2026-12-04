@@ -52,7 +52,7 @@ class TrappedIon(PhysicalComponent):
 
     type_name: ClassVar[str] = "trapped_ion"
     fidelity_levels: ClassVar[tuple[str, ...]] = ("L0", "L1")
-    effects_by_level: ClassVar[dict[str, tuple[str, ...]]] = {"L0": (), "L1": ("spin_dephasing",)}
+    effects_by_level: ClassVar[dict[str, tuple[str, ...]]] = {"L0": (), "L1": ("trapped_ion:spin_dephasing",)}
     validity_domains: ClassVar[dict[str, ValidityDomain]] = {
         "L0": _dom("closed two-level system"),
         "L1": _dom("Markovian dephasing"),
@@ -92,7 +92,7 @@ class IonTrap(PhysicalComponent):
     fidelity_levels: ClassVar[tuple[str, ...]] = ("L0", "L1")
     effects_by_level: ClassVar[dict[str, tuple[str, ...]]] = {
         "L0": (),
-        "L1": ("motional_heating", "thermal_motion"),
+        "L1": ("trapped_ion:motional_heating", "trapped_ion:thermal_motion"),
     }
     validity_domains: ClassVar[dict[str, ValidityDomain]] = {
         "L0": _dom("ground-state cooled", "centre-of-mass mode only"),
@@ -139,7 +139,7 @@ class RamanLaser(PhysicalComponent):
     fidelity_levels: ClassVar[tuple[str, ...]] = ("L0", "L1")
     effects_by_level: ClassVar[dict[str, tuple[str, ...]]] = {
         "L0": (),
-        "L1": ("debye_waller", "spontaneous_raman_scattering"),
+        "L1": ("trapped_ion:debye_waller", "trapped_ion:spontaneous_raman_scattering"),
     }
     validity_domains: ClassVar[dict[str, ValidityDomain]] = {
         "L0": _dom("Lamb-Dicke regime", "resolved sidebands"),
@@ -171,7 +171,10 @@ class FluorescenceDetector(PhysicalComponent):
 
     type_name: ClassVar[str] = "fluorescence_detector"
     fidelity_levels: ClassVar[tuple[str, ...]] = ("L0", "L1")
-    effects_by_level: ClassVar[dict[str, tuple[str, ...]]] = {"L0": (), "L1": ("detection_error",)}
+    effects_by_level: ClassVar[dict[str, tuple[str, ...]]] = {
+        "L0": (),
+        "L1": ("trapped_ion:detection_error",),
+    }
     validity_domains: ClassVar[dict[str, ValidityDomain]] = {
         "L0": _dom("ideal state discrimination"),
         "L1": _dom("Poisson counts", "no depumping"),

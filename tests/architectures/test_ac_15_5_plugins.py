@@ -17,7 +17,7 @@ from qcsope.errors import QCSOPEError
 from qcsope.hardware.registry import get_spec
 from qcsope.hardware.registry.plugins import ENTRY_POINT_GROUPS, plugin_objects
 from qcsope.physics.models import physics_model
-from qcsope.provenance.vocabulary import PHYSICAL_EFFECTS
+from qcsope.provenance.vocabulary import PHYSICAL_EFFECTS, is_effect, registered_namespaces
 from qcsope.testing import check_plugin, run_plugin_suite
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -60,8 +60,11 @@ def test_ac_15_5_registered_through_entry_points(arch: str) -> None:
     spec = get_spec("transmon" if arch == "superconducting" else "trapped_ion")
     assert spec is not None
     assert spec.architecture == arch
-    assert "leakage" in PHYSICAL_EFFECTS or arch != "superconducting"
-    assert "debye_waller" in PHYSICAL_EFFECTS or arch != "trapped_ion"
+    # plugin 詞彙帶命名空間（spec §5.5），不進入核心詞彙 / namespaced, never added to the core set
+    term = "superconducting:leakage" if arch == "superconducting" else "trapped_ion:debye_waller"
+    assert is_effect(term)
+    assert term.split(":")[1] not in PHYSICAL_EFFECTS
+    assert arch in registered_namespaces()
 
 
 def test_ac_15_5_core_never_imports_a_plugin() -> None:

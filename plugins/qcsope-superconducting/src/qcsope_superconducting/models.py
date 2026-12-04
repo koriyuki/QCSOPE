@@ -42,8 +42,13 @@ class Transmon(PhysicalComponent):
     type_name: ClassVar[str] = "transmon"
     fidelity_levels: ClassVar[tuple[str, ...]] = ("L0", "L1")
     effects_by_level: ClassVar[dict[str, tuple[str, ...]]] = {
-        "L0": ("leakage",),
-        "L1": ("leakage", "energy_relaxation", "pure_dephasing", "flux_detuning"),
+        "L0": ("superconducting:leakage",),
+        "L1": (
+            "superconducting:leakage",
+            "superconducting:energy_relaxation",
+            "superconducting:pure_dephasing",
+            "superconducting:flux_detuning",
+        ),
     }
     validity_domains: ClassVar[dict[str, ValidityDomain]] = {
         "L0": ValidityDomain(
@@ -127,7 +132,10 @@ class TunableCoupler(PhysicalComponent):
 
     type_name: ClassVar[str] = "tunable_coupler"
     fidelity_levels: ClassVar[tuple[str, ...]] = ("L0", "L1")
-    effects_by_level: ClassVar[dict[str, tuple[str, ...]]] = {"L0": ("leakage",), "L1": ("leakage",)}
+    effects_by_level: ClassVar[dict[str, tuple[str, ...]]] = {
+        "L0": ("superconducting:leakage",),
+        "L1": ("superconducting:leakage",),
+    }
     validity_domains: ClassVar[dict[str, ValidityDomain]] = {
         "L0": ValidityDomain(
             assumptions_en=("coupler adiabatically eliminated",), assumptions_zh=("耦合器絕熱消去",)
@@ -170,7 +178,7 @@ class ReadoutResonator(PhysicalComponent):
     fidelity_levels: ClassVar[tuple[str, ...]] = ("L0", "L1")
     effects_by_level: ClassVar[dict[str, tuple[str, ...]]] = {
         "L0": (),
-        "L1": ("readout_assignment_error", "readout_relaxation"),
+        "L1": ("superconducting:readout_assignment_error", "superconducting:readout_relaxation"),
     }
     validity_domains: ClassVar[dict[str, ValidityDomain]] = {
         "L0": ValidityDomain(assumptions_en=("ideal readout",), assumptions_zh=("理想讀出",)),
