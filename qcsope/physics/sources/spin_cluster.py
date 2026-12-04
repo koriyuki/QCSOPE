@@ -69,7 +69,7 @@ class SpinClusterParams:
         if math.isfinite(self.t2_star_s):
             out.append("spin_dephasing")
         if self.efficiency < 1:
-            out.append("photon_loss")
+            out.append("source_inefficiency")  # §27.H 詞彙 / controlled term
         return tuple(out)
 
 

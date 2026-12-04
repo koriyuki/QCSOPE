@@ -64,7 +64,9 @@ def test_ac_11_9_c_correlated_vs_iid_detectable() -> None:
     iid = memory_experiment(rd, 3, 3, 3000, correlated=False, **kw)  # type: ignore[arg-type]
     assert corr.correlated
     assert not iid.correlated
-    assert any(t.method == "independence_assumption" for t in iid.trace)
+    assert iid.independence_assumptions
+    assert not corr.independence_assumptions
+    assert iid.to_json()["independence_assumptions"]
     assert any(t.method == "pump_drift_moment_matching" for t in corr.trace)
     # 邊際相同 / identical marginals
     assert abs(corr.physical_summary["mean_p_erase"] - iid.physical_summary["mean_p_erase"]) < 1e-12

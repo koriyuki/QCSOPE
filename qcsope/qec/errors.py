@@ -187,8 +187,11 @@ def fusion_outcome_model(
             "T2",
             "T2",
             "randomized_failure_basis" if randomize_failure_basis else "fixed_failure_basis",
-            ("failure_basis_choice",),
-            justification="which outcome a failure erases is randomized (Bartolucci 2023 App. B1)",
+            ("none",),
+            justification=(
+                "the failure basis is a protocol choice modelled exactly, not an approximation: randomized = "
+                "a failed fusion erases XX or ZZ with probability 1/2 (Bartolucci 2023 App. B1); fixed = XX"
+            ),
         ),
     )
     return FusionOutcomeModel(j, name=getattr(instr, "name", "") or "fusion", trace=steps)
@@ -354,6 +357,7 @@ class LatticeErrorModel:
         iid: True = 每條邊獨立抽樣（只保留邊際；宣告的 i.i.d. 近似）/ every edge sampled
             independently from its marginals (declared i.i.d. approximation).
         trace: 近似步驟 / approximation steps.
+        independence_assumptions: 宣告的獨立性假設（§7.16 規則 5）/ declared independence assumptions.
     """
 
     lattice: FBQCLattice
@@ -361,6 +365,7 @@ class LatticeErrorModel:
     groups: tuple[CorrelatedErrorGroup, ...] = ()
     iid: bool = False
     trace: tuple[ApproximationStep, ...] = ()
+    independence_assumptions: tuple[str, ...] = ()
     _marg: dict[str, object] = field(default_factory=dict, repr=False, compare=False)
 
     # -- marginals ------------------------------------------------------------------------------
@@ -417,14 +422,20 @@ class LatticeErrorModel:
 
     def iid_model(self) -> LatticeErrorModel:
         """邊獨立、邊際相同的模型（§7.16 測試 (c) 的對照組）/ the i.i.d. model with equal marginals."""
-        step = ApproximationStep(
-            "T2",
-            "T2",
-            "independence_assumption",
-            ("inter_edge_correlations",),
-            justification="declared i.i.d. comparison model (§7.16 test (c))",
+        # §7.16 (5)：i.i.d. 近似以 independence_assumption 宣告（ProvenanceTrace.independence_assumptions，
+        # §9.5），不是 tier 間的近似步驟 / declared as an independence assumption (§7.16 rule 5, §9.5
+        # field), not as a tier step.
+        note = (
+            "edge errors sampled independently from their marginals: shared-cause groups "
+            "(photon loss, environment drift) dropped; declared comparison model (§7.16 test (c))"
         )
-        return replace(self, iid=True, groups=self.groups, trace=(*self.trace, step), _marg=dict(self._marg))
+        return replace(
+            self,
+            iid=True,
+            groups=self.groups,
+            independence_assumptions=(*self.independence_assumptions, note),
+            _marg=dict(self._marg),
+        )
 
     # -- sampling -------------------------------------------------------------------------------
     def sample(
@@ -506,7 +517,9 @@ def lattice_error_model(
             "T2",
             "T2",
             "syndrome_graph_model",
-            ("resource_state_assembly_detail", "boundary_conditions"),
+            # GHZ-3 → 6-ring 組裝誤差折成每個 qubit 的獨立 Pauli：丟棄跨基元的關聯 / assembly errors
+            # folded into per-qubit Pauli rates: correlations across the fused primitives are dropped.
+            ("inter_primitive_mode_entanglement",),
             justification=(
                 "6-ring assembled from heralded, multiplexed GHZ-3 states (assembly errors folded into "
                 "prep_pauli); FCC realization of the 6-ring syndrome graph (Z^3 with ±e_i, ±(e_i−e_j)); "

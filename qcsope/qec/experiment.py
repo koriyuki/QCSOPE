@@ -467,6 +467,7 @@ class QECResult:
         threshold_estimate: 給定 sweep 時由 d=3/d=5 交點估計 / from the d=3 vs d=5 crossing.
         sweep: 掃描結果 / sweep results.
         trace: 近似步驟 / approximation steps.
+        independence_assumptions: 宣告的獨立性假設（§7.16）/ declared independence assumptions.
     """
 
     d: int
@@ -485,6 +486,7 @@ class QECResult:
     sweep: tuple[SweepPoint, ...] = ()
     correlated: bool = True
     trace: tuple[ApproximationStep, ...] = ()
+    independence_assumptions: tuple[str, ...] = ()
 
     def to_json(self) -> dict[str, Any]:
         return {
@@ -519,6 +521,7 @@ class QECResult:
                 {"from": t.from_tier, "to": t.to_tier, "method": t.method, "discarded": list(t.discarded)}
                 for t in self.trace
             ],
+            "independence_assumptions": list(self.independence_assumptions),
         }
 
 
@@ -671,6 +674,7 @@ def memory_experiment(
         sweep=tuple(points),
         correlated=correlated,
         trace=lem.trace,
+        independence_assumptions=lem.independence_assumptions,
     )
 
 

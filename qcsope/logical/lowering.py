@@ -76,6 +76,10 @@ def op_cost(op: LogicalOp, synthesis_epsilon: float = 1e-4) -> OpCost:
         return OpCost("measure")
     if name in ("rz", "rz_if"):
         k = _pi4(float(op.params[0]))
+        if k is None and synthesis_epsilon <= 0.0:
+            # 理想模型：精確旋轉，無合成誤差、不計 T 數 / ideal model: exact rotation, no synthesis
+            # error and no T count (DEF-PHYS-008).
+            return OpCost("rz_synth", t_count=0, synthesis_error=0.0)
         if k is None:
             return OpCost(
                 "rz_synth", t_count=synthesis_t_count(synthesis_epsilon), synthesis_error=synthesis_epsilon
