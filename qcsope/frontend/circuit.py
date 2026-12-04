@@ -164,6 +164,10 @@ class QuantumCircuit:
         """Z 基底量測 qubit q 到 clbit c（預設 c = q）/ Z measurement of q into clbit c."""
         return self.append("measure", (q,), (), (q if c is None else c,))
 
+    def reset(self, q: int) -> QuantumCircuit:
+        """把 qubit q 重設為 |0⟩（光量子硬體上即換一顆新光子）/ reset q to |0⟩ (a fresh photon)."""
+        return self.append("reset", (q,))
+
     def measure_all(self) -> QuantumCircuit:
         """量測所有 qubit / measure every qubit."""
         for q in range(self.n_qubits):

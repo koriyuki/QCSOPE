@@ -16,8 +16,10 @@ parsing/output boundary.
 
 約定 / Conventions:
 
-* 角度（rad、deg）在 SI 中無因次；``deg`` 轉換為 rad。
-  Angles (rad, deg) are dimensionless in SI; ``deg`` converts to rad.
+* 角度（rad、deg）有自己的偽維度 ``rad``，與無因次嚴格區隔：無單位的角度與角度／無因次互換都報
+  QHDL-E010（EDR DEF-ENG-007）；``deg`` 轉換為 rad。
+  Angles (rad, deg) carry their own pseudo-dimension ``rad``, strictly separate from dimensionless:
+  unitless angles and angle/dimensionless mix-ups raise QHDL-E010; ``deg`` converts to rad.
 * ``dB`` 單獨出現時是對數比值，保留其 dB 數值，維度為獨立的 "dB"。
   A bare ``dB`` is a logarithmic ratio: its value is kept in dB and it has its own "dB" dimension.
 * ``dB/cm``、``dB/km``、``dB/m`` 轉為功率衰減係數 α [1/m]：α = value · ln(10)/10 / L_unit。
@@ -38,16 +40,24 @@ from qcsope.errors import QHDLUnitError
 __all__ = ["format_quantity", "parse_quantity"]
 
 # 維度向量的基底順序 / Base order of the dimension vector:
-# (m, kg, s, A, K, mol, cd, dB)
-_Dim = tuple[int, int, int, int, int, int, int, int]
-_BASE_NAMES = ("m", "kg", "s", "A", "K", "mol", "cd", "dB")
-_DIMLESS: _Dim = (0, 0, 0, 0, 0, 0, 0, 0)
+# (m, kg, s, A, K, mol, cd, dB, rad)
+_Dim = tuple[int, int, int, int, int, int, int, int, int]
+_BASE_NAMES = ("m", "kg", "s", "A", "K", "mol", "cd", "dB", "rad")
+_DIMLESS: _Dim = (0, 0, 0, 0, 0, 0, 0, 0, 0)
 
 
 def _d(
-    m: int = 0, kg: int = 0, s: int = 0, a: int = 0, k: int = 0, mol: int = 0, cd: int = 0, db: int = 0
+    m: int = 0,
+    kg: int = 0,
+    s: int = 0,
+    a: int = 0,
+    k: int = 0,
+    mol: int = 0,
+    cd: int = 0,
+    db: int = 0,
+    rad: int = 0,
 ) -> _Dim:
-    return (m, kg, s, a, k, mol, cd, db)
+    return (m, kg, s, a, k, mol, cd, db, rad)
 
 
 # 符號 → (換算到 SI 的係數, 維度) / symbol → (factor to SI, dimension)
@@ -65,9 +75,9 @@ _SYMBOLS: Mapping[str, tuple[float, _Dim]] = {
     "V": (1.0, _d(m=2, kg=1, s=-3, a=-1)),
     "Ohm": (1.0, _d(m=2, kg=1, s=-3, a=-2)),
     "Pa": (1.0, _d(m=-1, kg=1, s=-2)),
-    "rad": (1.0, _DIMLESS),
-    "deg": (math.pi / 180.0, _DIMLESS),
-    "degree": (math.pi / 180.0, _DIMLESS),
+    "rad": (1.0, _d(rad=1)),
+    "deg": (math.pi / 180.0, _d(rad=1)),
+    "degree": (math.pi / 180.0, _d(rad=1)),
     "dB": (1.0, _d(db=1)),
     "eV": (1.602176634e-19, _d(m=2, kg=1, s=-2)),  # CODATA exact (2019 SI redefinition)
     "1": (1.0, _DIMLESS),
@@ -105,6 +115,7 @@ _SPECIAL: Mapping[str, tuple[float, _Dim]] = {
 _NAMED_DIMENSIONS: Mapping[str, str] = {
     "dimensionless": "1",
     "angle": "rad",
+    "angular_rate": "rad/s",
     "length": "m",
     "mass": "g",
     "time": "s",
@@ -165,6 +176,7 @@ def _parse_term(term: str) -> tuple[float, _Dim]:
         dim[5] * exp,
         dim[6] * exp,
         dim[7] * exp,
+        dim[8] * exp,
     )
     return factor**exp, scaled_dim
 
@@ -191,7 +203,7 @@ def _parse_unit(expr: str) -> tuple[float, _Dim]:
         factor = factor * f if sign > 0 else factor / f
         for j in range(len(dim)):
             dim[j] += sign * dm[j]
-    return factor, (dim[0], dim[1], dim[2], dim[3], dim[4], dim[5], dim[6], dim[7])
+    return factor, (dim[0], dim[1], dim[2], dim[3], dim[4], dim[5], dim[6], dim[7], dim[8])
 
 
 def _expected_dim(expected_dimension: str) -> _Dim:

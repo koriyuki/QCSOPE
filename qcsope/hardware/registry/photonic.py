@@ -621,8 +621,13 @@ _SPECS: list[ComponentSpec] = [
             "pnr": boolean(),
             "pnr_levels": integer(phys=(1, 64)),
             # 低溫暗計數旋鈕 R_dc = R_dc0 exp((ε − ε0)/T_s)（預設關閉）[verify] / cryo dark-count knob
+            # §5.4 讀出放大延遲（預設 5 ns）/ readout amplifier latency (default 5 ns)
+            "readout_latency": q("time", phys=NON_NEG, typ=(0.0, 1e-6)),
             "dark_count_temperature_scale": q("temperature", phys=POS),
             "dark_count_reference_temperature": q("temperature", phys=NON_NEG),
+            # 低溫效率旋鈕 η(ε) = η0 L(ε)/L(ε0)（預設關閉）[verify] / cryo efficiency knob
+            "efficiency_half_temperature": q("temperature", phys=POS),
+            "efficiency_temperature_width": q("temperature", phys=POS),
         },
         calibration={"system_efficiency": frac(), "dark_count_rate": q("rate", phys=NON_NEG)},
         runtime={"bias_fraction": frac(), **_RT_TEMP},
@@ -648,6 +653,7 @@ _SPECS: list[ComponentSpec] = [
             "system_efficiency": frac(req=True, typ=(0.1, 0.9)),
             "dark_count_rate": q("rate", phys=NON_NEG, typ=(0.0, 1e5)),
             "dead_time": q("time", phys=NON_NEG, typ=(1e-9, 1e-6)),
+            "readout_latency": q("time", phys=NON_NEG, typ=(0.0, 1e-6)),
             "timing_jitter_fwhm": q("time", phys=NON_NEG, typ=(1e-12, 2e-9)),
             "afterpulse_probability": frac(typ=(0.0, 0.1)),
             "afterpulse_time_constant": q("time", phys=POS),
@@ -691,6 +697,8 @@ _SPECS: list[ComponentSpec] = [
         design={
             "clock_frequency": q("frequency", req=True, phys=POS, typ=(1e7, 2e9)),
             "io_latency": q("time", phys=NON_NEG, typ=(0.0, 1e-6)),
+            # §5.4 DAC 與驅動延遲（預設 10 ns）/ DAC and driver latency (default 10 ns)
+            "dac_latency": q("time", phys=NON_NEG, typ=(0.0, 1e-6)),
         },
         principle_zh="FPGA 同步邏輯：以固定時脈執行 herald、Pauli frame 與 feed-forward 規則。",
         principle_en="FPGA synchronous logic executing heralding, Pauli-frame and feed-forward rules.",
@@ -743,7 +751,7 @@ _SPECS: list[ComponentSpec] = [
         design={
             "resolution": q("angle", phys=NON_NEG, typ=(1e-6, 1.0 * DEG)),
             "repeatability_sigma": q("angle", phys=NON_NEG, typ=(0.0, 1.0 * DEG)),
-            "speed": q("rate", phys=POS),
+            "speed": q("angular_rate", phys=POS),
         },
         calibration={"offset": q("angle")},
         runtime={"position": q("angle")},

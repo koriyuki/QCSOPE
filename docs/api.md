@@ -62,7 +62,7 @@ Grover and Shor-15 (spec §16, CP9-CP10).
 |---|---|---|
 | `MCT(controls: 'tuple[int, ...]', target: 'int') -> None` | class | 多控制 Toffoli：所有 ``controls`` 為 1 時翻轉 ``target``（位元索引）/ flips ``target`` when every control bit is 1 (bit indices). |
 | `SUPPORTED_A` | constant | `tuple` |
-| `FactorReport(…)` | class | ``shor_factor`` 的結果 / result of ``shor_factor``. |
+| `FactorReport(…)` | class | ``shor_factor`` 的結果（spec §16.2）/ result of ``shor_factor``. |
 | `ShorOutcome(…)` | class | 後處理結果 / post-processing result. |
 | `append_mct(qc: 'QuantumCircuit', controls: 'Sequence[int]', target: 'int') -> 'None'` | function | 多控制 X / multi-controlled X. |
 | `append_mcz(qc: 'QuantumCircuit', qubits: 'Sequence[int]') -> 'None'` | function | 多控制 Z（全部為 1 時相位 −1），以相位多項式實作（至多差一個全域相位）。 Multi-controlled Z via its phase polynomial (up to a global phase). |
@@ -73,7 +73,7 @@ Grover and Shor-15 (spec §16, CP9-CP10).
 | `modmul_permutation(a: 'int', n_mod: 'int', n_bits: 'int') -> 'list[int]'` | function | y ↦ a·y mod N（y < N），其餘 y 不變 / y ↦ a·y mod N for y < N; other y are fixed. |
 | `optimal_iterations(n_qubits: 'int') -> 'int'` | function | 最佳迭代次數 ⌊π/(4θ)⌋（θ = asin(2^(−n/2))）/ optimal number of iterations. |
 | `shor_circuit(…)` | function | Shor 相位估計電路 / the Shor phase-estimation circuit. |
-| `shor_factor(…)` | function | 反覆執行直到找到因數（每次只看被接受的 shot）/ run until factors are found. |
+| `shor_factor(…)` | function | 反覆執行直到找到因數，並回報每 shot 的真實成功機率（spec §16.2）。 Run until factors are found and report the true per-shot success probability. |
 | `shor_postprocess(measured: 'Sequence[int]', n_count: 'int', N: 'int', a: 'int') -> 'ShorOutcome'` | function | 連分數求週期並驗證 a^r ≡ 1，再以 gcd(a^{r/2} ± 1, N) 求因數；每個量測值獨立嘗試。 Continued fractions for the period, verified by a^r ≡ 1, then gcd(a^{r/2} ± 1, N); each measured value is tried on its own. |
 | `shor_success_keys(n_count: 'int' = 3, N: 'int' = 15, a: 'int' = 7) -> 'tuple[str, ...]'` | function | 單一量測值就能求出正確因數的位元串（「r 正確」的事件）/ keys whose single measurement already gives the correct factors (the "r correct" event). |
 | `tbs(perm: 'Sequence[int]') -> 'list[MCT]'` | function | Transformation-based synthesis（基本單向版）/ basic unidirectional TBS. |
@@ -232,6 +232,7 @@ Physics models: materials, waveguides, components, sources, detectors, environme
 - `qcsope.physics.base` — 元件模型的共同介面（spec §6.5）與 ``ModeTransfer``。
 - `qcsope.physics.components` — 線性光學元件模型（spec §7.4–§7.8）/ linear-optics component models (spec §7.4–§7.8).
 - `qcsope.physics.detectors` — 探測器模型（spec §7.12）/ detector models.
+- `qcsope.physics.electronics` — 古典時序電子學（spec §7.15、§5.4）：時間標記器、FPGA 控制器、即時解碼器與 feed-forward 鏈。
 - `qcsope.physics.em` — 電磁：slab 解析解、有限差分模式求解、有效折射率法、波導與耦合器（spec §7.2、§7.3）。
 - `qcsope.physics.env_model` — 裝置環境模型（spec §7.14、§7.16 的 CP3 子集）：由 QHDL ``environment`` 區塊產生環境樣本。
 - `qcsope.physics.environment` — 環境樣本與共享隨機過程（spec §7.13、§7.14、§7.16）。
@@ -309,7 +310,7 @@ Core numerical kernels: pure functions over fixed-dtype arrays (spec §8.6, §23
 | `permanent_ryser(a: 'NDArray[np.complex128]') -> 'complex'` | function | Ryser 公式（參考實作，O(2^n n²)）/ Ryser formula (reference). |
 | `sv_apply_1q(psi: 'C128', q: 'int', k: 'C128') -> 'C128'` | function | ψ' = (K)_q ψ，K 為任意 2×2（不必是么正）/ apply an arbitrary 2×2 operator on qubit q. |
 | `sv_apply_2q(psi: 'C128', q0: 'int', q1: 'int', k: 'C128') -> 'C128'` | function | ψ' = (K)_{q0 q1} ψ；K 的基底為 \|b_{q0} b_{q1}⟩（q0 為高位）/ K acts on \|b_q0 b_q1⟩ with q0 the high bit. |
-| `sv_measure_project(psi: 'C128', q: 'int', p: 'C128') -> 'tuple[C128, float]'` | function | 以 K（2×2）作用在 qubit q 後取其 \|0⟩ 分量並移除該 qubit；回傳 (正規化後的 ψ', 機率)。 |
+| `sv_measure_project(psi: 'C128', q: 'int', p: 'C128') -> 'tuple[C128, float]'` | function | 以秩 1 的量測算符 K（2×2）作用在 qubit q 並移除該 qubit；回傳 (正規化後的 ψ', 機率)。 |
 | `uf_decode(…)` | function | 回傳修正 bool[e]：其邊界（端點奇偶）在非邊界頂點上等於 syndrome / the correction bool[e]. |
 
 子模組 / submodules:
@@ -423,13 +424,13 @@ Analysis: tomography, noise budget and sensitivity (spec §13.3, §17); CP14 rou
 | 名稱 / name | 種類 / kind | 摘要 / summary |
 |---|---|---|
 | `CorrelatedErrorGroup(…)` | class | 共同原因事件（§7.16）/ a shared-cause event. |
-| `DecodeStats(growth_steps: 'int', clusters: 'int', defects: 'int') -> None` | class | 一次解碼的統計（FPGA 延遲模型的輸入）/ per-decode statistics (inputs to the latency model). |
+| `DecodeStats(growth_steps: 'int', clusters: 'int', defects: 'int', work: 'int' = 0) -> None` | class | 一次解碼的統計（FPGA 延遲模型的輸入）/ per-decode statistics (inputs to the latency model). |
 | `Decoder() -> 'None'` | class | 解碼器介面 / decoder interface. |
-| `DecoderLatencyModel(…)` | class | FPGA union-find 解碼的時序模型 / FPGA timing model of union-find decoding. |
+| `DecoderLatencyModel(…)` | class | FPGA 解碼器的時序模型 / FPGA timing model of the decoder. |
 | `DeviceQECModel(…)` | class | 由裝置推導、與晶格無關的 QEC 物理輸入 / lattice-independent physics inputs from a device. |
 | `EdgeErrorModel(…)` | class | 一個 syndrome 圖的邊際錯誤率（解碼器權重）與相關群組 / marginals and groups of one graph. |
 | `FBQCLattice(…)` | class | FBQC 晶格 / an FBQC lattice. |
-| `FeedForwardChain(…)` | class | feed-forward 鏈（不含解碼）/ the feed-forward chain except decoding. |
+| `FeedForwardChain(…)` | class | feed-forward 鏈（不含解碼）；預設值為 spec §5.4 / the feed-forward chain except decoding, defaults from spec §5.4. |
 | `FusionOutcomeModel(…)` | class | 一個 fusion 兩個結果的聯合分佈 / joint distribution of one fusion's two outcomes. |
 | `LatencyStats(…)` | class | 記憶實驗的解碼延遲統計 / decoder-latency statistics of a memory experiment. |
 | `LatticeErrorModel(…)` | class | 整個晶格的錯誤模型：每個 fusion 的聯合分佈 + 相關群組（抽樣用）/ lattice-wide sampling model. |
@@ -461,7 +462,7 @@ Analysis: tomography, noise budget and sensitivity (spec §13.3, §17); CP14 rou
 - `qcsope.qec.errors` — 物理 → syndrome 圖錯誤模型（spec §14.2）/ physics → syndrome-graph error model (spec §14.2).
 - `qcsope.qec.experiment` — 記憶實驗、閾值估計與裝置 → syndrome 模型（spec §14.5、§14.6）。
 - `qcsope.qec.graph` — Syndrome 圖（spec §14.2）：節點 = 穩定子檢查，邊 = 一個 fusion 量測結果（或一個資料 qubit）。
-- `qcsope.qec.latency` — 解碼延遲與 feed-forward（spec §14.6）/ decoder latency and feed-forward (spec §14.6).
+- `qcsope.qec.latency` — 解碼延遲與 feed-forward（spec §14.6、§5.4、§7.16）/ decoder latency and feed-forward.
 - `qcsope.qec.lattice` — FBQC 晶格（spec §14.1–14.2）/ FBQC lattices (spec §14.1–14.2).
 
 ## `qcsope.logical`

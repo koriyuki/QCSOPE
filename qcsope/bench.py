@@ -3,14 +3,15 @@
 Performance-budget benchmarks (spec §24.6, AC-16.2): ``qcsope bench``.
 
 每個工作負載量測「設定」（裝置載入、編譯、通道萃取；T1 工作負載含一次性的 instrument 萃取暖身 shot）
-與「執行」兩段。``quick`` 模式只跑部分 shot，
-並以 shot 數線性外推執行時間（每個 shot 互相獨立，時間與 shot 數成正比）；``full`` 模式跑完整的 shot
-數。報告記錄機器、模式、量測值、外推值與是否在預算內，外推值會明確標示。
+與「執行」兩段，全部使用 ``literature_2026`` 雜訊配置（不得以 ideal 裝置代替，EDR DEF-PHYS-003）。
+``full`` 模式跑完整的 shot 數，是唯一能判定「在預算內」的量測。``quick`` 模式只跑部分 shot 並以 shot 數
+線性外推，外推值只是估計：``within_budget`` 為 None（未驗證），不得當成達標。
 Each workload times a setup phase (device load, compilation, channel extraction; for T1 workloads also
-one warm-up shot that performs the cached instrument extraction) and a run phase.
-``quick`` runs a fraction of the shots and extrapolates the run time linearly in the shot count (shots
-are independent); ``full`` runs every shot. The report records the machine, mode, measured and
-extrapolated times and the budget verdict; extrapolations are labelled as such.
+one warm-up shot that performs the cached instrument extraction) and a run phase, always on the
+``literature_2026`` noise configuration (never an ideal device, EDR DEF-PHYS-003). Only ``full`` mode,
+which runs every shot, can decide the budget verdict. ``quick`` runs a fraction of the shots and
+extrapolates linearly; the extrapolation is an estimate only and its ``within_budget`` is None
+(unverified), never a pass.
 """
 
 from __future__ import annotations
@@ -60,8 +61,15 @@ class BenchResult:
     full_units: int
     estimated_s: float
     extrapolated: bool
-    within_budget: bool
+    #: 只有完整量測才有判定；外推時為 None / a verdict exists only for full measurements
+    within_budget: bool | None
     note: str = ""
+
+    @property
+    def verdict(self) -> str:
+        if self.within_budget is None:
+            return "unverified_extrapolation"
+        return "within_budget" if self.within_budget else "over_budget"
 
     def to_json(self) -> dict[str, Any]:
         return {
@@ -74,6 +82,7 @@ class BenchResult:
             "estimated_s": round(self.estimated_s, 3),
             "extrapolated": self.extrapolated,
             "within_budget": self.within_budget,
+            "verdict": self.verdict,
             "note": self.note,
         }
 
@@ -101,8 +110,8 @@ WORKLOADS: tuple[Workload, ...] = (
     Workload("shor15_t3", "Shor-15 含 QEC（T3）", "Shor-15 with QEC (T3)", 3600.0, 10_000, 2_000, "shots"),
 )
 
-#: QEC 記憶實驗用的 P2 覆寫（低於閾值）/ P2 overrides for the memory experiments (below threshold)
-_QEC_BELOW = {"bf_d*.fidelity": "L1", "bf_d*.system_efficiency": 0.995}
+#: 所有工作負載使用的雜訊配置 / the noise configuration of every workload
+PRESET = "literature_2026"
 
 
 def _h_mvp(units: int) -> tuple[float, float, str]:
@@ -171,7 +180,12 @@ def _fbqc(circuit: Callable[[], Any], preset: str) -> Callable[[int], tuple[floa
         vb.run(prog, 1, 0).result()
         t1 = time.perf_counter()
         res = vb.run(prog, units, 1).result()
-        return t1 - t0, time.perf_counter() - t1, f"P2 {preset}, sampling={res.manifest.get('sampling')}"
+        sampling = res.manifest.get("sampling")
+        note = f"P2 {preset}, sampling={sampling}"
+        if sampling == "fusions":
+            # 條件化樣本不是實際被接受的 shot / conditioned samples are not physically accepted shots
+            note += f", conditioned samples (log10 accepted = {res.manifest['log10_accepted_fraction']:.1f})"
+        return t1 - t0, time.perf_counter() - t1, note
 
     return run
 
@@ -208,11 +222,15 @@ def _qec(d: int) -> Callable[[int], tuple[float, float, str]]:
         from qcsope.qec.experiment import device_qec_model, memory_experiment
 
         t0 = time.perf_counter()
-        rd = load_device(DEVICES / "p2_fbqc_small.qhdl.yaml", preset="ideal", overrides=_QEC_BELOW).realize(1)
+        rd = load_device(DEVICES / "p2_fbqc_small.qhdl.yaml", preset=PRESET).realize(1)
         model = device_qec_model(rd)
         t1 = time.perf_counter()
-        memory_experiment(rd, d, d, units, model=model, seed=1)
-        return t1 - t0, time.perf_counter() - t1, f"P2 ideal + SNSPD 99.5 %, rounds = {d}, union-find"
+        res = memory_experiment(rd, d, d, units, model=model, seed=1)
+        return (
+            t1 - t0,
+            time.perf_counter() - t1,
+            f"P2 {PRESET}, rounds = {d}, union-find, p_L = {res.p_logical.value:.3g}",
+        )
 
     return run
 
@@ -226,15 +244,24 @@ def _shor_t3(units: int) -> tuple[float, float, str]:
     from qcsope.logical import build_logical_error_model
 
     run_dir = tempfile.mkdtemp(prefix="qcsope-bench-")
-    dev = load_device(DEVICES / "p2_fbqc_small.qhdl.yaml", preset="ideal", overrides=_QEC_BELOW)
+    dev = load_device(DEVICES / "p2_fbqc_small.qhdl.yaml", preset=PRESET)
     lem = build_logical_error_model(dev.realize(1), 3, shots=1500, run_dir=run_dir)  # 不計時 / excluded
     t0 = time.perf_counter()
     vb = VirtualBackend(
         dev, tier="T3", seed=1, qec=QECOptions(d=3, shots=1500, run_dir=run_dir), logical_error_model=lem
     )
     t1 = time.perf_counter()
-    vb.run(_shor(), units).result()
-    return t1 - t0, time.perf_counter() - t1, "d = 3, error-model build excluded (spec §24.6)"
+    res = vb.run(_shor(), units).result()
+    warn = (
+        "; QEC-W001 above threshold"
+        if any(w.startswith("QEC-W001") for w in res.manifest["warnings"])
+        else ""
+    )
+    return (
+        t1 - t0,
+        time.perf_counter() - t1,
+        f"P2 {PRESET}, d = 3, error-model build excluded (spec §24.6){warn}",
+    )
 
 
 RUNNERS: dict[str, Callable[[int], tuple[float, float, str]]] = {
@@ -243,8 +270,8 @@ RUNNERS: dict[str, Callable[[int], tuple[float, float, str]]] = {
     "ghz3_extraction": _ghz3,
     "bell_fbqc_t1": _fbqc(_bell, "literature_2026"),
     "grover2_t1": _fbqc(_grover(2, "11"), "literature_2026"),
-    "grover3_t1": _fbqc(_grover(3, "101"), "ideal"),
-    "shor15_t1": _fbqc(_shor, "ideal"),
+    "grover3_t1": _fbqc(_grover(3, "101"), "literature_2026"),
+    "shor15_t1": _fbqc(_shor, "literature_2026"),
     "qec_d3": _qec(3),
     "qec_d5": _qec(5),
     "shor15_t3": _shor_t3,
@@ -267,6 +294,7 @@ def run_bench(
         units = w.full_units if mode == "full" else w.quick_units
         setup, run, note = RUNNERS[w.key](units)
         est = setup + run * (w.full_units / units)
+        extrapolated = units < w.full_units
         res = BenchResult(
             w.key,
             w.budget_s,
@@ -275,8 +303,8 @@ def run_bench(
             units,
             w.full_units,
             est,
-            units < w.full_units,
-            est <= w.budget_s,
+            extrapolated,
+            None if extrapolated else est <= w.budget_s,
             note,
         )
         out.append(res)
@@ -286,8 +314,8 @@ def run_bench(
 
 
 def _line(w: Workload, r: BenchResult) -> str:
-    mark = "✓" if r.within_budget else "✗"
-    ext = " (extrapolated)" if r.extrapolated else ""
+    mark = {"within_budget": "✓", "over_budget": "✗"}.get(r.verdict, "?")
+    ext = " (extrapolated estimate, unverified)" if r.extrapolated else ""
     return f"{mark} {w.name_en:<34} {r.estimated_s:10.1f} s{ext} / budget {w.budget_s:.0f} s"
 
 
@@ -314,7 +342,10 @@ def write_report(results: list[BenchResult], path: str | Path, mode: Mode) -> Pa
         "mode": mode,
         "machine": machine(),
         "kernel_backends": list(available_backends()),
-        "all_within_budget": all(r.within_budget for r in results),
+        "preset": PRESET,
+        "verified": not any(r.extrapolated for r in results),
+        "all_within_budget": all(r.within_budget is True for r in results),
+        "any_over_budget": any(r.within_budget is False for r in results),
         "results": [r.to_json() for r in results],
     }
     p = Path(path)

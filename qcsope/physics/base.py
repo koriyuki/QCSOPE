@@ -17,6 +17,7 @@ Every component model:
 
 from __future__ import annotations
 
+import math
 from abc import ABC, abstractmethod
 from collections.abc import Mapping
 from dataclasses import dataclass, field
@@ -33,6 +34,7 @@ from qcsope.provenance.vocabulary import check_effects
 
 __all__ = [
     "T_REF_K",
+    "ClassicalTiming",
     "ComponentAction",
     "DetectorResponse",
     "Hamiltonian",
@@ -254,7 +256,34 @@ class Hamiltonian:
         return max(float(np.max(np.abs(m - m.conj().T))) if m.size else 0.0 for m in mats)
 
 
-ComponentAction = ModeTransfer | SourceEmission | DetectorResponse | Hamiltonian
+@dataclass(frozen=True, slots=True)
+class ClassicalTiming:
+    """古典電子學的延遲與吞吐量（spec §6.5、§7.15）/ latency and throughput of classical electronics.
+
+    Attributes:
+        latency_s: 此級的固定延遲 / fixed latency of this stage.
+        component_id, fidelity, effects: 來源元件 / source component.
+        jitter_s: 延遲抖動 rms / latency jitter.
+        resolution_s: 時間解析度（時間標記器）/ time resolution (tagger).
+        clock_hz: 時脈（FPGA、解碼器）/ clock (FPGA, decoder).
+        dac_s: DAC 與驅動延遲（FPGA）/ DAC and driver latency (FPGA).
+        algorithm: 解碼演算法（解碼器）/ decoder algorithm.
+        cycles: 解碼週期係數 (c0, c1, c2)，NaN = 未提供 / decoder cycle coefficients.
+    """
+
+    latency_s: float
+    component_id: str
+    fidelity: str
+    effects: tuple[str, ...]
+    jitter_s: float = 0.0
+    resolution_s: float = 0.0
+    clock_hz: float = math.nan
+    dac_s: float = 0.0
+    algorithm: str = ""
+    cycles: tuple[float, float, float] = (math.nan, math.nan, math.nan)
+
+
+ComponentAction = ModeTransfer | SourceEmission | DetectorResponse | Hamiltonian | ClassicalTiming
 
 
 class PhysicalComponent(ABC):

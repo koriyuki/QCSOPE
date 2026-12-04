@@ -77,14 +77,26 @@ def count_rate(resp: DetectorResponse, incident_rate: float) -> float:
 
 
 def apply_memory(
-    times_s: NDArray[np.float64], resp: DetectorResponse, rng: np.random.Generator
+    times_s: NDArray[np.float64],
+    resp: DetectorResponse,
+    rng: np.random.Generator,
+    duration_s: float = math.inf,
 ) -> tuple[NDArray[np.bool_], NDArray[np.float64]]:
     """對已排序的候選點擊套用記憶 / apply detector memory to time-sorted candidate clicks.
+
+    事件邏輯（EDR DEF-PHYS-010.6）：每次點擊（含 afterpulse）都更新上次點擊時間；癱瘓型探測器的
+    dead time 由每個被吸收的光子與每次點擊延長，afterpulse 也必須落在 dead time 之外才會點擊並重新
+    開始 dead time；超過 ``duration_s`` 的 afterpulse 不屬於這段量測，捨棄。
+    Event logic: every click (afterpulses included) updates the last-click time; for a paralyzable
+    detector every absorbed photon and every click extends the dead time, and an afterpulse fires
+    only outside the dead time and then restarts it; afterpulses beyond ``duration_s`` are outside
+    the record and dropped.
 
     Args:
         times_s: 候選點擊時間（已以 η0 抽出，遞增）/ candidate clicks drawn with η0, increasing.
         resp: 探測器響應 / detector response.
         rng: 亂數 / generator.
+        duration_s: 量測長度；之後的 afterpulse 捨棄 / record length; later afterpulses are dropped.
 
     Returns:
         (保留遮罩, afterpulse 時間) / (kept mask, afterpulse times).
@@ -95,37 +107,48 @@ def apply_memory(
         keep[:] = True
         return keep, np.empty(0)
     u = rng.random(t.size)
+    paralyzable = resp.memory == "paralyzable"
     last = -math.inf
-    dead_until = -math.inf  # paralyzable
+    dead_until = -math.inf  # 癱瘓型的 dead time 終點 / end of the paralyzable dead time
     pending: list[float] = []
     afterpulses: list[float] = []
 
     def fire(at: float) -> None:
-        nonlocal last
+        nonlocal last, dead_until
         last = at
+        if paralyzable:
+            dead_until = max(dead_until, at + resp.recovery_time_s)
         if resp.afterpulse_probability > 0 and rng.random() < resp.afterpulse_probability:
-            heapq.heappush(pending, at + resp.recovery_time_s + rng.exponential(resp.afterpulse_time_s))
+            when = at + resp.recovery_time_s + rng.exponential(resp.afterpulse_time_s)
+            if when <= duration_s:
+                heapq.heappush(pending, when)
 
-    for k in range(t.size):
-        while pending and pending[0] <= t[k]:
+    def armed(at: float, v: float) -> bool:
+        if paralyzable:
+            return at >= dead_until
+        return v < float(resp.recovery(at - last))
+
+    def drain(until: float) -> None:
+        while pending and pending[0] <= until:
             ap = heapq.heappop(pending)
-            if float(resp.recovery(ap - last)) > 0.0:
+            # afterpulse 是被困載子的雪崩：探測器重新就緒才會點擊 / fires only once re-armed
+            if armed(ap, 0.0):
                 afterpulses.append(ap)
                 fire(ap)
-        if resp.memory == "paralyzable":
+
+    for k in range(t.size):
+        drain(t[k])
+        if paralyzable:
             if t[k] >= dead_until:
                 keep[k] = True
                 fire(t[k])
-            dead_until = t[k] + resp.recovery_time_s
+            else:
+                dead_until = t[k] + resp.recovery_time_s  # 吸收的光子重新開始 dead time / restarts it
             continue
-        if u[k] < float(resp.recovery(t[k] - last)):
+        if armed(t[k], u[k]):
             keep[k] = True
             fire(t[k])
-    while pending:
-        ap = heapq.heappop(pending)
-        if float(resp.recovery(ap - last)) > 0.0:
-            afterpulses.append(ap)
-            fire(ap)
+    drain(math.inf)
     return keep, np.asarray(afterpulses, dtype=float)
 
 
@@ -140,5 +163,5 @@ def simulate_poisson_clicks(
     rate = incident_rate * resp.efficiency + resp.dark_count_rate_hz
     n = rng.poisson(rate * duration_s)
     cand = np.sort(rng.random(n) * duration_s)
-    keep, ap = apply_memory(cand, resp, rng)
+    keep, ap = apply_memory(cand, resp, rng, duration_s)
     return np.sort(np.concatenate([cand[keep], ap]))

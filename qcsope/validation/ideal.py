@@ -119,6 +119,19 @@ def _branching_distribution(ir: LogicalIR) -> dict[str, float]:
                     v = np.where(mask, psi, 0).astype(np.complex128) / math.sqrt(pb)
                     nxt.append((p * pb, v, {**bits, c: b}))
                 continue
+            if op.name == "reset":
+                # 量測後丟棄結果，|1⟩ 分支再翻回 |0⟩ / measure, discard, flip the |1⟩ branch back
+                (q,) = op.qubits
+                idx = np.arange(2**n)
+                one = ((idx >> (n - 1 - q)) & 1).astype(bool)
+                flip = _embed(gate_matrix("x", ()), (q,), n)
+                for b, mask in ((0, ~one), (1, one)):
+                    pb = float(np.sum(np.abs(psi[mask]) ** 2))
+                    if pb < 1e-15:
+                        continue
+                    v = np.where(mask, psi, 0).astype(np.complex128) / math.sqrt(pb)
+                    nxt.append((p * pb, flip @ v if b else v, bits))
+                continue
             if op.name == "rz_if":
                 if op.clbits[0] not in bits:
                     raise ValueError(f"rz_if 讀取尚未量測的 clbit {op.clbits[0]} / unmeasured clbit")

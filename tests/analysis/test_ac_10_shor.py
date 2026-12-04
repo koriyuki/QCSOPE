@@ -97,7 +97,7 @@ def test_ac_10_1_circuit_sizes_and_labels() -> None:
     tb = shor_circuit(15, 7, "textbook")
     it = shor_circuit(15, 7, "iterative")
     cp = shor_circuit(15, 7, "compiled")
-    assert (tb.n_qubits, it.n_qubits, cp.n_qubits) == (7, 7, 5)
+    assert (tb.n_qubits, it.n_qubits, cp.n_qubits) == (7, 5, 5)  # iterative 重用控制 qubit / reused control
     assert tb.metadata["compiled_with_known_answer"] is False
     assert it.metadata["compiled_with_known_answer"] is False
     assert cp.metadata["compiled_with_known_answer"] is True
@@ -193,12 +193,14 @@ def test_ac_10_3_postprocess_all_a(a: int) -> None:
 
 def test_ac_10_3_shor_factor_reports_conditioning() -> None:
     rep = shor_factor(_backend("ideal"), 15, 7, max_runs=6, shots_per_run=4, variant="compiled", options=OPTS)
-    assert rep.success
+    # 條件化樣本只能宣告條件後驗成功（EDR DEF-PHYS-002）/ conditioned samples only give a posterior
+    assert not rep.success
+    assert rep.conditional_success
     assert rep.factors == (3, 5)
     assert rep.compiled_with_known_answer
     assert rep.conditioned  # 重要性抽樣，必須標示 / importance sampled, must be labelled
     assert rep.p_success_per_shot is not None
-    assert 0 < rep.p_success_per_shot < 1e-3
+    assert 0 < rep.p_success_per_shot < 1e-20  # 接受率 × P(成功 | 接受) / acceptance × P(success | acc.)
     doc = rep.to_json()
     assert doc["factors"] == [3, 5]
     assert doc["conditioned"] is True

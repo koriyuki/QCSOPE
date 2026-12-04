@@ -29,6 +29,7 @@ from numpy.typing import NDArray
 
 from qcsope.compiler.modules import ModuleInstruments
 from qcsope.hardware import RealizedDevice
+from qcsope.physics.electronics import device_feedforward
 from qcsope.provenance.trace import ApproximationStep
 from qcsope.qec.decoders import Decoder, UnionFindDecoder, decode_batch
 from qcsope.qec.errors import (
@@ -133,11 +134,19 @@ def device_qec_model(
     overrides: Mapping[str, Mapping[str, float]] | None = None,
     multiplexing_target: float = 0.99,
     drift_points: int = 21,
+    feedforward_route: str | None = None,
+    decoder_algorithm: str = "union_find",
 ) -> DeviceQECModel:
     """由裝置推導 QEC 物理輸入 / derive the QEC physics inputs from a device.
 
     多工：M = ⌈ln(1 − target)/ln(1 − p_herald)⌉ 個產生器，開關樹 ⌈log₂ M⌉ 級 / multiplexing M
     generators so a resource state is ready with probability ``target``; ⌈log₂ M⌉ switch stages.
+
+    Args:
+        feedforward_route: QHDL ``fbqc.feedforward`` 的路線（``fpga``、``host``…）；None = ``fpga`` /
+            the feed-forward route; None picks ``fpga``.
+        decoder_algorithm: 模擬使用的解碼演算法（決定延遲模型）/ the decoding algorithm simulated
+            (selects the latency model).
     """
     mi = mods if mods is not None else ModuleInstruments(rd, known=rd.known(), overrides=overrides)
     fus = fusion_outcome_model(mi.fusion(fusion_kind))
@@ -162,16 +171,25 @@ def device_qec_model(
 
         f_rep = float(parse_quantity(raw_timing["f_rep"], "rate"))
     period = 1.0 / f_rep if f_rep else 12.5e-9
-    tagger, ctrl = mi.inv.feedforward.get("fpga", next(iter(mi.inv.feedforward.values()), ("", "")))
-    f_clk = _opt(rd, f"{ctrl}.clock_frequency", 250e6) or 250e6
-    t_fixed = _opt(rd, f"{ctrl}.io_latency", 30e-9)
-    eo = mi.module_prefix("mx_eo", 0) if "mx_eo" in mi.inv.measurement else ""
-    latency = DecoderLatencyModel(t_fixed_s=t_fixed, f_clk_hz=f_clk)
+    # feed-forward 鏈與解碼器時序全部由 QHDL 元件讀取（§5.4、§7.15；EDR DEF-PHYS-001）/ the whole
+    # chain and the decoder timing come from the QHDL components
+    ff = device_feedforward(rd, feedforward_route)
+    c0, c1, c2 = (
+        dflt if math.isnan(v) else v for v, dflt in zip(ff.decoder_cycles, (1.0, 1.0, 0.25), strict=True)
+    )
+    latency = DecoderLatencyModel(
+        t_fixed_s=ff.decoder_fixed_s,
+        f_clk_hz=ff.decoder_clock_hz,
+        c0=c0,
+        c1=c1,
+        c2=c2,
+        algorithm=decoder_algorithm,
+    )
     chain = FeedForwardChain(
-        t_detector_readout_s=0.0,
-        t_tagger_s=_opt(rd, f"{tagger}.latency", 20e-9),
-        t_dac_s=0.0,
-        t_eo_s=_opt(rd, f"{eo}_pm.rise_time", 0.0) if eo else 0.0,
+        t_detector_readout_s=ff.readout_s,
+        t_tagger_s=ff.tagger_s,
+        t_dac_s=ff.dac_s,
+        t_eo_s=ff.eo_s,
         slack_s=period,
     )
     sd = mi.pump_drift_std()
@@ -200,6 +218,12 @@ def device_qec_model(
         "prep_p_y": rates[1],
         "prep_p_z": rates[2],
         "false_herald_fraction": float(prep.false_herald_fraction),
+        "t_readout_s": ff.readout_s,
+        "t_tagger_s": ff.tagger_s,
+        "t_dac_s": ff.dac_s,
+        "t_eo_s": ff.eo_s,
+        "t_decoder_fixed_s": ff.decoder_fixed_s,
+        "f_clk_decoder_device_hz": ff.decoder_clock_hz,
     }
     return DeviceQECModel(
         fusion=fus,
@@ -338,9 +362,19 @@ def run_memory(
     software seconds per shot. 成長步數取 primal/dual 的最大值（兩個解碼器並行）/ growth is the max
     of the two parallel decoders."""
     cut = list(cuts) if cuts is not None else list(lattice.spatial_cuts)
-    lp, ld, growth, clusters, wall = _decode_both(lattice, lem, decoder, shots, rng, use_weights, cut)
-    fails = lp.any(axis=1) | ld.any(axis=1)
-    return fails, growth, clusters, wall
+    b = _decode_both(lattice, lem, decoder, shots, rng, use_weights, cut)
+    fails = b.primal.any(axis=1) | b.dual.any(axis=1)
+    return fails, b.growth, b.clusters, b.wall
+
+
+@dataclass(frozen=True, slots=True)
+class _Decoded:
+    primal: NDArray[np.bool_]
+    dual: NDArray[np.bool_]
+    growth: NDArray[np.float64]
+    clusters: NDArray[np.float64]
+    work: NDArray[np.float64]
+    wall: float
 
 
 def _decode_both(
@@ -351,7 +385,7 @@ def _decode_both(
     rng: np.random.Generator,
     use_weights: bool,
     cut: Sequence[int],
-) -> tuple[NDArray[np.bool_], NDArray[np.bool_], NDArray[np.float64], NDArray[np.float64], float]:
+) -> _Decoded:
     ep_, fp_, ed_, fd_ = lem.sample(shots, rng)
     wp, wd = (m.weights() for m in lem.edge_models()) if use_weights else (None, None)
     t0 = time.perf_counter()
@@ -360,7 +394,78 @@ def _decode_both(
     wall = (time.perf_counter() - t0) / max(1, shots)
     growth = np.array([max(a.growth_steps, b.growth_steps) for a, b in zip(sp, sd, strict=True)], dtype=float)
     clusters = np.array([a.clusters + b.clusters for a, b in zip(sp, sd, strict=True)], dtype=float)
-    return lp, ld, growth, clusters, wall
+    # 兩個圖並行：MWPM 工作量取較大者 / the two graphs run in parallel: the larger MWPM work
+    work = np.array([max(a.work, b.work) for a, b in zip(sp, sd, strict=True)], dtype=float)
+    return _Decoded(lp, ld, growth, clusters, work, wall)
+
+
+def _stats(
+    lattice: FBQCLattice, model: DeviceQECModel, latency: DecoderLatencyModel, b: _Decoded, wall: float = 0.0
+) -> LatencyStats:
+    r = lattice.rounds
+    return latency_stats(
+        latency,
+        model.chain,
+        b.growth,
+        b.clusters / r,
+        model.layer_period_s,
+        model.alpha_db_per_m,
+        model.group_index,
+        wall,
+        work_per_layer=b.work / r,
+        layers=r,
+    )
+
+
+#: 定點迭代的相對／絕對容差與上限 / fixed-point tolerances and iteration cap
+_FP_RTOL, _FP_ATOL, _FP_MAX_ITER = 1e-3, 1e-12, 12
+
+
+def _self_consistent(
+    lattice: FBQCLattice,
+    model: DeviceQECModel,
+    decoder: Decoder,
+    shots: int,
+    rng: np.random.Generator,
+    *,
+    correlated: bool,
+    pilot_shots: int,
+    cuts: Sequence[int],
+) -> tuple[LatticeErrorModel, _Decoded, LatencyStats]:
+    """自洽求解緩衝時間 Δt（EDR DEF-PHYS-001）：Δt → 損耗 → 錯誤模型 → 解碼統計 → Δt，以 pilot shot
+    做定點迭代；正式模擬使用收斂的 Δt，回報的 Δt 與 η 就是模擬所用的值。
+    Solve for the buffering Δt self-consistently (Δt → loss → error model → decode stats → Δt) on
+    pilot shots; the production run uses the converged Δt and the reported Δt and η are exactly the
+    simulated ones."""
+    latency = model.latency.for_algorithm(decoder.algorithm)
+    n_pilot = max(1, min(shots, pilot_shots))
+    buf, n_iter = 0.0, 0
+    for it in range(1, _FP_MAX_ITER + 1):
+        n_iter = it
+        lem = lattice_model(lattice, model, buf, correlated=correlated)
+        est = _stats(lattice, model, latency, _decode_both(lattice, lem, decoder, n_pilot, rng, True, cuts))
+        new = est.buffer_time_s
+        if abs(new - buf) <= _FP_ATOL + _FP_RTOL * max(buf, new):
+            buf = new
+            break
+        buf = new
+    lem = lattice_model(lattice, model, buf, correlated=correlated)
+    step = ApproximationStep(
+        "T2",
+        "T2",
+        "decoder_latency_fixed_point",
+        ("fine_grained_timing_correlations",),
+        justification=(
+            f"self-consistent buffering Δt = {buf:.4g} s after {n_iter} iteration(s) on {n_pilot} pilot shots; "
+            "per-layer queue waits (Lindley) averaged into one Δt applied to every dependent photon"
+        ),
+    )
+    lem = replace(lem, trace=(*lem.trace, step), _marg=dict(lem._marg))
+    b = _decode_both(lattice, lem, decoder, shots, rng, True, cuts)
+    lat = _stats(lattice, model, latency, b, b.wall).with_buffer(
+        buf, model.alpha_db_per_m, model.group_index, n_iter
+    )
+    return lem, b, lat
 
 
 @dataclass(frozen=True, slots=True)
@@ -405,18 +510,10 @@ def logical_failure_samples(
     """與 :func:`memory_experiment` 相同的鏈（含解碼延遲回饋），但保留 primal/dual 與時間切面。
     The same chain as :func:`memory_experiment` (with the latency feedback) keeping primal/dual and
     the time cut separate (used by the logical layer, spec §15)."""
-    pilot = lattice_model(lattice, model, 0.0, correlated=correlated)
-    cuts = (0, 1, 2)
-    _, _, g0, c0, _ = _decode_both(lattice, pilot, decoder, max(1, min(shots, pilot_shots)), rng, True, cuts)
-    args = (model.latency, model.chain)
-    lat0 = latency_stats(
-        *args, g0, c0 / lattice.rounds, model.layer_period_s, model.alpha_db_per_m, model.group_index
+    lem, b, lat = _self_consistent(
+        lattice, model, decoder, shots, rng, correlated=correlated, pilot_shots=pilot_shots, cuts=(0, 1, 2)
     )
-    lem = lattice_model(lattice, model, lat0.buffer_time_s, correlated=correlated)
-    lp, ld, g, c, wall = _decode_both(lattice, lem, decoder, shots, rng, True, cuts)
-    lat = latency_stats(
-        *args, g, c / lattice.rounds, model.layer_period_s, model.alpha_db_per_m, model.group_index, wall
-    )
+    lp, ld = b.primal, b.dual
     return LogicalFailureSamples(lp, ld, lat, lem)
 
 
@@ -542,29 +639,17 @@ def _simulate(
     correlated: bool,
     pilot_shots: int,
 ) -> tuple[Estimate, LatencyStats, LatticeErrorModel, int]:
-    pilot = lattice_model(lattice, model, 0.0, correlated=correlated)
-    _, g0, c0, _ = run_memory(lattice, pilot, decoder, max(1, min(shots, pilot_shots)), rng)
-    lat0 = latency_stats(
-        model.latency,
-        model.chain,
-        g0,
-        c0 / lattice.rounds,
-        model.layer_period_s,
-        model.alpha_db_per_m,
-        model.group_index,
+    lem, b, lat = _self_consistent(
+        lattice,
+        model,
+        decoder,
+        shots,
+        rng,
+        correlated=correlated,
+        pilot_shots=pilot_shots,
+        cuts=list(lattice.spatial_cuts),
     )
-    lem = lattice_model(lattice, model, lat0.buffer_time_s, correlated=correlated)
-    fails, g, c, wall = run_memory(lattice, lem, decoder, shots, rng)
-    lat = latency_stats(
-        model.latency,
-        model.chain,
-        g,
-        c / lattice.rounds,
-        model.layer_period_s,
-        model.alpha_db_per_m,
-        model.group_index,
-        wall,
-    )
+    fails = b.primal.any(axis=1) | b.dual.any(axis=1)
     k = int(fails.sum())
     return Estimate.proportion(k, shots), lat, lem, k
 

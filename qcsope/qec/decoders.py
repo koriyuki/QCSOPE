@@ -29,7 +29,7 @@ from scipy.sparse.csgraph import breadth_first_order, connected_components, dijk
 
 from qcsope.qec.blossom import min_weight_perfect_matching
 from qcsope.qec.graph import SyndromeGraph
-from qcsope.qec.latency import DecoderLatencyModel
+from qcsope.qec.latency import DecoderLatencyModel, mwpm_work
 
 __all__ = ["DecodeStats", "Decoder", "LookupDecoder", "MWPMDecoder", "UnionFindDecoder", "decode_batch"]
 
@@ -45,11 +45,13 @@ class DecodeStats:
         clusters: 含 defect 或 erasure 的 cluster 數（MWPM：defect 數）/ non-trivial clusters
             (MWPM: number of defects).
         defects: defect 數 / number of defects.
+        work: MWPM 的循序運算量（:func:`~qcsope.qec.latency.mwpm_work`），UF 為 0 / MWPM serial work.
     """
 
     growth_steps: int
     clusters: int
     defects: int
+    work: int = 0
 
 
 class Decoder(ABC):
@@ -78,8 +80,12 @@ class Decoder(ABC):
         """
 
     def hardware_latency_model(self) -> DecoderLatencyModel:
-        """預設 FPGA 延遲模型（§14.6）/ default hardware latency model."""
-        return DecoderLatencyModel()
+        """預設 FPGA 延遲模型（§14.6），演算法與此解碼器一致 / default hardware latency model for
+        this decoder's algorithm."""
+        return DecoderLatencyModel(algorithm=self.algorithm)
+
+    #: 延遲模型使用的演算法名 / algorithm name used by the latency model
+    algorithm = "union_find"
 
 
 def _vertex_syndrome(graph: SyndromeGraph, syndrome: NDArray[np.bool_]) -> NDArray[np.bool_]:
@@ -213,6 +219,7 @@ class MWPMDecoder(Decoder):
     """最小權重完美匹配解碼器 / minimum-weight perfect-matching decoder."""
 
     name = "mwpm"
+    algorithm = "mwpm"
 
     def _matrices(
         self, graph: SyndromeGraph, w: NDArray[np.float64]
@@ -242,7 +249,7 @@ class MWPMDecoder(Decoder):
         corr = np.zeros(graph.n_edges, dtype=bool)
         defects = np.flatnonzero(np.asarray(syndrome, dtype=bool))
         k = int(defects.size)
-        self.last_stats = DecodeStats(0, k, k)
+        self.last_stats = DecodeStats(0, k, k, mwpm_work(k, graph.n_vertices, graph.n_edges))
         if k == 0:
             return corr
         w = np.ones(graph.n_edges) if weights is None else np.asarray(weights, dtype=np.float64).copy()
@@ -291,6 +298,7 @@ class LookupDecoder(Decoder):
     """
 
     name = "lookup"
+    algorithm = "lookup"
     max_edges = 16
 
     def __init__(self) -> None:

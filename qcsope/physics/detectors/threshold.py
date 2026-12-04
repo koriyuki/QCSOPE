@@ -66,7 +66,11 @@ FAILURE_MODES: tuple[str, ...] = ("dark_count", "blind")
 
 
 def threshold_response(
-    comp: PhysicalComponent, params: ParamMap, dark_count_rate: float, memory: Mapping[str, float | str]
+    comp: PhysicalComponent,
+    params: ParamMap,
+    dark_count_rate: float,
+    memory: Mapping[str, float | str],
+    efficiency: float | None = None,
 ) -> DetectorResponse:
     """門檻式／PNR 探測器的 ``DetectorResponse``（SNSPD、SPAD 共用）/ the shared detector response.
 
@@ -75,13 +79,15 @@ def threshold_response(
         params: 有效參數 / effective parameters.
         dark_count_rate: 暗計數率（1/s）/ dark-count rate.
         memory: L2 記憶參數（L0／L1 傳空字典）/ L2 memory parameters (empty below L2).
+        efficiency: 依溫度修正後的效率；None 時用 ``system_efficiency`` / temperature-corrected
+            efficiency; ``system_efficiency`` when None.
     """
     pnr = comp.settings.get("pnr", "false") == "true"
     levels = int(comp._opt(params, "pnr_levels") or (8 if pnr else 1))
     if comp.fidelity == "L0":
         # 理想：η = 1、無暗計數；PNR 設定保留（決定讀數空間）/ ideal, PNR setting kept
         return DetectorResponse(1.0, 0.0, 0.0, comp.id, comp.fidelity, (), pnr, levels)
-    eta = comp._get(params, "system_efficiency")
+    eta = comp._get(params, "system_efficiency") if efficiency is None else efficiency
     jitter = (comp._opt(params, "timing_jitter_fwhm") or 0.0) * FWHM_TO_SIGMA
     mem = memory if comp.fidelity == "L2" else {}
     return DetectorResponse(

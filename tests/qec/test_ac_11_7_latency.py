@@ -23,7 +23,8 @@ def test_ac_11_7_latency_model_units() -> None:
     slow = m.scaled_clock(0.1)
     assert slow.t_decode(3, 4) > m.t_decode(3, 4)
     chain = FeedForwardChain(t_tagger_s=20e-9, t_dac_s=30e-9, slack_s=12.5e-9)
-    assert chain.buffer_time(m.t_decode(3, 4)) == pytest.approx(20e-9 + 50e-9 + 30e-9 - 12.5e-9)
+    # §5.4 預設讀出 5 ns 與 EO 1 ns 也在鏈中 / the §5.4 default readout 5 ns and EO 1 ns are in the chain
+    assert chain.buffer_time(m.t_decode(3, 4)) == pytest.approx(5e-9 + 20e-9 + 50e-9 + 30e-9 + 1e-9 - 12.5e-9)
     # 3 dB/km、n_g 1.468、1 µs → 204 m → 0.613 dB / 3 dB/km for 1 µs of buffering
     assert buffer_transmission(1e-6, 3e-3, 1.468) == pytest.approx(10 ** (-3e-3 * 204.2 / 10), rel=1e-3)
     st = latency_stats(m, chain, np.array([2.0, 4.0]), np.array([1.0, 3.0]), 12.5e-9, 3e-3, 1.468)

@@ -1,13 +1,24 @@
-"""解碼延遲與 feed-forward（spec §14.6）/ decoder latency and feed-forward (spec §14.6).
+"""解碼延遲與 feed-forward（spec §14.6、§5.4、§7.16）/ decoder latency and feed-forward.
 
 模型 / model::
 
-    t_decode(layer) = t_fixed + n_cycles / f_clk
-    n_cycles        = c0 + c1 · (growth steps per layer) + c2 · (clusters per layer)
-    t_ff            = t_detector_readout + t_tagger + t_decode + t_dac + t_eo
-    Δt              = max(0, t_ff − natural slack)
-    η_buffer        = 10^(−α_dB/m · c · Δt / (n_g · 10))
-    backlog_ok      ⇔ mean n_cycles / f_clk ≤ layer period（Terhal, RMP 87, 307 (2015)）
+    t_service(layer) = n_cycles / f_clk
+    n_cycles (UF)    = c0 + c1 · (growth steps per layer) + c2 · (clusters per layer)
+    n_cycles (MWPM)  = c0 + c_work · W,  W = k·(E + V)·⌈log₂ V⌉ + k³   （k 個 defect 的 Dijkstra +
+                       blossom 的循序運算量；隨碼距成長，嚴格不快於 UF / serial work of Dijkstra plus
+                       blossom for k defects; grows with distance, never faster than UF）
+    佇列 / queue      w_{k+1} = max(0, w_k + t_service − T_layer)      （Lindley，跨層 backlog）
+    t_decode(k)      = t_fixed + w_k + t_service
+    t_ff             = t_readout + t_tagger + t_decode + t_dac + t_eo   （§5.4 預設 5、10、—、10、1 ns）
+    Δt               = max(0, t_ff − natural slack)
+    η_buffer         = 10^(−α_dB/m · c · Δt / (n_g · 10))
+    backlog_ok      ⇔ mean t_service ≤ T_layer（Terhal, RMP 87, 307 (2015)）
+
+過載時佇列等待隨層數線性成長，平均 Δt 與損耗隨之上升（§7.16 的解碼器 backlog 列）；記憶實驗以
+自洽定點迭代求得模擬所用的 Δt（:mod:`qcsope.qec.experiment`）。
+When overloaded the queue wait grows linearly with the layer index, raising the mean Δt and the
+loss (the §7.16 decoder-backlog row); memory experiments solve for the Δt they simulate with by a
+self-consistent fixed-point iteration.
 
 係數 c0、c1、c2 是可調參數；Liyanage et al. 2023（arXiv 2301.08419，Helios 分散式 UF FPGA 解碼器）
 在 d = 21、0.1 % 現象學雜訊下報告平均每輪 11.5 ns，作為量級參考（報告中並列）。預設係數不是由該論文
@@ -33,6 +44,8 @@ __all__ = [
     "LatencyStats",
     "buffer_transmission",
     "latency_stats",
+    "mwpm_work",
+    "queue_waits",
 ]
 
 C_LIGHT = 299_792_458.0
@@ -40,12 +53,14 @@ C_LIGHT = 299_792_458.0
 
 @dataclass(frozen=True, slots=True)
 class DecoderLatencyModel:
-    """FPGA union-find 解碼的時序模型 / FPGA timing model of union-find decoding.
+    """FPGA 解碼器的時序模型 / FPGA timing model of the decoder.
 
     Attributes:
         t_fixed_s: 固定延遲（I/O、管線）/ fixed latency (I/O, pipeline).
         f_clk_hz: 解碼器時脈 / decoder clock.
-        c0, c1, c2: 每層週期數 = c0 + c1·成長步數 + c2·cluster 數 / cycles per layer.
+        c0, c1, c2: UF 每層週期數 = c0 + c1·成長步數 + c2·cluster 數 / UF cycles per layer.
+        algorithm: ``union_find``、``mwpm`` 或 ``lookup``。
+        c_work: MWPM 每個循序運算的週期數 / cycles per serial MWPM operation.
     """
 
     t_fixed_s: float = 30e-9
@@ -53,38 +68,58 @@ class DecoderLatencyModel:
     c0: float = 1.0
     c1: float = 1.0
     c2: float = 0.25
+    algorithm: str = "union_find"
+    c_work: float = 1.0
 
-    def cycles(self, growth_steps: float, clusters: float) -> float:
+    def cycles(self, growth_steps: float, clusters: float, work: float = 0.0) -> float:
+        """每層週期數 / cycles per layer."""
+        if self.algorithm == "mwpm":
+            return float(self.c0 + self.c_work * work)
+        if self.algorithm == "lookup":
+            return float(self.c0 + self.c1)  # 一次查表 / one table access
         return float(self.c0 + self.c1 * growth_steps + self.c2 * clusters)
 
-    def t_decode(self, growth_steps: float, clusters: float) -> float:
-        """一層的解碼延遲 / decode latency of one layer."""
-        return self.t_fixed_s + self.cycles(growth_steps, clusters) / self.f_clk_hz
+    def t_decode(self, growth_steps: float, clusters: float, work: float = 0.0) -> float:
+        """一層的解碼延遲（無佇列）/ decode latency of one layer without queueing."""
+        return self.t_fixed_s + self.cycles(growth_steps, clusters, work) / self.f_clk_hz
 
-    def throughput_time(self, growth_steps: float, clusters: float) -> float:
+    def throughput_time(self, growth_steps: float, clusters: float, work: float = 0.0) -> float:
         """管線化時每層佔用的時間（不含固定延遲）/ pipelined time per layer (no fixed latency)."""
-        return self.cycles(growth_steps, clusters) / self.f_clk_hz
+        return self.cycles(growth_steps, clusters, work) / self.f_clk_hz
 
     def scaled_clock(self, factor: float) -> DecoderLatencyModel:
         return replace(self, f_clk_hz=self.f_clk_hz * factor)
 
+    def for_algorithm(self, algorithm: str) -> DecoderLatencyModel:
+        """同一硬體上執行另一個演算法 / the same hardware running another algorithm."""
+        return self if algorithm == self.algorithm else replace(self, algorithm=algorithm)
+
+
+def mwpm_work(defects: int, n_vertices: int, n_edges: int) -> int:
+    """MWPM 的循序運算量 W = k·(E + V)·⌈log₂ V⌉ + k³ / serial MWPM work for k defects."""
+    if defects <= 0:
+        return 0
+    log_v = max(1, math.ceil(math.log2(max(2, n_vertices))))
+    return int(defects * (n_edges + n_vertices) * log_v + defects**3)
+
 
 @dataclass(frozen=True, slots=True)
 class FeedForwardChain:
-    """feed-forward 鏈（不含解碼）/ the feed-forward chain except decoding.
+    """feed-forward 鏈（不含解碼）；預設值為 spec §5.4 / the feed-forward chain except decoding,
+    defaults from spec §5.4.
 
     Attributes:
-        t_detector_readout_s: 探測器讀出 / detector readout.
-        t_tagger_s: 時間標記器 / time tagger.
-        t_dac_s: 控制器輸出（DAC / I/O）/ controller output.
-        t_eo_s: EO 致動器建立時間 / EO actuator settling.
+        t_detector_readout_s: 探測器讀出放大（5 ns）/ detector readout amplifier.
+        t_tagger_s: 時間標記器（10 ns）/ time tagger.
+        t_dac_s: DAC 與驅動（10 ns）/ DAC and driver.
+        t_eo_s: EO 調變器穩定（1 ns）/ EO modulator settling.
         slack_s: 自然排程餘裕（下一層光子本來就要等的時間）/ natural schedule slack.
     """
 
-    t_detector_readout_s: float = 0.0
-    t_tagger_s: float = 20e-9
-    t_dac_s: float = 30e-9
-    t_eo_s: float = 0.0
+    t_detector_readout_s: float = 5e-9
+    t_tagger_s: float = 10e-9
+    t_dac_s: float = 10e-9
+    t_eo_s: float = 1e-9
     slack_s: float = 12.5e-9
 
     def t_ff(self, t_decode_s: float) -> float:
@@ -107,13 +142,19 @@ class LatencyStats:
 
     Attributes:
         mean_cycles_per_layer: 平均每層週期數 / mean cycles per layer.
-        t_decode_mean_s / t_decode_p99_s: 每層解碼延遲（模型）/ modelled per-layer latency.
+        t_decode_mean_s / t_decode_p99_s: 每層解碼延遲（含佇列等待）/ per-layer latency incl. queueing.
         t_ff_s: 平均 feed-forward 延遲 / mean feed-forward latency.
-        buffer_time_s: 平均額外緩衝 Δt / mean extra buffering.
-        eta_buffer: 對應的光纖緩衝透射 / matching buffer transmission.
+        buffer_time_s: 額外緩衝 Δt；由記憶實驗回傳時就是模擬所用的值 / extra buffering Δt; when
+            returned by a memory experiment it is exactly the value the simulation used.
+        eta_buffer: 對應 ``buffer_time_s`` 的光纖緩衝透射 / matching buffer transmission.
         layer_period_s: syndrome 產生的層週期 / syndrome generation period per layer.
         wallclock_per_shot_s: 軟體解碼時間（僅資訊）/ software decode time (information only).
         f_clk_hz: 解碼器時脈 / decoder clock.
+        mean_queue_wait_s / final_queue_wait_s: 佇列平均與最後一層的等待 / mean and last-layer wait.
+        algorithm: 解碼演算法 / decoder algorithm.
+        buffer_time_estimate_s: 由這批解碼統計重新估計的 Δt（與 ``buffer_time_s`` 之差為定點殘差）/
+            Δt re-estimated from this batch (the difference is the fixed-point residual).
+        fixed_point_iterations: 自洽迭代次數 / self-consistency iterations.
     """
 
     mean_cycles_per_layer: float
@@ -126,13 +167,18 @@ class LatencyStats:
     wallclock_per_shot_s: float
 
     f_clk_hz: float = math.nan
+    mean_queue_wait_s: float = 0.0
+    final_queue_wait_s: float = 0.0
+    algorithm: str = "union_find"
+    buffer_time_estimate_s: float = math.nan
+    fixed_point_iterations: int = 0
 
     @property
     def backlog_ok(self) -> bool:
         """平均解碼吞吐量 ≥ syndrome 產生速率 / mean decoder throughput keeps up with syndrome generation."""
         return self.mean_cycles_per_layer / self.f_clk_hz <= self.layer_period_s
 
-    def to_json(self) -> dict[str, float | bool]:
+    def to_json(self) -> dict[str, float | bool | str | int]:
         return {
             "mean_cycles_per_layer": self.mean_cycles_per_layer,
             "t_decode_mean_s": self.t_decode_mean_s,
@@ -143,8 +189,37 @@ class LatencyStats:
             "layer_period_s": self.layer_period_s,
             "wallclock_per_shot_s": self.wallclock_per_shot_s,
             "f_clk_hz": self.f_clk_hz,
+            "mean_queue_wait_s": self.mean_queue_wait_s,
+            "final_queue_wait_s": self.final_queue_wait_s,
+            "algorithm": self.algorithm,
+            "buffer_time_estimate_s": self.buffer_time_estimate_s,
+            "fixed_point_iterations": self.fixed_point_iterations,
             "backlog_ok": self.backlog_ok,
         }
+
+    def with_buffer(
+        self, buffer_time_s: float, alpha_db_per_m: float, group_index: float, iterations: int
+    ) -> LatencyStats:
+        """把 Δt 設為模擬實際使用的值（保留本批估計值）/ pin Δt to the value the simulation used."""
+        return replace(
+            self,
+            buffer_time_estimate_s=self.buffer_time_s,
+            buffer_time_s=buffer_time_s,
+            eta_buffer=buffer_transmission(buffer_time_s, alpha_db_per_m, group_index),
+            fixed_point_iterations=iterations,
+        )
+
+
+def queue_waits(service_s: np.ndarray, period_s: float, layers: int) -> np.ndarray:
+    """Lindley 佇列：每個 shot 每層的等待 w_k（shot 內每層服務時間相同）/ per-shot, per-layer waits.
+
+    Returns:
+        float[S, layers]
+    """
+    s = np.asarray(service_s, dtype=float).reshape(-1, 1)
+    k = np.arange(max(1, layers), dtype=float).reshape(1, -1)
+    # 常數服務時間下 w_k = max(0, k (s − T)) / with constant service w_k = max(0, k (s − T))
+    return np.maximum(0.0, k * (s - period_s))
 
 
 def latency_stats(
@@ -156,22 +231,40 @@ def latency_stats(
     alpha_db_per_m: float,
     group_index: float,
     wallclock_per_shot_s: float = 0.0,
+    *,
+    work_per_layer: np.ndarray | None = None,
+    layers: int = 1,
 ) -> LatencyStats:
-    """由每個 shot 的每層成長步數與 cluster 數計算延遲統計 / latency statistics from decode stats."""
+    """由每個 shot 的解碼統計計算延遲（含跨層佇列）/ latency statistics including the queue.
+
+    Args:
+        growth_per_layer, clusters_per_layer: UF 統計 / UF statistics.
+        work_per_layer: MWPM 循序運算量（:func:`mwpm_work`）/ MWPM work.
+        layers: 佇列跨越的層數 / layers the queue runs over.
+    """
     g = np.asarray(growth_per_layer, dtype=float)
     c = np.asarray(clusters_per_layer, dtype=float)
-    cyc = model.c0 + model.c1 * g + model.c2 * c
-    t_dec = model.t_fixed_s + cyc / model.f_clk_hz
-    mean_t = float(t_dec.mean()) if t_dec.size else model.t_fixed_s + model.c0 / model.f_clk_hz
-    dt = chain.buffer_time(mean_t)
+    w = np.zeros_like(g) if work_per_layer is None else np.asarray(work_per_layer, dtype=float)
+    if g.size:
+        cyc = np.array([model.cycles(a, b, x) for a, b, x in zip(g, c, w, strict=True)])
+    else:
+        cyc = np.array([model.cycles(0.0, 0.0, 0.0)])
+    service = cyc / model.f_clk_hz
+    waits = queue_waits(service, layer_period_s, layers)
+    t_dec = model.t_fixed_s + service.reshape(-1, 1) + waits
+    mean_t = float(t_dec.mean())
+    dt = float(np.mean([chain.buffer_time(float(x)) for x in t_dec.reshape(-1)]))
     return LatencyStats(
-        mean_cycles_per_layer=float(cyc.mean()) if cyc.size else model.c0,
+        mean_cycles_per_layer=float(cyc.mean()),
         t_decode_mean_s=mean_t,
-        t_decode_p99_s=float(np.quantile(t_dec, 0.99)) if t_dec.size else mean_t,
+        t_decode_p99_s=float(np.quantile(t_dec, 0.99)),
         t_ff_s=chain.t_ff(mean_t),
         buffer_time_s=dt,
         eta_buffer=buffer_transmission(dt, alpha_db_per_m, group_index),
         layer_period_s=layer_period_s,
         wallclock_per_shot_s=wallclock_per_shot_s,
         f_clk_hz=model.f_clk_hz,
+        mean_queue_wait_s=float(waits.mean()),
+        final_queue_wait_s=float(waits[:, -1].mean()),
+        algorithm=model.algorithm,
     )

@@ -41,6 +41,7 @@ from qcsope.errors import CompileError, PhysicsError
 from qcsope.hardware import RealizedDevice
 from qcsope.physics import NOMINAL_ENVIRONMENT, EnvironmentSample, build_component, component_params
 from qcsope.physics.base import ModeTransfer
+from qcsope.physics.electronics import device_feedforward
 from qcsope.physics.env_model import EnvironmentModel
 
 __all__ = ["FBQCInventory", "ModuleInstruments", "inventory"]
@@ -437,23 +438,18 @@ class ModuleInstruments:
         return _transmission(self.rd, component, self.wavelength_m, overrides=self.overrides.get(component))
 
     def ff_latency(self, route: str, actuator: str = "eo") -> float:
-        """feed-forward 延遲 = 時間標記延遲 + 控制器延遲 + 致動器建立時間 / feed-forward latency.
+        """feed-forward 延遲 = 讀出 + 時間標記 + 控制器 + DAC + 致動器建立時間 / feed-forward latency.
 
         ``actuator="thermo"`` 使用熱光時間常數（COMP-E021 的情況）/ thermo-optic time constant.
         """
-        tagger, ctrl = self.inv.feedforward[route]
-        lat = _opt(self.rd, f"{tagger}.latency")
-        comp = self.rd.device.components[ctrl]
-        if comp.type == "realtime_decoder":
-            lat += _opt(self.rd, f"{ctrl}.fixed_latency")
-        else:
-            lat += _opt(self.rd, f"{ctrl}.io_latency")
-            f = _opt(self.rd, f"{ctrl}.clock_frequency", 0.0)
-            lat += 1.0 / f if f > 0 else 0.0  # 一個時脈週期的決策邏輯 / one clock cycle of logic
+        # §5.4 鏈：讀出 → 時間標記 → 控制器（或解碼器）→ DAC → 致動器；數值由 QHDL 元件讀取
+        # （EDR DEF-PHYS-001）/ the §5.4 chain read from the QHDL components
+        ff = device_feedforward(self.rd, route)
+        lat = ff.readout_s + ff.tagger_s + ff.dac_s
+        lat += ff.decoder_fixed_s if ff.controller_s == 0.0 else ff.controller_s
         if actuator == "thermo":
             prefix = self.module_prefix("mx_static", 0)
             lat += _opt(self.rd, f"{prefix}_ps.time_constant", 10e-6)
         else:
-            prefix = self.module_prefix("mx_eo", 0)
-            lat += _opt(self.rd, f"{prefix}_pm.rise_time")
+            lat += ff.eo_s  # EO 建立時間（L0 理想 EO 為 0）/ EO settling (0 for an ideal L0 EO)
         return lat

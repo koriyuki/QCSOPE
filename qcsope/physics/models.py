@@ -36,6 +36,7 @@ from qcsope.physics.components.pbs import PolarizingBeamSplitter
 from qcsope.physics.components.phase_shifter import ThermoOpticPhaseShifter
 from qcsope.physics.components.waveplate import HalfWavePlate, QuarterWavePlate
 from qcsope.physics.detectors import SNSPD, SPAD
+from qcsope.physics.electronics import FPGAController, RealtimeDecoder, TimeTagger
 from qcsope.physics.em.coupler import DirectionalCoupler
 from qcsope.physics.em.waveguide import Waveguide
 from qcsope.physics.sources import QuantumDotSource, SPDCSource
@@ -68,6 +69,9 @@ MODEL_REGISTRY: dict[str, type[PhysicalComponent]] = {
     "spdc_source": SPDCSource,
     "snspd": SNSPD,
     "spad": SPAD,
+    "time_tagger": TimeTagger,
+    "fpga_controller": FPGAController,
+    "realtime_decoder": RealtimeDecoder,
 }
 
 
