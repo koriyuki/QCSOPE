@@ -8,7 +8,7 @@ integration 不受此規則約束）。Scope: the Mojo core is ``qcsope/`` minus
 | 規則 Rule | 檢查 Check |
 |---|---|
 | R1 | ``qcsope/kernels`` 只匯入 numpy、標準數值模組、自身與 C++ 後端 ``qcsope_cpp``；全核心不匯入 numba／cython／jax |
-| R2 | 核心的 dataclass 都是 ``slots=True``；且 ``frozen=True``，除非該行標記 ``# mojo: mutable-state`` |
+| R2 | 核心的 dataclass 都是 ``slots=True`` 且 ``frozen=True``（spec §23.5 規則 2，無豁免）|
 | R3 | 繼承最多一層（例外類別除外）；無 metaclass、``eval``／``exec``／``compile``、``setattr``、非常數的 ``getattr`` |
 | R4 | 不匯入 pickle／marshal／shelve／dill；``np.load`` 必須 ``allow_pickle=False`` |
 | R5 | kernel 內不產生亂數（不使用 ``np.random``、``random``、``default_rng``）|
@@ -52,7 +52,6 @@ KERNEL_IMPORTS = frozenset(
 )
 FORBIDDEN_ACCEL = frozenset({"numba", "cython", "Cython", "jax", "pythran"})
 FORBIDDEN_SERIAL = frozenset({"pickle", "cPickle", "marshal", "shelve", "dill", "cloudpickle", "joblib"})
-MUTABLE_PRAGMA = "# mojo: mutable-state"
 ROOT_BASES = frozenset(
     {"ABC", "Protocol", "Generic", "object", "NamedTuple", "TypedDict", "Enum", "IntEnum", "StrEnum"}
 )
@@ -117,7 +116,6 @@ def audit(pkg: Path = PKG, root: Path = ROOT) -> list[Violation]:
     for p in files:
         rel = str(p.relative_to(root)).replace("\\", "/")
         src = p.read_text(encoding="utf-8")
-        lines = src.splitlines()
         tree = ast.parse(src, filename=rel)
         in_kernels = p.parent.name == "kernels"
         for line, mod in _imports(tree):
@@ -140,16 +138,15 @@ def audit(pkg: Path = PKG, root: Path = ROOT) -> list[Violation]:
                     text = ast.unparse(dec)
                     if not re.match(r"(dataclasses\.)?dataclass\b", text):
                         continue
-                    pragma = MUTABLE_PRAGMA in lines[dec.lineno - 1]
                     if "slots=True" not in text:
                         out.append(Violation("R2", rel, dec.lineno, f"dataclass {n.name} lacks slots=True"))
-                    if "frozen=True" not in text and not pragma:
+                    if "frozen=True" not in text:
                         out.append(
                             Violation(
                                 "R2",
                                 rel,
                                 dec.lineno,
-                                f"dataclass {n.name} is not frozen (mark '{MUTABLE_PRAGMA}')",
+                                f"dataclass {n.name} is not frozen",
                             )
                         )
             elif isinstance(n, ast.Call):

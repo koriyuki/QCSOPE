@@ -135,8 +135,16 @@ class PhysicalIR:
     feedforward: tuple[dict[str, Any], ...] = ()
 
     # -- serialization -------------------------------------------------------------------------
-    def to_json(self) -> dict[str, Any]:
-        """JSON 物件（通過 pir-0.1 schema）/ JSON object (validates against pir-0.1)."""
+    def to_json(self, path: str | Path | None = None) -> dict[str, Any]:
+        """JSON 物件（通過 pir-0.1 schema）；給 ``path`` 時同時寫成 ``*.pir.json``（spec §19.1，
+        鍵排序，往返位元相同）。
+        JSON object (validates against pir-0.1); with ``path`` it is also written as a ``*.pir.json``
+        file (spec §19.1; sorted keys, bit-identical round trip)."""
+        if path is not None:
+            Path(path).write_text(self.dumps(), encoding="utf-8")
+        return self._doc()
+
+    def _doc(self) -> dict[str, Any]:
         return {
             "schema": PIR_SCHEMA_ID,
             "pir_version": PIR_VERSION,
@@ -154,13 +162,7 @@ class PhysicalIR:
 
     def dumps(self) -> str:
         """穩定的 JSON 字串（鍵排序，往返位元相同）/ stable JSON (sorted keys, bit-identical round trip)."""
-        return json.dumps(self.to_json(), sort_keys=True, indent=1, ensure_ascii=False)
-
-    def to_file(self, path: str | Path) -> Path:
-        """寫入 ``*.pir.json`` / write a ``*.pir.json`` file."""
-        p = Path(path)
-        p.write_text(self.dumps(), encoding="utf-8")
-        return p
+        return json.dumps(self._doc(), sort_keys=True, indent=1, ensure_ascii=False)
 
     @staticmethod
     def from_json(doc: dict[str, Any]) -> PhysicalIR:

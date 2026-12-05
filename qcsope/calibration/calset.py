@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import datetime as _dt
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Literal
 
@@ -76,7 +76,7 @@ def overlay_from_entries(
     )
 
 
-@dataclass(slots=True)  # mojo: mutable-state — 校正集合逐步累積 / a calibration set accumulates
+@dataclass(frozen=True, slots=True)
 class CalibrationSet:
     """一組校正結果 / a set of calibration results.
 
@@ -85,8 +85,8 @@ class CalibrationSet:
         skipped: 沒有適用對象的流程 / routines with no applicable target.
     """
 
-    results: list[RoutineResult] = field(default_factory=list)
-    skipped: list[str] = field(default_factory=list)
+    results: tuple[RoutineResult, ...] = ()
+    skipped: tuple[str, ...] = ()
 
     def entries(self) -> dict[str, Parameter]:
         """合併後的 overlay 項目（後執行者覆蓋）/ merged overlay entries (later wins)."""
@@ -164,7 +164,8 @@ def run_calibration(
             "",
             ", ".join(ROUTINES),
         )
-    cal = CalibrationSet()
+    results: list[RoutineResult] = []
+    skipped: list[str] = []
     current = model
     for name in names:
         session = LabSession(drivers, current)
@@ -172,9 +173,9 @@ def run_calibration(
         res = ROUTINES[name](session, seed=seed, **kw)
         session.restore()
         if not res:
-            cal.skipped.append(name)
+            skipped.append(name)
             continue
-        cal.results.extend(res)
+        results.extend(res)
         ov = overlay_from_entries(
             current,
             {k: v for r in res for k, v in r.entries.items()},
@@ -182,4 +183,4 @@ def run_calibration(
             name,
         )
         current = current.with_calibration(ov, current.device.reference_time)
-    return cal
+    return CalibrationSet(tuple(results), tuple(skipped))

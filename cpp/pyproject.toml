@@ -1,6 +1,6 @@
 [build-system]
-requires = ["setuptools>=69", "pybind11>=2.12"]
-build-backend = "setuptools.build_meta"
+requires = ["scikit-build-core>=0.10", "pybind11>=2.12"]
+build-backend = "scikit_build_core.build"
 
 [project]
 name = "qcsope-cpp"
@@ -10,5 +10,7 @@ license = "MIT"
 requires-python = ">=3.11"
 dependencies = ["numpy>=2.0"]
 
-[tool.setuptools]
-packages = ["qcsope_cpp"]
+[tool.scikit-build]
+# CMakeLists.txt 建置 _kernels，Python 套件 qcsope_cpp 一起安裝 / CMake builds _kernels next to the package
+wheel.packages = ["qcsope_cpp"]
+cmake.build-type = "Release"

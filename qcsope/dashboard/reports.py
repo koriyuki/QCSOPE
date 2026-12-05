@@ -53,13 +53,21 @@ def qec_doc(
     curve_distances: tuple[int, ...] = (3, 5),
     curve_shots: int = 300,
     resource: str = "ring6_encoded22",
+    decoder: Any = None,
+    detail_shots: int | None = None,
 ) -> dict[str, Any]:
     """QEC 頁的資料：syndrome 圖（primal）、一個樣本的 erasure / 翻轉 / syndrome / 修正、解碼延遲分布、
     以及（可選）p_L vs p 曲線（每個 ``curve_devices`` 裝置在每個碼距各跑一次記憶實驗；p = 未編碼的
     每層錯誤率）。
     Data of the QEC page: the primal syndrome graph, one sample's erasures / flips / syndrome /
     correction, the decoder-latency distribution and, optionally, p_L vs p (one memory experiment
-    per device and distance; p = the unencoded per-round error)."""
+    per device and distance; p = the unencoded per-round error).
+
+    Args:
+        decoder: 解碼器（預設 union-find）/ the decoder (default union-find).
+        detail_shots: 逐 shot 解碼以取延遲分布與樣本的 shot 數（預設 = ``shots``；p_L 一律用全部
+            ``shots``）/ shots decoded one by one for the latency histogram and the sample (default
+            ``shots``; p_L always uses all ``shots``)."""
     from qcsope.qec import UnionFindDecoder
     from qcsope.qec.experiment import device_qec_model, lattice_model, memory_experiment
     from qcsope.qec.lattice import build_fbqc_lattice
@@ -68,22 +76,26 @@ def qec_doc(
     lattice = build_fbqc_lattice(d, rounds, resource)  # type: ignore[arg-type]
     lem = lattice_model(lattice, model)
     rng = np.random.default_rng(seed)
-    ep, fp, _ed, _fd = lem.sample(shots, rng)
+    n_detail = shots if detail_shots is None else min(int(detail_shots), shots)
+    ep, fp, _ed, _fd = lem.sample(n_detail, rng)
     graph = lattice.primal
-    dec = UnionFindDecoder()
+    dec = decoder if decoder is not None else UnionFindDecoder()
     syn = graph.syndrome(fp)
     growth: list[float] = []
     clusters: list[float] = []
+    work: list[float] = []
     sample: dict[str, Any] | None = None
-    for s in range(shots):
+    for s in range(n_detail):
         if not syn[s].any():
             growth.append(0.0)
             clusters.append(0.0)
+            work.append(0.0)
             continue
         corr = dec.decode(graph, syn[s], ep[s])
         st = dec.last_stats
         growth.append(float(st.growth_steps))
         clusters.append(float(st.clusters))
+        work.append(float(st.work))
         if sample is None and ep[s].any():
             sample = {
                 "shot": s,
@@ -94,8 +106,8 @@ def qec_doc(
                 "logical_flip": bool(graph.logical_flips(fp[s] ^ corr, list(lattice.spatial_cuts)).any()),
             }
     lat = model.latency
-    t_dec = [lat.t_decode(g, c) for g, c in zip(growth, clusters, strict=True)]
-    res = memory_experiment(device, d, rounds, shots, seed=seed, model=model)
+    t_dec = [lat.t_decode(g, c, w) for g, c, w in zip(growth, clusters, work, strict=True)]
+    res = memory_experiment(device, d, rounds, shots, dec, seed=seed, model=model)
     curve = []
     for label, rd in curve_devices:
         for dd in curve_distances:
@@ -107,6 +119,7 @@ def qec_doc(
         "d": d,
         "rounds": rounds,
         "resource": resource,
+        "detail_shots": n_detail,
         "graph": _graph_json(graph),
         "sample": sample,
         "latency_s": t_dec,

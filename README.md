@@ -201,7 +201,16 @@ rng = qs.RandomStreams(seed=42).generator()
 
 ```bash
 qcsope validate devices/photonic/p1_small.qhdl.yaml   # QHDL 診斷與雜湊 / diagnostics and hashes
+D=devices/photonic/p1_single_qubit.qhdl.yaml
+qcsope compile h.qasm --device $D --out h.pir.json                       # Physical IR
+qcsope run h.qasm --device $D --shots 2000 --preset literature_2026 --tier auto --seed 3 --out runs/h
+qcsope budget runs/h --method ablation                                    # → runs/h/noise_budget.json
+qcsope qec --device devices/photonic/p2_fbqc_small.qhdl.yaml --d 3 --rounds 3 --shots 1e4 --decoder uf --out runs/qec_d3
+qcsope calibrate --device devices/photonic/b1_polarization.qhdl.yaml --mocklab --routines all --out runs/cal
 ```
+
+**[中]** 電路檔可以是 `.qasm`（OpenQASM 3 子集：`qubit`、`bit`、stdgates.inc、`measure`、`reset`、`if`，其餘拋出 `QASMUnsupported`）或 `.py`（模組層級的 `QuantumCircuit`，名為 `circuit`／`qc` 者優先）。`run` 的 bundle 含 `circuit.json` 與套用 preset 後的 `device.qhdl.yaml`，`budget` 由它們重跑。
+**[EN]** Circuit files are `.qasm` (OpenQASM 3 subset: `qubit`, `bit`, stdgates.inc, `measure`, `reset`, `if`; anything else raises `QASMUnsupported`) or `.py` (a module-level `QuantumCircuit`, `circuit` / `qc` first). A `run` bundle holds `circuit.json` and the preset-applied `device.qhdl.yaml`, from which `budget` re-runs.
 
 ```python
 from qcsope.hardware import load_device

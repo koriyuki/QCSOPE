@@ -18,7 +18,7 @@ edits a result field.
 from __future__ import annotations
 
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Generic, Literal, Protocol, Self, TypeVar
 
 import numpy as np
@@ -122,7 +122,7 @@ class ParamChange:
         }
 
 
-@dataclass(slots=True)  # mojo: mutable-state — sweep 逐點填入 / filled point by point
+@dataclass(frozen=True, slots=True)
 class SweepResult:
     """掃描的每一點結果 / results of every sweep point.
 
@@ -136,8 +136,8 @@ class SweepResult:
     component: str
     effect: str
     values: tuple[float, ...]
-    results: list[Result]
-    changes: list[tuple[ParamChange, ...]] = field(default_factory=list)
+    results: tuple[Result, ...]
+    changes: tuple[tuple[ParamChange, ...], ...] = ()
 
     def metric(self, fn: Callable[[Result], float]) -> NDArray[np.float64]:
         """每點的指標 / one metric value per point."""
@@ -299,7 +299,7 @@ class Experiment(Generic[B]):
             extra = (Injection(comp, effect, v, mode),)
             results.append(self._run_one(circuit, shots, seed, compile_options, extra))
             changes.append(self.changes(extra))
-        return SweepResult(comp, effect, values, results, changes)
+        return SweepResult(comp, effect, values, tuple(results), tuple(changes))
 
     def _run_one(
         self, circuit: Any, shots: int, seed: int | None, compile_options: Any, extra: Sequence[Injection]

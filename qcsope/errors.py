@@ -14,6 +14,7 @@ __all__ = [
     "KernelNotFoundError",
     "PIRError",
     "PhysicsError",
+    "QASMUnsupported",
     "QCSOPEError",
     "QHDLError",
     "QHDLUnitError",
@@ -100,6 +101,11 @@ class CircuitError(QCSOPEError):
     錯誤碼 / codes: CIRC-E001 qubit 或 clbit 索引超出範圍 index out of range; CIRC-E002 參數錯誤
     wrong parameters.
     """
+
+
+class QASMUnsupported(CircuitError):  # noqa: N818 - spec §19.2 名稱 / name fixed by spec §19.2
+    """OpenQASM 3 子集以外的語法（spec §19.2；錯誤碼 CIRC-E002）。
+    OpenQASM 3 syntax outside the supported subset (spec §19.2; code CIRC-E002)."""
 
 
 class CompileError(QCSOPEError):

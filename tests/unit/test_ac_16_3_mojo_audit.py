@@ -57,8 +57,8 @@ class Mutable:
     x: int
 
 
-@dataclass(slots=True)  # mojo: mutable-state — documented
-class Allowed:
+@dataclass(slots=True)  # mojo: mutable-state — 舊豁免不再有效 / the old pragma no longer exempts
+class FormerlyAllowed:
     x: int
 
 
@@ -130,7 +130,7 @@ def test_ac_16_3_rules_catch_violations(tmp_path: Path) -> None:
     assert "scipy" in text  # kernel 匯入 scipy / kernel imports scipy
     assert "NoSlots lacks slots" in text
     assert "Mutable is not frozen" in text
-    assert "Allowed" not in text
+    assert "FormerlyAllowed is not frozen" in text  # spec §23.5 規則 2 沒有豁免 / no exemption
     assert "metaclass" in text
     assert "class C has 2 levels" in text
     assert "DeepError" not in text  # 例外類別豁免 / exceptions exempt

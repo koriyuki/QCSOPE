@@ -123,7 +123,7 @@ def test_ac_08_3_erasure_flags_and_propagates() -> None:
     assert out.erased
     assert out.label == "erased"
     assert 0 not in eng.state.labels
-    assert eng.state.labels == [1]
+    assert eng.state.labels == (1,)
     # 無預告：不加入任何 qubit / no herald adds nothing
     eng.reset()
     assert eng.prepare((5,), Prep(0.0, 0.0, np.eye(2, dtype=np.complex128) / 2)) == 0

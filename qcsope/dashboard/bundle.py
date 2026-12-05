@@ -25,6 +25,7 @@ from pathlib import Path
 from typing import Any
 
 import numpy as np
+import yaml
 
 from qcsope.results import Result
 
@@ -34,6 +35,7 @@ __all__ = [
     "jsonable",
     "read_json",
     "valid_run_id",
+    "write_bundle_document",
     "write_document_bundle",
     "write_run_bundle",
 ]
@@ -140,6 +142,8 @@ def write_run_bundle(
     model_uncertainty: Any = None,
     extra: Mapping[str, Mapping[str, Any]] | None = None,
     now: Callable[[], _dt.datetime] | None = None,
+    circuit: Any = None,
+    device: Any = None,
 ) -> Path:
     """把結果寫成 ``root/<run_id>/`` / write a result as ``root/<run_id>/``.
 
@@ -151,6 +155,10 @@ def write_run_bundle(
         extra: 其他文件 ``{kind: doc}``（kind 為 :data:`SCHEMAS` 的鍵）；帶 op trace 的結果（T3）自動
             寫入 ``provenance`` / more documents; results with op traces (T3) get ``provenance``
             automatically.
+        circuit: ``QuantumCircuit`` 或 ``LogicalIR``，寫成 ``circuit.json`` / written as ``circuit.json``.
+        device: 已套用 preset／overrides 的 ``Device``，原樣寫成 ``device.qhdl.yaml``（spec §21.1；
+            ``load_device`` 讀回得到相同的 device_hash）/ the resolved ``Device`` written as
+            ``device.qhdl.yaml`` (reloads to the same device hash).
     Returns:
         bundle 目錄 / the bundle directory.
     Raises:
@@ -191,6 +199,13 @@ def write_run_bundle(
         if prov is not None:
             docs["provenance"] = prov
     _write_extra(out, docs)
+    if circuit is not None:
+        ir = circuit.to_ir() if hasattr(circuit, "to_ir") else circuit
+        (out / "circuit.json").write_text(json.dumps(ir.to_json(), ensure_ascii=False, indent=1), "utf-8")
+    if device is not None:
+        (out / "device.qhdl.yaml").write_text(
+            yaml.safe_dump(dict(device.raw), sort_keys=False, allow_unicode=True), "utf-8"
+        )
     return out
 
 
@@ -199,6 +214,20 @@ def _write_extra(out: Path, docs: Mapping[str, Mapping[str, Any]]) -> None:
         if kind not in SCHEMAS or kind in ("manifest", "results"):
             raise ValueError(f"未知的文件種類 / unknown document kind: {kind!r}")
         _write(out / BUNDLE_FILES[kind], SCHEMAS[kind], doc)
+
+
+def write_bundle_document(bundle: str | Path, kind: str, doc: Mapping[str, Any]) -> Path:
+    """在既有 bundle 加入或取代一份文件（例如 ``qcsope budget`` 寫入的 ``noise_budget.json``）。
+    Add or replace one document of an existing bundle (e.g. ``noise_budget.json`` from ``qcsope budget``).
+
+    Raises:
+        ValueError: 文件種類不合法，或不是 bundle 目錄 / invalid kind or not a bundle directory.
+    """
+    out = Path(bundle)
+    if not (out / BUNDLE_FILES["manifest"]).is_file():
+        raise ValueError(f"{out} 不是 run bundle（缺 manifest.json）/ is not a run bundle (no manifest.json)")
+    _write_extra(out, {kind: doc})
+    return out / BUNDLE_FILES[kind]
 
 
 def write_document_bundle(
