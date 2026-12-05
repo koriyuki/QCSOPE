@@ -661,7 +661,7 @@ class VirtualBackend(QuantumBackend):
             "shots": int(shots),
             "shot_period_s": period,
             "env_batches": n_env,
-            "truncated_weight": trunc,
+            "t0_truncated_weight": trunc,
             "effects": list(effects),
             "overrides": {k: dict(v) for k, v in opts.overrides.items()},
             "fidelity_overrides": dict(opts.fidelity),
