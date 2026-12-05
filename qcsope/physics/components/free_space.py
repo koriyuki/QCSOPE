@@ -61,6 +61,7 @@ class FreeSpacePath(PhysicalComponent):
             env.scalar("air_pressure", 101325.0),
             env.scalar("air_temperature", self.temperature(params, env)),
             env.scalar("co2_ppm", 450.0),
+            env.scalar("relative_humidity", 0.0),
         )
 
     def derive_dynamics(self, params: ParamMap, env: EnvironmentSample, wavelength_m: float) -> ModeTransfer:

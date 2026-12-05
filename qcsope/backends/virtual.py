@@ -65,6 +65,7 @@ from qcsope.hardware import Device, RealizedDevice, load_device
 from qcsope.hardware.overlays import Overlay
 from qcsope.physics.env_model import EnvironmentModel
 from qcsope.physics.environment import EnvironmentSample
+from qcsope.physics.models import model_validity_warnings
 from qcsope.provenance.version import qcsope_version
 from qcsope.results import B1_LABEL_EN, B1_LABEL_ZH, Result
 from qcsope.results.decode import decode_events
@@ -357,6 +358,7 @@ class VirtualBackend(QuantumBackend):
         pir = prog.physical_ir
         manifest = {
             **rd.manifest_fields(),
+            **_validity_fields(rd, pir),
             "qcsope_version": qcsope_version(),
             "compiler_version": COMPILER_VERSION,
             "tier": "T1",
@@ -625,6 +627,7 @@ class VirtualBackend(QuantumBackend):
         decoded = decode_events(events, lbits, pir.heralds, pir.windows(), n_clbits)
         manifest = {
             **rd.manifest_fields(),
+            **_validity_fields(rd, pir),
             "qcsope_version": qcsope_version(),
             "compiler_version": COMPILER_VERSION,
             "tier": self.tier,
@@ -655,3 +658,15 @@ class VirtualBackend(QuantumBackend):
     def with_settings(self, overrides: Mapping[str, Mapping[str, float]]) -> ExecutionSettings:
         """方便函式：建立帶 overrides 的執行設定 / helper: execution settings with overrides."""
         return ExecutionSettings(overrides=overrides, env_batches=self.env_batches)
+
+
+def _validity_fields(rd: RealizedDevice, pir: PhysicalIR) -> dict[str, Any]:
+    """manifest 的模型適用範圍欄位：QHDL 解析期 + 執行期（實際參數、runtime、注入、波長）的 QHDL-W004。
+    Manifest validity fields: parse-time plus run-time QHDL-W004 (effective parameters, runtime,
+    injections, wavelength) — spec §7.17 rule 2."""
+    runtime = model_validity_warnings(rd, wavelength_of(pir), pir_runtime(rd, pir))
+    static = [d.code for d in rd.diagnostics if d.code == "QHDL-W004"]
+    return {
+        "model_validity_warnings": static + [w["code"] for w in runtime],
+        "model_validity": runtime,
+    }

@@ -15,7 +15,16 @@ component listed in ``affects``.
 
       π_on = k_on / (k_on + k_off),   Cov(Δt) = π_on π_off e^{−(k_on + k_off)|Δt|}
 
+* :class:`OneOverFProcess`：頻帶內 1/f PSD 的振動（spec §7.14），以對數均分轉角頻率的 OU 疊加
+  （等權 Lorentzian 之和在頻帶內 ∝ 1/f）/ 1/f-PSD vibration in a band, as a sum of OU components with
+  log-spaced corner frequencies (equal-weight Lorentzians sum to ∝ 1/f inside the band)::
+
+      x(t) = Σ_i x_i(t),  x_i ~ OU(0, σ²/M, τ_i = 1/(2π f_i)),  Cov(Δt) = (σ²/M) Σ_i e^{−|Δt|/τ_i}
+
 * :class:`CryostatStage`：T = 0 K + ε（spec §7.13）。
+
+每個過程都可逐步推進（``initial`` / ``advance``），供「每條軌跡一個樣本」的串流使用（§7.16 規則 3）。
+Every process can be stepped (``initial`` / ``advance``) for per-trajectory streams (§7.16 rule 3).
 
 元件模型從樣本讀取的鍵 / keys read by component models:
 
@@ -45,6 +54,7 @@ __all__ = [
     "EnvironmentProcess",
     "EnvironmentSample",
     "OUProcess",
+    "OneOverFProcess",
     "TelegraphProcess",
     "telegraph_correlation",
 ]
@@ -110,6 +120,20 @@ class EnvironmentProcess(ABC):
     def sample_path(self, t_s: NDArray[np.float64], rng: np.random.Generator) -> NDArray[np.float64]:
         """在遞增時間點上的一條共享軌跡 / one shared trajectory on increasing times."""
 
+    @abstractmethod
+    def initial(self, rng: np.random.Generator) -> NDArray[np.float64]:
+        """平穩分布的初始狀態 / a state drawn from the stationary law."""
+
+    @abstractmethod
+    def advance(
+        self, state: NDArray[np.float64], dt_s: float, rng: np.random.Generator
+    ) -> NDArray[np.float64]:
+        """精確推進 Δt / exact step by Δt."""
+
+    def value(self, state: NDArray[np.float64]) -> float:
+        """狀態對應的過程值 / the process value of a state."""
+        return float(state[0])
+
     def affects_component(self, component_id: str) -> bool:
         """此過程是否作用在元件上 / whether the process acts on the component."""
         return any(fnmatch.fnmatchcase(component_id, g) for g in self.affects)
@@ -141,6 +165,80 @@ class OUProcess(EnvironmentProcess):
             x = x * decay[k - 1] + kick[k - 1] * xi[k]
             out[k] = x
         return out + self.mean
+
+    def initial(self, rng: np.random.Generator) -> NDArray[np.float64]:
+        return np.array([self.mean + self.std * float(rng.standard_normal())])
+
+    def advance(
+        self, state: NDArray[np.float64], dt_s: float, rng: np.random.Generator
+    ) -> NDArray[np.float64]:
+        d = math.exp(-max(dt_s, 0.0) / self.correlation_time_s)
+        kick = self.std * math.sqrt(max(1.0 - d * d, 0.0))
+        return np.array([self.mean + (float(state[0]) - self.mean) * d + kick * float(rng.standard_normal())])
+
+
+@dataclass(frozen=True, slots=True)
+class OneOverFProcess(EnvironmentProcess):
+    """頻帶 [f_min, f_max] 內 PSD ∝ 1/f、rms = ``rms`` 的過程（OU 疊加）/ 1/f-PSD process in a band.
+
+    Attributes:
+        rms: 總 rms（例如振動光程位移，m）/ total rms (e.g. vibration path displacement, m).
+        f_min, f_max: 頻帶（Hz）/ band (Hz).
+        n_components: OU 分量數；0 = 每十倍頻 2 個（至少 3）/ number of OU components; 0 = two per decade.
+    """
+
+    rms: float = 0.0
+    f_min: float = 1.0
+    f_max: float = 1e3
+    n_components: int = 0
+
+    def corner_frequencies(self) -> NDArray[np.float64]:
+        """對數均分的轉角頻率 / log-spaced corner frequencies."""
+        n = self.n_components or max(3, math.ceil(2.0 * math.log10(self.f_max / self.f_min)) + 1)
+        return np.geomspace(self.f_min, self.f_max, n)
+
+    def _taus_sigma(self) -> tuple[NDArray[np.float64], float]:
+        f = self.corner_frequencies()
+        return 1.0 / (2.0 * math.pi * f), self.rms / math.sqrt(f.size)
+
+    def correlation(self, dt_s: float) -> float:
+        """解析自相關係數 (1/M) Σ e^{−|Δt|/τ_i} / analytic autocorrelation coefficient."""
+        taus, _ = self._taus_sigma()
+        return float(np.mean(np.exp(-abs(dt_s) / taus)))
+
+    def psd(self, f_hz: NDArray[np.float64]) -> NDArray[np.float64]:
+        """單邊 PSD Σ 4 σ_i² τ_i / (1 + (2π f τ_i)²) / one-sided power spectral density."""
+        taus, sig = self._taus_sigma()
+        f = np.asarray(f_hz, dtype=float)[..., None]
+        return np.asarray(np.sum(4.0 * sig * sig * taus / (1.0 + (2.0 * math.pi * f * taus) ** 2), axis=-1))
+
+    def sample_path(self, t_s: NDArray[np.float64], rng: np.random.Generator) -> NDArray[np.float64]:
+        t = np.asarray(t_s, dtype=float)
+        out = np.empty(t.shape)
+        if t.size == 0:
+            return out
+        state = self.initial(rng)
+        out[0] = self.value(state)
+        for k in range(1, t.size):
+            state = self.advance(state, float(t[k] - t[k - 1]), rng)
+            out[k] = self.value(state)
+        return out
+
+    def initial(self, rng: np.random.Generator) -> NDArray[np.float64]:
+        taus, sig = self._taus_sigma()
+        return np.asarray(sig * rng.standard_normal(taus.size), dtype=float)
+
+    def advance(
+        self, state: NDArray[np.float64], dt_s: float, rng: np.random.Generator
+    ) -> NDArray[np.float64]:
+        taus, sig = self._taus_sigma()
+        d = np.exp(-max(dt_s, 0.0) / taus)
+        return np.asarray(
+            state * d + sig * np.sqrt(np.maximum(1.0 - d * d, 0.0)) * rng.standard_normal(taus.size)
+        )
+
+    def value(self, state: NDArray[np.float64]) -> float:
+        return float(np.sum(state))
 
 
 def telegraph_correlation(rate_on: float, rate_off: float, dt_s: float) -> float:
@@ -185,3 +283,14 @@ class TelegraphProcess(EnvironmentProcess):
             state = 1.0 if u[j] < p else 0.0
             out[j] = state
         return out
+
+    def initial(self, rng: np.random.Generator) -> NDArray[np.float64]:
+        return np.array([1.0 if rng.random() < self.on_fraction else 0.0])
+
+    def advance(
+        self, state: NDArray[np.float64], dt_s: float, rng: np.random.Generator
+    ) -> NDArray[np.float64]:
+        p_on = self.on_fraction
+        d = math.exp(-(self.rate_on + self.rate_off) * max(dt_s, 0.0))
+        p = p_on + (1.0 - p_on) * d if state[0] else p_on * (1.0 - d)
+        return np.array([1.0 if rng.random() < p else 0.0])

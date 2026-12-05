@@ -1,42 +1,43 @@
-"""裝置環境模型（spec §7.14、§7.16 的 CP3 子集）：由 QHDL ``environment`` 區塊產生環境樣本。
+"""裝置環境模型（spec §7.14、§7.16）：由 QHDL ``environment`` 區塊產生環境樣本。
 
-Device environment model (CP3 subset of spec §7.14, §7.16): environment samples from the QHDL
-``environment`` block.
+Device environment model (spec §7.14, §7.16): environment samples from the QHDL ``environment`` block.
 
-CP3 把環境視為「準靜態」：每一批 shot 共用一次抽樣（溫度殘差、旋轉台重複性誤差），批與批之間獨立。
-隨時間相關的隨機過程（OU、1/f）於 CP8 加入。
-CP3 treats the environment as quasi-static: each batch of shots shares one draw (temperature
-residual, rotation-stage repeatability error), independent between batches. Time-correlated
-processes (OU, 1/f) arrive in CP8.
+所有隨時間變化的環境量都是共享隨機過程（P10：錯誤不得預設獨立）：同一條軌跡同時作用在所有受影響
+元件上，並依相關時間在時間上相關。T0 每個 shot batch 取軌跡在 batch 起始時刻的值；T1 以
+:meth:`EnvironmentModel.stream` 每條軌跡推進一個 shot 的時間（§7.16 規則 3）。
+Every time-varying quantity is a shared stochastic process (P10): one trajectory acts on every
+affected component and is correlated in time. T0 takes the trajectory at each batch start; T1 steps
+one shot per trajectory through :meth:`EnvironmentModel.stream` (§7.16 rule 3).
 
-產生的鍵 / keys produced:
+過程 / processes:
 
-* ``chip_temperature``：晶片溫度 N(設定值, residual_std)；桌上型（B1）取室溫 / chip temperature;
-  tabletop (B1) uses the room temperature.
-* ``air_temperature``、``air_pressure``、``co2_ppm``：自由空間 / free space.
-* ``<波片>.angle_error``：``mount`` 旋轉台的量化 + 重複性誤差 / mount quantization + repeatability.
-* ``cryo_temperature``：T = 0 K + ε，取自 ``cryostat_stage`` 元件或 ``environment.cryostat.epsilon``
-  （spec §7.13）/ from the cryostat stage.
+* ``chip_temperature``：OU（平均 = 設定值，σ = ``residual_std``，τ = ``correlation_time``）；同一晶片
+  所有相移器共用 → 共模相位誤差 / OU shared by every shifter on the chip → common-mode phase errors.
+  桌上型（B1）取室溫 / tabletop devices use the room temperature.
+* ``air_temperature``：OU（σ = ``fluctuation_std``，τ = ``correlation_time``）。
+* ``vibration_displacement``：頻帶 ``band`` 內 1/f PSD（``psd_model: one_over_f``）或頻帶白雜訊
+  （``white``，以轉角 f_max 的 OU 近似）、rms = ``amplitude_rms``；同一光學桌所有自由空間／光纖元件共用
+  （寫到 ``<元件>.vibration_displacement``）/ shared by every free-space / fiber part on the table.
+* ``<qd>.frequency_offset``：頻譜擴散 OU；``<qd>.blink_state``：閃爍 telegraph；
+  ``pump_power_factor``：``environment.pump_drift`` OU，所有量子點共用。
 
-CP4 加入共享隨機過程（spec §7.16）：每個 batch 在其起始時間 t_b 取同一條軌跡的值，
-所以批與批之間依過程的相關時間而相關，且同一過程同時作用在所有受影響元件上。
-CP4 adds shared stochastic processes: each batch takes the value of one shared trajectory at its
-start time t_b, so batches are correlated through the process correlation time.
+靜態量 / static quantities: ``air_pressure``、``co2_ppm``、``relative_humidity``（Ciddor 空氣折射率）、
+``cryo_temperature``（T = 0 K + ε）、``<波片>.angle_error``（旋轉台重複性，每次抽樣）。
 
-* ``<qd>.frequency_offset``：頻譜擴散 OU（``spectral_diffusion_std`` + ``spectral_diffusion_correlation_time``）
-* ``<qd>.blink_state``：閃爍 telegraph（``blinking.on_rate`` / ``blinking.off_rate``）
-* ``<qd>.pump_power_factor``：``environment.pump_drift {std, correlation_time}``，所有量子點共用一條 /
-  one trajectory shared by every QD on the pump.
+QHDL 未給 ``correlation_time`` 時使用 :data:`DEFAULT_CORRELATION_TIME_S` 並記錄在
+:attr:`EnvironmentModel.assumptions` / defaults used for missing correlation times are recorded.
 """
 
 from __future__ import annotations
 
+import math
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from typing import Any
 
 import numpy as np
 
+from qcsope.errors import PhysicsError
 from qcsope.hardware import RealizedDevice, RuntimeState
 from qcsope.physics.base import T_REF_K
 from qcsope.physics.components.waveplate import RotationStage
@@ -44,12 +45,17 @@ from qcsope.physics.environment import (
     CryostatStage,
     EnvironmentProcess,
     EnvironmentSample,
+    OneOverFProcess,
     OUProcess,
     TelegraphProcess,
 )
 from qcsope.units import parse_quantity
 
-__all__ = ["EnvironmentModel"]
+__all__ = ["DEFAULT_CORRELATION_TIME_S", "EnvironmentModel", "EnvironmentStream"]
+
+#: QHDL 未給 ``correlation_time`` 時的 OU 相關時間（spec §7.16 表：溫度漂移 s–min）/ default OU
+#: correlation times when the QHDL gives none (spec §7.16 table: temperature drift is s–min)
+DEFAULT_CORRELATION_TIME_S: Mapping[str, float] = {"chip_temperature": 60.0, "air_temperature": 600.0}
 
 
 def _q(node: Any, dim: str) -> float | None:
@@ -67,10 +73,12 @@ class EnvironmentModel:
 
     Attributes:
         means: 鍵 → 平均值 / key → mean.
-        stds: 鍵 → 標準差（高斯）/ key → Gaussian standard deviation.
+        stds: 鍵 → 每次抽樣獨立的高斯標準差（QHDL 不產生；保留給明確宣告的 i.i.d. 模型）/ key →
+            per-draw independent Gaussian std (never produced from QHDL; for declared i.i.d. models).
         stages: 波片 id → (旋轉台模型, runtime 角度路徑) / plate id → (stage, runtime angle path).
         aliases: 與另一個鍵相同的鍵（桌上型的晶片溫度 = 室溫）/ keys equal to another key.
         processes: 共享隨機過程；鍵 = 過程名稱，``affects`` 為元件 / shared stochastic processes.
+        assumptions: 使用的預設值（例如缺少的相關時間）/ defaults that were assumed.
     """
 
     means: Mapping[str, float]
@@ -78,14 +86,15 @@ class EnvironmentModel:
     stages: Mapping[str, tuple[RotationStage, str]] = field(default_factory=dict)
     aliases: Mapping[str, str] = field(default_factory=dict)
     processes: tuple[EnvironmentProcess, ...] = ()
+    assumptions: tuple[str, ...] = ()
 
     @classmethod
     def from_device(cls, rd: RealizedDevice) -> EnvironmentModel:
         """由裝置建立 / build from a device."""
         env = rd.device.raw.get("environment") or {}
         means: dict[str, float] = {}
-        stds: dict[str, float] = {}
         aliases: dict[str, str] = {}
+        drift: dict[str, tuple[float, float | None]] = {}  # 鍵 → (σ, τ) / key → (std, tau)
         chip = env.get("chip_temperature")
         room = env.get("room_temperature")
         if isinstance(chip, Mapping):
@@ -94,14 +103,14 @@ class EnvironmentModel:
                 means["chip_temperature"] = t
                 sd = _q(chip.get("residual_std"), "temperature")
                 if sd:
-                    stds["chip_temperature"] = sd
+                    drift["chip_temperature"] = (sd, _q(chip.get("correlation_time"), "time"))
         if isinstance(room, Mapping):
             t = _q(room, "temperature")
             if t is not None:
                 means["air_temperature"] = t
                 sd = _q(room.get("fluctuation_std"), "temperature")
                 if sd:
-                    stds["air_temperature"] = sd
+                    drift["air_temperature"] = (sd, _q(room.get("correlation_time"), "time"))
                 if "chip_temperature" not in means:  # 桌上型：元件在室溫 / tabletop: parts at room T
                     aliases["chip_temperature"] = "air_temperature"
         air = env.get("air")
@@ -111,6 +120,8 @@ class EnvironmentModel:
                 means["air_pressure"] = p
             if isinstance(air.get("co2_ppm"), int | float):
                 means["co2_ppm"] = float(air["co2_ppm"])
+            if isinstance(air.get("humidity"), int | float):
+                means["relative_humidity"] = float(air["humidity"])
         if "chip_temperature" not in aliases:
             means.setdefault("chip_temperature", T_REF_K)
         stages: dict[str, tuple[RotationStage, str]] = {}
@@ -124,9 +135,25 @@ class EnvironmentModel:
         cryo = _cryostat(rd, env)
         if cryo is not None:
             means["cryo_temperature"] = cryo.temperature_k
-        _vibration(rd, env, means, stds)
         _apply_injections(rd, means, aliases)
-        return cls(means, stds, stages, aliases, _processes(rd, env))
+        procs: list[EnvironmentProcess] = []
+        assumptions: list[str] = []
+        for key in ("chip_temperature", "air_temperature"):
+            if key in drift and key in means:
+                sd, tau = drift[key]
+                if tau is None:
+                    tau = DEFAULT_CORRELATION_TIME_S[key]
+                    assumptions.append(f"{key}.correlation_time = {tau:g} s (default; spec §7.16 s–min)")
+                procs.append(
+                    OUProcess(
+                        key, _shifters(rd) if key == "chip_temperature" else ("*",), means[key], sd, tau
+                    )
+                )
+        vib = _vibration(rd, env, means)
+        if vib is not None:
+            procs.append(vib)
+        procs.extend(_processes(rd, env))
+        return cls(means, {}, stages, aliases, tuple(procs), tuple(assumptions))
 
     @property
     def stochastic(self) -> bool:
@@ -134,11 +161,29 @@ class EnvironmentModel:
         return bool(self.stds) or bool(self.stages) or bool(self.processes)
 
     def sample_processes(self, t_s: np.ndarray, rng: np.random.Generator) -> dict[str, np.ndarray]:
-        """所有共享過程在時間點上的軌跡 / trajectories of every shared process on the times."""
-        out: dict[str, np.ndarray] = {}
-        for k, proc in enumerate(self.processes):
-            out[proc.name] = proc.sample_path(t_s, np.random.default_rng(int(rng.integers(0, 2**62)) + k))
-        return out
+        """所有共享過程在時間點上的軌跡；每個過程一條由 ``rng`` 的 SeedSequence 衍生的串流（P7）。
+        Trajectories of every shared process; one stream per process spawned from ``rng``'s
+        SeedSequence (P7)."""
+        children = rng.spawn(len(self.processes)) if self.processes else []
+        return {
+            proc.name: proc.sample_path(t_s, child)
+            for proc, child in zip(self.processes, children, strict=True)
+        }
+
+    def std(self, key: str) -> float:
+        """鍵的平穩標準差（OU 的 σ、1/f 的 rms；沒有隨機性時為 0）/ stationary std of a key."""
+        for p in self.processes:
+            if p.name == key:
+                if isinstance(p, OUProcess):
+                    return p.std
+                if isinstance(p, OneOverFProcess):
+                    return p.rms
+        return float(self.stds.get(key, 0.0))
+
+    def stream(self, period_s: float) -> EnvironmentStream:
+        """每次呼叫推進 ``period_s`` 的環境樣本串流（T1：每條軌跡一個樣本）/ a stream that advances
+        ``period_s`` per draw (T1: one sample per trajectory)."""
+        return EnvironmentStream(self, float(period_s))
 
     def nominal(self) -> EnvironmentSample:
         """設定值（控制系統所知；過程取平均值）/ set-points; processes at their means."""
@@ -161,7 +206,11 @@ class EnvironmentModel:
             processes: 共享過程在此時刻的值（由 :meth:`sample_processes` 取得）/ process values now.
         """
         vals = dict(self.means)
-        vals.update(dict(processes or {}))
+        if processes is None:
+            # 未給時刻值：各過程取平穩分布的一個樣本 / no time given: one stationary draw per process
+            children = rng.spawn(len(self.processes)) if self.processes else []
+            processes = {p.name: p.value(p.initial(c)) for p, c in zip(self.processes, children, strict=True)}
+        vals.update(dict(processes))
         for k in sorted(self.stds):
             vals[k] = vals[k] + float(rng.normal(0.0, self.stds[k]))
         for k, src in self.aliases.items():
@@ -176,22 +225,59 @@ class EnvironmentModel:
 
 
 def _vibration(
-    rd: RealizedDevice, env: Mapping[str, Any], means: dict[str, float], stds: dict[str, float]
-) -> None:
-    """環境振動：每個自由空間／光纖元件一個光程位移 N(0, A_rms²)（準靜態，每批一次）。
-    Environment vibration: one path-length displacement N(0, A_rms²) per free-space / fiber part."""
+    rd: RealizedDevice, env: Mapping[str, Any], means: dict[str, float]
+) -> EnvironmentProcess | None:
+    """環境振動：同一光學桌所有自由空間／光纖元件共用一條光程位移過程（spec §7.14、§7.16）。
+    Vibration: one path-displacement process shared by every free-space / fiber part on the table.
+
+    Raises:
+        PhysicsError: PHYS-E001，``psd_model`` 不是 ``one_over_f`` 或 ``white``，或頻帶無效。
+    """
     node = env.get("vibration")
     amp: float | None = None
+    model = "one_over_f"
+    f_lo, f_hi = 1.0, 1e3
     if isinstance(node, Mapping) and node.get("enabled", True):
         amp = _q(node.get("amplitude_rms"), "length")
+        model = str(node.get("psd_model", "one_over_f"))
+        band = node.get("band")
+        if isinstance(band, Mapping):
+            f_lo = _q(band.get("min"), "frequency") or f_lo
+            f_hi = _q(band.get("max"), "frequency") or f_hi
     if "vibration_amplitude" in rd.environment_injections:
         amp = rd.environment_injections["vibration_amplitude"]
-    if not amp:
-        return
-    for cid, comp in rd.device.components.items():
-        if comp.type in ("free_space_path", "fiber_delay_line"):
-            means[f"{cid}.vibration_displacement"] = 0.0
-            stds[f"{cid}.vibration_displacement"] = float(amp)
+    ids = tuple(
+        sorted(
+            cid
+            for cid, c in rd.device.components.items()
+            if c.type in ("free_space_path", "fiber_delay_line")
+        )
+    )
+    if not amp or not ids:
+        return None
+    if not 0.0 < f_lo < f_hi:
+        raise PhysicsError(
+            "PHYS-E001", f"振動頻帶無效：[{f_lo}, {f_hi}] Hz", f"invalid vibration band [{f_lo}, {f_hi}] Hz"
+        )
+    for cid in ids:
+        means[f"{cid}.vibration_displacement"] = 0.0
+    if model == "one_over_f":
+        return OneOverFProcess("vibration_displacement", ids, float(amp), f_lo, f_hi)
+    if model == "white":
+        # 頻帶白雜訊：以轉角 f_max 的 OU 近似（f_max 以下平坦）/ band-limited white noise as an OU
+        # process with corner f_max (flat below f_max)
+        return OUProcess("vibration_displacement", ids, 0.0, float(amp), 1.0 / (2.0 * math.pi * f_hi))
+    raise PhysicsError(
+        "PHYS-E001",
+        f"振動 psd_model '{model}' 尚未支援（one_over_f、white）",
+        f"vibration psd_model '{model}' is not supported (one_over_f, white)",
+    )
+
+
+def _shifters(rd: RealizedDevice) -> tuple[str, ...]:
+    """受晶片溫度影響的元件（熱光相移器、MZI、波導）/ parts affected by the chip temperature."""
+    kinds = ("thermo_optic_phase_shifter", "mzi", "waveguide", "directional_coupler")
+    return tuple(sorted(cid for cid, c in rd.device.components.items() if c.type in kinds)) or ("*",)
 
 
 def _apply_injections(rd: RealizedDevice, means: dict[str, float], aliases: dict[str, str]) -> None:
@@ -252,6 +338,29 @@ def _param(rd: RealizedDevice, path: str) -> float | None:
 def _fan_out(vals: dict[str, float], processes: tuple[EnvironmentProcess, ...]) -> None:
     """共享過程的值寫到每個受影響元件的鍵 / write a shared process value to each affected key."""
     for proc in processes:
-        if proc.name == "pump_power_factor" and proc.name in vals:
+        if proc.name in ("pump_power_factor", "vibration_displacement") and proc.name in vals:
             for cid in proc.affects:
-                vals[f"{cid}.pump_power_factor"] = vals[proc.name]
+                vals[f"{cid}.{proc.name}"] = vals[proc.name]
+
+
+class EnvironmentStream:
+    """T1 的環境串流：每次 :meth:`draw` 把所有共享過程推進一個週期（§7.16 規則 3）。
+    T1 environment stream: each :meth:`draw` steps every shared process by one period.
+
+    同一個串流的連續樣本依各過程的相關時間而相關（溫度漂移在 shot 之間幾乎不變）。
+    Successive draws are correlated through each process's correlation time.
+    """
+
+    def __init__(self, model: EnvironmentModel, period_s: float) -> None:
+        self.model = model
+        self.period_s = period_s
+        self._state: list[np.ndarray] | None = None
+
+    def draw(self, rng: np.random.Generator, runtime: RuntimeState | None = None) -> EnvironmentSample:
+        procs = self.model.processes
+        if self._state is None:
+            self._state = [p.initial(rng) for p in procs]
+        else:
+            self._state = [p.advance(x, self.period_s, rng) for p, x in zip(procs, self._state, strict=True)]
+        now = {p.name: p.value(x) for p, x in zip(procs, self._state, strict=True)}
+        return self.model.sample(rng, runtime, now)

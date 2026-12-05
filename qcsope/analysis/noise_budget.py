@@ -137,7 +137,7 @@ def applicable_groups(rd: RealizedDevice, groups: Iterable[str] = DEFAULT_GROUPS
     out = []
     for g in groups:
         if g == "environment_drift":
-            if model.stds or model.stages:
+            if model.stochastic:
                 out.append(g)
         elif group_overrides(rd, g):
             out.append(g)

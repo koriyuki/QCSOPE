@@ -80,7 +80,7 @@ def test_ac_13_1_effect_changes_physics_only(effect: str) -> None:
             key = c.path.split(".", 1)[1]
             if key == "vibration_amplitude":
                 env = EnvironmentModel.from_device(rd)
-                assert any(k.endswith("vibration_displacement") and s == c.after for k, s in env.stds.items())
+                assert env.std("vibration_displacement") == c.after
             else:
                 assert EnvironmentModel.from_device(rd).nominal().scalar(key, -1.0) == c.after
         else:
