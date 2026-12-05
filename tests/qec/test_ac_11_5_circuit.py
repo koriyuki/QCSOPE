@@ -2,10 +2,10 @@
 
 d = 2、3 的週期 RHG 叢集態以 T2 完整模擬（|+⟩ 製備 → Pauli → CZ → erasure → X 量測）；邏輯錯誤率
 與 syndrome 圖模型（含 X → 4 鄰居翻轉的相關群組）在 3σ 內一致。tableau 的完整 shot 與 frame 模擬
-也在 3σ 內一致。限制：使用 RHG 叢集而不是 6-ring 網路（見 :mod:`qcsope.qec.circuit`）。
+也在 3σ 內一致。6-ring 網路本身見 ``test_spec_qec_001_ring6_circuit.py``。
 The periodic RHG cluster at d = 2, 3 is simulated explicitly with T2; its logical error rate agrees
 with the syndrome-graph model (including the X → four-neighbour flip groups) within 3σ, and full
-tableau shots agree with the frame simulation. Limitation: RHG instead of the 6-ring network.
+tableau shots agree with the frame simulation. The 6-ring network itself: ``test_spec_qec_001_ring6_circuit.py``.
 """
 
 from __future__ import annotations
