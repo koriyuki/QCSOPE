@@ -4,7 +4,7 @@
 
 | 欄位 Field | 值 Value |
 |---|---|
-| 文件版本 Document version | 0.2.2 (environment correlation-time amendment, see §27.G) |
+| 文件版本 Document version | 0.2.3 (component environment-action amendment, see §27.G) |
 | 日期 Date | 2026-12-05 |
 | 狀態 Status | 待審核 Under review |
 | 授權 License | MIT |
@@ -710,6 +710,7 @@ class PhysicalComponent(ABC):
 - `DetectorPOVM`：threshold / PNR 偵測的 POVM 與時間響應。
 - `Hamiltonian`：H(t) 與 Lindblad 算符（物質系統：量子點、transmon、離子）。
 - `ClassicalTiming`：延遲與吞吐量（FPGA、解碼器）。
+- `EnvironmentAction`：沒有光學埠、只經由共享環境（§7.14、§7.16）影響其他元件的型別（低溫平台、馬達旋轉台）對環境鍵的貢獻：`values` 為確定值（SI），`spreads` 為每次環境抽樣加上的零均值高斯誤差的 1σ（SI），`targets` 為受影響的元件 id。
 
 **[EN]** `derive_dynamics` returns a `ComponentAction`, one of:
 - `ModeTransfer`: the (lossy) linear-optical mode-transfer matrix `S` (complex m_out × m_in, |σ_max| ≤ 1) plus the action on internal degrees of freedom (time delay, spectral phase φ(ω)).
@@ -717,6 +718,17 @@ class PhysicalComponent(ABC):
 - `DetectorPOVM`: threshold/PNR detection POVM and time response.
 - `Hamiltonian`: H(t) and Lindblad operators (matter systems: QD, transmon, ion).
 - `ClassicalTiming`: latency and throughput (FPGA, decoder).
+- `EnvironmentAction`: for types with no optical port that act on other components only through the shared environment (§7.14, §7.16), such as the cryostat stage and the motorized rotation stage, their contribution to environment keys: `values` are deterministic values (SI), `spreads` the 1σ (SI) of a zero-mean Gaussian error added at every environment draw, and `targets` the ids of the affected components.
+
+**[中]** `EnvironmentAction` 規則：
+1. 元件模型本身不抽亂數；`spreads` 的誤差由環境模型（§7.14）在每次環境抽樣時，以該次抽樣的亂數串流加到對應的鍵上，所以同一次抽樣中所有讀取該鍵的元件看到同一個值（§7.16）。
+2. 低溫平台（§7.13）：`values = {"cryo_temperature": ε}`，`spreads` 為空，`targets` 為讀取 T_cryo 的元件（量子點、SNSPD）。
+3. 馬達旋轉台（§7.8）：對它承載的每一個波片 `<plate>`，`values["<plate>.angle_error"]` = 指令角度依旋轉台解析度量化後的殘差 + 旋轉台校正偏移 `offset`，`spreads["<plate>.angle_error"]` = `repeatability_sigma`；兩者合起來就是 §7.8 中 θ_actual 的旋轉台誤差 ε_stage。
+
+**[EN]** `EnvironmentAction` rules:
+1. The component model draws no randomness itself. The environment model (§7.14) adds the `spreads` errors to their keys at every environment draw, from that draw's random stream, so every component reading a key in one draw sees the same value (§7.16).
+2. Cryostat stage (§7.13): `values = {"cryo_temperature": ε}`, empty `spreads`, and `targets` are the components that read T_cryo (QD, SNSPD).
+3. Motorized rotation stage (§7.8): for every waveplate `<plate>` it carries, `values["<plate>.angle_error"]` = the residual of quantizing the commanded angle to the stage resolution + the stage calibration offset `offset`, and `spreads["<plate>.angle_error"]` = `repeatability_sigma`; together these are the stage error ε_stage in the §7.8 θ_actual formula.
 
 ### 6.6 解析與驗證規則 · Parsing and Validation Rules
 
@@ -950,9 +962,9 @@ SNSPD at T = ε: R_dc(ε) and η(ε) via optional model  R_dc = R_dc0 · exp((ε
 
 ### 7.13 低溫平台 · Cryostat Stage
 
-**[中]** 唯一參數為 ε（K）。T_cryo = 0 + ε 傳給量子點（γ*、B²）與 SNSPD（可選暗計數模型）。不模擬冷卻功率、熱負載或振動。儀表板提供 ε 旋鈕（0.01–20 K）。
+**[中]** 唯一參數為 ε（K）。T_cryo = 0 + ε 傳給量子點（γ*、B²）與 SNSPD（可選暗計數模型）。不模擬冷卻功率、熱負載或振動。儀表板提供 ε 旋鈕（0.01–20 K）。低溫平台模型以 `EnvironmentAction` 提供 T_cryo（§6.5）。
 
-**[EN]** The only parameter is ε (K). T_cryo = 0 + ε feeds the QD (γ*, B²) and the SNSPD (optional dark-count model). Cooling power, heat load and cryo vibration are not modelled. The dashboard provides an ε knob (0.01–20 K).
+**[EN]** The only parameter is ε (K). T_cryo = 0 + ε feeds the QD (γ*, B²) and the SNSPD (optional dark-count model). Cooling power, heat load and cryo vibration are not modelled. The dashboard provides an ε knob (0.01–20 K). The cryostat-stage model supplies T_cryo as an `EnvironmentAction` (§6.5).
 
 ### 7.14 環境 · Environment (`qcsope.physics.environment`)
 
@@ -3058,6 +3070,7 @@ Fiber delay           L = c Δt / n_g
 | 0.2.0 | 2026-11-28 | 依審核意見 1 修訂 · revised per review 1: 真實硬體路線圖 CP17–CP19 與整合層（§1.2、§12.6）；V1/V2/V3 Digital Twin（§4.5）；QHDL 五層狀態（§6.1、§6.3）；Physical Provenance Trace（P9、§4.3、§9.5）；環境相關性與記憶效應（P10、§7.16、§9.6、§14.2）；Instrument CP-TNI/TP 條件修正（§9.2、§9.3）；硬體感知成本模型（§10.6）；B1/P1 角色（§5.3.1）；模型適用範圍與不確定度（P11、§7.17）；跨架構 plugin（§5.5） · real-hardware roadmap and integration layer, digital-twin levels, five-layer QHDL state, provenance trace, correlated noise, instrument CP-TNI/TP fix, cost model, B1/P1 roles, validity domains, cross-architecture plug-ins |
 | 0.2.1 | 2026-12-04 | 工程缺失書 EDR-2026-001 第 5 章修憲 · EDR-2026-001 ch. 5 amendment: 第 6 層暫態 `experiment` 狀態層（D23、§6.3 規則 7、§18 注入契約與 manifest、E1–E8 必經模擬引擎、§23.1、§23.4 拆分 `experiment.core` / `experiment.presets` 且無 `ignore_imports`、§27.B EXP-E001–E004）；plugin 命名空間效應詞彙（§5.5、§27.H）；量子點自旋源詞彙 `spin_dephasing`、`spin_rotation_jitter`、`selection_rule_error`（§27.H） · transient experiment layer, plug-in namespaced vocabulary, QD spin-source terms |
 | 0.2.2 | 2026-12-05 | 環境溫度 OU 相關時間 QHDL 鍵 `correlation_time`（§6.1 範例、§6.6 QHDL-E006、§7.14 規則 1–4、§21.1 `environment_assumptions`、§27.E；預設 晶片 60 s、室溫 600 s） · QHDL key `correlation_time` for the chip/room temperature OU processes: parse-time validation (QHDL-E010 / QHDL-E006), defaults 60 s / 600 s recorded in the new RunManifest field `environment_assumptions`, constant temperature when σ = 0, tabletop chip follows the room trajectory |
+| 0.2.3 | 2026-12-05 | 元件對環境的作用 `EnvironmentAction`（§6.5 第六種 `ComponentAction` 與規則 1–3、§7.13）：低溫平台與馬達旋轉台成為完整的 `PhysicalComponent` · component environment action `EnvironmentAction` (§6.5 sixth `ComponentAction` kind and rules 1–3, §7.13): the cryostat stage and the motorized rotation stage become full `PhysicalComponent`s (audit SPEC-QHDL-004) |
 
 ### H. Provenance 受控詞彙 · Provenance Controlled Vocabulary
 
