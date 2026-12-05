@@ -118,7 +118,8 @@ class PIRError(QCSOPEError):
 class SimulationError(QCSOPEError):
     """模擬引擎錯誤（SIM-E0xx，附錄 B）/ simulation-engine error.
 
-    錯誤碼 / codes: SIM-E001 T0 光子數或模式數超出上限 photon/mode limit exceeded.
+    錯誤碼 / codes: SIM-E001 T0 光子數或模式數超出上限 photon/mode limit exceeded; SIM-E002 主方程式
+    積分失敗 master-equation integration failed.
     """
 
 
