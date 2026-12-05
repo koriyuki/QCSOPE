@@ -21,7 +21,7 @@ component listed in ``affects``.
 
       x(t) = Σ_i x_i(t),  x_i ~ OU(0, σ²/M, τ_i = 1/(2π f_i)),  Cov(Δt) = (σ²/M) Σ_i e^{−|Δt|/τ_i}
 
-* :class:`CryostatStage`：T = 0 K + ε（spec §7.13）。
+* 低溫平台 T = 0 K + ε 由 :class:`qcsope.physics.stages.CryostatStage` 的 ``EnvironmentAction`` 提供（spec §6.5、§7.13）/ the cryostat temperature comes from the cryostat-stage model.
 
 每個過程都可逐步推進（``initial`` / ``advance``），供「每條軌跡一個樣本」的串流使用（§7.16 規則 3）。
 Every process can be stepped (``initial`` / ``advance``) for per-trajectory streams (§7.16 rule 3).
@@ -50,7 +50,6 @@ from numpy.typing import NDArray
 
 __all__ = [
     "NOMINAL_ENVIRONMENT",
-    "CryostatStage",
     "EnvironmentProcess",
     "EnvironmentSample",
     "OUProcess",
@@ -90,18 +89,6 @@ class EnvironmentSample:
 
 
 NOMINAL_ENVIRONMENT = EnvironmentSample()
-
-
-@dataclass(frozen=True, slots=True)
-class CryostatStage:
-    """低溫平台：唯一參數 ε（spec §7.13）/ cryostat stage; the only parameter is ε."""
-
-    epsilon_k: float
-
-    @property
-    def temperature_k(self) -> float:
-        """T = 0 K + ε."""
-        return 0.0 + self.epsilon_k
 
 
 @dataclass(frozen=True, slots=True)

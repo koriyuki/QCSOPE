@@ -22,7 +22,7 @@ one shot per trajectory through :meth:`EnvironmentModel.stream` (§7.16 rule 3).
   ``pump_power_factor``：``environment.pump_drift`` OU，所有量子點共用。
 
 靜態量 / static quantities: ``air_pressure``、``co2_ppm``、``relative_humidity``（Ciddor 空氣折射率）、
-``cryo_temperature``（T = 0 K + ε）、``<波片>.angle_error``（旋轉台重複性，每次抽樣）。
+``cryo_temperature``（T = 0 K + ε）、``<波片>.angle_error``（旋轉台 ``EnvironmentAction`` 的確定值 + 每次抽樣的重複性誤差，spec §6.5 規則 3）。
 
 溫度的 σ、τ 與預設值由 :func:`qcsope.hardware.environment.temperature_drifts` 決定（§7.14 規則
 1–4）；使用到的預設值記錄在 :attr:`EnvironmentModel.assumptions` 與 RunManifest
@@ -39,22 +39,22 @@ from typing import Any
 import numpy as np
 
 from qcsope.errors import PhysicsError
-from qcsope.hardware import RealizedDevice, RuntimeState
+from qcsope.hardware import RealizedDevice, ResolvedParam, RuntimeState
 from qcsope.hardware.environment import (
     DEFAULT_CORRELATION_TIME_S,
     environment_assumptions,
     temperature_drifts,
 )
-from qcsope.physics.base import T_REF_K
-from qcsope.physics.components.waveplate import RotationStage
+from qcsope.physics.base import T_REF_K, EnvironmentAction, ParamMap, PhysicalComponent
 from qcsope.physics.environment import (
-    CryostatStage,
+    NOMINAL_ENVIRONMENT,
     EnvironmentProcess,
     EnvironmentSample,
     OneOverFProcess,
     OUProcess,
     TelegraphProcess,
 )
+from qcsope.physics.models import build_component
 from qcsope.units import parse_quantity
 
 __all__ = ["DEFAULT_CORRELATION_TIME_S", "EnvironmentModel", "EnvironmentStream"]
@@ -77,7 +77,8 @@ class EnvironmentModel:
         means: 鍵 → 平均值 / key → mean.
         stds: 鍵 → 每次抽樣獨立的高斯標準差（QHDL 不產生；保留給明確宣告的 i.i.d. 模型）/ key →
             per-draw independent Gaussian std (never produced from QHDL; for declared i.i.d. models).
-        stages: 波片 id → (旋轉台模型, runtime 角度路徑) / plate id → (stage, runtime angle path).
+        stages: 波片 id → (旋轉台模型, 旋轉台參數, 波片 runtime 角度路徑)（spec §6.5 規則 3）/
+            plate id → (stage model, stage parameters, plate runtime angle path).
         aliases: 與另一個鍵相同的鍵（桌上型的晶片溫度 = 室溫）/ keys equal to another key.
         processes: 共享隨機過程；鍵 = 過程名稱，``affects`` 為元件 / shared stochastic processes.
         assumptions: 使用的預設值（例如缺少的相關時間）/ defaults that were assumed.
@@ -85,7 +86,7 @@ class EnvironmentModel:
 
     means: Mapping[str, float]
     stds: Mapping[str, float] = field(default_factory=dict)
-    stages: Mapping[str, tuple[RotationStage, str]] = field(default_factory=dict)
+    stages: Mapping[str, tuple[PhysicalComponent, ParamMap, str]] = field(default_factory=dict)
     aliases: Mapping[str, str] = field(default_factory=dict)
     processes: tuple[EnvironmentProcess, ...] = ()
     assumptions: tuple[str, ...] = ()
@@ -119,17 +120,12 @@ class EnvironmentModel:
                 means["relative_humidity"] = float(air["humidity"])
         if "chip_temperature" not in aliases:
             means.setdefault("chip_temperature", T_REF_K)
-        stages: dict[str, tuple[RotationStage, str]] = {}
-        for cid, comp in rd.device.components.items():
-            fv = comp.layer("design").get("mount")
-            if fv is None or fv.text is None or fv.text not in rd.device.components:
-                continue
-            sigma = _param(rd, f"{fv.text}.repeatability_sigma")
-            res = _param(rd, f"{fv.text}.resolution")
-            stages[cid] = (RotationStage(sigma or 0.0, res or 0.0), f"{cid}.fast_axis_angle")
-        cryo = _cryostat(rd, env)
-        if cryo is not None:
-            means["cryo_temperature"] = cryo.temperature_k
+        stages: dict[str, tuple[PhysicalComponent, ParamMap, str]] = {}
+        for sid in sorted(c for c, x in rd.device.components.items() if x.type == "rotation_stage"):
+            stage = build_component(rd, sid)
+            for plate in stage.carried:
+                stages[plate] = (stage, stage.parameters(), f"{plate}.fast_axis_angle")
+        means.update(_cryostat(rd, env))
         _apply_injections(rd, means, aliases)
         procs: list[EnvironmentProcess] = []
         for key, d in temperature_drifts(env).items():
@@ -210,9 +206,12 @@ class EnvironmentModel:
             vals[k] = vals[src]
         _fan_out(vals, self.processes)
         for plate in sorted(self.stages):
-            stage, path = self.stages[plate]
+            stage, params, path = self.stages[plate]
             target = runtime.get(path) if runtime is not None and runtime.has(path) else 0.0
-            vals[f"{plate}.angle_error"] = stage.sample_error(rng, target)
+            cmd = ResolvedParam(f"{stage.id}.position", target, None, "runtime", path)
+            act = _environment_action(stage, {**params, "position": cmd})
+            key = f"{plate}.angle_error"
+            vals[key] = act.values[key] + float(rng.normal(0.0, act.spreads[key]))
         seed_key = tuple(int(x) for x in np.atleast_1d(rng.integers(0, 2**31, 1)))
         return EnvironmentSample.of(vals, seed_key)
 
@@ -285,18 +284,29 @@ def _apply_injections(rd: RealizedDevice, means: dict[str, float], aliases: dict
         means["cryo_temperature"] = inj["cryo_temperature"]
 
 
-def _cryostat(rd: RealizedDevice, env: Mapping[str, Any]) -> CryostatStage | None:
-    for cid, comp in rd.device.components.items():
-        if comp.type == "cryostat_stage":
-            eps = _param(rd, f"{cid}.epsilon")
-            if eps is not None:
-                return CryostatStage(eps)
+def _environment_action(model: PhysicalComponent, params: ParamMap) -> EnvironmentAction:
+    act = model.derive_dynamics(params, NOMINAL_ENVIRONMENT, 0.0)
+    if not isinstance(act, EnvironmentAction):
+        raise PhysicsError(
+            "PHYS-E002",
+            f"{model.type_name} '{model.id}' 沒有回傳 EnvironmentAction（spec §6.5）",
+            f"{model.type_name} '{model.id}' did not return an EnvironmentAction (spec §6.5)",
+        )
+    return act
+
+
+def _cryostat(rd: RealizedDevice, env: Mapping[str, Any]) -> dict[str, float]:
+    """低溫平台模型的 ``EnvironmentAction``（spec §6.5 規則 2）；沒有該元件時用 ``environment.cryostat``。
+    The cryostat-stage model's ``EnvironmentAction``; without that component, ``environment.cryostat``."""
+    for cid in sorted(c for c, x in rd.device.components.items() if x.type == "cryostat_stage"):
+        model = build_component(rd, cid)
+        return dict(_environment_action(model, model.parameters()).values)
     node = env.get("cryostat")
     if isinstance(node, Mapping):
         eps = _q(node.get("epsilon"), "temperature")
         if eps is not None:
-            return CryostatStage(eps)
-    return None
+            return {"cryo_temperature": 0.0 + eps}  # T = 0 K + ε（§7.13）
+    return {}
 
 
 def _processes(rd: RealizedDevice, env: Mapping[str, Any]) -> tuple[EnvironmentProcess, ...]:

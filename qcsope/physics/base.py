@@ -33,6 +33,7 @@ from qcsope.physics.environment import EnvironmentSample
 from qcsope.provenance.vocabulary import check_effects
 
 if TYPE_CHECKING:
+    from qcsope.hardware.model import ComponentDecl
     from qcsope.hardware.registry import ComponentSpec, FieldSpec
 
 __all__ = [
@@ -42,6 +43,7 @@ __all__ = [
     "ClassicalTiming",
     "ComponentAction",
     "DetectorPOVM",
+    "EnvironmentAction",
     "Geometry",
     "Hamiltonian",
     "ModeTransfer",
@@ -289,7 +291,43 @@ class ClassicalTiming:
     cycles: tuple[float, float, float] = (math.nan, math.nan, math.nan)
 
 
-ComponentAction = ModeTransfer | SourceEmission | DetectorPOVM | Hamiltonian | ClassicalTiming
+@dataclass(frozen=True, slots=True)
+class EnvironmentAction:
+    """對共享環境的作用（spec §6.5 規則 1–3）：低溫平台、馬達旋轉台。
+    Action on the shared environment (spec §6.5 rules 1–3): cryostat stage, motorized rotation stage.
+
+    元件不抽亂數；環境模型在每次抽樣時把 N(0, spreads[k]²) 加到 ``values[k]``。
+    The component draws no randomness; the environment model adds N(0, spreads[k]²) to ``values[k]``
+    at every draw.
+
+    Attributes:
+        values: 環境鍵 → 確定值（SI）/ environment key → deterministic value (SI).
+        spreads: 環境鍵 → 每次抽樣的零均值高斯誤差 1σ（SI）/ 1-sigma of the per-draw Gaussian error.
+        targets: 受影響的元件 id / ids of the affected components.
+        component_id, fidelity, effects: 來源元件 / source component.
+    """
+
+    values: Mapping[str, float]
+    spreads: Mapping[str, float]
+    targets: tuple[str, ...]
+    component_id: str
+    fidelity: str
+    effects: tuple[str, ...]
+
+    def __post_init__(self) -> None:
+        bad = {k: v for k, v in self.spreads.items() if not (math.isfinite(v) and v >= 0.0)}
+        if bad or not set(self.spreads) <= set(self.values):
+            raise PhysicsError(
+                "PHYS-E004",
+                f"{self.component_id} 的環境誤差 σ 必須非負、有限且有對應的值：{bad or sorted(self.spreads)}",
+                f"environment spreads of {self.component_id} must be finite, non-negative and keyed like "
+                f"values: {bad or sorted(self.spreads)}",
+            )
+
+
+ComponentAction = (
+    ModeTransfer | SourceEmission | DetectorPOVM | Hamiltonian | ClassicalTiming | EnvironmentAction
+)
 
 #: 視為幾何的量綱 / dimensions treated as geometry
 _GEOMETRY_DIMENSIONS = frozenset({"length", "angle"})
@@ -380,6 +418,18 @@ class PhysicalComponent(ABC):
         self._param_loader: Callable[[], Mapping[str, ResolvedParam]] | None = None
         self._params: dict[str, ResolvedParam] | None = None
         self._templates: Mapping[str, str] = {}
+        #: 以 design ``mount`` 掛在此元件上的元件（例如旋轉台上的波片）/ components mounted on this one
+        self.carried: tuple[str, ...] = ()
+
+    @classmethod
+    def find_carried(cls, components: Mapping[str, ComponentDecl], component_id: str) -> tuple[str, ...]:
+        """以 design ``mount`` 掛在 ``component_id`` 上的元件 / components whose design ``mount`` names it."""
+        out = []
+        for cid, decl in components.items():
+            fv = decl.layer("design").get("mount")
+            if fv is not None and fv.text == component_id:
+                out.append(cid)
+        return tuple(sorted(out))
 
     # -- parameter binding ---------------------------------------------------------------------
     def bind(

@@ -41,6 +41,7 @@ from qcsope.physics.em.coupler import DirectionalCoupler
 from qcsope.physics.em.waveguide import Waveguide
 from qcsope.physics.sources import QuantumDotSource, SPDCSource
 from qcsope.physics.sources.laser import PulsedLaser
+from qcsope.physics.stages import CryostatStage, RotationStage
 
 __all__ = [
     "MODEL_REGISTRY",
@@ -70,6 +71,8 @@ MODEL_REGISTRY: dict[str, type[PhysicalComponent]] = {
     "qd_single_photon_source": QuantumDotSource,
     "spdc_source": SPDCSource,
     "pulsed_laser": PulsedLaser,
+    "cryostat_stage": CryostatStage,
+    "rotation_stage": RotationStage,
     "snspd": SNSPD,
     "spad": SPAD,
     "time_tagger": TimeTagger,
@@ -203,6 +206,7 @@ def build_component(rd: RealizedDevice, component_id: str) -> PhysicalComponent:
     model = cls(component_id, comp.fidelity, component_settings(rd, component_id))
     templates = {head: tmpl.type for head, _, tmpl in _walk_templates(rd, comp.layer("design"), "", 1)}
     model.bind(lambda: component_params(rd, component_id), templates)
+    model.carried = cls.find_carried(rd.device.components, component_id)
     return model
 
 

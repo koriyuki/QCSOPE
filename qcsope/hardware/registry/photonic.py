@@ -762,7 +762,7 @@ _SPECS: list[ComponentSpec] = [
         principle_en="Cryostat stage: represented only as T = 0 K + ε (spec §7.13); no cooling-power model.",
         references=("Tomm2021",),
         limitations=("Cooling power, heat load and cryo vibration are not modelled (spec NG2).",),
-        model_factory="qcsope.physics.environment:CryostatStage",
+        model_factory="qcsope.physics.stages:CryostatStage",
         architecture="classical",
     ),
     _spec(
@@ -783,7 +783,7 @@ _SPECS: list[ComponentSpec] = [
         ),
         references=("BornWolf1999",),
         limitations=("Gaussian repeatability; backlash not modelled.",),
-        model_factory="qcsope.physics.components.waveplate:RotationStage",
+        model_factory="qcsope.physics.stages:RotationStage",
         architecture="classical",
     ),
     _spec(

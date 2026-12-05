@@ -242,6 +242,7 @@ Physics models: materials, waveguides, components, sources, detectors, environme
 - `qcsope.physics.materials` — 材料色散（spec §7.1）/ material dispersion (spec §7.1).
 - `qcsope.physics.models` — 元件型別 → 物理模型的明確註冊表，以及由 ``RealizedDevice`` 建立模型（spec §6.4、§23.5）。
 - `qcsope.physics.sources` — 光源模型：量子點、SPDC（spec §7.10、§7.11）/ source models: quantum dot, SPDC.
+- `qcsope.physics.stages` — 沒有光學埠、經由共享環境作用的元件（spec §6.5 規則 1–3）：低溫平台與馬達旋轉台。
 
 ## `qcsope.engines`
 
