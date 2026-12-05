@@ -269,6 +269,7 @@ Channel extraction: physics -> noise instruments (spec §9). CP3: single-photon 
 |---|---|---|
 | `MEASUREMENT_OUTCOMES` | constant | `tuple` |
 | `P1_PRIMITIVES` | constant | `dict` |
+| `ROTATION_OUTCOMES` | constant | `tuple` |
 | `Instrument(…)` | class | 量子 instrument：outcome → Kraus 算符（spec §9.2）/ quantum instrument: outcome → Kraus ops. |
 | `InstrumentFamily(…)` | class | 環境條件化的 instrument（spec §9.6）/ environment-conditioned instrument. |
 | `PauliErasureModel(…)` | class | T2 近似：Pauli ⊕ erasure（spec §9.2）/ T2 approximation of an instrument. |
@@ -281,6 +282,7 @@ Channel extraction: physics -> noise instruments (spec §9). CP3: single-photon 
 | `extract_instrument_family(…)` | function | 在環境網格上萃取並估計內插誤差（spec §9.6）/ extract on an environment grid. |
 | `extract_measurement(…)` | function | 萃取單光子量測 instrument（dr_measure / pol_measure）/ extract a single-photon measurement. |
 | `extract_preparation(…)` | function | 萃取預告態製備（spec §9.3）/ extract a heralded state preparation. |
+| `extract_rotation(…)` | function | 萃取 ``dr_rotate(θ, φ)``：靜態光路（例如 MZI）對 dual-rail qubit 的 instrument(1→1)（spec §9.4）。 Extract ``dr_rotate(θ, φ)``: the instrument(1→1) of a static circuit (e.g. an MZI) on a dual-rail qubit. |
 | `kraus_from_effect(effect: 'ComplexArray', tol: 'float' = 1e-15) -> 'tuple[ComplexArray, ...]'` | function | 1→0 instrument 的 Kraus 算符 K = √λ ⟨v\|（形狀 1×2）/ Kraus operators of a 1→0 outcome. |
 | `twirl_to_pauli_erasure(instr: 'Instrument', ideal_label_map: 'Mapping[str, str]') -> 'PauliErasureModel'` | function | 把量測 instrument（n_out = 0）投影為 Pauli ⊕ erasure 模型 / Pauli-erasure twirl of a measurement. |
 
