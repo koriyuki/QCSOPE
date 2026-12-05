@@ -305,7 +305,7 @@ class Result:
     def noise_budget(
         self,
         method: str = "ablation",
-        metric: Callable[[Mapping[str, float]], float] | None = None,
+        metric: Callable[[Result], float] | None = None,
         metric_name: str = "metric",
         shots: int | None = -1,
         groups: Any = None,
@@ -314,9 +314,9 @@ class Result:
         """noise budget（spec §17）：在同一後端以理想化的效應組重跑 / re-run with idealized groups.
 
         Args:
-            method: ``"ablation"`` 或 ``"inclusion"``。
-            metric: 機率（含被拒絕分類）→ 數值；預設為此結果最常見位元串的機率 / probabilities incl.
-                rejected classes → value; defaults to the probability of this result's top key.
+            method: ``"ablation"``、``"inclusion"`` 或 ``"sensitivity"``。
+            metric: ``Result`` → 數值（spec §17）；預設為此結果最常見位元串佔全部 shot 的機率 /
+                ``Result`` → value; defaults to the probability of this result's top key over all shots.
             shots: 預設沿用此結果的 shot 數；None = 精確機率 / defaults to this result's shots.
 
         Returns:
@@ -328,8 +328,8 @@ class Result:
             top = max(probs, key=lambda k: probs[k]) if probs else ""
             metric_name = metric_name if metric_name != "metric" else f"P({top})"
 
-            def metric(p: Mapping[str, float]) -> float:
-                return float(p.get(top, 0.0))
+            def metric(r: Result) -> float:
+                return float(r.probabilities(include_rejected=True).get(top, 0.0))
 
         n = origin.shots if shots == -1 else shots
         return _ANALYSIS["noise_budget"](
@@ -362,6 +362,22 @@ class Result:
         return summarize_traces(self.op_traces)
 
     # -- counts ----------------------------------------------------------------------------------
+    @staticmethod
+    def from_probabilities(probs: Mapping[str, float], manifest: Mapping[str, Any] | None = None) -> Result:
+        """只有精確機率的結果（沒有 shot；例如 noise budget 的 ``shots=None``）。``probs`` 的鍵為
+        位元串與被拒絕的分類（``aborted_herald``、``erased``、``invalid``），總和為 1。
+        A result holding exact probabilities only (no shots; e.g. the noise budget with
+        ``shots=None``). Keys are bitstrings plus the rejected classes; they sum to 1."""
+        empty = DecodedShots(np.zeros(0, dtype=np.int8), np.zeros((0, 0), dtype=np.int8))
+        return Result(
+            empty, {**(manifest or {}), "exact_only": True}, exact={k: float(v) for k, v in probs.items()}
+        )
+
+    @property
+    def exact_only(self) -> bool:
+        """只有精確機率、沒有 shot / exact probabilities only, no shots."""
+        return self.exact is not None and self.n_shots == 0
+
     @property
     def counts(self) -> dict[str, int]:
         """只含 accepted shot：位元串 → 次數 / accepted shots only."""
@@ -378,6 +394,8 @@ class Result:
 
     @property
     def accepted_fraction(self) -> float:
+        if self.exact_only:
+            return math.fsum(v for k, v in (self.exact or {}).items() if k not in SHOT_CLASSES)
         if self.weights is not None and "accepted_fraction" in self.manifest:
             return float(self.manifest["accepted_fraction"])
         return self.shot_classes["accepted"] / self.n_shots if self.n_shots else 0.0
@@ -392,6 +410,13 @@ class Result:
         """機率估計；``include_rejected`` 時分母為全部 shot 並列出被拒絕的分類。
         Probabilities; with ``include_rejected`` the denominator is all shots and rejected classes
         are listed."""
+        if self.exact_only:
+            ex = self.exact or {}
+            if include_rejected:
+                return dict(ex)
+            kept = {k: v for k, v in ex.items() if k not in SHOT_CLASSES}
+            norm = math.fsum(kept.values())
+            return {k: v / norm for k, v in sorted(kept.items())} if norm > 0 else {}
         counts = self.counts
         if include_rejected and self.weights is not None:
             # 重要性抽樣（EDR DEF-PHYS-010.4）：P(key, accepted) = 接受率 × 加權條件機率；被拒絕的

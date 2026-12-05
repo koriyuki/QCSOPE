@@ -1,6 +1,7 @@
-"""Noise budget（spec §17）：以 ablation / inclusion 把誤差歸因到物理誤差群組。
+"""Noise budget（spec §17）：以 ablation / inclusion / sensitivity 把誤差歸因到物理誤差群組。
 
-Noise budget (spec §17): attribute error to physical error groups by ablation / inclusion.
+Noise budget (spec §17): attribute error to physical error groups by ablation / inclusion /
+sensitivity.
 
 每個群組的「理想化」都是改物理參數（overrides）或固定環境，絕不直接改輸出；製程抽樣值的理想化是換回
 控制系統所知的設計值。各項貢獻不可直接相加為 fidelity 分解（Shapley 除外）。
@@ -22,18 +23,23 @@ from qcsope.frontend import QuantumCircuit
 from qcsope.hardware import RealizedDevice
 from qcsope.physics import component_params
 from qcsope.physics.env_model import EnvironmentModel
-from qcsope.results import Estimate
+from qcsope.results import Estimate, Result
 from qcsope.results.result import register_analysis
 
 __all__ = [
     "DEFAULT_GROUPS",
+    "INTRINSIC_GROUPS",
+    "METHODS",
     "NOTE_EN",
     "NOTE_ZH",
     "NoiseBudget",
     "applicable_groups",
+    "excluded_groups",
     "group_overrides",
     "ideal_settings",
     "noise_budget",
+    "probability_metric",
+    "sensitivity_parameters",
 ]
 
 NOTE_ZH = "各項貢獻不可直接相加為 fidelity 分解（Shapley 除外）"
@@ -55,7 +61,15 @@ DEFAULT_GROUPS = (
     "environment_drift",
 )
 
-Metric = Callable[[Mapping[str, float]], float]
+#: spec §17 的方法（``shapley`` 為選配，未實作）/ the §17 methods (``shapley`` is optional)
+METHODS = ("ablation", "inclusion", "sensitivity")
+#: 固有群組：沒有可理想化的元件參數，只在有 fusion 的路線上以反事實計算（``fbqc_noise_budget``）/
+#: intrinsic groups: no component parameter to idealize; computed as a counterfactual on routes with
+#: fusions (``fbqc_noise_budget``)
+INTRINSIC_GROUPS = ("fusion_failure",)
+
+#: spec §17：``metric: Callable[[Result], float]``
+Metric = Callable[[Result], float]
 _DESIGN = object()  # 換回已知（設計）值 / restore the known (design) value
 
 # 群組 → (元件型別, 參數, 理想值) / group → (component type, parameter, ideal value)
@@ -106,8 +120,26 @@ _RULES: dict[str, tuple[tuple[str, str, object], ...]] = {
     "switch_loss": (("active_demux", "stage_loss", 0.0), ("eo_switch", "insertion_loss", 0.0)),
     "detector_efficiency": (("snspd", "system_efficiency", 1.0), ("spad", "system_efficiency", 1.0)),
     "dark_counts": (("snspd", "dark_count_rate", 0.0), ("spad", "dark_count_rate", 0.0)),
-    "jitter_and_deadtime": (("snspd", "timing_jitter_fwhm", 0.0), ("spad", "timing_jitter_fwhm", 0.0)),
+    "jitter_and_deadtime": (
+        ("snspd", "timing_jitter_fwhm", 0.0),
+        ("spad", "timing_jitter_fwhm", 0.0),
+        ("snspd", "reset_time", 0.0),
+        ("spad", "dead_time", 0.0),
+    ),
 }
+#: 理想值為 1 的參數是 [0, 1] 中的效率；敏感度的 +h 一側不得超過 1 / parameters whose ideal value is 1
+#: are efficiencies in [0, 1]; the +h side of a sensitivity step must not exceed 1
+_UNIT_BOUNDED = {(t, p) for rules in _RULES.values() for t, p, v in rules if v == 1.0}
+
+
+def probability_metric(fn: Callable[[Mapping[str, float]], float]) -> Metric:
+    """把「機率（含被拒絕分類，分母為全部 shot）→ 數值」包成 ``Result`` 指標 / wrap a metric on the
+    probabilities incl. rejected classes as a ``Result`` metric."""
+
+    def metric(r: Result) -> float:
+        return float(fn(r.probabilities(include_rejected=True)))
+
+    return metric
 
 
 def group_overrides(rd: RealizedDevice, group: str) -> dict[str, dict[str, float]]:
@@ -132,17 +164,74 @@ def group_overrides(rd: RealizedDevice, group: str) -> dict[str, dict[str, float
     return out
 
 
-def applicable_groups(rd: RealizedDevice, groups: Iterable[str] = DEFAULT_GROUPS) -> tuple[str, ...]:
-    """對此裝置有作用的群組 / groups that act on this device."""
+def excluded_groups(
+    rd: RealizedDevice, groups: Iterable[str] = DEFAULT_GROUPS, *, fusions: bool = False
+) -> dict[str, str]:
+    """對此裝置（路線）沒有作用的群組與原因；不會被靜默略過 / groups with no effect on this device
+    (route) and why; they are reported, never dropped silently.
+
+    Raises:
+        ValueError: 未知的群組 / unknown group.
+    """
     model = EnvironmentModel.from_device(rd)
-    out = []
+    out: dict[str, str] = {}
     for g in groups:
+        if g not in DEFAULT_GROUPS:
+            raise ValueError(f"未知的誤差群組 / unknown error group {g!r} (one of {DEFAULT_GROUPS})")
         if g == "environment_drift":
-            if model.stochastic:
-                out.append(g)
-        elif group_overrides(rd, g):
-            out.append(g)
+            if not model.stochastic:
+                out[g] = "裝置沒有隨機環境過程 / the device has no stochastic environment process"
+        elif g in INTRINSIC_GROUPS:
+            if not fusions:
+                out[g] = (
+                    "此路線沒有 fusion（T0／postselected）/ this route has no fusions (T0 / postselected)"
+                )
+        elif not group_overrides(rd, g):
+            out[g] = "裝置上沒有此群組可理想化的元件參數 / no component parameter of this group on the device"
+    return out
+
+
+def applicable_groups(
+    rd: RealizedDevice, groups: Iterable[str] = DEFAULT_GROUPS, *, fusions: bool = False
+) -> tuple[str, ...]:
+    """對此裝置（路線）有作用的群組 / groups that act on this device (route).
+
+    ``fusion_failure``（固有）只在有 fusion 的路線（``fusions=True``）上適用 / the intrinsic
+    ``fusion_failure`` applies only on routes with fusions."""
+    gs = tuple(groups)
+    skip = excluded_groups(rd, gs, fusions=fusions)
+    return tuple(g for g in gs if g not in skip)
+
+
+def sensitivity_parameters(rd: RealizedDevice, groups: Iterable[str] = DEFAULT_GROUPS) -> tuple[str, ...]:
+    """敏感度分析的參數（``元件型別.參數``，裝置上存在且非零；ln 需要正值）/ parameters for the
+    sensitivity method (``type.param`` present on the device and non-zero, since ln needs > 0)."""
+    out: dict[str, None] = {}
+    for g in groups:
+        for t, p, v in _RULES.get(g, ()):
+            if v is _DESIGN:
+                continue
+            for cid, comp in rd.device.components.items():
+                if comp.type != t:
+                    continue
+                params = component_params(rd, cid)
+                if p in params and params[p].value_si > 0:
+                    out[f"{t}.{p}"] = None
+                    break
     return tuple(out)
+
+
+def _scaled(rd: RealizedDevice, name: str, h: float) -> dict[str, dict[str, float]]:
+    """把所有 ``型別`` 元件的參數乘上 e^h / multiply the parameter of every component of the type by e^h."""
+    t, p = name.split(".", 1)
+    out: dict[str, dict[str, float]] = {}
+    for cid, comp in rd.device.components.items():
+        if comp.type != t:
+            continue
+        params = component_params(rd, cid)
+        if p in params and params[p].value_si > 0:
+            out[cid] = {p: params[p].value_si * math.exp(h)}
+    return out
 
 
 def ideal_settings(rd: RealizedDevice, groups: Iterable[str], env_batches: int = 16) -> ExecutionSettings:
@@ -166,9 +255,11 @@ class NoiseBudget:
         metric: 指標名稱 / metric name.
         total: 完整模型的指標 / metric of the full model.
         ideal: 所有群組理想時的指標 / metric with every group ideal.
-        contributions: 群組 → Δ_g / group → contribution.
-        method: ``"ablation"`` 或 ``"inclusion"``。
+        contributions: 群組 → Δ_g（``sensitivity``：``型別.參數`` → ∂metric/∂ln(param)）/ group →
+            contribution (``sensitivity``: ``type.param`` → ∂metric/∂ln(param)).
+        method: ``"ablation"``、``"inclusion"`` 或 ``"sensitivity"``。
         note: 不可相加的提醒 / non-additivity note.
+        excluded: 未計算的群組 → 原因（不靜默略過）/ groups not computed → why (never silent).
     """
 
     metric: str
@@ -180,6 +271,7 @@ class NoiseBudget:
     note: str = f"{NOTE_ZH} / {NOTE_EN}"
     #: 每個情境的 accepted_fraction（FBQC 路線）/ accepted fraction per scenario (FBQC route).
     accepted: Mapping[str, float] = field(default_factory=dict)
+    excluded: Mapping[str, str] = field(default_factory=dict)
 
     def to_json(self) -> dict[str, object]:
         return {
@@ -190,6 +282,7 @@ class NoiseBudget:
             "contributions": {g: e.to_json() for g, e in self.ranked()},
             "what_if": {k: e.to_json() for k, e in self.what_if.items()},
             "accepted": dict(self.accepted),
+            "excluded": dict(self.excluded),
             "note": self.note,
         }
 
@@ -202,8 +295,11 @@ class NoiseBudget:
         lines = [
             f"{self.metric}: full = {self.total.value:.6g}, ideal = {self.ideal.value:.6g} ({self.method})"
         ]
+        sym = "∂/∂ln" if self.method == "sensitivity" else "Δ"
         for g, e in self.ranked():
-            lines.append(f"  {g:<22s} Δ = {e.value:+.6g} ± {e.std_error:.2g}")
+            lines.append(f"  {g:<22s} {sym} = {e.value:+.6g} ± {e.std_error:.2g}")
+        for g, why in self.excluded.items():
+            lines.append(f"  {g:<22s} —  {why}")
         lines.append(f"  ※ {self.note}")
         return "\n".join(lines)
 
@@ -217,16 +313,23 @@ def _evaluate(
     seed: int,
 ) -> Estimate:
     if shots is None:
-        v = float(metric(backend.exact(circuit, settings, settings.environment)))
+        probs = backend.exact(circuit, settings, settings.environment)
+        v = float(metric(Result.from_probabilities(probs, {"shots": None})))
         return Estimate(v, v, v, 0.0, 0, "exact")
     res = backend.run(circuit, shots=shots, seed=seed, settings=settings).result()
+    v = float(metric(res))
+    # 誤差：對全部分類（含被拒絕）的機率做 multinomial bootstrap，指標在只含機率的 Result 上計算 /
+    # error: multinomial bootstrap of the probabilities incl. rejected classes, metric on
+    # probability-only results
     probs = res.probabilities(include_rejected=True)
-    v = float(metric(probs))
     keys = sorted(probs)
     p = np.array([probs[k] for k in keys])
     rng = np.random.default_rng(0)
     boots = rng.multinomial(shots, p / p.sum(), size=200) / shots
-    vals = np.array([metric(dict(zip(keys, row, strict=True))) for row in boots])
+    man = {"shots": shots, "bootstrap": True}
+    vals = np.array(
+        [metric(Result.from_probabilities(dict(zip(keys, row, strict=True)), man)) for row in boots]
+    )
     se = float(vals.std(ddof=1))
     return Estimate(v, v - 1.96 * se, v + 1.96 * se, se, shots, "bootstrap")
 
@@ -235,6 +338,48 @@ def _diff(a: Estimate, b: Estimate) -> Estimate:
     v = a.value - b.value
     se = math.hypot(a.std_error, b.std_error)
     return Estimate(v, v - 1.96 * se, v + 1.96 * se, se, min(a.n, b.n), a.method)
+
+
+def _derivative(plus: Estimate, minus: Estimate, span: float, kind: str) -> Estimate:
+    v = (plus.value - minus.value) / span
+    se = math.hypot(plus.std_error, minus.std_error) / span
+    return Estimate(v, v - 1.96 * se, v + 1.96 * se, se, min(plus.n, minus.n) or plus.n, kind)
+
+
+def _sensitivity(
+    backend: VirtualBackend,
+    circuit: QuantumCircuit,
+    metric: Metric,
+    params: Sequence[str],
+    full: Estimate,
+    shots: int | None,
+    seed: int,
+    step: float,
+) -> dict[str, Estimate]:
+    """∂metric/∂ln(param) 以中央差分（2P 次模擬）；效率參數在 +h 會超過 1 時改用後向差分。
+    ∂metric/∂ln(param) by central differences (2P runs); efficiencies whose +h step would exceed 1
+    use a backward difference."""
+    rd = backend.realized
+    eb = backend.env_batches
+    out: dict[str, Estimate] = {}
+    for name in params:
+        t, p = name.split(".", 1)
+        up = _scaled(rd, name, step)
+        down = _scaled(rd, name, -step)
+        if not up:
+            raise ValueError(f"裝置上沒有非零的 {name} / no non-zero {name} on the device")
+        lo = _evaluate(
+            backend, circuit, metric, ExecutionSettings(overrides=down, env_batches=eb), shots, seed
+        )
+        bounded = (t, p) in _UNIT_BOUNDED and any(v > 1.0 for pv in up.values() for v in pv.values())
+        if bounded:
+            out[name] = _derivative(full, lo, step, "backward_difference")
+        else:
+            hi = _evaluate(
+                backend, circuit, metric, ExecutionSettings(overrides=up, env_batches=eb), shots, seed
+            )
+            out[name] = _derivative(hi, lo, 2.0 * step, "central_difference")
+    return out
 
 
 def noise_budget(
@@ -247,41 +392,62 @@ def noise_budget(
     seed: int = 0,
     metric_name: str = "metric",
     what_if: Mapping[str, Mapping[str, Mapping[str, float]]] | None = None,
+    *,
+    params: Sequence[str] | None = None,
+    step: float = 0.01,
 ) -> NoiseBudget:
-    """計算 noise budget / compute a noise budget.
+    """計算 noise budget（spec §17）/ compute a noise budget.
 
     Args:
-        metric: 以機率（含 ``erased`` 等被拒絕分類，分母為全部 shot）計算的指標 / metric on the
-            probabilities incl. rejected classes.
+        metric: ``Result`` → 數值（spec §17）。``shots=None`` 時 ``Result`` 只含精確機率
+            （:meth:`Result.from_probabilities`）。機率型指標可用 :func:`probability_metric` 包裝 /
+            ``Result`` → value; with ``shots=None`` the Result holds exact probabilities only. Wrap
+            probability metrics with :func:`probability_metric`.
         method: ``ablation``：Δ_g = metric(g 理想) − metric(完整)；``inclusion``：Δ_g =
-            metric(全理想) − metric(只開 g)。
+            metric(全理想) − metric(只開 g)；``sensitivity``：∂metric/∂ln(param) 的中央差分。
         shots: None 時使用精確機率 / None uses exact probabilities.
         what_if: 名稱 → overrides 的情境 / named override scenarios.
+        params: ``sensitivity`` 的參數（``型別.參數``）；預設為群組內裝置上非零的參數 / parameters
+            for ``sensitivity`` (``type.param``); defaults to the non-zero ones of the groups.
+        step: ``sensitivity`` 的 ln 步長 h / the ln step h of ``sensitivity``.
+
+    Raises:
+        ValueError: 未知方法或群組 / unknown method or group.
     """
-    if method not in ("ablation", "inclusion"):
-        raise ValueError(f"unknown method {method!r} (ablation | inclusion)")
+    if method not in METHODS:
+        raise ValueError(f"unknown method {method!r} ({' | '.join(METHODS)})")
+    if not (math.isfinite(step) and 0.0 < step < 1.0):
+        raise ValueError(f"step must be in (0, 1), got {step!r}")
     rd = backend.realized
-    gs = applicable_groups(rd, groups if groups is not None else DEFAULT_GROUPS)
+    asked = tuple(groups) if groups is not None else DEFAULT_GROUPS
+    # T0／postselected 路線沒有 fusion：fusion_failure 列為 excluded（FBQC 路線見 fbqc_noise_budget）/
+    # the T0 / postselected routes have no fusions (the FBQC route is fbqc_noise_budget)
+    excluded = excluded_groups(rd, asked)
+    gs = tuple(g for g in asked if g not in excluded)
     eb = backend.env_batches
     full = _evaluate(backend, circuit, metric, ExecutionSettings(env_batches=eb), shots, seed)
     ideal = _evaluate(backend, circuit, metric, ideal_settings(rd, gs, eb), shots, seed)
     contrib: dict[str, Estimate] = {}
-    for g in gs:
-        if method == "ablation":
-            e = _evaluate(backend, circuit, metric, ideal_settings(rd, [g], eb), shots, seed)
-            contrib[g] = _diff(e, full)
-        else:
-            e = _evaluate(
-                backend, circuit, metric, ideal_settings(rd, [h for h in gs if h != g], eb), shots, seed
-            )
-            contrib[g] = _diff(ideal, e)
+    if method == "sensitivity":
+        ps = tuple(params) if params is not None else sensitivity_parameters(rd, gs)
+        contrib = _sensitivity(backend, circuit, metric, ps, full, shots, seed, step)
+    else:
+        for g in gs:
+            if method == "ablation":
+                e = _evaluate(backend, circuit, metric, ideal_settings(rd, [g], eb), shots, seed)
+                contrib[g] = _diff(e, full)
+            else:
+                e = _evaluate(
+                    backend, circuit, metric, ideal_settings(rd, [h for h in gs if h != g], eb), shots, seed
+                )
+                contrib[g] = _diff(ideal, e)
     wi = {
         name: _evaluate(
             backend, circuit, metric, ExecutionSettings(overrides=ov, env_batches=eb), shots, seed
         )
         for name, ov in (what_if or {}).items()
     }
-    return NoiseBudget(metric_name, full, ideal, contrib, method, wi)
+    return NoiseBudget(metric_name, full, ideal, contrib, method, wi, excluded=excluded)
 
 
 def _result_noise_budget(

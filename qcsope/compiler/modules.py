@@ -275,6 +275,36 @@ class ModuleInstruments:
             )
         return self._fus[kind]
 
+    def fusion_at(self, kind: str, env: EnvironmentSample) -> Instrument:
+        """在指定環境樣本下萃取的 fusion instrument（不內插）/ the fusion instrument extracted in a
+        given environment sample (no interpolation)."""
+        prim = self.inv.fusion[kind][0]
+        key = tuple(sorted((k, float(np.ravel(v)[0])) for k, v in env.values.items()))
+        out: Instrument = _shared(
+            ("fusion_at", self.rd.hash(), prim, repr(self.wavelength_m), self._ov_key, repr(key)),
+            lambda: extract_instrument(
+                self.rd,
+                P1_PRIMITIVES[prim],
+                env=env,
+                wavelength_m=self.wavelength_m,
+                overrides=self.overrides or None,
+                cache_dir=self.cache_dir,
+            ),
+        )
+        return out
+
+    def process_env(self, name: str, value: float) -> EnvironmentSample:
+        """共享過程 ``name`` 取值 ``value`` 的環境樣本（其他鍵為名義值）/ an environment with the shared
+        process ``name`` at ``value``."""
+        vals = {k: float(np.ravel(v)[0]) for k, v in self._env_nominal.values.items()}
+        vals[name] = float(value)
+        for proc in self.env_model.processes:
+            if proc.name == name:
+                for cid in proc.affects:
+                    if cid != "*":
+                        vals[f"{cid}.{name}"] = float(value)
+        return EnvironmentSample.of(vals)
+
     def pump_drift_std(self) -> float:
         """泵浦功率因子的標準差（無泵浦漂移時為 0）/ std of the shared pump-power factor (0 if none)."""
         for proc in self.env_model.processes:

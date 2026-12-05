@@ -34,6 +34,8 @@ from qcsope.provenance.trace import ApproximationStep
 from qcsope.qec.decoders import Decoder, UnionFindDecoder, decode_batch
 from qcsope.qec.errors import (
     ERASE,
+    FLIP,
+    OK,
     CorrelatedErrorGroup,
     FusionOutcomeModel,
     LatticeErrorModel,
@@ -92,6 +94,11 @@ class DeviceQECModel:
             Gauss–Hermite nodes (weight, fusion model) of the pump drift.
         drift_std: 泵浦功率因子的標準差 / pump-factor std.
         summary: 報告用的數值 / numbers for reports.
+        flip_drifts: 改變 fusion 翻轉率的其他共享環境過程（例如晶片溫度 OU）：(過程名, σ,
+            Gauss–Hermite 節點 (權重, fusion 模型))；共同漂移讓整片晶格的翻轉率一起上升，以
+            ``env:<過程>`` 翻轉群組表示（spec §14.2）/ other shared environment processes that change
+            fusion flip rates (e.g. the chip-temperature OU): (name, σ, nodes); represented as an
+            ``env:<process>`` flip group (§14.2).
     """
 
     fusion: FusionOutcomeModel
@@ -106,6 +113,7 @@ class DeviceQECModel:
     drift_nodes: tuple[tuple[float, FusionOutcomeModel], ...] | None = None
     drift_std: float = 0.0
     summary: Mapping[str, float] = field(default_factory=dict)
+    flip_drifts: tuple[tuple[str, float, tuple[tuple[float, FusionOutcomeModel], ...]], ...] = ()
 
     def with_latency(self, latency: DecoderLatencyModel) -> DeviceQECModel:
         return replace(self, latency=latency)
@@ -204,7 +212,31 @@ def device_qec_model(
             )
             for x, w in zip(xk, wk, strict=True)
         )
+    # 共同環境漂移（泵浦以外的共享過程）造成的區域翻轉：先在 ±4σ 檢查是否有作用，有才建節點 /
+    # regional flips from shared environment drifts other than the pump: checked at ±4σ first
+    flip_drifts = []
+    flip_summary: dict[str, float] = {}
+    for proc in mi.env_model.processes:
+        sd_p = float(mi.env_model.std(proc.name))
+        if proc.name == "pump_power_factor" or sd_p <= 0:
+            continue
+        mean_p = float(np.ravel(mi.env_model.nominal().values[proc.name])[0])
+
+        def at(x: float, name: str = proc.name, mu: float = mean_p, s: float = sd_p) -> FusionOutcomeModel:
+            return fusion_outcome_model(mi.fusion_at(fusion_kind, mi.process_env(name, mu + s * x)))
+
+        lo_m, hi_m = at(-4.0), at(4.0)
+        span = max(abs(hi_m.p_flip(o) - lo_m.p_flip(o)) for o in (0, 1))
+        flip_summary[f"flip_drift_span:{proc.name}"] = span
+        if span <= 1e-12:
+            continue
+        xk, wk = np.polynomial.hermite_e.hermegauss(min(drift_points, 9))
+        wk = wk / wk.sum()
+        flip_drifts.append(
+            (proc.name, sd_p, tuple((float(w), at(float(x))) for x, w in zip(xk, wk, strict=True)))
+        )
     summary = {
+        **flip_summary,
         "fusion_p_erase_xx": fus.p_erase(0),
         "fusion_p_erase_zz": fus.p_erase(1),
         "fusion_p_flip_xx": fus.p_flip(0),
@@ -238,21 +270,53 @@ def device_qec_model(
         drift_nodes=nodes,
         drift_std=sd,
         summary=summary,
+        flip_drifts=tuple(flip_drifts),
     )
 
 
+def _layer_etas(
+    lattice: FBQCLattice, model: DeviceQECModel, buffer_time_s: float | Sequence[float] | NDArray[np.float64]
+) -> tuple[float, float] | NDArray[np.float64]:
+    """每個 fusion 的 (非依賴, 依賴) 光子透射：Δt 為單一值時兩個數；每層一個 Δt_k 時 float[F, 2]
+    （§7.16 backlog 佇列：依該 fusion 所在層的 Δt_k）/ per-fusion (independent, dependent) photon
+    transmissions; with one Δt_k per layer each fusion uses its layer's value."""
+    buf = np.atleast_1d(np.asarray(buffer_time_s, dtype=float))
+    if buf.size == 1 or np.all(buf == buf[0]):
+        return model.eta_pair(float(buf[0]))
+    if buf.size != lattice.rounds:
+        raise ValueError(
+            f"buffer_time_s 需要 {lattice.rounds} 層的值 / needs one value per layer, got {buf.size}"
+        )
+    per = np.array([model.eta_pair(float(x)) for x in buf])  # [rounds, 2]
+    return per[lattice.fusion_layer()]
+
+
 def _pipeline(
-    lattice: FBQCLattice, fusion: FusionOutcomeModel, model: DeviceQECModel, buffer_time_s: float
+    lattice: FBQCLattice,
+    fusion: FusionOutcomeModel,
+    model: DeviceQECModel,
+    buffer_time_s: float | Sequence[float] | NDArray[np.float64],
 ) -> LatticeErrorModel:
     return lattice_error_model(
-        lattice, fusion, eta_per_photon=model.eta_pair(buffer_time_s), prep_pauli=model.prep_pauli
+        lattice,
+        fusion,
+        eta_per_photon=_layer_etas(lattice, model, buffer_time_s),
+        prep_pauli=model.prep_pauli,
     )
 
 
 def lattice_model(
-    lattice: FBQCLattice, model: DeviceQECModel, buffer_time_s: float = 0.0, *, correlated: bool = True
+    lattice: FBQCLattice,
+    model: DeviceQECModel,
+    buffer_time_s: float | Sequence[float] | NDArray[np.float64] = 0.0,
+    *,
+    correlated: bool = True,
 ) -> LatticeErrorModel:
     """晶格錯誤模型（含泵浦漂移的相關群組）/ lattice model including the pump-drift group.
+
+    ``buffer_time_s`` 可為每層一個 Δt_k（解碼器 backlog 佇列，§7.16）：依賴光子的緩衝損耗隨該層而定。
+    ``buffer_time_s`` may hold one Δt_k per layer (the decoder-backlog queue, §7.16): the dependent
+    photons' buffering loss then depends on their layer.
 
     泵浦漂移是整個 shot 共用的準靜態原因（§7.16）。以 Gauss–Hermite 節點求出「兩個結果都抹除」機率
     R(F) 的平均 m 與變異數 v；R 偏斜（多數 shot 接近最佳值 r0），因此用非對稱兩點分佈表示：基礎模型
@@ -268,7 +332,9 @@ def lattice_model(
     fusions; the other entries are scaled so the marginals equal the averaged model.
     """
     if model.drift_nodes is None:
-        base = _pipeline(lattice, model.fusion, model, buffer_time_s)
+        base = _flip_drift_groups(
+            lattice, model, buffer_time_s, _pipeline(lattice, model.fusion, model, buffer_time_s)
+        )
         return base if correlated else base.iid_model()
     parts = [(w, _pipeline(lattice, f, model, buffer_time_s)) for w, f in model.drift_nodes]
     j_mean = sum(w * p.joint[0] for w, p in parts)
@@ -307,7 +373,89 @@ def lattice_model(
         trace=(*base.trace, step),
         _marg={},
     )
+    lem = _flip_drift_groups(lattice, model, buffer_time_s, lem)
     return lem if correlated else lem.iid_model()
+
+
+def _unflip(joint: NDArray[np.float64], d0: float, d1: float) -> NDArray[np.float64]:
+    """XOR 翻轉的反運算：從聯合分佈移除每個結果的獨立翻轉機率 (d0, d1)（負值截為 0 再正規化）/
+    inverse of independent XOR flips (d0, d1) on the two outcomes (negatives clipped, renormalized)."""
+    j = np.array(joint, dtype=float, copy=True)
+    for axis, dlt in ((1, d0), (2, d1)):
+        if dlt <= 0:
+            continue
+        inv = np.array([[1 - dlt, -dlt], [-dlt, 1 - dlt]]) / (1 - 2 * dlt)
+        sub = np.take(j, [OK, FLIP], axis=axis)
+        new = np.einsum("ab,...b->...a", inv, np.moveaxis(sub, axis, -1))
+        new = np.moveaxis(new, -1, axis)
+        idx = [slice(None)] * 3
+        idx[axis] = slice(OK, FLIP + 1)
+        j[tuple(idx)] = new
+    j = np.clip(j, 0.0, None)
+    out: NDArray[np.float64] = j / j.sum(axis=(1, 2), keepdims=True)
+    return out
+
+
+def _flip_drift_groups(
+    lattice: FBQCLattice,
+    model: DeviceQECModel,
+    buffer_time_s: float | Sequence[float] | NDArray[np.float64],
+    lem: LatticeErrorModel,
+) -> LatticeErrorModel:
+    """共同環境漂移的翻轉群組（spec §14.2）：每個過程以 Gauss–Hermite 節點求每條邊翻轉率（未抹除時）的
+    平均 m 與變異數 v；以非對稱兩點分佈表示：基礎翻轉率降到最小值 r0，``env:<過程>`` 群組以 q 發生，
+    發生時每條邊以 c 翻轉，使翻轉率的平均與變異數（即不同邊之間的翻轉共變異數）相符。primal 與 dual
+    圖各一個群組（兩者分開觸發：丟棄兩圖之間的漂移共變異數，記錄於 trace）。
+    Flip groups for shared environment drifts (§14.2): Gauss–Hermite nodes give the mean m and
+    variance v of the per-edge flip rate; an asymmetric two-point law lowers the base to the minimum r0
+    and an ``env:<process>`` group firing with q flips each edge with c, matching the mean and the
+    variance (i.e. the flip covariance between edges). One group per graph (fired independently; the
+    primal–dual drift covariance is dropped and recorded in the trace)."""
+    if not model.flip_drifts:
+        return lem
+    lat = lattice
+    ep = lat.primal.n_edges
+    joint = lem.joint
+    groups = list(lem.groups)
+    notes = []
+    _pe_b, pf_b = lem.marginals()
+    base = (float(pf_b[:ep].mean()), float(pf_b[ep:].mean()))
+    for name, sd, nodes in model.flip_drifts:
+        rates = []
+        for _w, fm in nodes:
+            _pe, pf = _pipeline(lat, fm, model, buffer_time_s).marginals()
+            rates.append((float(pf[:ep].mean()), float(pf[ep:].mean())))
+        r = np.array(rates)  # [K, 2]
+        w = np.array([x for x, _ in nodes])
+        m = (w[:, None] * r).sum(axis=0)
+        v = (w[:, None] * (r - m) ** 2).sum(axis=0)
+        r0 = r.min(axis=0)
+        a = m - r0
+        deltas = []
+        for o, (lo, hi) in enumerate(((0, ep), (ep, ep + lat.dual.n_edges))):
+            if a[o] <= 1e-15 or v[o] <= 1e-24:
+                deltas.append(0.0)
+                continue
+            g = min((v[o] + a[o] ** 2) / a[o], 0.5)
+            q = min(1.0, a[o] / g)
+            c = min(1.0, g / max(1e-300, 1.0 - 2.0 * r0[o]))
+            groups.append(
+                CorrelatedErrorGroup(
+                    np.arange(lo, hi, dtype=np.int64), q, "flip", f"env:{name}", p_conditional=c
+                )
+            )
+            # 基礎翻轉率（名義環境）降到 r0：反 XOR δ，使 base = r0 ⊕ δ / lower the base to r0
+            deltas.append(max(0.0, (base[o] - r0[o]) / max(1e-300, 1.0 - 2.0 * r0[o])))
+        joint = _unflip(joint, deltas[0], deltas[1])
+        notes.append(f"{name} σ = {sd:g}: {len(nodes)}-node Gauss–Hermite, flip-rate mean/variance matched")
+    step = ApproximationStep(
+        "T2",
+        "T2",
+        "environment_drift_flip_groups",
+        ("environment_fast_fluctuations_averaged",),
+        justification="; ".join(notes) + "; primal and dual groups fire independently",
+    )
+    return replace(lem, joint=joint, groups=tuple(groups), trace=(*lem.trace, step), _marg={})
 
 
 def direct_fusion_erasures(
@@ -454,33 +602,38 @@ def _self_consistent(
     Solve for the buffering Δt self-consistently (Δt → loss → error model → decode stats → Δt) on
     pilot shots; the production run uses the converged Δt and the reported Δt and η are exactly the
     simulated ones."""
-    latency = model.latency.for_algorithm(decoder.algorithm)
+    # 解碼器提供演算法的時序模型（§14.4 ``hardware_latency_model``），裝置提供 FPGA 時脈與係數 /
+    # the decoder supplies its algorithm's timing model, the device supplies the FPGA clock and cycles
+    latency = decoder.hardware_latency_model().on_hardware(model.latency)
     n_pilot = max(1, min(shots, pilot_shots))
-    buf, n_iter = 0.0, 0
+    # 每層一個 Δt_k（§7.16 佇列）；未過載時各層相同 / one Δt_k per layer; equal when not overloaded
+    buf, n_iter = np.zeros(lattice.rounds), 0
     for it in range(1, _FP_MAX_ITER + 1):
         n_iter = it
         lem = lattice_model(lattice, model, buf, correlated=correlated)
         est = _stats(lattice, model, latency, _decode_both(lattice, lem, decoder, n_pilot, rng, True, cuts))
-        new = est.buffer_time_s
-        if abs(new - buf) <= _FP_ATOL + _FP_RTOL * max(buf, new):
+        new = np.asarray(est.buffer_time_per_layer_s, dtype=float)
+        if np.all(np.abs(new - buf) <= _FP_ATOL + _FP_RTOL * np.maximum(buf, new)):
             buf = new
             break
         buf = new
     lem = lattice_model(lattice, model, buf, correlated=correlated)
+    spread = float(buf.max() - buf.min())
     step = ApproximationStep(
         "T2",
         "T2",
         "decoder_latency_fixed_point",
         ("fine_grained_timing_correlations",),
         justification=(
-            f"self-consistent buffering Δt = {buf:.4g} s after {n_iter} iteration(s) on {n_pilot} pilot shots; "
-            "per-layer queue waits (Lindley) averaged into one Δt applied to every dependent photon"
+            f"self-consistent per-layer buffering Δt_k (mean {float(buf.mean()):.4g} s, spread {spread:.3g} s) "
+            f"after {n_iter} iteration(s) on {n_pilot} pilot shots; Lindley queue waits averaged over shots "
+            "within each layer and applied to that layer's dependent photons"
         ),
     )
     lem = replace(lem, trace=(*lem.trace, step), _marg=dict(lem._marg))
     b = _decode_both(lattice, lem, decoder, shots, rng, True, cuts)
     lat = _stats(lattice, model, latency, b, b.wall).with_buffer(
-        buf, model.alpha_db_per_m, model.group_index, n_iter
+        [float(x) for x in buf], model.alpha_db_per_m, model.group_index, n_iter
     )
     return lem, b, lat
 
@@ -716,7 +869,12 @@ def memory_experiment(
     lattice = build_fbqc_lattice(d, rounds, resource)
     p_l, lat, lem, _ = _simulate(lattice, mdl, dec, shots, rng, correlated, pilot_shots)
     eps, pe, pf = _unencoded(lem)
-    eta_i, eta_d = mdl.eta_pair(lat.buffer_time_s)
+    pairs = {mdl.eta_pair(x) for x in lat.buffer_time_per_layer_s} or {mdl.eta_pair(lat.buffer_time_s)}
+    eta_i, eta_d = (
+        pairs.pop()
+        if len(pairs) == 1
+        else tuple(float(np.mean([mdl.eta_pair(x)[k] for x in lat.buffer_time_per_layer_s])) for k in (0, 1))
+    )
     summary = {
         **dict(mdl.summary),
         "mean_p_erase": pe,

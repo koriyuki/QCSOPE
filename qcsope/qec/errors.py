@@ -420,6 +420,55 @@ class LatticeErrorModel:
             out.append(EdgeErrorModel(pe[lo:hi].copy(), pf[lo:hi].copy(), tuple(gs), self.trace))
         return out[0], out[1]
 
+    def with_erasure_groups(self, cause: str = "photon_loss") -> LatticeErrorModel:
+        """把每個 fusion「兩個結果都抹除」的機率移到 ``CorrelatedErrorGroup``（單元 = fusion，
+        ``p_event`` = 1、``p_conditional`` = 該機率；相同機率的 fusion 共用一個群組），基礎聯合分佈改為
+        「未全抹除」的條件分佈。抽樣分佈完全相同（只是表示法）。
+        Move each fusion's both-erased mass into ``CorrelatedErrorGroup``s (unit = fusion,
+        ``p_event`` = 1, ``p_conditional`` = that mass; fusions with equal mass share a group) and make
+        the base joint the conditional "not both erased" law. The sampled law is identical."""
+        lat = self.lattice
+        j = self.joint.copy()
+        q = j[:, ERASE, ERASE].copy()
+        j[:, ERASE, ERASE] = 0.0
+        rest = 1.0 - q
+        j /= np.where(rest > 0, rest, 1.0)[:, None, None]
+        full = rest <= 0
+        if full.any():  # 全抹除的 fusion：基礎分佈任意（群組必然擊中）/ always erased
+            j[full] = 0.0
+            j[full, OK, OK] = 1.0
+        ep = lat.primal.n_edges
+        edge_f = np.concatenate([lat.primal_fusion, lat.dual_fusion]).astype(np.int64)
+        edge_idx = np.arange(ep + lat.dual.n_edges, dtype=np.int64)
+        vals, inv = np.unique(q, return_inverse=True)
+        groups = list(self.groups)
+        for k, v in enumerate(vals):
+            if v <= 0:
+                continue
+            fus = np.flatnonzero(inv.reshape(-1) == k)
+            sel = np.isin(edge_f, fus)
+            groups.append(
+                CorrelatedErrorGroup(
+                    edge_idx[sel],
+                    1.0,
+                    "erase",
+                    f"{cause}:p={v:.6g}",
+                    p_conditional=float(v),
+                    units=edge_f[sel],
+                )
+            )
+        step = ApproximationStep(
+            "T2",
+            "T2",
+            "erasure_groups",
+            ("none",),
+            justification=(
+                f"both-erased mass of each fusion represented as {len(groups) - len(self.groups)} "
+                f"'{cause}' CorrelatedErrorGroup(s) (unit = fusion); exact re-parametrization"
+            ),
+        )
+        return replace(self, joint=j, groups=tuple(groups), trace=(*self.trace, step), _marg={})
+
     def iid_model(self) -> LatticeErrorModel:
         """邊獨立、邊際相同的模型（§7.16 測試 (c) 的對照組）/ the i.i.d. model with equal marginals."""
         # §7.16 (5)：i.i.d. 近似以 independence_assumption 宣告（ProvenanceTrace.independence_assumptions，
@@ -481,11 +530,28 @@ class LatticeErrorModel:
         return erased[:, :ep], flips[:, :ep], erased[:, ep:], flips[:, ep:]
 
 
+def _per_fusion_etas(eta_per_photon: object, n_fusions: int) -> NDArray[np.float64]:
+    """透射正規化為 float[F, 2] / normalize the transmissions to float[F, 2]."""
+    a = np.asarray(eta_per_photon, dtype=float)
+    if a.ndim == 0:
+        return np.full((n_fusions, 2), float(a))
+    if a.shape == (2,):
+        return np.broadcast_to(a, (n_fusions, 2)).copy()
+    if a.shape == (n_fusions,):
+        return np.repeat(a[:, None], 2, axis=1)
+    if a.shape == (n_fusions, 2):
+        return a.copy()
+    raise ValueError(
+        f"eta_per_photon 形狀須為 ()、(2,)、(F,) 或 (F, 2)，F = {n_fusions}；得到 {a.shape} / "
+        f"eta_per_photon must have shape (), (2,), (F,) or (F, 2)"
+    )
+
+
 def lattice_error_model(
     lattice: FBQCLattice,
     fusion: FusionOutcomeModel,
     *,
-    eta_per_photon: float | tuple[float, float] = 1.0,
+    eta_per_photon: float | tuple[float, float] | NDArray[np.float64] = 1.0,
     prep_pauli: tuple[float, float, float] = (0.0, 0.0, 0.0),
     groups: Sequence[CorrelatedErrorGroup] = (),
     symmetrize: bool = True,
@@ -494,24 +560,30 @@ def lattice_error_model(
 
     Args:
         fusion: 物理 fusion 的聯合分佈（:func:`fusion_outcome_model`）/ physical fusion model.
-        eta_per_photon: 每個光子到達 fusion 的透射（來源後的開關、延遲線、緩衝）；一個數 = 兩個
-            光子相同，或 (光子 1, 光子 2) / per-photon transmission up to the fusion, one value for
-            both photons or a pair.
+        eta_per_photon: 每個光子到達 fusion 的透射（來源後的開關、延遲線、緩衝）；一個數 = 所有光子
+            相同；(光子 1, 光子 2)；float[F] 每個 fusion 一個值；或 float[F, 2] 每個 fusion 的每個光子
+            （spec §14.2：延遲線損耗依每個光子的排程延遲）/ per-photon transmission up to the fusion:
+            one value, a pair, one per fusion, or one per photon of each fusion (§14.2: delay-line
+            loss from each photon's scheduled delay).
         prep_pauli: 每個資源態 qubit 的 (p_x, p_y, p_z)（:func:`ghz_qubit_pauli_rates`）/ per-qubit
             preparation Pauli rates.
         groups: 額外的相關群組（串接邊空間）/ extra correlated groups.
     """
     q = _photon_flip_joint(*prep_pauli)
-    etas = (
-        (eta_per_photon, eta_per_photon) if isinstance(eta_per_photon, int | float) else tuple(eta_per_photon)
-    )
-    phys = fusion.with_photon_loss(etas).with_flips(_xor_conv(q, q))
-    if symmetrize:
-        phys = phys.symmetrized()
+    etas = _per_fusion_etas(eta_per_photon, lattice.n_fusions)
+    uniq, inv = np.unique(etas, axis=0, return_inverse=True)
+    joints = []
     steps = list(fusion.trace)
-    if lattice.resource == "ring6_encoded22":
-        phys = encoded22(phys).symmetrized() if symmetrize else encoded22(phys)
-        steps.extend(phys.trace[len(fusion.trace) :])
+    for k, row in enumerate(uniq):
+        phys = fusion.with_photon_loss(tuple(float(x) for x in row)).with_flips(_xor_conv(q, q))
+        if symmetrize:
+            phys = phys.symmetrized()
+        if lattice.resource == "ring6_encoded22":
+            enc = encoded22(phys).symmetrized() if symmetrize else encoded22(phys)
+            if k == 0:
+                steps.extend(enc.trace[len(fusion.trace) :])
+            phys = enc
+        joints.append(phys.joint)
     steps.append(
         ApproximationStep(
             "T2",
@@ -527,7 +599,7 @@ def lattice_error_model(
             ),
         )
     )
-    joint = np.broadcast_to(phys.joint, (lattice.n_fusions, 3, 3)).copy()
+    joint = np.stack(joints)[np.asarray(inv).reshape(-1)]
     return LatticeErrorModel(lattice, joint, tuple(groups), False, tuple(steps))
 
 
@@ -542,17 +614,25 @@ def syndrome_error_model(
 ) -> tuple[EdgeErrorModel, EdgeErrorModel]:
     """spec §14.2 的介面：回傳 (primal, dual) 邊模型 / the spec's interface, (primal, dual) models.
 
-    ``photon_delays_s`` 為每個光子在光纖中的延遲（取平均）；``upstream_transmission`` 為來源之後到
-    延遲線之前的透射（開關樹等）/ fiber delay per photon (averaged) and transmission upstream of it.
+    ``photon_delays_s`` 為每個光子在光纖中的排程延遲：一個數、float[F]（每個 fusion）或 float[F, 2]
+    （每個 fusion 的每個光子），逐光子換算透射（不取平均）。兩個結果同時被抹除的機率（光子遺失）
+    以 ``CorrelatedErrorGroup``（``photon_loss``，單元 = fusion）表示，所以回傳的邊模型帶有相關群組；
+    邊際只供解碼器權重。``upstream_transmission`` 為來源之後到延遲線之前的透射（開關樹等）。
+    Scheduled fiber delay of each photon: a scalar, one per fusion or one per photon of each fusion,
+    converted photon by photon (no averaging). The both-erased mass (photon loss) is carried by
+    ``CorrelatedErrorGroup``s (``photon_loss``, unit = fusion), so the returned edge models hold
+    correlated groups; marginals are for decoder weights only.
     """
     from qcsope.qec.latency import buffer_transmission
 
-    t = float(np.mean(np.asarray(photon_delays_s, dtype=float)))
-    eta = upstream_transmission * buffer_transmission(t, fiber_loss_db_per_m, group_index)
+    delays = np.asarray(photon_delays_s, dtype=float)
+    eta = upstream_transmission * np.vectorize(
+        lambda t: buffer_transmission(float(t), fiber_loss_db_per_m, group_index), otypes=[float]
+    )(delays)
     rates = ghz_qubit_pauli_rates(prep) if prep is not None else (0.0, 0.0, 0.0)
     if prep is not None:
-        eta *= 1.0 - prep.false_herald_fraction / max(1, prep.n_qubits)
+        eta = eta * (1.0 - prep.false_herald_fraction / max(1, prep.n_qubits))
     lem = lattice_error_model(
         lattice, fusion_outcome_model(fusion_instr), eta_per_photon=eta, prep_pauli=rates
     )
-    return lem.edge_models()
+    return lem.with_erasure_groups("photon_loss").edge_models()

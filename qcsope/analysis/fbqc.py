@@ -29,7 +29,13 @@ from typing import Any
 
 import numpy as np
 
-from qcsope.analysis.noise_budget import DEFAULT_GROUPS, NoiseBudget, applicable_groups, group_overrides
+from qcsope.analysis.noise_budget import (
+    DEFAULT_GROUPS,
+    INTRINSIC_GROUPS,
+    NoiseBudget,
+    excluded_groups,
+    group_overrides,
+)
 from qcsope.backends import VirtualBackend
 from qcsope.backends.fbqc import executable_pattern
 from qcsope.compiler.compile import CompileOptions
@@ -189,7 +195,7 @@ def group_device_overrides(rd: RealizedDevice, groups: Iterable[str]) -> dict[st
     """多個群組理想化時的元件參數 overrides（不含 environment_drift）/ component overrides for groups."""
     ov: dict[str, dict[str, float]] = {}
     for g in groups:
-        if g == "environment_drift":
+        if g == "environment_drift" or g in INTRINSIC_GROUPS:
             continue
         for cid, pv in group_overrides(rd, g).items():
             ov.setdefault(cid, {}).update(pv)
@@ -212,14 +218,20 @@ def _simulate(
     cache: dict[tuple[str, ...], ModuleInstruments],
 ) -> tuple[Estimate, float]:
     ov = group_device_overrides(rd, groups)
-    gkey = tuple(sorted(g for g in groups if g != "environment_drift"))
+    gkey = tuple(sorted(g for g in groups if g != "environment_drift" and g not in INTRINSIC_GROUPS))
     mi = cache.get(gkey)
     if mi is None:
         mi = ModuleInstruments(rd, known=rd.known(), overrides=ov)
         cache[gkey] = mi
     exe, _ = executable_pattern(prog, rd, mi, sample_env="environment_drift" not in groups)
     eng = T1Engine(rng=np.random.default_rng(seed))
-    res = eng.run_pattern(exe, shots, condition_on_heralds=True, condition_on_fusions=True)
+    res = eng.run_pattern(
+        exe,
+        shots,
+        condition_on_heralds=True,
+        condition_on_fusions=True,
+        ideal_fusion="fusion_failure" in groups,
+    )
     return _conditional(res, keys), res.accepted_fraction
 
 
@@ -246,13 +258,24 @@ def fbqc_noise_budget(
     Δ_g = P(g 理想) − P(完整模型) / P(g ideal) − P(full model). ``ideal`` 是所有群組理想時的值，
     應回到理想值 / ``ideal`` is the value with every group ideal and should recover the ideal value.
     ``NoiseBudget.accepted`` 列出每個情境的 accepted_fraction / lists each scenario's accepted fraction.
+
+    ``fusion_failure``（固有，spec §17）沒有元件參數可理想化：以反事實計算——fusion 權重改為「未
+    erasure」的機率（:meth:`T1Engine.run_pattern` 的 ``ideal_fusion``），所以它主要改變 accepted
+    fraction；P(success | accepted) 本來就不受有預告的失敗影響。The intrinsic ``fusion_failure`` has
+    no component parameter: it is computed as a counterfactual (fusion weight = probability of "not
+    erased", ``ideal_fusion``), so it mainly changes the accepted fraction; P(success | accepted) does
+    not depend on heralded failures.
     """
     ir = _ir(circuit)
     keys = _success_keys(ideal_distribution(ir), success_keys)
     prog = program if program is not None else compile_mbqc(ir, backend.model, options)
     rd = backend.realized
-    every = applicable_groups(rd, DEFAULT_GROUPS)
-    gs = applicable_groups(rd, groups) if groups is not None else every
+    has_fusions = bool(prog.network.fusions)
+    skip_all = excluded_groups(rd, DEFAULT_GROUPS, fusions=has_fusions)
+    every = tuple(g for g in DEFAULT_GROUPS if g not in skip_all)
+    asked = tuple(groups) if groups is not None else DEFAULT_GROUPS
+    excluded = excluded_groups(rd, asked, fusions=has_fusions)
+    gs = tuple(g for g in asked if g not in excluded)
     cache: dict[tuple[str, ...], ModuleInstruments] = {}
     full, acc_full = _simulate(prog, rd, (), keys, shots, seed, cache)
     # ideal 永遠把所有群組設為理想（groups 只限制要列出的貢獻）/ ``ideal`` always idealizes every
@@ -265,7 +288,7 @@ def fbqc_noise_budget(
         contrib[g] = _diff(e, full)
         accepted[g] = acc
     name = f"P({'|'.join(keys)} | accepted)"
-    return NoiseBudget(name, full, ideal, contrib, "ablation", accepted=accepted)
+    return NoiseBudget(name, full, ideal, contrib, "ablation", accepted=accepted, excluded=excluded)
 
 
 # ------------------------------------------------------------------------------- failure rates

@@ -33,6 +33,7 @@ The defaults are not fitted to that paper and are flagged ``[verify]`` in the tr
 from __future__ import annotations
 
 import math
+from collections.abc import Sequence
 from dataclasses import dataclass, replace
 
 import numpy as np
@@ -89,6 +90,20 @@ class DecoderLatencyModel:
 
     def scaled_clock(self, factor: float) -> DecoderLatencyModel:
         return replace(self, f_clk_hz=self.f_clk_hz * factor)
+
+    def on_hardware(self, hardware: DecoderLatencyModel) -> DecoderLatencyModel:
+        """此解碼器的演算法時序（``algorithm``、``c_work``）在裝置 FPGA 上執行：固定延遲、時脈與
+        UF 週期係數取自 ``hardware``（QHDL 的解碼器元件）。
+        This decoder's algorithmic timing (``algorithm``, ``c_work``) on the device's FPGA: fixed
+        latency, clock and UF cycle coefficients come from ``hardware`` (the QHDL decoder component)."""
+        return replace(
+            self,
+            t_fixed_s=hardware.t_fixed_s,
+            f_clk_hz=hardware.f_clk_hz,
+            c0=hardware.c0,
+            c1=hardware.c1,
+            c2=hardware.c2,
+        )
 
     def for_algorithm(self, algorithm: str) -> DecoderLatencyModel:
         """同一硬體上執行另一個演算法 / the same hardware running another algorithm."""
@@ -155,6 +170,10 @@ class LatencyStats:
         buffer_time_estimate_s: 由這批解碼統計重新估計的 Δt（與 ``buffer_time_s`` 之差為定點殘差）/
             Δt re-estimated from this batch (the difference is the fixed-point residual).
         fixed_point_iterations: 自洽迭代次數 / self-consistency iterations.
+        buffer_time_per_layer_s: 每層的 Δt_k（§7.16 解碼器 backlog 的佇列模型：過載時等待隨層數增加，
+            延遲與損耗在時間上相關）；``buffer_time_s`` 是其平均 / per-layer Δt_k (the §7.16
+            decoder-backlog queue: when overloaded the wait grows layer by layer, so latency and loss
+            are temporally correlated); ``buffer_time_s`` is their mean.
     """
 
     mean_cycles_per_layer: float
@@ -172,13 +191,14 @@ class LatencyStats:
     algorithm: str = "union_find"
     buffer_time_estimate_s: float = math.nan
     fixed_point_iterations: int = 0
+    buffer_time_per_layer_s: tuple[float, ...] = ()
 
     @property
     def backlog_ok(self) -> bool:
         """平均解碼吞吐量 ≥ syndrome 產生速率 / mean decoder throughput keeps up with syndrome generation."""
         return self.mean_cycles_per_layer / self.f_clk_hz <= self.layer_period_s
 
-    def to_json(self) -> dict[str, float | bool | str | int]:
+    def to_json(self) -> dict[str, float | bool | str | int | list[float]]:
         return {
             "mean_cycles_per_layer": self.mean_cycles_per_layer,
             "t_decode_mean_s": self.t_decode_mean_s,
@@ -194,19 +214,34 @@ class LatencyStats:
             "algorithm": self.algorithm,
             "buffer_time_estimate_s": self.buffer_time_estimate_s,
             "fixed_point_iterations": self.fixed_point_iterations,
+            "buffer_time_per_layer_s": list(self.buffer_time_per_layer_s),
             "backlog_ok": self.backlog_ok,
         }
 
     def with_buffer(
-        self, buffer_time_s: float, alpha_db_per_m: float, group_index: float, iterations: int
+        self,
+        buffer_time_s: float | Sequence[float],
+        alpha_db_per_m: float,
+        group_index: float,
+        iterations: int,
     ) -> LatencyStats:
-        """把 Δt 設為模擬實際使用的值（保留本批估計值）/ pin Δt to the value the simulation used."""
+        """把 Δt（單一值或每層一個）設為模擬實際使用的值（保留本批估計值）/ pin Δt (one value or one
+        per layer) to the value the simulation used."""
+        per = tuple(float(x) for x in np.atleast_1d(np.asarray(buffer_time_s, dtype=float)))
+        mean = per[0] if len(set(per)) == 1 else float(np.mean(per))
+        etas = {buffer_transmission(x, alpha_db_per_m, group_index) for x in per}
+        eta = (
+            etas.pop()
+            if len(etas) == 1
+            else float(np.mean([buffer_transmission(x, alpha_db_per_m, group_index) for x in per]))
+        )
         return replace(
             self,
             buffer_time_estimate_s=self.buffer_time_s,
-            buffer_time_s=buffer_time_s,
-            eta_buffer=buffer_transmission(buffer_time_s, alpha_db_per_m, group_index),
+            buffer_time_s=mean,
+            eta_buffer=eta,
             fixed_point_iterations=iterations,
+            buffer_time_per_layer_s=per,
         )
 
 
@@ -253,7 +288,9 @@ def latency_stats(
     waits = queue_waits(service, layer_period_s, layers)
     t_dec = model.t_fixed_s + service.reshape(-1, 1) + waits
     mean_t = float(t_dec.mean())
-    dt = float(np.mean([chain.buffer_time(float(x)) for x in t_dec.reshape(-1)]))
+    buf = np.vectorize(chain.buffer_time, otypes=[float])(t_dec)  # [S, layers]
+    dt = float(buf.mean())
+    per_layer = tuple(float(x) for x in buf.mean(axis=0))
     return LatencyStats(
         mean_cycles_per_layer=float(cyc.mean()),
         t_decode_mean_s=mean_t,
@@ -267,4 +304,5 @@ def latency_stats(
         mean_queue_wait_s=float(waits.mean()),
         final_queue_wait_s=float(waits[:, -1].mean()),
         algorithm=model.algorithm,
+        buffer_time_per_layer_s=per_layer,
     )

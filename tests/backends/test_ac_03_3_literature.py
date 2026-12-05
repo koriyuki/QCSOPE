@@ -10,7 +10,7 @@ import numpy as np
 import pytest
 from cp3_helpers import accepted_p1, backend, five_sigma, h_circuit
 
-from qcsope.analysis import ideal_settings, noise_budget
+from qcsope.analysis import ideal_settings, noise_budget, probability_metric
 from qcsope.backends.executor import pir_runtime
 from qcsope.hardware import ResolvedParam
 from qcsope.physics import ModeTransfer, build_component, component_params
@@ -45,7 +45,7 @@ def test_ac_03_3_deviation_is_explained_by_noise_budget(metric: object) -> None:
     fn = metric  # type: ignore[assignment]
     b = backend("p1", seed=7)
     qc = h_circuit()
-    nb = noise_budget(b, qc, fn, shots=None)  # type: ignore[arg-type]
+    nb = noise_budget(b, qc, probability_metric(fn), shots=None)  # type: ignore[arg-type]
     ideal_value = 0.0 if fn is _bias else 1.0
     assert nb.ideal.value == pytest.approx(ideal_value, abs=1e-9)
     deviation = nb.total.value - ideal_value

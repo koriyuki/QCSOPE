@@ -65,6 +65,22 @@ class FBQCLattice:
     def n_edges(self) -> int:
         return self.primal.n_edges + self.dual.n_edges
 
+    def fusion_layer(self) -> NDArray[np.int64]:
+        """每個 fusion 所在的時間層（由 syndrome 圖節點的時間座標）/ the time layer of each fusion
+        (from the time coordinate of its syndrome-graph node).
+
+        Returns:
+            int64[n_fusions]，值在 [0, rounds) / values in [0, rounds).
+        """
+        out = np.zeros(self.n_fusions, dtype=np.int64)
+        for g, fus in ((self.dual, self.dual_fusion), (self.primal, self.primal_fusion)):
+            shp = tuple(int(x) for x in g.shape)
+            node = np.asarray(g.edges[:, 0], dtype=np.int64)
+            ok = node < int(np.prod(shp))
+            t = np.unravel_index(node[ok], shp)[-1]
+            out[np.asarray(fus)[ok]] = np.asarray(t, dtype=np.int64)
+        return out
+
     def summary(self) -> dict[str, object]:
         return {
             "d": self.d,

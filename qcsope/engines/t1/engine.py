@@ -421,13 +421,17 @@ class T1Engine:
         qubits: Sequence[int],
         instr: KrausInstrument,
         allow: Callable[[str], bool] | None = None,
+        credit: Callable[[str], bool] | None = None,
     ) -> Outcome:
         """依 Kraus 機率抽樣並作用（輸出 qubit 數為 0：破壞性）/ sample and apply a destructive instrument.
 
         ``allow`` 給定時只在允許的結果中抽樣，``Outcome.weight`` 為允許結果的總機率（重要性抽樣，
-        對任何輸入態都無偏）。
+        對任何輸入態都無偏）。``credit`` 給定時權重改為 ``credit`` 結果的總機率（反事實：把
+        ``credit`` 中不被允許的結果當作允許的結果，例如 noise budget 的 ``fusion_failure`` 理想化）。
         With ``allow`` only allowed outcomes are sampled and ``Outcome.weight`` is their total
-        probability (importance sampling, unbiased for any input state).
+        probability (importance sampling, unbiased for any input state). With ``credit`` the weight is
+        the total probability of the ``credit`` outcomes instead (counterfactual: credited outcomes
+        outside ``allow`` count as allowed, e.g. the noise budget's ``fusion_failure`` idealization).
         """
         st = self.state
         if any(int(q) in st.erased for q in qubits):
@@ -452,6 +456,9 @@ class T1Engine:
                     self._drop(int(q))
                 return Outcome("none_allowed", (), 0.0, True, 0.0)
             weight = mass / total
+            if credit is not None:
+                cr = np.array([credit(lab) for lab in labels], dtype=bool)
+                weight = float(probs[cr & (probs > 0.0)].sum()) / total
             mask &= ok
             total = mass
         ps = np.where(mask, probs, 0.0)
@@ -496,6 +503,7 @@ class T1Engine:
         record: bool = False,
         condition_on_heralds: bool = False,
         condition_on_fusions: bool = False,
+        ideal_fusion: bool = False,
     ) -> T1Result:
         """執行 shots 條軌跡 / run ``shots`` trajectories.
 
@@ -514,7 +522,19 @@ class T1Engine:
         successes and non-erased measurements, giving each trajectory an importance weight
         w = Π P(allowed); accepted fraction = presurvival × mean w and the conditional distribution is
         w-weighted. Unbiased for any input state; meant for deep circuits with tiny success rates.
+
+        ``ideal_fusion=True``（需搭配 ``condition_on_fusions``）是 noise budget ``fusion_failure`` 群組
+        （spec §17，固有失敗）的反事實：fusion 權重改為「未 erasure」的機率，即把線性光學 Bell 量測的
+        固有失敗當作成功；損耗、雜訊與輸出狀態的模型不變。``ideal_fusion=True`` (with
+        ``condition_on_fusions``) is the counterfactual of the noise budget's ``fusion_failure`` group
+        (spec §17, intrinsic failure): the fusion weight becomes the probability of "not erased", i.e.
+        the intrinsic failure of the linear-optics Bell measurement counts as success; the loss, noise
+        and output-state models are unchanged.
         """
+        if ideal_fusion and not condition_on_fusions:
+            raise ValueError(
+                "ideal_fusion 需要 condition_on_fusions=True / ideal_fusion requires condition_on_fusions=True"
+            )
         if condition_on_fusions and not condition_on_heralds:
             raise SimulationError(
                 "SIM-E005",
@@ -550,7 +570,7 @@ class T1Engine:
         records: list[dict[str, Any]] = []
         for _ in range(n_sim):
             try:
-                bits, rec = self._trajectory(pattern, record, condition_on_fusions)
+                bits, rec = self._trajectory(pattern, record, condition_on_fusions, ideal_fusion)
             except _Abort as a:
                 aborts[a.reason] = aborts.get(a.reason, 0) + 1
                 continue
@@ -580,7 +600,7 @@ class T1Engine:
         )  # fmt: skip
 
     def _trajectory(
-        self, pattern: ExecutablePattern, record: bool, conditioned: bool = False
+        self, pattern: ExecutablePattern, record: bool, conditioned: bool = False, ideal_fusion: bool = False
     ) -> tuple[list[int], dict[str, Any]]:
         self.reset()
         env = pattern.sample_env(self.rng) if pattern.sample_env is not None else None
@@ -625,7 +645,12 @@ class T1Engine:
                 self._add(s.qubits, v[:, k])
             elif isinstance(s, FuseStep):
                 fi = pattern.fusion(s.key, env_for())
-                out = self.apply_instrument(s.qubits, fi, _fusion_success(fi) if conditioned else None)
+                out = self.apply_instrument(
+                    s.qubits,
+                    fi,
+                    _fusion_success(fi) if conditioned else None,
+                    _not_erased(fi) if ideal_fusion else None,
+                )
                 log_weight += _log(out.weight)
                 if out.erased:
                     raise _Abort("fusion_erased")
