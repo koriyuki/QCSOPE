@@ -33,6 +33,10 @@ def sellmeier_n(
     return out
 
 
+#: 視為無損（σ = 1）的 1 − σ² 上限 / largest 1 − σ² treated as lossless (σ = 1).
+_UNIT_GAP = 64.0 * float(np.finfo(np.float64).eps)
+
+
 def dilate_lossy(s: NDArray[np.complex128]) -> NDArray[np.complex128]:
     """收縮 S（m × m，σ_max ≤ 1）的 Sz.-Nagy 么正擴張 U（2m × 2m）：
     U = [[S, W D W†], [V D V†, −S†]]，S = W Σ V†，D = √(1 − Σ²)。
@@ -45,7 +49,13 @@ def dilate_lossy(s: NDArray[np.complex128]) -> NDArray[np.complex128]:
         raise ValueError("S must be square / S 須為方陣")
     w, sig, vh = np.linalg.svd(sq)
     sig = np.clip(sig, 0.0, 1.0)
-    d = np.sqrt(np.clip(1.0 - sig * sig, 0.0, None))
+    # √(1 − σ²) 在 σ → 1 時斜率發散：σ 的捨入誤差（不同 LAPACK 實作不同）會放大成 ~√ε 的差異。
+    # 1 − σ² ≤ _UNIT_GAP 時取 D = 0：U 的么正誤差只有 D² ≤ _UNIT_GAP，結果在各平台一致。
+    # √(1 − σ²) has an infinite slope as σ → 1, so rounding in σ (which differs between LAPACK
+    # builds) grows into ~√ε differences. For 1 − σ² ≤ _UNIT_GAP we take D = 0: U's unitarity error
+    # is then only D² ≤ _UNIT_GAP, and the result agrees across platforms.
+    gap = 1.0 - sig * sig
+    d = np.where(gap > _UNIT_GAP, np.sqrt(np.clip(gap, 0.0, None)), 0.0)
     v = vh.conj().T
     top = np.hstack([sq, (w * d) @ w.conj().T])
     bottom = np.hstack([(v * d) @ v.conj().T, -sq.conj().T])
