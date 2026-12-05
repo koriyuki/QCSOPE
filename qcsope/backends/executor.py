@@ -21,8 +21,12 @@ from __future__ import annotations
 
 import itertools
 import math
+import multiprocessing
+import os
+import time
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
+from typing import Literal
 
 import numpy as np
 from numpy.typing import NDArray
@@ -49,6 +53,7 @@ __all__ = [
     "environment_samples",
     "exact_outcomes",
     "pir_runtime",
+    "resolve_workers",
     "sample_events",
     "shot_period",
     "simulate_events",
@@ -419,24 +424,76 @@ def environment_samples(
     return out
 
 
+def _simulate_batch(
+    job: tuple[RealizedDevice, PhysicalIR, EnvironmentSample, ExecutionSettings, int, int, int, float],
+) -> tuple[EventBatch, float, tuple[str, ...]]:
+    """一個環境批次：物理 → 抽樣（模組頂層，供 spawn 的 worker 使用）/ one environment batch:
+    physics → sampling (module level, so spawned workers can import it)."""
+    from qcsope.rng import make_generator
+
+    rd, pir, env, settings, n_b, seed, b, period = job
+    phys = batch_physics(rd, pir, env, settings)
+    events = sample_events(phys, n_b, make_generator(seed, (2, b)), period)
+    return events, phys.truncated_weight, tuple(phys.effects)
+
+
+#: ``workers="auto"`` 只在第一批的物理計算超過這個時間時才開 worker（spawn 本身約需數秒）/
+#: ``workers="auto"`` starts workers only when the first batch's physics takes longer (spawning
+#: itself costs seconds).
+AUTO_PARALLEL_MIN_BATCH_S = 2.0
+
+
+def resolve_workers(workers: int | Literal["auto"], n_jobs: int, first_job_s: float) -> int:
+    """實際使用的 worker 數 / the number of workers actually used.
+
+    Raises:
+        ValueError: ``workers`` 不是正整數或 ``"auto"`` / not a positive integer or ``"auto"``.
+    """
+    if workers == "auto":
+        if first_job_s < AUTO_PARALLEL_MIN_BATCH_S:
+            return 1
+        return max(1, min(os.cpu_count() or 1, n_jobs))
+    if isinstance(workers, bool) or not isinstance(workers, int | np.integer) or workers < 1:
+        raise ValueError(
+            f"workers must be a positive integer or 'auto' (got {workers!r}) / workers 必須為正整數或 'auto'"
+        )
+    return max(1, min(int(workers), n_jobs))
+
+
 def simulate_events(
-    rd: RealizedDevice, pir: PhysicalIR, n_shots: int, seed: int, settings: ExecutionSettings
+    rd: RealizedDevice,
+    pir: PhysicalIR,
+    n_shots: int,
+    seed: int,
+    settings: ExecutionSettings,
+    workers: int | Literal["auto"] = 1,
 ) -> tuple[EventBatch, float, tuple[str, ...], int]:
     """完整的 T0 事件模擬（環境批次 → 物理 → 抽樣）/ full T0 event simulation.
+
+    環境批次彼此獨立（每批有自己的 SeedSequence 子串流），所以可以用 ``multiprocessing``（spawn，
+    Windows 安全）平行計算；結果與 worker 數無關，位元相同（spec §12.2）。
+    Environment batches are independent (each has its own SeedSequence child stream), so they run in
+    parallel with ``multiprocessing`` (spawn, Windows-safe); the result is bit-identical for any number
+    of workers (spec §12.2).
+
+    Args:
+        workers: worker 程序數；``"auto"`` 在第一批夠慢時用 ``min(CPU 數, 批數)`` / worker processes;
+            ``"auto"`` uses ``min(CPUs, batches)`` when the first batch is slow enough.
 
     Returns:
         (事件, 最大截斷權重, 效應, 環境批數) / (events, max truncated weight, effects, env batches).
     """
-    from qcsope.rng import make_generator
-
     period = shot_period(pir)
-    batches: list[EventBatch] = []
-    trunc = 0.0
-    effects: set[str] = set()
     envs = environment_samples(rd, pir, int(n_shots), seed, settings)
-    for b, (n_b, env) in enumerate(envs):
-        phys = batch_physics(rd, pir, env, settings)
-        trunc = max(trunc, phys.truncated_weight)
-        effects |= set(phys.effects)
-        batches.append(sample_events(phys, n_b, make_generator(seed, (2, b)), period))
-    return EventBatch.concatenate(batches), trunc, tuple(sorted(effects)), len(envs)
+    jobs = [(rd, pir, env, settings, n_b, seed, b, period) for b, (n_b, env) in enumerate(envs)]
+    t0 = time.perf_counter()
+    outs = [_simulate_batch(jobs[0])]
+    n_workers = resolve_workers(workers, len(jobs) - 1, time.perf_counter() - t0)
+    if n_workers > 1:
+        with multiprocessing.get_context("spawn").Pool(n_workers) as pool:
+            outs.extend(pool.map(_simulate_batch, jobs[1:]))
+    else:
+        outs.extend(_simulate_batch(j) for j in jobs[1:])
+    trunc = max(o[1] for o in outs)
+    effects = sorted({e for o in outs for e in o[2]})
+    return EventBatch.concatenate([o[0] for o in outs]), trunc, tuple(effects), len(envs)

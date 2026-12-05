@@ -29,11 +29,11 @@ from qcsope.compiler.pattern import MeasurementPattern, build_pattern, needs_fee
 from qcsope.compiler.pir import Instruction, LogicalBit, PhysicalIR, StaticSetting
 from qcsope.compiler.plan import (
     CandidatePath,
-    CompileContext,
     CostVector,
     FBQCPathGenerator,
     InstrumentCostModel,
     OpParts,
+    PathSearchContext,
     PathSelector,
     PhysicalPlan,
     combine_costs,
@@ -106,7 +106,7 @@ def _frontend(circuit: QuantumCircuit | LogicalIR) -> LogicalIR:
 
 
 def _candidates(
-    parts: list[OpParts], ctx: CompileContext, gen: FBQCPathGenerator
+    parts: list[OpParts], ctx: PathSearchContext, gen: FBQCPathGenerator
 ) -> list[list[CandidatePath]]:
     return [list(gen.candidates(op, ctx)) for op in parts if not op.empty]
 
@@ -114,7 +114,7 @@ def _candidates(
 def solve_multiplexing(
     parts: list[OpParts],
     chosen: tuple[CandidatePath, ...],
-    ctx: CompileContext,
+    ctx: PathSearchContext,
     model: InstrumentCostModel,
     target: float,
 ) -> tuple[int, float]:
@@ -189,7 +189,7 @@ def compile_mbqc(
     parts = op_parts(pattern, owner)
     auto = opts.multiplexing == "auto"
     m0 = 1 if auto else int(opts.multiplexing)
-    ctx = CompileContext(known, opts, pattern, mods, inv, m0)
+    ctx = PathSearchContext(known, opts, pattern, mods, inv, m0)
     model = InstrumentCostModel(opts.cost_model_tier)
     gen = FBQCPathGenerator(model)
     selector = PathSelector(inv.counts())
