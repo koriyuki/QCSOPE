@@ -89,7 +89,6 @@ def runs_v2(runs_dir: Path, tmp_path_factory: pytest.TempPathFactory) -> Path:
         calibration_report,
         experiments_doc,
         qec_doc,
-        qec_provenance_doc,
         write_document_bundle,
         write_run_bundle,
     )
@@ -111,7 +110,7 @@ def runs_v2(runs_dir: Path, tmp_path_factory: pytest.TempPathFactory) -> Path:
         "qec-p2",
         "qec",
         {**rd.manifest_fields(), "tier": "T2", "abstraction_level": "syndrome"},
-        {"qec": q, "provenance": qec_provenance_doc(q)},
+        {"qec": q},
         name="qec memory d=3",
     )
     qec_dir = tmp_path_factory.mktemp("qec-model")

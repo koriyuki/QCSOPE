@@ -70,6 +70,7 @@ from qcsope.hardware.overlays import Overlay
 from qcsope.physics.env_model import EnvironmentModel
 from qcsope.physics.environment import EnvironmentSample
 from qcsope.physics.models import model_validity_warnings
+from qcsope.provenance.manifest import run_manifest
 from qcsope.provenance.version import qcsope_version
 from qcsope.results import B1_LABEL_EN, B1_LABEL_ZH, Result
 from qcsope.results.decode import decode_events
@@ -396,7 +397,7 @@ class VirtualBackend(QuantumBackend):
             "tier": "T1",
             "route": "fbqc",
             "abstraction_level": "physical",
-            "platform": self.platform,
+            "device_platform": self.platform,
             "seed": run_seed,
             "shots": int(shots),
             "sampling": mode,
@@ -430,8 +431,19 @@ class VirtualBackend(QuantumBackend):
         if res.weights is not None:
             sq = res.weights_sq or {}
             weights = {k: (float(w), float(sq.get(k, 0.0))) for k, w in res.weights.items()}
-        traces = op_traces(prog, rd, mods=self.module_instruments(), independence_assumptions=ind)
-        return Result(decoded, manifest, None, pir.to_json(), weights=weights, op_traces=traces)
+        used: dict[str, Any] = {}
+        traces = op_traces(
+            prog, rd, mods=self.module_instruments(), independence_assumptions=ind, instruments=used
+        )
+        return Result(
+            decoded,
+            run_manifest(manifest),
+            None,
+            pir.to_json(),
+            weights=weights,
+            op_traces=traces,
+            instruments=used,
+        )
 
     def _instance(self, seed: int) -> VirtualBackend:
         """同一裝置的另一個實體（製程抽樣 seed 不同），控制模型不變（供模型不確定度使用）。
@@ -599,12 +611,14 @@ class VirtualBackend(QuantumBackend):
                 )
             prog = compile_architecture(program, self.model)
         run_seed = self.seed if seed is None else int(seed)
-        res = run_architecture(prog, self.realized, int(shots), run_seed, {"platform": self.platform})
+        res = run_architecture(prog, self.realized, int(shots), run_seed, {"device_platform": self.platform})
         fixed = prog
 
         def rerun(k: int) -> Result:
             inst = self._instance(k)
-            return run_architecture(fixed, inst.realized, int(shots), run_seed, {"platform": self.platform})
+            return run_architecture(
+                fixed, inst.realized, int(shots), run_seed, {"device_platform": self.platform}
+            )
 
         return Job(dataclasses.replace(res, rerun=rerun))
 
@@ -672,7 +686,7 @@ class VirtualBackend(QuantumBackend):
             "compiler_version": COMPILER_VERSION,
             "tier": self.tier,
             "abstraction_level": "physical",
-            "platform": self.platform,
+            "device_platform": self.platform,
             "platform_label": f"{B1_LABEL_ZH} / {B1_LABEL_EN}" if self.platform == "B1" else None,
             "seed": run_seed,
             "shots": int(shots),
@@ -690,7 +704,13 @@ class VirtualBackend(QuantumBackend):
             **extra,
         }
         traces = op_traces(traced, rd) if traced is not None else ()
-        res = Result(decoded, manifest, events if self.keep_events else None, pir.to_json(), op_traces=traces)
+        res = Result(
+            decoded,
+            run_manifest(manifest),
+            events if self.keep_events else None,
+            pir.to_json(),
+            op_traces=traces,
+        )
         return Job(res)
 
     def get_results(self, job: Job) -> Result:

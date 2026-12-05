@@ -11,14 +11,15 @@ empty — write ``none`` with a justification when nothing is lost.
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+import math
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
 from typing import Any, Literal
 
 from qcsope.hardware import ResolvedParam
 from qcsope.provenance.vocabulary import check_discarded, check_effects
 
-__all__ = ["TIER_ORDER", "ApproximationStep", "ProvenanceTrace"]
+__all__ = ["TIER_ORDER", "ApproximationStep", "ProvenanceTrace", "summarize_traces"]
 
 TIER_ORDER = ("physics", "T0", "T1", "T2", "T3")
 
@@ -143,7 +144,7 @@ class ProvenanceTrace:
             tuple(
                 ResolvedParam(
                     str(p["path"]),
-                    float(p["value_si"]),
+                    math.nan if p["value_si"] is None else float(p["value_si"]),  # null = NaN（嚴格 JSON）
                     None if p.get("uncertainty_si") is None else float(p["uncertainty_si"]),
                     p["source_layer"],
                     str(p.get("source_ref", "")),
@@ -197,3 +198,20 @@ class ProvenanceTrace:
             + (", ".join(self.independence_assumptions) or "none")
         )
         return "\n".join(lines)
+
+
+def summarize_traces(traces: Iterable[ProvenanceTrace]) -> dict[str, Any]:
+    """所有 trace 的元件、效應與各層丟棄的資訊 / components, effects and discarded info per tier."""
+    comps: set[str] = set()
+    effects: set[str] = set()
+    discarded: dict[str, set[str]] = {}
+    for t in traces:
+        comps.update(t.components)
+        effects.update(t.effects_included)
+        for a in t.approximations:
+            discarded.setdefault(f"{a.from_tier}→{a.to_tier}", set()).update(a.discarded)
+    return {
+        "components": sorted(comps),
+        "effects_included": sorted(effects),
+        "discarded": {k: sorted(v) for k, v in discarded.items()},
+    }

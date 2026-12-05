@@ -150,4 +150,4 @@ def test_ac_03_3_b1_literature_heralding_and_label() -> None:
     frac = res.shot_classes["aborted_herald"] / shots
     assert abs(frac - no_herald) <= five_sigma(no_herald, shots)
     assert res.platform_label == f"{B1_LABEL_ZH} / {B1_LABEL_EN}"
-    assert res.manifest["platform"] == "B1"
+    assert res.manifest["device_platform"] == "B1"

@@ -246,7 +246,7 @@ _DECODERS = ("uf", "mwpm", "lookup")
 
 def _cmd_qec(args: argparse.Namespace) -> int:
     from qcsope.dashboard.bundle import write_document_bundle
-    from qcsope.dashboard.reports import qec_doc, qec_provenance_doc
+    from qcsope.dashboard.reports import qec_doc
     from qcsope.qec import LookupDecoder, MWPMDecoder, UnionFindDecoder
     from qcsope.qec.decoders import Decoder
 
@@ -268,7 +268,7 @@ def _cmd_qec(args: argparse.Namespace) -> int:
         rid,
         "qec",
         {**rd.manifest_fields(), "tier": "T2", "abstraction_level": "syndrome", "shots": shots},
-        {"qec": doc, "provenance": qec_provenance_doc(doc)},
+        {"qec": doc},
         name=f"qec memory d={args.d}",
     )
     pl = doc["result"]["p_logical"]

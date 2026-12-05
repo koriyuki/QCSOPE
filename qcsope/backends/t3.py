@@ -26,6 +26,7 @@ from qcsope.engines.t3.entry import t3_engine
 from qcsope.frontend import LogicalIR, QuantumCircuit
 from qcsope.hardware import RealizedDevice
 from qcsope.logical import LogicalErrorModel, build_logical_error_model, lower_ir, op_cost
+from qcsope.provenance.manifest import run_manifest
 from qcsope.provenance.trace import ProvenanceTrace
 from qcsope.provenance.version import qcsope_version
 from qcsope.results import DecodedShots, Result
@@ -90,12 +91,11 @@ def run_t3(
     res = model.total_resources(low)
     manifest: dict[str, Any] = {
         **rd.manifest_fields(),
-        "schema": "qcsope.run_manifest/0.1",
         "qcsope_version": qcsope_version(),
         "tier": "T3",
         "abstraction_level": "logical",
         "source": "simulation",
-        "platform": platform,
+        "device_platform": platform,
         "seed": int(seed),
         "shots": int(shots),
         "circuit": ir.name,
@@ -113,4 +113,4 @@ def run_t3(
         "wall_time_s": time.perf_counter() - t0,
         "simulated_machine_time_s": int(shots) * res.machine_time_s,
     }
-    return Result(decoded, manifest, None, None, op_traces=_op_traces(model, ir, low, origin))
+    return Result(decoded, run_manifest(manifest), None, None, op_traces=_op_traces(model, ir, low, origin))

@@ -41,6 +41,7 @@ from qcsope.experiment.core import Experiment
 from qcsope.frontend import LogicalIR, QuantumCircuit
 from qcsope.hardware import Device, RealizedDevice, load_device
 from qcsope.hardware.overlays import Overlay
+from qcsope.provenance.manifest import run_manifest
 from qcsope.provenance.version import qcsope_version
 from qcsope.results import B1_LABEL_EN, B1_LABEL_ZH, Result
 from qcsope.results.decode import DecodedShots, decode_events
@@ -243,7 +244,8 @@ class RealBackend(QuantumBackend):
             "abstraction_level": "physical",
             "twin_level": ident.get("twin_level", "real"),
             "lab": ident,
-            "platform": self.platform,
+            "device_platform": self.platform,
+            "source": "lab",
             "platform_label": f"{B1_LABEL_ZH} / {B1_LABEL_EN}" if self.platform == "B1" else None,
             "seed": seed,
             "shots": int(shots),
@@ -252,10 +254,11 @@ class RealBackend(QuantumBackend):
             "circuit": name,
             "pir_sha256": hashlib.sha256(pir.dumps().encode("utf-8")).hexdigest(),
             "wall_time_s": time.perf_counter() - t0,
+            "simulated_machine_time_s": int(shots) * shot_period(pir),
         }
         # 實驗室結果的 trace 依控制系統的模型（真實機器的參數未知）/ lab traces use the control model
         traces = op_traces(prog, model) if prog is not None else ()
-        return Job(Result(decoded, manifest, stream, pir.to_json(), op_traces=traces))
+        return Job(Result(decoded, run_manifest(manifest), stream, pir.to_json(), op_traces=traces))
 
     def get_results(self, job: Job) -> Result:
         return job.result()

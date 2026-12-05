@@ -31,6 +31,7 @@ from qcsope.frontend import LogicalIR, QuantumCircuit
 from qcsope.hardware import RealizedDevice
 from qcsope.physics.env_model import EnvironmentModel
 from qcsope.physics.environment import EnvironmentSample
+from qcsope.provenance.manifest import run_manifest
 from qcsope.provenance.version import qcsope_version
 from qcsope.results import Result
 from qcsope.results.decode import DecodedShots
@@ -147,7 +148,7 @@ def run_architecture(
     }
     return Result(
         decoded,
-        manifest,
+        run_manifest(manifest),
         None,
         pir.to_json(),
         exact=dict(zip(keys, (float(x) for x in p), strict=True)),
