@@ -32,7 +32,7 @@ from qcsope.frontend import LogicalIR, QuantumCircuit
 from qcsope.frontend.ir import LogicalOp
 from qcsope.hardware import RealizedDevice
 from qcsope.physics import NOMINAL_ENVIRONMENT, build_component, component_params
-from qcsope.physics.base import DetectorResponse, SourceEmission
+from qcsope.physics.base import DetectorPOVM, SourceEmission
 from qcsope.physics.env_model import EnvironmentModel
 from qcsope.provenance.trace import ProvenanceTrace
 
@@ -315,7 +315,7 @@ def _compile(
     slot_s = 1.0 / known.device.f_rep_hz if known.device.f_rep_hz else 12.5e-9
     for det in (*layout.detectors, *layout.heralds):
         resp = nb.action(det)
-        assert isinstance(resp, DetectorResponse)
+        assert isinstance(resp, DetectorPOVM)
         width = max(opts.detection_window_s, 10.0 * resp.jitter_sigma_s)
         t_arr = emission.emission_delay_s + arrival.get(det, 0.0)
         slot = int(t_arr // slot_s)

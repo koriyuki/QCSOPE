@@ -45,7 +45,7 @@ from qcsope.compiler.pir import Instruction, PhysicalIR, StaticSetting
 from qcsope.engines.t0.network import NetworkBuilder
 from qcsope.errors import BackendError
 from qcsope.hardware import RealizedDevice
-from qcsope.physics.base import DetectorResponse
+from qcsope.physics.base import DetectorPOVM
 from qcsope.physics.env_model import EnvironmentModel
 from qcsope.results.events import EventBatch
 from qcsope.rng import make_generator
@@ -195,7 +195,7 @@ class SimulatedLab:
         out = {}
         for cid in nb.detectors():
             resp = nb.action(cid)
-            assert isinstance(resp, DetectorResponse)
+            assert isinstance(resp, DetectorPOVM)
             out[cid] = resp.dark_count_rate_hz
         return out
 

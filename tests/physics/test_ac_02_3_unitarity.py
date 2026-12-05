@@ -20,7 +20,7 @@ from qcsope.physics import (
 )
 
 CASES = catalogue()
-NON_LINEAR_OPTICAL = {"qd_single_photon_source", "spdc_source", "snspd", "spad"}
+NON_LINEAR_OPTICAL = {"qd_single_photon_source", "spdc_source", "pulsed_laser", "snspd", "spad"}
 IDS = [f"{t}-{f}" for t, f, *_ in CASES]
 
 
@@ -37,7 +37,7 @@ def test_ac_02_3_catalogue_covers_every_model_and_level() -> None:
     covered = {(t, f) for t, f, *_ in CASES}
     for name, cls in MODEL_REGISTRY.items():
         if name in NON_LINEAR_OPTICAL:
-            continue  # 光源與探測器不是 ModeTransfer / sources and detectors are not ModeTransfers
+            continue  # 光源、雷射時脈與探測器不是 ModeTransfer / sources, the laser clock and detectors are not ModeTransfers
         spec = get_spec(name)
         if spec is not None and spec.architecture != "photonic":
             continue  # CP15 plugin 的物質系統模型回傳 Hamiltonian / plug-in matter models return Hamiltonians

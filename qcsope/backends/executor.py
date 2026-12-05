@@ -35,7 +35,7 @@ from qcsope.engines.t0.wavepacket import ExponentialWavepacket, overlap
 from qcsope.errors import BackendError
 from qcsope.hardware import RealizedDevice, RuntimeState
 from qcsope.hardware.thermal import crosstalk_environment
-from qcsope.physics.base import DetectorResponse, SourceEmission
+from qcsope.physics.base import DetectorPOVM, SourceEmission
 from qcsope.physics.detectors.dynamics import apply_memory
 from qcsope.physics.env_model import EnvironmentModel
 from qcsope.physics.environment import EnvironmentSample
@@ -99,7 +99,7 @@ class BatchPhysics:
     occupations: NDArray[np.int64]
     probabilities: NDArray[np.float64]
     truncated_weight: float
-    responses: Mapping[str, DetectorResponse]
+    responses: Mapping[str, DetectorPOVM]
     arrival_s: Mapping[str, float]
     windows: Mapping[str, tuple[float, float]]
     effects: tuple[str, ...] = ()
@@ -190,10 +190,10 @@ def batch_physics(
         starts.extend(PortMode(f"{sid}.{m}", em.polarization.get(m, "")) for m in em.modes_out)
     windows = pir.windows()
     net = nb.network(starts)
-    responses: dict[str, DetectorResponse] = {}
+    responses: dict[str, DetectorPOVM] = {}
     for d in sorted({lab.split(":", 1)[0] for lab in net.modes_out} | set(windows)):
         r = nb.action(d)
-        if not isinstance(r, DetectorResponse):
+        if not isinstance(r, DetectorPOVM):
             raise BackendError("BACK-E002", f"{d} 不是探測器", f"{d} is not a detector")
         responses[d] = r
     # 光源組態的笛卡兒積 / Cartesian product of source configurations

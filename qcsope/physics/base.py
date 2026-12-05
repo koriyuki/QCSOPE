@@ -19,24 +19,30 @@ from __future__ import annotations
 
 import math
 from abc import ABC, abstractmethod
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
-from typing import ClassVar
+from typing import TYPE_CHECKING, ClassVar
 
 import numpy as np
 from numpy.typing import NDArray
 
-from qcsope.errors import PhysicsError
+from qcsope.errors import PhysicsError, QHDLError
 from qcsope.hardware import Diagnostic, ResolvedParam
-from qcsope.hardware.registry import ValidityDomain
+from qcsope.hardware.registry import ValidityDomain, get_spec
 from qcsope.physics.environment import EnvironmentSample
 from qcsope.provenance.vocabulary import check_effects
 
+if TYPE_CHECKING:
+    from qcsope.hardware.registry import ComponentSpec, FieldSpec
+
 __all__ = [
     "T_REF_K",
+    "CalibrationData",
+    "CalibrationRecord",
     "ClassicalTiming",
     "ComponentAction",
-    "DetectorResponse",
+    "DetectorPOVM",
+    "Geometry",
     "Hamiltonian",
     "ModeTransfer",
     "ParamMap",
@@ -132,7 +138,7 @@ class SourceEmission:
 
 
 @dataclass(frozen=True, slots=True)
-class DetectorResponse:
+class DetectorPOVM:
     """單光子探測器的 POVM 與時間響應（spec §7.12）/ detector POVM and timing response.
 
     Π_off(n) = (1 − p_d)(1 − η)^n，p_d = R_dc · t_window；PNR：
@@ -283,7 +289,65 @@ class ClassicalTiming:
     cycles: tuple[float, float, float] = (math.nan, math.nan, math.nan)
 
 
-ComponentAction = ModeTransfer | SourceEmission | DetectorResponse | Hamiltonian | ClassicalTiming
+ComponentAction = ModeTransfer | SourceEmission | DetectorPOVM | Hamiltonian | ClassicalTiming
+
+#: 視為幾何的量綱 / dimensions treated as geometry
+_GEOMETRY_DIMENSIONS = frozenset({"length", "angle"})
+#: 量綱為長度或角度、但描述的不是元件形狀的參數（波長、耦合衰減長度、旋轉台精度）
+#: length/angle-dimensioned parameters that do not describe the component's shape
+_NON_GEOMETRIC = frozenset({"decay_length", "resolution", "repeatability_sigma"})
+_NUMERIC_KINDS = frozenset({"quantity", "dimensionless", "distribution", "int"})
+#: 優先序高於 calibration 的來源層（spec §6.3、§18）/ layers that take precedence over calibration
+_ABOVE_CALIBRATION = frozenset({"runtime", "experiment"})
+
+
+@dataclass(frozen=True, slots=True)
+class Geometry:
+    """元件幾何（spec §6.5 ``get_geometry``）/ component geometry.
+
+    Attributes:
+        component_id: 元件 id。
+        dimensions: 長度與角度類 design 參數的有效值（SI：m、rad）/ effective length- and angle-
+            dimensioned design parameters (SI).
+        ports: 埠名稱（依註冊表順序）/ port names in registry order.
+    """
+
+    component_id: str
+    dimensions: Mapping[str, float]
+    ports: tuple[str, ...]
+
+
+@dataclass(frozen=True, slots=True)
+class CalibrationData:
+    """一組校正量測（spec §6.5 ``calibrate``）/ one set of calibration measurements.
+
+    Attributes:
+        values: calibration 欄位名 → 量測值（SI）/ calibration field → measured value (SI).
+        uncertainties: 同鍵的 1σ 不確定度（SI，選填）/ 1-sigma uncertainties (SI, optional).
+        source: 資料來源（檔案、程序名稱）/ data source (file, routine name).
+    """
+
+    values: Mapping[str, float]
+    uncertainties: Mapping[str, float] = field(default_factory=dict)
+    source: str = ""
+
+
+@dataclass(frozen=True, slots=True)
+class CalibrationRecord:
+    """``calibrate`` 的結果：寫入的 calibration 參數與被取代的舊值。
+    Result of ``calibrate``: the calibration parameters written and the values they replaced.
+
+    Attributes:
+        component_id: 元件 id。
+        values: 參數名 → 新的有效值（``source_layer == "calibration"``）/ new effective values.
+        previous: 參數名 → 校正前的有效值（無則 None）/ effective values before calibration.
+        source: 同 :attr:`CalibrationData.source`。
+    """
+
+    component_id: str
+    values: Mapping[str, ResolvedParam]
+    previous: Mapping[str, ResolvedParam | None]
+    source: str
 
 
 class PhysicalComponent(ABC):
@@ -313,8 +377,185 @@ class PhysicalComponent(ABC):
         self.id = component_id
         self.fidelity = fidelity
         self.settings: Mapping[str, str] = dict(settings or {})
+        self._param_loader: Callable[[], Mapping[str, ResolvedParam]] | None = None
+        self._params: dict[str, ResolvedParam] | None = None
+        self._templates: Mapping[str, str] = {}
+
+    # -- parameter binding ---------------------------------------------------------------------
+    def bind(
+        self,
+        loader: Callable[[], Mapping[str, ResolvedParam]],
+        templates: Mapping[str, str] | None = None,
+    ) -> PhysicalComponent:
+        """綁定此元件的有效參數來源（§6.3 解析結果），第一次讀取時才求值。
+        Bind the source of this component's effective parameters (§6.3), evaluated on first use.
+
+        ``templates`` 把參數前綴（例如 ``"cross_section."``）對應到該 template 的型別，供
+        :meth:`get_geometry` 找到 template 參數的欄位規格。
+        ``templates`` maps parameter prefixes (e.g. ``"cross_section."``) to template types so that
+        :meth:`get_geometry` can find the field spec of template parameters.
+
+        ``build_component`` 以 ``component_params(rd, id)`` 綁定；之後
+        :meth:`set_control_parameters` 與 :meth:`calibrate` 修改的是這份綁定的參數。
+        ``build_component`` binds ``component_params(rd, id)``; :meth:`set_control_parameters` and
+        :meth:`calibrate` then update this bound map.
+        """
+        self._param_loader = loader
+        self._params = None
+        self._templates = dict(templates or {})
+        return self
+
+    def parameters(self) -> ParamMap:
+        """綁定的有效參數（含 set_control / calibrate 的更新），可直接傳給 ``derive_dynamics``。
+        The bound effective parameters (incl. set_control / calibrate updates), ready for
+        ``derive_dynamics``.
+
+        Raises:
+            PhysicsError: PHYS-E001，元件未綁定裝置參數 / the component is not bound to a device.
+        """
+        if self._params is None:
+            if self._param_loader is None:
+                raise PhysicsError(
+                    "PHYS-E001",
+                    f"{self.type_name} '{self.id}' 未綁定裝置參數；請用 build_component(rd, id) 建立",
+                    f"{self.type_name} '{self.id}' has no bound device parameters; "
+                    "build it with build_component(rd, id)",
+                )
+            self._params = dict(self._param_loader())
+        return dict(self._params)
 
     # -- spec §6.5 interface -------------------------------------------------------------------
+    @property
+    def spec(self) -> ComponentSpec:
+        """此型別的註冊表規格（spec §6.4）/ the registry spec of this type."""
+        sp = get_spec(self.type_name)
+        if sp is None:
+            raise QHDLError(
+                "QHDL-E001",
+                f"型別 '{self.type_name}' 不在註冊表中",
+                f"type '{self.type_name}' is not in the registry",
+            )
+        return sp
+
+    def _numeric_params(self, fields: Mapping[str, FieldSpec]) -> dict[str, FieldSpec]:
+        return {f.param or name: f for name, f in fields.items() if f.kind in _NUMERIC_KINDS}
+
+    def _design_field(self, key: str) -> FieldSpec | None:
+        """參數 ``key`` 的 design 欄位規格（穿透 template）/ design field spec of ``key`` (via templates)."""
+        prefix = max((p for p in self._templates if key.startswith(p)), key=len, default="")
+        sp = get_spec(self._templates[prefix]) if prefix else self.spec
+        if sp is None:
+            return None
+        return self._numeric_params(sp.design_fields).get(key[len(prefix) :])
+
+    def get_geometry(self) -> Geometry:
+        """長度與角度類、描述元件形狀的 design 參數（SI，含 template）與埠名稱。
+        Length- and angle-dimensioned design parameters that describe the component's shape (SI,
+        templates included) and the port names.
+
+        波長類參數（名稱含 ``wavelength``）與 :data:`_NON_GEOMETRIC` 雖有長度或角度量綱，但不是幾何。
+        Wavelengths (names containing ``wavelength``) and :data:`_NON_GEOMETRIC` have a length or angle
+        dimension but are not geometry.
+        """
+        dims: dict[str, float] = {}
+        for key, rp in sorted(self.parameters().items()):
+            leaf = key.rsplit(".", 1)[-1]
+            fs = self._design_field(key)
+            if (
+                fs is not None
+                and fs.dimension in _GEOMETRY_DIMENSIONS
+                and "wavelength" not in leaf
+                and leaf not in _NON_GEOMETRIC
+            ):
+                dims[key] = rp.value_si
+        return Geometry(self.id, dims, tuple(port.name for port in self.spec.ports))
+
+    def get_material_parameters(self) -> Mapping[str, float]:
+        """幾何與控制量以外的全部數值參數（SI）：材料、效率、損耗、校正值等。
+        Every numeric parameter that is neither geometry nor a control (SI): material constants,
+        efficiencies, losses, calibrated values."""
+        sp = self.spec
+        excluded = set(self.get_geometry().dimensions) | set(self._numeric_params(sp.runtime_fields))
+        return {p: r.value_si for p, r in sorted(self.parameters().items()) if p not in excluded}
+
+    def get_control_parameters(self) -> Mapping[str, float]:
+        """runtime 層的控制量目前的有效值（SI）/ current effective values of runtime controls (SI)."""
+        controls = self._numeric_params(self.spec.runtime_fields)
+        return {p: r.value_si for p, r in sorted(self.parameters().items()) if p in controls}
+
+    def _checked(
+        self, layer: str, fields: Mapping[str, FieldSpec], name: str, value: float, code: str
+    ) -> str:
+        by_param = self._numeric_params(fields)
+        fs = fields.get(name) or by_param.get(name)
+        if fs is None or fs.kind not in _NUMERIC_KINDS:
+            raise QHDLError(
+                code,
+                f"{self.id}.{name} 不是 {self.type_name} 的 {layer} 數值欄位（可用：{sorted(by_param)}）",
+                f"{self.id}.{name} is not a numeric {layer} field of {self.type_name} "
+                f"(allowed: {sorted(by_param)})",
+            )
+        v = float(value)
+        if not math.isfinite(v) or (fs.physical is not None and not fs.physical[0] <= v <= fs.physical[1]):
+            raise QHDLError(
+                "QHDL-E006",
+                f"{self.id}.{name} = {v:.6g} 不是物理值（允許 {fs.physical}）",
+                f"{self.id}.{name} = {v:.6g} is not a physical value (allowed {fs.physical})",
+            )
+        return fs.param or name
+
+    def set_control_parameters(self, values: Mapping[str, float]) -> None:
+        """寫入 runtime 控制量（SI）；全部檢查通過才寫入。
+        Write runtime controls (SI); nothing is written unless every value passes.
+
+        Raises:
+            QHDLError: QHDL-E013，不是此型別的 runtime 欄位 / not a runtime field of this type;
+                QHDL-E006，非有限或超出物理範圍 / non-finite or outside the physical range.
+        """
+        fields = self.spec.runtime_fields
+        checked = {self._checked("runtime", fields, n, v, "QHDL-E013"): float(v) for n, v in values.items()}
+        params = dict(self.parameters())
+        for p, v in checked.items():
+            params[p] = ResolvedParam(f"{self.id}.{p}", v, None, "runtime", "set_control_parameters")
+        self._params = dict(params)
+
+    def calibrate(self, measurements: CalibrationData) -> CalibrationRecord:
+        """把量測值寫成 calibration 層參數（優先序 runtime ≻ calibration，spec §6.3）。
+        Write measurements as calibration-layer parameters (precedence runtime ≻ calibration, §6.3).
+
+        已有 runtime（或實驗注入）值的參數仍以該值為有效值；記錄中的 ``values`` 是 calibration 層的新值。
+        A parameter with a runtime (or injected experiment) value keeps that value effective;
+        ``values`` holds the new calibration-layer values.
+
+        Raises:
+            QHDLError: QHDL-E012，不是此型別的 calibration 欄位 / not a calibration field;
+                QHDL-E006，非有限或超出物理範圍 / non-finite or outside the physical range.
+        """
+        fields = self.spec.calibration_fields
+        checked = {
+            n: (self._checked("calibration", fields, n, v, "QHDL-E012"), float(v))
+            for n, v in measurements.values.items()
+        }
+        for n, u in measurements.uncertainties.items():
+            if n not in checked or not (math.isfinite(u) and u >= 0.0):
+                raise QHDLError(
+                    "QHDL-E006",
+                    f"{self.id}.{n} 的不確定度 {u!r} 無效或沒有對應的量測值",
+                    f"uncertainty {u!r} of {self.id}.{n} is invalid or has no matching value",
+                )
+        params = dict(self.parameters())
+        new: dict[str, ResolvedParam] = {}
+        previous: dict[str, ResolvedParam | None] = {}
+        for n, (p, v) in checked.items():
+            unc = measurements.uncertainties.get(n)
+            rec = ResolvedParam(f"{self.id}.{p}", v, unc, "calibration", measurements.source)
+            previous[p] = params.get(p)
+            new[p] = rec
+            if params.get(p) is None or params[p].source_layer not in _ABOVE_CALIBRATION:
+                params[p] = rec
+        self._params = dict(params)
+        return CalibrationRecord(self.id, new, previous, measurements.source)
+
     @abstractmethod
     def derive_dynamics(
         self, params: ParamMap, env: EnvironmentSample, wavelength_m: float

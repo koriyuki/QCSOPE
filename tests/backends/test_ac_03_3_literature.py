@@ -14,7 +14,7 @@ from qcsope.analysis import ideal_settings, noise_budget
 from qcsope.backends.executor import pir_runtime
 from qcsope.hardware import ResolvedParam
 from qcsope.physics import ModeTransfer, build_component, component_params
-from qcsope.physics.base import DetectorResponse, SourceEmission
+from qcsope.physics.base import DetectorPOVM, SourceEmission
 from qcsope.physics.components.fiber import FiberDelayLine
 from qcsope.physics.env_model import EnvironmentModel
 from qcsope.results import B1_LABEL_EN, B1_LABEL_ZH
@@ -111,7 +111,7 @@ def test_ac_03_3_erased_equals_one_minus_eta_total() -> None:
         assert isinstance(a, ModeTransfer)
         eta_path *= _transmission(a)
     det = act("det_r0")
-    assert isinstance(det, DetectorResponse)
+    assert isinstance(det, DetectorPOVM)
     eta = eta_path * det.efficiency  # 兩個探測器效率相同 / both detectors have the same efficiency
     expected = sum(p * (1.0 - eta) ** occ[0] for occ, p in src.distribution.items())
     exact = b.exact(prog)
@@ -139,7 +139,7 @@ def test_ac_03_3_b1_literature_heralding_and_label() -> None:
         {"length": ResolvedParam("f.length", 2.0, None, "design", "connection")}, env, lam
     )
     det = build_component(rd, "det_herald").derive_dynamics(component_params(rd, "det_herald"), env, lam)
-    assert isinstance(det, DetectorResponse)
+    assert isinstance(det, DetectorPOVM)
     eta_h = _transmission(fc) * _transmission(fiber) * det.efficiency
     width = prog.physical_ir.windows()["det_herald"][1]
     p_dark = det.dark_probability(width)

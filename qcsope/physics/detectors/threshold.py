@@ -17,7 +17,7 @@ from __future__ import annotations
 from collections.abc import Mapping
 
 from qcsope.hardware.registry import ValidityDomain
-from qcsope.physics.base import DetectorResponse, ParamMap, PhysicalComponent
+from qcsope.physics.base import DetectorPOVM, ParamMap, PhysicalComponent
 
 __all__ = [
     "EFFECTS_BY_LEVEL",
@@ -71,8 +71,8 @@ def threshold_response(
     dark_count_rate: float,
     memory: Mapping[str, float | str],
     efficiency: float | None = None,
-) -> DetectorResponse:
-    """門檻式／PNR 探測器的 ``DetectorResponse``（SNSPD、SPAD 共用）/ the shared detector response.
+) -> DetectorPOVM:
+    """門檻式／PNR 探測器的 ``DetectorPOVM``（SNSPD、SPAD 共用）/ the shared detector response.
 
     Args:
         comp: 探測器元件 / the detector component.
@@ -86,11 +86,11 @@ def threshold_response(
     levels = int(comp._opt(params, "pnr_levels") or (8 if pnr else 1))
     if comp.fidelity == "L0":
         # 理想：η = 1、無暗計數；PNR 設定保留（決定讀數空間）/ ideal, PNR setting kept
-        return DetectorResponse(1.0, 0.0, 0.0, comp.id, comp.fidelity, (), pnr, levels)
+        return DetectorPOVM(1.0, 0.0, 0.0, comp.id, comp.fidelity, (), pnr, levels)
     eta = comp._get(params, "system_efficiency") if efficiency is None else efficiency
     jitter = (comp._opt(params, "timing_jitter_fwhm") or 0.0) * FWHM_TO_SIGMA
     mem = memory if comp.fidelity == "L2" else {}
-    return DetectorResponse(
+    return DetectorPOVM(
         eta,
         dark_count_rate,
         jitter,

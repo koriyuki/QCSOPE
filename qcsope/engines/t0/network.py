@@ -27,7 +27,7 @@ from qcsope.physics import (
     build_component,
     component_params,
 )
-from qcsope.physics.base import C_LIGHT, ComponentAction, DetectorResponse, ModeTransfer, SourceEmission
+from qcsope.physics.base import C_LIGHT, ComponentAction, DetectorPOVM, ModeTransfer, SourceEmission
 from qcsope.physics.components.fiber import FiberDelayLine
 
 __all__ = ["NetworkBuilder", "PortMode", "mode_label"]
@@ -127,7 +127,7 @@ class NetworkBuilder:
 
     def detectors(self) -> tuple[str, ...]:
         """探測器 / detectors."""
-        return self.components_of(DetectorResponse)
+        return self.components_of(DetectorPOVM)
 
     # -- propagation -----------------------------------------------------------------------------
     def _medium_factor(self, src_cid: str, length: float | None, medium: str | None) -> tuple[complex, float]:
@@ -171,7 +171,7 @@ class NetworkBuilder:
                 self._propagate(PortMode(e.dst, mode.pol), amp * f, delay + d, acc, depth + 1)
             return
         act = self.action(cid)
-        if isinstance(act, DetectorResponse):
+        if isinstance(act, DetectorPOVM):
             self._record(acc, (cid, mode.pol), amp, delay)
             return
         if not isinstance(act, ModeTransfer):

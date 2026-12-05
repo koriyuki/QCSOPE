@@ -18,7 +18,7 @@ from qcsope.compiler import compile_measurement
 from qcsope.engines.t0.detection import click_pattern_distribution, detector_occupations
 from qcsope.engines.t0.fock import FockEngine, MixedInput
 from qcsope.engines.t0.network import NetworkBuilder, PortMode
-from qcsope.physics.base import DetectorResponse
+from qcsope.physics.base import DetectorPOVM
 from qcsope.physics.env_model import EnvironmentModel
 from qcsope.results.decode import SHOT_CLASSES, classify_clicks
 
@@ -58,7 +58,7 @@ def _direct_probabilities(b: object, prog: object, psi: np.ndarray) -> dict[str,
         net, [MixedInput(1.0, (psi.astype(np.complex128),))], FockEngine(2), layout.detectors
     )
     resp = [nb.action(d) for d in occ.detectors]
-    assert all(isinstance(r, DetectorResponse) for r in resp)
+    assert all(isinstance(r, DetectorPOVM) for r in resp)
     windows = pir.windows()
     eff = np.array([r.efficiency for r in resp])  # type: ignore[union-attr]
     pd = np.array([r.dark_probability(windows[d][1]) for r, d in zip(resp, occ.detectors, strict=True)])  # type: ignore[union-attr]

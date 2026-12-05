@@ -40,6 +40,7 @@ from qcsope.physics.electronics import FPGAController, RealtimeDecoder, TimeTagg
 from qcsope.physics.em.coupler import DirectionalCoupler
 from qcsope.physics.em.waveguide import Waveguide
 from qcsope.physics.sources import QuantumDotSource, SPDCSource
+from qcsope.physics.sources.laser import PulsedLaser
 
 __all__ = [
     "MODEL_REGISTRY",
@@ -68,6 +69,7 @@ MODEL_REGISTRY: dict[str, type[PhysicalComponent]] = {
     "active_demux": ActiveDemux,
     "qd_single_photon_source": QuantumDotSource,
     "spdc_source": SPDCSource,
+    "pulsed_laser": PulsedLaser,
     "snspd": SNSPD,
     "spad": SPAD,
     "time_tagger": TimeTagger,
@@ -198,7 +200,10 @@ def build_component(rd: RealizedDevice, component_id: str) -> PhysicalComponent:
             f"型別 '{comp.type}' 尚無物理模型（尚未建模）",
             f"type '{comp.type}' has no physics model yet (not modelled yet)",
         )
-    return cls(component_id, comp.fidelity, component_settings(rd, component_id))
+    model = cls(component_id, comp.fidelity, component_settings(rd, component_id))
+    templates = {head: tmpl.type for head, _, tmpl in _walk_templates(rd, comp.layer("design"), "", 1)}
+    model.bind(lambda: component_params(rd, component_id), templates)
+    return model
 
 
 def model_validity_warnings(

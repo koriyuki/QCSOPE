@@ -37,7 +37,7 @@ from qcsope.compiler.compile import CompileOptions
 from qcsope.compiler.linear_optics import PostselectedProgram, compile_postselected, gate_model_layout
 from qcsope.engines.t0.network import NetworkBuilder
 from qcsope.frontend import LogicalIR, QuantumCircuit
-from qcsope.physics.base import DetectorResponse, SourceEmission
+from qcsope.physics.base import DetectorPOVM, SourceEmission
 from qcsope.physics.env_model import EnvironmentModel
 from qcsope.validation.ideal import ideal_distribution
 
@@ -303,7 +303,7 @@ def source_multiphoton(backend: VirtualBackend, source: str, herald: str | None 
             "mean_photons": sum(sum(o) * p for o, p in dist.items()),
         }
     resp = nb.action(herald)
-    assert isinstance(resp, DetectorResponse)
+    assert isinstance(resp, DetectorPOVM)
     eta, pd = resp.efficiency, resp.dark_probability(1e-9)
     ph = {occ[0]: p * (1.0 - (1.0 - pd) * (1.0 - eta) ** occ[1]) for occ, p in dist.items()}
     tot = sum(ph.values())

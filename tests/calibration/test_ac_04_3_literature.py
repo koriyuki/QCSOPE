@@ -20,7 +20,7 @@ import pytest
 
 from qcsope.calibration.literature import load_literature
 from qcsope.hardware import ResolvedParam
-from qcsope.physics.base import DetectorResponse
+from qcsope.physics.base import DetectorPOVM
 from qcsope.physics.detectors import SNSPD
 from qcsope.physics.detectors.threshold import FWHM_TO_SIGMA
 from qcsope.physics.environment import EnvironmentSample
@@ -163,7 +163,7 @@ def test_ac_04_3_c7_snspd_jitter_reproduced() -> None:
     resp = SNSPD("d", "L1", {}).derive_dynamics(
         _params(system_efficiency=0.9, timing_jitter_fwhm=fwhm), EnvironmentSample(), 400e-9
     )
-    assert isinstance(resp, DetectorResponse)
+    assert isinstance(resp, DetectorPOVM)
     samples = resp.sample_jitter(np.random.default_rng(4), 400_000)
     sampled_fwhm = float(np.std(samples)) / FWHM_TO_SIGMA
     assert abs(sampled_fwhm - d.value) <= d.bound()

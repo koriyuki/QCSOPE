@@ -30,7 +30,7 @@ import numpy as np
 from numpy.typing import NDArray
 from scipy.integrate import quad
 
-from qcsope.physics.base import DetectorResponse
+from qcsope.physics.base import DetectorPOVM
 
 __all__ = [
     "apply_memory",
@@ -64,7 +64,7 @@ def count_rate_recovery(absorbed_rate: float, reset_time_s: float) -> float:
     return 1.0 / mean
 
 
-def count_rate(resp: DetectorResponse, incident_rate: float) -> float:
+def count_rate(resp: DetectorPOVM, incident_rate: float) -> float:
     """解析計數率（不含暗計數與 afterpulse）/ analytic count rate without darks and afterpulses."""
     r = incident_rate * resp.efficiency
     if resp.memory == "recovery":
@@ -78,7 +78,7 @@ def count_rate(resp: DetectorResponse, incident_rate: float) -> float:
 
 def apply_memory(
     times_s: NDArray[np.float64],
-    resp: DetectorResponse,
+    resp: DetectorPOVM,
     rng: np.random.Generator,
     duration_s: float = math.inf,
 ) -> tuple[NDArray[np.bool_], NDArray[np.float64]]:
@@ -153,7 +153,7 @@ def apply_memory(
 
 
 def simulate_poisson_clicks(
-    resp: DetectorResponse, incident_rate: float, duration_s: float, rng: np.random.Generator
+    resp: DetectorPOVM, incident_rate: float, duration_s: float, rng: np.random.Generator
 ) -> NDArray[np.float64]:
     """連續泊松光照下的點擊時間（含暗計數與 afterpulse）/ click times under CW Poisson light.
 

@@ -16,7 +16,7 @@ import numpy as np
 from numpy.typing import NDArray
 
 from qcsope.engines.t0.fock import FockEngine, LinearOpticalNetwork, MixedInput
-from qcsope.physics.base import DetectorResponse
+from qcsope.physics.base import DetectorPOVM
 
 __all__ = ["DetectorOccupations", "capture_probability", "click_pattern_distribution", "detector_occupations"]
 
@@ -75,7 +75,7 @@ def detector_occupations(
     return DetectorOccupations(det_ids, occ_arr, probs / total, max(0.0, 1.0 - total), col)
 
 
-def capture_probability(resp: DetectorResponse, arrival_s: float, window: tuple[float, float]) -> float:
+def capture_probability(resp: DetectorPOVM, arrival_s: float, window: tuple[float, float]) -> float:
     """高斯抖動下光子點擊落在視窗內的機率 / probability a jittered photon click lands in the window."""
     start, width = window
     if resp.jitter_sigma_s <= 0.0:

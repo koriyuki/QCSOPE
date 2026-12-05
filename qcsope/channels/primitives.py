@@ -54,7 +54,7 @@ from qcsope.engines.t0.fock import internal_coordinates
 from qcsope.engines.t0.network import NetworkBuilder, PortMode
 from qcsope.hardware import RealizedDevice, ResolvedParam, RuntimeState
 from qcsope.hardware.canonical import sha256_of
-from qcsope.physics.base import DetectorResponse, SourceEmission
+from qcsope.physics.base import DetectorPOVM, SourceEmission
 from qcsope.physics.environment import NOMINAL_ENVIRONMENT, EnvironmentSample
 from qcsope.provenance.trace import ApproximationStep, ProvenanceTrace
 from qcsope.provenance.version import qcsope_version
@@ -290,7 +290,7 @@ def _bits(i: int, n: int) -> tuple[int, ...]:
     return tuple((i >> (n - 1 - q)) & 1 for q in range(n))
 
 
-def _readout_matrix(resp: DetectorResponse, n_max: int, window_s: float) -> NDArray[np.float64]:
+def _readout_matrix(resp: DetectorPOVM, n_max: int, window_s: float) -> NDArray[np.float64]:
     """R[r, n] = P(讀數 r | n 光子)：門檻（r ∈ {0,1}）或 PNR / read-out probabilities."""
     if resp.pnr:
         return resp.pnr_povm(n_max, window_s)
@@ -446,9 +446,9 @@ def _simulate(
 
     # 探測器讀數模型 / detector read-out models
     resp = [nb.action(d) for d in prim.detectors]
-    if not all(isinstance(r, DetectorResponse) for r in resp):
+    if not all(isinstance(r, DetectorPOVM) for r in resp):
         raise TypeError("primitive detectors must be detectors / 基元探測器必須是探測器")
-    rmats = [_readout_matrix(r, n_ph, window_s) for r in resp if isinstance(r, DetectorResponse)]
+    rmats = [_readout_matrix(r, n_ph, window_s) for r in resp if isinstance(r, DetectorPOVM)]
 
     d_out = 2**nq_out
     dim = d_out * len(inputs)

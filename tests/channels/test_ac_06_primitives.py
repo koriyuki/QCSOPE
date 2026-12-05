@@ -28,7 +28,7 @@ from qcsope.engines.t0.detection import click_pattern_distribution, detector_occ
 from qcsope.engines.t0.fock import FockEngine, MixedInput
 from qcsope.engines.t0.network import NetworkBuilder, PortMode
 from qcsope.hardware import RealizedDevice, load_device
-from qcsope.physics.base import DetectorResponse
+from qcsope.physics.base import DetectorPOVM
 from qcsope.physics.environment import EnvironmentSample
 from qcsope.provenance.vocabulary import DISCARDED_INFORMATION, PHYSICAL_EFFECTS
 from qcsope.validation.ideal import (
@@ -165,9 +165,9 @@ def _direct_fusion_probabilities(rd: RealizedDevice, photons: list[np.ndarray]) 
     net = nb.network(starts, [(d, "") for d in prim.detectors])
     occ = detector_occupations(net, [MixedInput(1.0, tuple(photons))], FockEngine(4), prim.detectors)
     resp = [nb.action(d) for d in occ.detectors]
-    assert all(isinstance(r, DetectorResponse) for r in resp)
-    eff = np.array([r.efficiency for r in resp if isinstance(r, DetectorResponse)])
-    pd = np.array([r.dark_probability(1e-9) for r in resp if isinstance(r, DetectorResponse)])
+    assert all(isinstance(r, DetectorPOVM) for r in resp)
+    eff = np.array([r.efficiency for r in resp if isinstance(r, DetectorPOVM)])
+    pd = np.array([r.dark_probability(1e-9) for r in resp if isinstance(r, DetectorPOVM)])
     pats, pp = click_pattern_distribution(occ.occupations, occ.probabilities, eff, pd)
     order = [occ.detectors.index(d) for d in prim.detectors]
     decode = readout_decoder(rd, "fusion_II")
