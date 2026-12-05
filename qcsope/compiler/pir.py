@@ -12,6 +12,7 @@ and decoding; never quantum states or matrices. This module deliberately does no
 from __future__ import annotations
 
 import json
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from functools import cache
 from importlib.resources import files
@@ -20,7 +21,7 @@ from typing import Any
 
 import jsonschema
 
-from qcsope.errors import PIRError
+from qcsope.errors import BackendError, PIRError
 from qcsope.hardware import Device
 
 __all__ = [
@@ -82,14 +83,41 @@ class Instruction:
 
 @dataclass(frozen=True, slots=True)
 class LogicalBit:
-    """邏輯位元的解碼方式 / how one logical bit is decoded."""
+    """邏輯位元的解碼方式（spec §11、§13.2）/ how one logical bit is decoded.
+
+    ``frame``：Pauli frame 依賴（``(("x", signals), ("z", signals))``，保留 JSON 中出現的鍵與順序，
+    以便位元一致往返）；邏輯位元 = 原始位元 ⊕ (⊕ x signals)。Z 依賴不影響 Z 基底讀出，只被記錄。
+    ``frame``: Pauli-frame dependencies, keeping the keys present in the JSON (bit-identical
+    round trip); logical bit = raw bit ⊕ (⊕ x signals). Z dependencies do not change a Z-basis
+    readout and are recorded only.
+    """
 
     clbit: int
     kind: str  # "dual_rail" | "polarization"
     rails: tuple[str, str]
+    frame: tuple[tuple[str, tuple[str, ...]], ...] | None = None
+
+    @property
+    def frame_x(self) -> tuple[str, ...]:
+        """翻轉讀出的 X frame signal / X-frame signals that flip the readout."""
+        return dict(self.frame or ()).get("x", ())
+
+    @property
+    def frame_z(self) -> tuple[str, ...]:
+        """Z frame signal（Z 讀出不受影響）/ Z-frame signals (no effect on a Z readout)."""
+        return dict(self.frame or ()).get("z", ())
 
     def to_json(self) -> dict[str, Any]:
-        return {"clbit": self.clbit, "kind": self.kind, "rails": list(self.rails)}
+        out: dict[str, Any] = {"clbit": self.clbit, "kind": self.kind, "rails": list(self.rails)}
+        if self.frame is not None:
+            out["frame"] = {k: list(v) for k, v in self.frame}
+        return out
+
+    @staticmethod
+    def from_json(b: Mapping[str, Any]) -> LogicalBit:
+        fr = b.get("frame")
+        frame = None if fr is None else tuple((k, tuple(str(x) for x in v)) for k, v in fr.items())
+        return LogicalBit(int(b["clbit"]), b["kind"], (b["rails"][0], b["rails"][1]), frame)
 
 
 @dataclass(frozen=True, slots=True)
@@ -177,10 +205,7 @@ class PhysicalIR:
                 )
                 for i in doc["instructions"]
             ),
-            logical_bits=tuple(
-                LogicalBit(int(b["clbit"]), b["kind"], (b["rails"][0], b["rails"][1]))
-                for b in dec["logical_bits"]
-            ),
+            logical_bits=tuple(LogicalBit.from_json(b) for b in dec["logical_bits"]),
             heralds=tuple(dec["heralds"]),
             metadata=dict(doc["metadata"]),
             feedforward=tuple(dict(r) for r in doc.get("feedforward", [])),
@@ -228,6 +253,31 @@ class PhysicalIR:
             if s.component == component and s.field == field_:
                 return s.value
         raise KeyError(f"{component}.{field_}")
+
+    def rail_bits(self) -> list[tuple[int, tuple[str, str]]]:
+        """由探測器點擊解碼用的 (clbit, (rail0, rail1))（spec §13.2）。
+        (clbit, (rail0, rail1)) for decoding from detector clicks (spec §13.2).
+
+        點擊解碼只看得到這些軌道；若某位元的 Pauli frame 依賴 X signal，邏輯位元 = 原始位元 ⊕ signal，
+        而 signal 的值無法只由這些軌道得到，所以拒絕而不是丟掉 frame。
+        Click decoding sees only these rails; when a bit's Pauli frame depends on X signals, the
+        logical bit is raw ⊕ signals, which the rails alone cannot give, so this refuses rather than
+        dropping the frame.
+
+        Raises:
+            BackendError: BACK-E003，PIR 有非空的 X frame / the PIR has a non-empty X frame.
+        """
+        framed = [b.clbit for b in self.logical_bits if b.frame_x]
+        if framed:
+            raise BackendError(
+                "BACK-E003",
+                f"clbit {framed} 的 Pauli frame 依賴量測 signal，無法只由探測器點擊解碼（spec §13.2）",
+                f"the Pauli frame of clbits {framed} depends on measurement signals and cannot be decoded "
+                "from detector clicks alone (spec §13.2)",
+                "以 VirtualBackend 的 MBQC 路線執行（T1 引擎套用 frame）",
+                "run it on the VirtualBackend MBQC route (the T1 engine applies the frame)",
+            )
+        return [(b.clbit, (b.rails[0], b.rails[1])) for b in self.logical_bits]
 
     def windows(self) -> dict[str, tuple[float, float]]:
         """探測器 → (視窗起點, 寬度)（時槽內）/ detector → (window start, width) within the slot."""

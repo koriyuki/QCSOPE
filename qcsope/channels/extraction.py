@@ -4,7 +4,8 @@ Channel extraction (CP3 subset of spec §9.2–§9.4): reconstruct measurement i
 physics. Must not import ideal gates.
 
 CP3 提供單光子量測基元 ``dr_measure``（MZI + 2 探測器）與 ``pol_measure``（波片 + PBS + 2 探測器）：
-Instrument(1→0)，outcome = {"0", "1", "erased", "invalid"}。步驟 / steps (§9.3)：
+Instrument(1→0)，outcome = {"0", "1", "erased", "invalid"}；以及靜態旋轉 ``dr_rotate``
+（:func:`extract_rotation`，Instrument(1→1)，outcome = {"ok", "erased"}）。步驟 / steps (§9.3)：
 
 1. 以 ``NetworkBuilder`` 由基元輸入模式（|0⟩、|1⟩ 的軌）組裝光路。
 2. 對 |0⟩、|1⟩、|+⟩、|+i⟩ 四個輸入以 T0 計算各點擊樣式的精確機率，經解碼規則對應到 outcome。
@@ -40,15 +41,18 @@ from qcsope.results.decode import SHOT_CLASSES, classify_clicks
 
 __all__ = [
     "MEASUREMENT_OUTCOMES",
+    "ROTATION_OUTCOMES",
     "Instrument",
     "Provenance",
     "effects_from_probabilities",
     "extract_measurement",
+    "extract_rotation",
     "kraus_from_effect",
 ]
 
 ComplexArray = NDArray[np.complex128]
 MEASUREMENT_OUTCOMES = ("0", "1", "erased", "invalid")
+ROTATION_OUTCOMES = ("ok", "erased")
 _PAULI = (
     np.eye(2, dtype=np.complex128),
     np.array([[0, 1], [1, 0]], dtype=np.complex128),
@@ -296,6 +300,190 @@ def extract_measurement(
     return instr
 
 
+#: 靜態旋轉的 T0 → T1 步驟：單光子在線性光路中的轉移是精確的（沒有截斷），丟棄光子內部頻譜模式
+#: （色散造成的頻寬平均去相位不在 2×2 轉移矩陣中）；誤差上界未知 / the T0 → T1 step of a static
+#: rotation: single-photon linear transfer is exact (no truncation); internal spectral modes are
+#: discarded (bandwidth-averaged dispersion dephasing is not in the 2×2 transfer); bound unknown.
+ROTATION_STEP = ApproximationStep(
+    "T0", "T1", "instrument_extraction", ("internal_spectral_modes", "fine_grained_timing_correlations"), None
+)
+
+
+def extract_rotation(
+    rd: RealizedDevice,
+    rail_ports: tuple[tuple[str, str], tuple[str, str]],
+    out_ports: tuple[str, str],
+    runtime: RuntimeState | None = None,
+    env: EnvironmentSample = NOMINAL_ENVIRONMENT,
+    wavelength_m: float = 925e-9,
+    overrides: Mapping[str, Mapping[str, float]] | None = None,
+    seed: int = 0,
+    cache_dir: str | Path | None = None,
+) -> Instrument:
+    """萃取 ``dr_rotate(θ, φ)``：靜態光路（例如 MZI）對 dual-rail qubit 的 instrument(1→1)（spec §9.4）。
+    Extract ``dr_rotate(θ, φ)``: the instrument(1→1) of a static circuit (e.g. an MZI) on a dual-rail
+    qubit.
+
+    (θ, φ) 由控制設定給出（``runtime``；編譯器以 ``synthesize_mzi`` 把角度換成驅動）。單光子在線性
+    光路中：留在兩條輸出軌的振幅 K_ok = S[輸出軌, 輸入軌]（2×2，精確）；光子離開輸出軌（損耗或進入
+    其他埠）為預告的 erasure，effect E = I − K_ok†K_ok。總和 TP、各 outcome CP-TNI 由 σ_max(S) ≤ 1
+    保證。
+    (θ, φ) come from the control settings (``runtime``; the compiler turns angles into drives with
+    ``synthesize_mzi``). For one photon in a linear circuit the amplitude to stay in the two output
+    rails is K_ok = S[out rails, in rails] (2×2, exact); leaving the rails (loss or another port) is
+    a heralded erasure with effect E = I − K_ok†K_ok.
+
+    Args:
+        rail_ports: |0⟩、|1⟩ 的輸入模式（``(埠, 偏振)``）/ input modes of |0⟩ and |1⟩.
+        out_ports: |0⟩、|1⟩ 的輸出埠（``元件.埠``，保留為開放輸出）/ output ports of |0⟩ and |1⟩.
+        cache_dir: 快取目錄（鍵為全部輸入的 SHA-256）/ cache directory.
+
+    Raises:
+        ValueError: 輸出埠出現多個偏振模式（dual-rail 需要每軌單一模式）/ an output rail carries more
+            than one polarization mode.
+    """
+    key = sha256_of(
+        {
+            "kind": "single_photon_rotation",
+            "device": rd.hash(),
+            "fidelity": dict(rd.device.fidelity_levels()),
+            "rail_ports": [list(x) for x in rail_ports],
+            "out_ports": list(out_ports),
+            "control": dict(runtime.snapshot()) if runtime is not None else {},
+            "env": {k: [float(x) for x in np.ravel(v)] for k, v in sorted(env.values.items())},
+            "wavelength_m": wavelength_m,
+            "overrides": {k: dict(v) for k, v in sorted((overrides or {}).items())},
+            "version": qcsope_version(),
+            "seed": seed,
+        }
+    )
+    cache_file = Path(cache_dir) / f"{key.split(':', 1)[-1]}.npz" if cache_dir is not None else None
+    if cache_file is not None and cache_file.exists():
+        return _load_rotation(cache_file)
+    nb = NetworkBuilder(rd, runtime, env, wavelength_m, overrides)
+    net = nb.network([PortMode(p, pol) for p, pol in rail_ports], None, open_outputs=out_ports)
+    rows: list[int] = []
+    for port in out_ports:
+        hits = [i for i, (lab_port, _) in enumerate(_mode_keys(net.modes_out)) if lab_port == port]
+        if len(hits) > 1:
+            raise ValueError(f"output rail {port} carries several polarization modes / 輸出軌有多個偏振模式")
+        rows.append(hits[0] if hits else -1)
+    k_ok = np.zeros((2, 2), dtype=np.complex128)
+    for b, r in enumerate(rows):
+        if r >= 0:
+            k_ok[b, :] = net.S[r, :]
+    comps = tuple(sorted({p.split(".", 1)[0] for p, _ in rail_ports} | set(nb._actions)))
+    control = dict(runtime.snapshot()) if runtime is not None else {}
+    prov = Provenance(
+        rd.hash(),
+        comps,
+        {k: float(x) for k, x in control.items()},
+        {c: nb.model(c).fidelity for c in comps},
+        {c: type(nb.model(c)).__name__ for c in comps},
+        qcsope_version(),
+        seed,
+    )
+    params: list[ResolvedParam] = []
+    for cid in comps:
+        params.extend(nb.params(cid).values())
+    included = tuple(sorted({e for cid in comps for e in nb.model(cid).effects_included()}))
+    instr = _rotation_instrument(k_ok, prov, included, tuple(params))
+    if cache_file is not None:
+        path = cache_file
+        path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = path.with_suffix(".tmp.npz")
+        np.savez(tmp, k_ok=k_ok, meta=np.array(json.dumps(_meta(instr), sort_keys=True)))
+        tmp.replace(path)
+        return _load_rotation(path)
+    return instr
+
+
+def _rotation_instrument(
+    k_ok: ComplexArray, prov: Provenance, included: tuple[str, ...], params: tuple[ResolvedParam, ...]
+) -> Instrument:
+    """由 K_ok 組成 dr_rotate instrument：erasure effect = I − K_ok†K_ok / assemble from K_ok."""
+    e_erased = np.eye(2, dtype=np.complex128) - k_ok.conj().T @ k_ok
+    w, v = np.linalg.eigh(0.5 * (e_erased + e_erased.conj().T))
+    erased_kraus = []
+    for lam, vec in zip(w, v.T, strict=True):
+        if lam > 1e-15:
+            k = np.zeros((2, 2), dtype=np.complex128)
+            k[0, :] = np.sqrt(lam) * vec.conj()
+            erased_kraus.append(k)
+    probs: dict[str, dict[str, float]] = {}
+    for name, (a0, a1) in zip(("0", "1", "+", "+i"), _INPUTS, strict=True):
+        psi = np.array([a0, a1], dtype=np.complex128)
+        p_ok = float(np.vdot(k_ok @ psi, k_ok @ psi).real)
+        probs[name] = {"ok": p_ok, "erased": 1.0 - p_ok}
+    return Instrument(
+        1,
+        1,
+        {"ok": (k_ok,), "erased": tuple(erased_kraus)},
+        frozenset({"erased"}),
+        {"ok": (), "erased": ()},
+        prov,
+        probs,
+        included,
+        params,
+        (ROTATION_STEP,),
+        "dr_rotate",
+    )
+
+
+def _meta(instr: Instrument) -> dict[str, Any]:
+    """快取的 provenance／參數欄位 / provenance and parameter fields of a cache file."""
+    return {
+        "provenance": _provenance_json(instr.provenance),
+        "probabilities": [dict(instr.probabilities_by_input[n]) for n in ("0", "1", "+", "+i")],
+        "effects_included": list(instr.effects_included),
+        "params": [
+            {
+                "path": p.path,
+                "value_si": p.value_si,
+                "uncertainty_si": p.uncertainty_si,
+                "source_layer": p.source_layer,
+                "source_ref": p.source_ref,
+            }
+            for p in instr.params
+        ],
+    }
+
+
+def _from_meta(meta: Mapping[str, Any]) -> tuple[Provenance, tuple[ResolvedParam, ...]]:
+    pv = meta["provenance"]
+    prov = Provenance(
+        pv["device_hash"],
+        tuple(pv["component_ids"]),
+        pv["control"],
+        pv["fidelity_levels"],
+        pv["model_versions"],
+        pv["qcsope_version"],
+        int(pv["seed"]),
+    )
+    params = tuple(
+        ResolvedParam(p["path"], p["value_si"], p["uncertainty_si"], p["source_layer"], p["source_ref"])
+        for p in meta["params"]
+    )
+    return prov, params
+
+
+def _load_rotation(path: Path) -> Instrument:
+    with np.load(path, allow_pickle=False) as z:
+        meta = json.loads(str(z["meta"]))
+        k_ok = np.asarray(z["k_ok"], dtype=np.complex128)
+    prov, params = _from_meta(meta)
+    return _rotation_instrument(k_ok, prov, tuple(meta["effects_included"]), params)
+
+
+def _mode_keys(labels: Sequence[str]) -> list[tuple[str, str]]:
+    """輸出模式標籤 → (埠, 偏振) / output mode label → (port, polarization)."""
+    out = []
+    for lab in labels:
+        port, _, pol = lab.partition(":")
+        out.append((port, pol))
+    return out
+
+
 #: 單光子量測的 T0 → T1 步驟：兩個輸入模式的單光子以精確 Fock 計算（無截斷），丟棄光子內部頻譜模式與
 #: 視窗內的細部時間（假設光子點擊全在視窗內）/ the T0 → T1 step of a single-photon measurement:
 #: exact single-photon Fock calculation (no truncation); internal spectral modes and in-window timing
@@ -345,21 +533,7 @@ def _provenance_json(prov: Provenance) -> dict[str, Any]:
 
 def _save_cached(path: Path, effects: Mapping[str, ComplexArray], instr: Instrument) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
-    meta = {
-        "provenance": _provenance_json(instr.provenance),
-        "probabilities": [dict(instr.probabilities_by_input[n]) for n in ("0", "1", "+", "+i")],
-        "effects_included": list(instr.effects_included),
-        "params": [
-            {
-                "path": p.path,
-                "value_si": p.value_si,
-                "uncertainty_si": p.uncertainty_si,
-                "source_layer": p.source_layer,
-                "source_ref": p.source_ref,
-            }
-            for p in instr.params
-        ],
-    }
+    meta = _meta(instr)
     arrays: dict[str, Any] = {
         f"effect_{m}": np.asarray(effects[m], dtype=np.complex128) for m in MEASUREMENT_OUTCOMES
     }
@@ -373,20 +547,7 @@ def _load_cached(path: Path) -> Instrument:
     with np.load(path, allow_pickle=False) as z:
         meta = json.loads(str(z["meta"]))
         effects = {m: np.asarray(z[f"effect_{m}"], dtype=np.complex128) for m in MEASUREMENT_OUTCOMES}
-    pv = meta["provenance"]
-    prov = Provenance(
-        pv["device_hash"],
-        tuple(pv["component_ids"]),
-        pv["control"],
-        pv["fidelity_levels"],
-        pv["model_versions"],
-        pv["qcsope_version"],
-        int(pv["seed"]),
-    )
-    params = tuple(
-        ResolvedParam(p["path"], p["value_si"], p["uncertainty_si"], p["source_layer"], p["source_ref"])
-        for p in meta["params"]
-    )
+    prov, params = _from_meta(meta)
     return _measurement_instrument(
         effects, prov, meta["probabilities"], tuple(meta["effects_included"]), params
     )

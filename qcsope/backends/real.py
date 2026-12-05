@@ -178,7 +178,7 @@ class RealBackend:
                 "call load() first",
             )
         n = n_clbits if n_clbits is not None else max((b.clbit for b in p.logical_bits), default=-1) + 1
-        lbits = [(lb.clbit, (lb.rails[0], lb.rails[1])) for lb in p.logical_bits]
+        lbits = p.rail_bits()
         return decode_events(stream, lbits, p.heralds, p.windows(), n)
 
     # -- run -------------------------------------------------------------------------------------

@@ -25,6 +25,7 @@ from numpy.typing import NDArray
 from qcsope.backends import VirtualBackend
 from qcsope.frontend import QuantumCircuit
 from qcsope.frontend.ir import LogicalOp
+from qcsope.results.result import register_analysis
 
 __all__ = [
     "ProcessTomographyResult",
@@ -277,3 +278,15 @@ def process_fidelity(choi: ComplexArray, unitary: ComplexArray) -> float:
         e[i] = 1.0
         vec += np.kron(e, unitary @ e)
     return float(np.real(vec.conj() @ choi @ vec)) / float(d**2)
+
+
+def _result_tomography(
+    backend: VirtualBackend, circuit: QuantumCircuit, kind: str, shots: int | None, seed: int
+) -> StateTomographyResult | ProcessTomographyResult:
+    """``Result.tomography`` 的實作 / implementation behind ``Result.tomography``."""
+    if kind == "state":
+        return state_tomography(backend, circuit, shots, seed)
+    return process_tomography(backend, circuit, shots, seed)
+
+
+register_analysis("tomography", _result_tomography)

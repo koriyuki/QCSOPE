@@ -397,10 +397,11 @@ class T1Engine:
             for k in ks:
                 kr = np.asarray(k, dtype=np.complex128)
                 if kr.shape[0] != 1:
-                    raise SimulationError(
-                        "SIM-E004",
-                        "T1 只支援破壞性 instrument（輸出 0 個 qubit）",
-                        "T1 supports destructive instruments only (zero output qubits)",
+                    # 不是 CP／TNI／TP 違規（SIM-E004），而是 T1 不支援的 instrument 形狀 /
+                    # not a CP/TNI/TP violation (SIM-E004) but an instrument shape T1 does not support
+                    raise ValueError(
+                        "T1 只支援破壞性 instrument（輸出 0 個 qubit）/ "
+                        "T1 supports destructive instruments only (zero output qubits)"
                     )
                 labels.append(label)
                 rows.append(kr.reshape(2**n))

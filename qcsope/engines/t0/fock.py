@@ -37,12 +37,16 @@ from numpy.typing import NDArray
 
 from qcsope.errors import SimulationError
 from qcsope.kernels import permanent_glynn
+from qcsope.physics.base import DetectorPOVM
 from qcsope.physics.linear import dilate
+from qcsope.results.events import CAUSE_DARK, CAUSE_MULTI, CAUSE_PHOTON, EventBatch
 
 __all__ = [
+    "DensityMatrixFock",
     "FockEngine",
     "LinearOpticalNetwork",
     "MixedInput",
+    "PhotonInput",
     "distinguishability_branches",
     "internal_coordinates",
     "occupation_inputs",
@@ -62,6 +66,12 @@ class LinearOpticalNetwork:
         input_delays_s: 每個輸入模式到輸出的平均群延遲（|S|² 加權）/ mean group delay from each input
             mode to the outputs (|S|²-weighted); 決定不同光源光子到達干涉點的時間差 / sets the
             arrival-time difference of photons from different sources.
+        internal_phase: complex128[m_in, K] 或 None：輸入模式 c 在干涉前對內部基底 k 累積的光譜相位
+            e^{iφ_c(ω_k)}（例如延遲 τ_c 給 e^{iω_k τ_c}），只作用於帶有明確內部態的光子
+            （:class:`PhotonInput`）/ spectral phase e^{iφ_c(ω_k)} that input mode c picks up before
+            the interference (a delay τ_c gives e^{iω_k τ_c}); acts on photons with explicit
+            internal states only. 輸出端的相位與光子計數對易、不影響統計，所以放在輸入端 /
+            an output-side phase commutes with photon counting, hence the input side.
     """
 
     S: ComplexArray
@@ -69,21 +79,124 @@ class LinearOpticalNetwork:
     modes_out: tuple[str, ...]
     delays_s: NDArray[np.float64] = field(default_factory=lambda: np.zeros(0))
     input_delays_s: NDArray[np.float64] = field(default_factory=lambda: np.zeros(0))
+    internal_phase: ComplexArray | None = None
 
     def __post_init__(self) -> None:
         if self.S.shape != (len(self.modes_out), len(self.modes_in)):
             raise ValueError("S shape does not match mode labels / S 形狀與模式標籤不符")
+        if self.internal_phase is not None:
+            ph = np.asarray(self.internal_phase)
+            if ph.ndim != 2 or ph.shape[0] != len(self.modes_in):
+                raise ValueError("internal_phase must be [m_in, K] / internal_phase 形狀須為 [m_in, K]")
+            if not np.allclose(np.abs(ph), 1.0, atol=1e-12):
+                raise ValueError("internal_phase entries must be unit-modulus / internal_phase 須為單位模")
+
+
+@dataclass(frozen=True, slots=True)
+class PhotonInput:
+    """一個光子：空間模式、K 維離散基底上的內部態（已正規化）與發射時間（spec §8.1）。
+    One photon: spatial mode, internal state on a K-dimensional discrete basis (normalized) and
+    emission time (spec §8.1).
+
+    內部基底由呼叫者固定（例如頻率格點 ω_k）；發射時間造成的可區分性須已包含在 ``internal``
+    中（時間位移 t 在頻率基底上是 e^{−iω_k t}）。``t_emit_s`` 只用於 :meth:`FockEngine.sample`
+    的點擊時間。
+    The caller fixes the internal basis (e.g. a frequency grid ω_k); distinguishability from the
+    emission time must already be in ``internal`` (a shift t is e^{−iω_k t} on a frequency basis).
+    ``t_emit_s`` only sets click times in :meth:`FockEngine.sample`.
+    """
+
+    spatial_mode: int
+    internal: ComplexArray
+    t_emit_s: float = 0.0
+
+    def __post_init__(self) -> None:
+        v = np.asarray(self.internal)
+        if v.ndim != 1 or v.size == 0:
+            raise ValueError("internal must be a 1-D vector / internal 須為一維向量")
+        if abs(float(np.vdot(v, v).real) - 1.0) > 1e-9:
+            raise ValueError("internal state must be normalized / 內部態須已正規化")
+        if self.spatial_mode < 0:
+            raise ValueError("spatial_mode must be ≥ 0 / spatial_mode 須 ≥ 0")
 
 
 @dataclass(frozen=True, slots=True)
 class MixedInput:
-    """一個輸入組態：權重、光子（輸入模式上的振幅向量）與內部 Gram 矩陣（None = 全部相同）。
-    One input configuration: a weight, its photons (amplitude vectors over input modes) and the
-    internal Gram matrix (None = identical internal states)."""
+    """一個輸入組態：權重、光子（輸入模式上的振幅向量）與內部態。
+    One input configuration: a weight, its photons (amplitude vectors over input modes) and their
+    internal states.
+
+    內部態有兩種給法 / two ways to give the internal states:
+    ``gram``：Gram 矩陣 ⟨ξ_i|ξ_j⟩（None 且 ``internal`` 也是 None = 全部相同）/ the Gram matrix;
+    ``internal``：complex128[K, n]，第 j 欄為光子 j 在共同正交基底上的內部態；此時會套用
+    ``LinearOpticalNetwork.internal_phase``，且 :meth:`FockEngine.conditional_state` 可以混合不同
+    組態 / column j is photon j's internal state on a shared orthonormal basis; the network's
+    ``internal_phase`` applies and configurations can be mixed in ``conditional_state``.
+    """
 
     weight: float
     photons: tuple[ComplexArray, ...]
     gram: ComplexArray | None = None
+    internal: ComplexArray | None = None
+    t_emit_s: tuple[float, ...] = ()
+
+    def __post_init__(self) -> None:
+        if self.internal is not None:
+            if self.gram is not None:
+                raise ValueError("give gram or internal, not both / gram 與 internal 只能擇一")
+            if np.asarray(self.internal).shape[1:] != (len(self.photons),):
+                raise ValueError("internal must be [K, n_photons] / internal 形狀須為 [K, n]")
+
+    @classmethod
+    def from_photons(cls, weight: float, photons: Sequence[PhotonInput], m_in: int) -> MixedInput:
+        """由 :class:`PhotonInput` 建立（空間模式 → 單位向量）/ build from ``PhotonInput``s."""
+        ks = {np.asarray(p.internal).size for p in photons}
+        if len(ks) > 1:
+            raise ValueError("photons must share one internal basis / 光子須共用同一內部基底")
+        vecs = []
+        for p in photons:
+            if p.spatial_mode >= m_in:
+                raise ValueError(f"spatial_mode {p.spatial_mode} ≥ m_in={m_in}")
+            e = np.zeros(m_in, dtype=np.complex128)
+            e[p.spatial_mode] = 1.0
+            vecs.append(e)
+        internal = (
+            np.stack([np.asarray(p.internal, dtype=np.complex128) for p in photons], axis=1)
+            if photons
+            else None
+        )
+        return cls(weight, tuple(vecs), None, internal, tuple(float(p.t_emit_s) for p in photons))
+
+
+@dataclass(frozen=True, slots=True)
+class DensityMatrixFock:
+    """輸出模式 × 內部模式上的 Fock 密度矩陣（spec §8.1 ``conditional_state``）。
+    Fock density matrix over output modes × internal modes.
+
+    Attributes:
+        modes: 輸出模式標籤 / output mode labels.
+        n_internal: 內部模式數 K_eff（1 = 不可區分的單一內部模式）/ number of internal modes.
+        basis: 每個基底態在 (模式 r, 內部 k) 上的佔據數，索引 r·K + k / occupations, index r·K + k.
+        rho: complex128[len(basis), len(basis)]，trace = 1。
+        internal_basis: complex128[K, K_eff]：明確內部態時，內部模式 k 在呼叫者基底上的向量；
+            None = 只給 Gram 矩陣或光子全相同 / with explicit internal states, column k is internal
+            mode k on the caller's basis; None for Gram-only or identical photons.
+    """
+
+    modes: tuple[str, ...]
+    n_internal: int
+    basis: tuple[tuple[int, ...], ...]
+    rho: ComplexArray
+    internal_basis: ComplexArray | None = None
+
+    def spatial_populations(self) -> dict[tuple[int, ...], float]:
+        """對內部模式求和的空間佔據機率（探測器看到的）/ spatial occupation probabilities."""
+        out: dict[tuple[int, ...], float] = {}
+        diag = np.real(np.diag(self.rho))
+        for occ, p in zip(self.basis, diag, strict=True):
+            key = tuple(int(x) for x in np.asarray(occ).reshape(len(self.modes), self.n_internal).sum(axis=1))
+            out[key] = out.get(key, 0.0) + float(p)
+        return out
 
 
 def internal_coordinates(gram: ComplexArray, tol: float = 1e-12) -> ComplexArray:
@@ -126,15 +239,17 @@ def distinguishability_branches(inp: MixedInput, purities: Sequence[float]) -> l
 
 
 class FockEngine:
-    """T0 引擎（CP3 子集）/ T0 engine (CP3 subset).
+    """T0 引擎（spec §8.1）/ T0 engine (spec §8.1).
 
     Args:
         max_photons: 每個組態的光子上限 / photon cap per configuration.
+        max_modes: 擴展模式數上限 m_spatial × K_eff（SIM-E001）/ cap on m_spatial × K_eff.
         w_min: 低於此權重的輸入組態被截斷並回報 / configurations below this weight are truncated.
     """
 
-    def __init__(self, max_photons: int = 8, w_min: float = 1e-12) -> None:
+    def __init__(self, max_photons: int = 8, max_modes: int = 64, w_min: float = 1e-7) -> None:
         self.max_photons = max_photons
+        self.max_modes = max_modes
         self.w_min = w_min
 
     def output_distribution(
@@ -142,6 +257,7 @@ class FockEngine:
         net: LinearOpticalNetwork,
         photons: Sequence[ComplexArray],
         gram: ComplexArray | None = None,
+        internal: ComplexArray | None = None,
     ) -> dict[tuple[int, ...], float]:
         """固定光子輸入的系統輸出佔據分布（遺失的光子已 trace out，內部模式已求和）。
         System output occupation distribution for a fixed photon input (lost photons traced out,
@@ -151,14 +267,43 @@ class FockEngine:
             net: 光路 / network.
             photons: 每個光子在輸入模式上的振幅向量 / amplitude vector of each photon.
             gram: 內部態 Gram 矩陣 ⟨ξ_i|ξ_j⟩；None = 全部相同 / internal Gram matrix.
+            internal: complex128[K, n] 明確內部態（與 ``gram`` 擇一）/ explicit internal states.
         """
         n = len(photons)
-        m_out, m_in = net.S.shape
+        m_out = net.S.shape[0]
         if n == 0:
             return {(0,) * m_out: 1.0}
         blocks = _blocks(net.S, photons)
         if len(blocks) > 1:
-            return self._product(net, photons, gram, blocks)
+            return self._product(net, photons, gram, internal, blocks)
+        counts, amps, n_rows, k = self._pure_output(net, photons, gram, internal)
+        spatial = counts.reshape(len(amps), n_rows, k).sum(axis=2)[:, :m_out]
+        out: dict[tuple[int, ...], float] = {}
+        for row, a in zip(spatial, amps, strict=True):
+            p = abs(a) ** 2
+            if p < 1e-300:
+                continue
+            key = tuple(int(x) for x in row)
+            out[key] = out.get(key, 0.0) + p
+        return out
+
+    def _pure_output(
+        self,
+        net: LinearOpticalNetwork,
+        photons: Sequence[ComplexArray],
+        gram: ComplexArray | None,
+        internal: ComplexArray | None,
+        basis: ComplexArray | None = None,
+    ) -> tuple[NDArray[np.int64], ComplexArray, int, int]:
+        """擴張後全部模式（系統 + 環境）× 內部模式上的純態輸出。
+        Pure output state on all dilated modes (system + environment) × internal modes.
+
+        Returns:
+            (佔據 int64[N, n_rows·K]、正規化振幅 complex[N]、n_rows、K) / occupations (index r·K + k),
+            normalized amplitudes, number of dilated rows and K.
+        """
+        n = len(photons)
+        m_out, m_in = net.S.shape
         if n > self.max_photons:
             raise SimulationError(
                 "SIM-E001",
@@ -167,42 +312,44 @@ class FockEngine:
                 "提高 max_photons 或降低光源多光子機率",
                 "raise max_photons or lower the source multi-photon probability",
             )
-        v = np.stack([np.asarray(p, dtype=np.complex128).reshape(m_in) for p in photons], axis=1)
-        if gram is None or np.allclose(gram, 1.0, atol=1e-14):
-            c = np.ones((1, n), dtype=np.complex128)
-        else:
-            c = internal_coordinates(gram)
-        k_eff = c.shape[0]
-        # 擴展光子向量 v_j ⊗ c_j / extended photon vectors
-        vx = (v[:, None, :] * c[None, :, :]).reshape(m_in * k_eff, n)
+        vx, k = _extended_inputs(net, photons, gram, internal, basis)
+        modes = max(m_in, m_out) * k
+        if modes > self.max_modes:
+            raise SimulationError(
+                "SIM-E001",
+                f"{max(m_in, m_out)} 個空間模式 × {k} 個內部模式 = {modes} 超過 T0 上限 max_modes={self.max_modes}",
+                f"{max(m_in, m_out)} spatial × {k} internal = {modes} modes exceed the T0 limit "
+                f"max_modes={self.max_modes}",
+                "提高 max_modes、縮小內部基底或拆分光路",
+                "raise max_modes, shrink the internal basis or split the network",
+            )
         norm = permanent_glynn(vx.conj().T @ vx).real
         if norm <= 0.0:
             raise ValueError("photon state has zero norm / 光子態範數為 0")
         lossless = m_out == m_in and np.allclose(net.S.conj().T @ net.S, np.eye(m_in), atol=1e-12)
         u = net.S if lossless else dilate(net.S)
         n_rows = u.shape[0]
-        w = (u[:, :m_in] @ v)[:, None, :] * c[None, :, :]  # (rows, K, n)
-        w = w.reshape(n_rows * k_eff, n)
-        out: dict[tuple[int, ...], float] = {}
-        for rows in itertools.combinations_with_replacement(range(n_rows * k_eff), n):
+        # (U ⊗ I_K) 作用於擴展光子向量 / (U ⊗ I_K) on the extended photon vectors
+        w = np.einsum("rc,ckj->rkj", u[:, :m_in], vx.reshape(m_in, k, n)).reshape(n_rows * k, n)
+        occs: list[NDArray[np.int64]] = []
+        amps: list[complex] = []
+        for rows in itertools.combinations_with_replacement(range(n_rows * k), n):
             amp = permanent_glynn(w[list(rows), :])
             if amp == 0:
                 continue
-            counts = np.bincount(np.asarray(rows), minlength=n_rows * k_eff)
-            denom = math.prod(math.factorial(int(x)) for x in counts if x > 1) * norm
-            p = abs(amp) ** 2 / denom
-            if p < 1e-300:
-                continue
-            spatial = counts.reshape(n_rows, k_eff).sum(axis=1)
-            key = tuple(int(x) for x in spatial[:m_out])
-            out[key] = out.get(key, 0.0) + p
-        return out
+            c = np.bincount(np.asarray(rows), minlength=n_rows * k)
+            denom = math.prod(math.factorial(int(x)) for x in c if x > 1) * norm
+            occs.append(c)
+            amps.append(complex(amp) / math.sqrt(denom))
+        occ_arr = np.array(occs, dtype=np.int64).reshape(len(occs), n_rows * k)
+        return occ_arr, np.array(amps, dtype=np.complex128), n_rows, k
 
     def _product(
         self,
         net: LinearOpticalNetwork,
         photons: Sequence[ComplexArray],
         gram: ComplexArray | None,
+        internal: ComplexArray | None,
         blocks: list[tuple[list[int], list[int], list[int]]],
     ) -> dict[tuple[int, ...], float]:
         """互不相連的子光路各自計算再取乘積（不同區塊的光子不干涉，與內部態無關）。
@@ -215,10 +362,12 @@ class FockEngine:
                 net.S[np.ix_(rows, cols)],
                 tuple(net.modes_in[c] for c in cols),
                 tuple(net.modes_out[r] for r in rows),
+                internal_phase=None if net.internal_phase is None else np.asarray(net.internal_phase)[cols],
             )
             vecs = [np.asarray(photons[k], dtype=np.complex128).reshape(-1)[cols] for k in ph]
             g = None if gram is None else np.asarray(gram)[np.ix_(ph, ph)]
-            part = self.output_distribution(sub, vecs, g)
+            xi = None if internal is None else np.asarray(internal)[:, ph]
+            part = self.output_distribution(sub, vecs, g, xi)
             nxt: dict[tuple[int, ...], float] = {}
             for occ, p in total.items():
                 for socc, sp in part.items():
@@ -240,9 +389,334 @@ class FockEngine:
             if inp.weight < self.w_min:
                 truncated += inp.weight
                 continue
-            for occ, p in self.output_distribution(net, inp.photons, inp.gram).items():
+            for occ, p in self.output_distribution(net, inp.photons, inp.gram, inp.internal).items():
                 total[occ] = total.get(occ, 0.0) + inp.weight * p
         return total, truncated
+
+    def conditional_state(
+        self,
+        net: LinearOpticalNetwork,
+        inputs: Sequence[MixedInput],
+        herald_modes: Sequence[int],
+        herald_pattern: Sequence[int],
+        output_modes: Sequence[int],
+        detector_povms: Mapping[int, DetectorPOVM],
+        window_s: float = 0.0,
+    ) -> tuple[float, DensityMatrixFock]:
+        """預示（herald）後輸出模式的條件態 / state of the output modes conditioned on a herald.
+
+        ρ_out ∝ Σ_config w · Tr_{其餘}[(Π_pattern ⊗ I) |ψ⟩⟨ψ|]，Π 為各預示模式的 POVM（對內部模式
+        的光子數求和；探測器不解析內部模式）；環境與未列出的輸出模式被 trace out。
+        Π is each herald mode's POVM on its total photon number (internal modes summed); the
+        environment and unlisted output modes are traced out.
+
+        Args:
+            net: 光路 / network.
+            inputs: 加權輸入組態；低於 ``w_min`` 的被截斷 / weighted inputs, truncated below w_min.
+            herald_modes: 預示的輸出模式索引 / herald output-mode indices.
+            herald_pattern: 各預示模式的讀數：threshold 探測器 0/1，PNR 為等級 k；未給 POVM 的模式為
+                理想光子數投影 / reading per herald mode: 0/1 for threshold detectors, level k for
+                PNR; modes without a POVM use the ideal photon-number projector.
+            output_modes: 保留的輸出模式索引 / kept output-mode indices.
+            detector_povms: 預示模式 → POVM / herald mode → POVM.
+            window_s: 暗計數視窗 / dark-count window.
+
+        Returns:
+            (預示機率（不含截斷權重）, 正規化的 :class:`DensityMatrixFock`) / herald probability
+            (truncated weight excluded) and the normalized state.
+
+        Raises:
+            ValueError: 模式重疊、讀數不合法、組態沒有共同內部基底，或預示機率為 0 / overlapping
+                modes, bad readings, no shared internal basis, or zero herald probability.
+            SimulationError: SIM-E001（光子或模式超過上限 / photon or mode limit）.
+        """
+        m_out = net.S.shape[0]
+        herald = [int(h) for h in herald_modes]
+        outs = [int(o) for o in output_modes]
+        pattern = [int(p) for p in herald_pattern]
+        if len(herald) != len(pattern):
+            raise ValueError("herald_modes and herald_pattern differ in length / 預示模式與讀數長度不符")
+        if len(set(herald) | set(outs)) != len(herald) + len(outs):
+            raise ValueError("herald and output modes must be distinct / 預示與輸出模式須互不重疊")
+        if any(not 0 <= x < m_out for x in herald + outs):
+            raise ValueError("mode index out of range / 模式索引超出範圍")
+        kept = [inp for inp in inputs if inp.weight >= self.w_min]
+        k_common, q = _common_internal_basis(net, kept)
+        dim_cache: dict[tuple[int, ...], int] = {}
+        basis: list[tuple[int, ...]] = []
+        blocks: list[tuple[float, dict[tuple[int, ...], dict[int, complex]]]] = []
+        for inp in kept:
+            if not inp.photons:
+                counts = np.zeros((1, m_out * k_common), dtype=np.int64)
+                amps = np.ones(1, dtype=np.complex128)
+                n_rows = m_out
+            else:
+                counts, amps, n_rows, k = self._pure_output(net, inp.photons, inp.gram, inp.internal, q)
+                if k != k_common:
+                    raise ValueError("inputs do not share an internal basis / 輸入組態沒有共同內部基底")
+            occ = counts.reshape(len(amps), n_rows, k_common)
+            groups: dict[tuple[int, ...], dict[int, complex]] = {}
+            for o, a in zip(occ, amps, strict=True):
+                f = _herald_weight(o[herald].sum(axis=1), pattern, herald, detector_povms, window_s)
+                if f == 0.0:
+                    continue
+                out_key = tuple(int(x) for x in o[outs].reshape(-1))
+                idx = dim_cache.get(out_key)
+                if idx is None:
+                    idx = dim_cache[out_key] = len(basis)
+                    basis.append(out_key)
+                mask = np.ones(n_rows, dtype=bool)
+                mask[outs] = False
+                rest = tuple(int(x) for x in o[mask].reshape(-1))
+                groups.setdefault(rest, {})
+                groups[rest][idx] = groups[rest].get(idx, 0j) + complex(math.sqrt(f) * a)
+            blocks.append((inp.weight, groups))
+        order = sorted(range(len(basis)), key=lambda i: (sum(basis[i]), basis[i]))
+        pos = {old: new for new, old in enumerate(order)}
+        rho = np.zeros((len(basis), len(basis)), dtype=np.complex128)
+        for w, groups in blocks:
+            for vec in groups.values():
+                psi = np.zeros(len(basis), dtype=np.complex128)
+                psi[[pos[i] for i in vec]] = np.fromiter(vec.values(), dtype=np.complex128, count=len(vec))
+                rho += w * np.outer(psi, psi.conj())
+        p_herald = float(np.trace(rho).real)
+        if p_herald <= 0.0:
+            raise ValueError("herald pattern has zero probability / 預示樣式機率為 0")
+        rho /= p_herald
+        state = DensityMatrixFock(
+            tuple(net.modes_out[o] for o in outs), k_common, tuple(basis[i] for i in order), rho, q
+        )
+        return p_herald, state
+
+    def sample(
+        self,
+        net: LinearOpticalNetwork,
+        inputs: Sequence[MixedInput],
+        detectors: Mapping[int, DetectorPOVM],
+        shots: int,
+        rng: np.random.Generator,
+        window_s: float = 0.0,
+        slot_s: float = 0.0,
+    ) -> EventBatch:
+        """逐 shot 抽樣點擊事件 / sample click events shot by shot.
+
+        每個 shot 從（截斷後重新正規化的）輸出分布抽一個佔據，各探測器以二項分布 Binomial(n, η)
+        偵測光子，加上視窗內的暗計數；點擊時間 = shot·slot + 發射時間 + 輸出模式延遲 + 抖動。
+        每個 shot 獨立：探測器的恢復時間、afterpulse 等跨 shot 記憶不在此處模擬（由執行器的
+        事件模擬處理）。
+        Each shot draws one occupation from the output distribution (renormalized after
+        truncation); each detector detects Binomial(n, η) photons plus window dark counts; click
+        time = shot·slot + emission time + output-mode delay + jitter. Shots are independent:
+        cross-shot detector memory (recovery, afterpulsing) is not modelled here (the executor's
+        event simulation does that).
+
+        Args:
+            detectors: 輸出模式索引 → POVM；未列出的模式不偵測 / output mode → POVM.
+            window_s: 暗計數視窗 / dark-count window.
+            slot_s: shot 間距；0 = 時間相對於各自 shot / shot spacing; 0 = per-shot relative times.
+
+        Returns:
+            :class:`EventBatch`，``detector_table`` 為所列模式的標籤 / labels of the listed modes.
+        """
+        det_modes = sorted(int(d) for d in detectors)
+        table = tuple(net.modes_out[d] for d in det_modes)
+        dist, _ = self.mixed_output_distribution(net, inputs)
+        keys = list(dist)
+        probs = np.array([dist[k] for k in keys], dtype=np.float64)
+        if probs.sum() <= 0.0:
+            raise ValueError("network output has zero probability / 光路輸出機率為 0")
+        idx = rng.choice(len(keys), size=int(shots), p=probs / probs.sum())
+        occ = np.array(keys, dtype=np.int64).reshape(len(keys), -1)[idx]
+        delays = np.asarray(net.delays_s, dtype=np.float64)
+        t_emit = _emission_time(inputs, self.w_min)
+        shot_l, det_l, t_l, cause_l = [], [], [], []
+        for j, d in enumerate(det_modes):
+            povm = detectors[d]
+            n = occ[:, d]
+            hits = rng.binomial(n, povm.efficiency)
+            dark = rng.random(int(shots)) < povm.dark_probability(window_s)
+            click = (hits > 0) | dark
+            sel = np.flatnonzero(click)
+            cause = np.where(hits[sel] > 1, CAUSE_MULTI, np.where(hits[sel] == 1, CAUSE_PHOTON, CAUSE_DARK))
+            arrival = t_emit + (float(delays[d]) if delays.size == net.S.shape[0] else 0.0)
+            t = sel * slot_s + arrival + povm.sample_jitter(rng, sel.size)
+            shot_l.append(sel)
+            det_l.append(np.full(sel.size, j))
+            t_l.append(t)
+            cause_l.append(cause)
+        if shot_l:
+            shot = np.concatenate(shot_l)
+            order = np.lexsort((np.concatenate(t_l), shot))
+            return EventBatch(
+                shot[order].astype(np.int64),
+                np.concatenate(det_l)[order].astype(np.int32),
+                np.concatenate(t_l)[order].astype(np.float64),
+                np.concatenate(cause_l)[order].astype(np.int8),
+                table,
+                int(shots),
+                float(slot_s),
+            )
+        empty = np.zeros(0)
+        return EventBatch(
+            empty.astype(np.int64),
+            empty.astype(np.int32),
+            empty,
+            empty.astype(np.int8),
+            table,
+            int(shots),
+            float(slot_s),
+        )
+
+
+def _extended_inputs(
+    net: LinearOpticalNetwork,
+    photons: Sequence[ComplexArray],
+    gram: ComplexArray | None,
+    internal: ComplexArray | None,
+    basis: ComplexArray | None = None,
+) -> tuple[ComplexArray, int]:
+    """擴展光子向量 v_j ⊗ c_j（m_in·K_eff × n，索引 c·K_eff + k）與 K_eff。
+    Extended photon vectors (index c·K_eff + k) and K_eff.
+
+    明確內部態：輸入模式 c 上的光子內部態為 φ_c ⊙ ξ_j；這些向量張成的子空間以正交基底 ``basis``
+    （預設由 :func:`_internal_span` 求得）表示，K_eff = 子空間維度（spec §8.1 Gram–Schmidt）。
+    Explicit internal states: on input mode c photon j's internal state is φ_c ⊙ ξ_j; they are
+    expressed on an orthonormal basis of their span (K_eff = its dimension, the §8.1 Gram–Schmidt).
+    """
+    m_in = net.S.shape[1]
+    n = len(photons)
+    v = np.stack([np.asarray(p, dtype=np.complex128).reshape(m_in) for p in photons], axis=1)
+    if internal is not None:
+        q = _internal_span(net, [(photons, internal)]) if basis is None else basis
+        xi = _phased_internal(net, internal)  # (m_in, K, n)
+        coords = np.einsum("kq,ckj->cqj", q.conj(), xi)  # (m_in, K_eff, n)
+        k = q.shape[1]
+        return (v[:, None, :] * coords).reshape(m_in * k, n), k
+    if net.internal_phase is not None:
+        raise ValueError(
+            "internal_phase needs explicit internal states (PhotonInput) / internal_phase 需要明確內部態"
+        )
+    if gram is None or np.allclose(gram, 1.0, atol=1e-14):
+        c = np.ones((1, n), dtype=np.complex128)
+    else:
+        c = internal_coordinates(gram)
+    k = c.shape[0]
+    return (v[:, None, :] * c[None, :, :]).reshape(m_in * k, n), k
+
+
+def _phased_internal(net: LinearOpticalNetwork, internal: ComplexArray) -> ComplexArray:
+    """每個輸入模式上的內部態 φ_c ⊙ ξ_j，形狀 (m_in, K, n) / internal states per input mode."""
+    xi = np.asarray(internal, dtype=np.complex128)
+    m_in = net.S.shape[1]
+    if net.internal_phase is None:
+        return np.broadcast_to(xi, (m_in, *xi.shape))
+    ph = np.asarray(net.internal_phase, dtype=np.complex128)
+    if ph.shape[1] != xi.shape[0]:
+        raise ValueError("internal_phase K does not match the photons / internal_phase 的 K 與光子不符")
+    return ph[:, :, None] * xi[None, :, :]
+
+
+def _internal_span(
+    net: LinearOpticalNetwork, configs: Sequence[tuple[Sequence[ComplexArray], ComplexArray]]
+) -> ComplexArray:
+    """光子實際佔據的 (輸入模式, 光子) 上 φ_c ⊙ ξ_j 張成子空間的正交基底 K × K_eff（SVD）。
+    Orthonormal basis (K × K_eff, by SVD) of the span of φ_c ⊙ ξ_j over the input modes each
+    photon actually occupies."""
+    m_in = net.S.shape[1]
+    cols = []
+    for photons, internal in configs:
+        xi = _phased_internal(net, internal)
+        for j, p in enumerate(photons):
+            for c in np.flatnonzero(np.abs(np.asarray(p).reshape(m_in)) > 0.0):
+                cols.append(xi[c, :, j])
+    mat = np.stack(cols, axis=1)
+    u, sv, _ = np.linalg.svd(mat, full_matrices=False)
+    keep = sv > 1e-12 * max(float(sv[0]), 1.0)
+    q: ComplexArray = np.ascontiguousarray(u[:, keep])
+    return q
+
+
+def _common_internal_basis(
+    net: LinearOpticalNetwork, inputs: Sequence[MixedInput]
+) -> tuple[int, ComplexArray | None]:
+    """條件態需要所有組態共用一組內部基底 / conditional states need one shared internal basis.
+
+    共用的情形：全部光子相同（K = 1）、全部給明確 ``internal``（同一 K，基底取聯集張成的子空間），
+    或只有一個組態。
+    Shared when every photon is identical (K = 1), every input gives explicit ``internal`` (same
+    K; the basis spans their union), or there is a single configuration.
+
+    Returns:
+        (K_eff, 明確內部態時的基底 K × K_eff，否則 None) / K_eff and the basis for explicit states.
+    """
+    with_photons = [inp for inp in inputs if inp.photons]
+    if not with_photons:
+        return 1, None
+    explicit = [inp for inp in with_photons if inp.internal is not None]
+    if len(explicit) == len(with_photons):
+        ks = {int(np.asarray(inp.internal).shape[0]) for inp in explicit}
+        if len(ks) != 1:
+            raise ValueError("inputs use different internal bases / 輸入組態的內部基底維度不同")
+        q = _internal_span(net, [(inp.photons, np.asarray(inp.internal)) for inp in explicit])
+        return int(q.shape[1]), q
+    identical = all(
+        inp.internal is None and (inp.gram is None or np.allclose(inp.gram, 1.0, atol=1e-14))
+        for inp in with_photons
+    )
+    if identical:
+        return 1, None
+    if len(with_photons) == 1:
+        inp = with_photons[0]
+        return (int(internal_coordinates(np.asarray(inp.gram)).shape[0]) if inp.gram is not None else 1), None
+    raise ValueError(
+        "Gram-only inputs have no shared internal basis; give explicit internal states (PhotonInput) / "
+        "只給 Gram 矩陣的多個組態沒有共同內部基底，請以 PhotonInput 給出內部態"
+    )
+
+
+def _herald_weight(
+    n_h: NDArray[np.int64],
+    pattern: Sequence[int],
+    modes: Sequence[int],
+    povms: Mapping[int, DetectorPOVM],
+    window_s: float,
+) -> float:
+    """預示 POVM 元素在光子數 n_h 上的值之積 / product of the herald POVM elements at n_h."""
+    f = 1.0
+    for n, p, mode in zip(n_h, pattern, modes, strict=True):
+        povm = povms.get(mode)
+        n = int(n)
+        if povm is None:
+            f *= 1.0 if n == p else 0.0
+        elif povm.pnr:
+            table = povm.pnr_povm(n, window_s)
+            f *= float(table[p, n]) if 0 <= p < table.shape[0] else 0.0
+        elif p in (0, 1):
+            click = povm.click_probability(n, window_s)
+            f *= click if p == 1 else 1.0 - click
+        else:
+            raise ValueError(
+                f"threshold detector reading must be 0 or 1, got {p} / threshold 探測器讀數須為 0 或 1"
+            )
+        if f == 0.0:
+            return 0.0
+    return f
+
+
+def _emission_time(inputs: Sequence[MixedInput], w_min: float) -> float:
+    """保留組態共同的發射時間（沒有給時為 0）/ the shared emission time of the kept inputs (0 if none).
+
+    佔據數不記錄哪個光子到哪個探測器，所以發射時間不同的光子無法給出點擊時間；此時拒絕而不猜測。
+    Occupations do not record which photon reached which detector, so photons with different
+    emission times have no well-defined click time; refuse rather than guess.
+    """
+    times = {float(t) for inp in inputs if inp.weight >= w_min for t in inp.t_emit_s}
+    if len(times) > 1:
+        raise ValueError(
+            "sample() needs one shared emission time; encode time offsets in the internal states "
+            "and use the executor for time-resolved events / sample() 需要共同發射時間"
+        )
+    return times.pop() if times else 0.0
 
 
 def _blocks(s: ComplexArray, photons: Sequence[ComplexArray]) -> list[tuple[list[int], list[int], list[int]]]:

@@ -7,10 +7,12 @@ primitives; CP6: multi-photon entangling primitives, twirling and environment-co
 
 from qcsope.channels.extraction import (
     MEASUREMENT_OUTCOMES,
+    ROTATION_OUTCOMES,
     Instrument,
     Provenance,
     effects_from_probabilities,
     extract_measurement,
+    extract_rotation,
     kraus_from_effect,
 )
 from qcsope.channels.primitives import (
@@ -29,6 +31,7 @@ from qcsope.channels.primitives import (
 __all__ = [
     "MEASUREMENT_OUTCOMES",
     "P1_PRIMITIVES",
+    "ROTATION_OUTCOMES",
     "Instrument",
     "InstrumentFamily",
     "PauliErasureModel",
@@ -41,6 +44,7 @@ __all__ = [
     "extract_instrument_family",
     "extract_measurement",
     "extract_preparation",
+    "extract_rotation",
     "kraus_from_effect",
     "twirl_to_pauli_erasure",
 ]
