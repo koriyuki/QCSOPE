@@ -43,6 +43,7 @@ from qcsope.compiler.schedule import Schedule, schedule_network
 from qcsope.errors import CompileError
 from qcsope.frontend import LogicalIR, QuantumCircuit
 from qcsope.hardware import RealizedDevice
+from qcsope.provenance.trace import ProvenanceTrace
 
 __all__ = ["MBQCProgram", "compile_mbqc", "solve_multiplexing"]
 
@@ -61,6 +62,22 @@ class MBQCProgram:
     options: CompileOptions
     multiplexing: int
     diagnostics: tuple[str, ...] = field(default_factory=tuple)
+    #: 編譯時使用的控制系統模型（:meth:`trace` 用）/ the control model the program was compiled
+    #: against (used by :meth:`trace`).
+    model: RealizedDevice | None = field(default=None, repr=False, compare=False)
+
+    def trace(self, op_index: int) -> ProvenanceTrace:
+        """第 ``op_index`` 個邏輯操作的 provenance trace（spec §9.5；參數取自編譯模型）。
+        Provenance trace of logical op ``op_index`` (parameters from the compile model).
+
+        Raises:
+            LookupError: 沒有該操作或程式沒有編譯模型 / no such op, or no compile model.
+        """
+        from qcsope.compiler.provenance import program_trace
+
+        if self.model is None:
+            raise LookupError("program has no compile model / 程式沒有編譯模型")
+        return program_trace(self, self.model, op_index)
 
     @property
     def predicted_shot_success(self) -> float:
@@ -270,7 +287,9 @@ def compile_mbqc(
         )
     copies = _assign_copies(net)
     pir = _pir(known, ir, net, sched, mods, copies, m, cost.success_probability)
-    return MBQCProgram(ir, native, pattern, plan, net, sched, pir, opts, m, ("COMP-I080: fbqc route",))
+    return MBQCProgram(
+        ir, native, pattern, plan, net, sched, pir, opts, m, ("COMP-I080: fbqc route",), device
+    )
 
 
 def _native_pattern(ir: LogicalIR, opts: CompileOptions) -> tuple[NativeLogicalIR, MeasurementPattern]:

@@ -49,6 +49,7 @@ from qcsope.physics import build_component, component_params
 from qcsope.physics.base import DetectorResponse, ModeTransfer, SourceEmission
 from qcsope.physics.env_model import EnvironmentModel
 from qcsope.physics.environment import EnvironmentSample
+from qcsope.provenance.trace import ProvenanceTrace
 
 __all__ = [
     "CZ_BAR_FRACTION",
@@ -385,6 +386,22 @@ class PostselectedProgram:
     n_cz: int
     diagnostics: tuple[str, ...] = ()
     metadata: dict[str, Any] = field(default_factory=dict)
+    #: 編譯時使用的控制系統模型（:meth:`trace` 用）/ the control model the program was compiled
+    #: against (used by :meth:`trace`).
+    model: RealizedDevice | None = field(default=None, repr=False, compare=False)
+
+    def trace(self, op_index: int) -> ProvenanceTrace:
+        """第 ``op_index`` 個邏輯操作的 provenance trace（spec §9.5；參數取自編譯模型）。
+        Provenance trace of logical op ``op_index`` (parameters from the compile model).
+
+        Raises:
+            LookupError: 沒有該操作或程式沒有編譯模型 / no such op, or no compile model.
+        """
+        from qcsope.compiler.provenance import program_trace
+
+        if self.model is None:
+            raise LookupError("program has no compile model / 程式沒有編譯模型")
+        return program_trace(self, self.model, op_index)
 
     @property
     def ideal_success_probability(self) -> float:
@@ -520,7 +537,7 @@ def compile_postselected(
         "rotation_infidelity_max": max((x for p in plans for x in p.infidelity), default=0.0),
         "cz_phase_error_max": max((p.cz_phase_error for p in plans if p.kind == "cz"), default=0.0),
     }
-    return PostselectedProgram(ir, pir, lay, tuple(plans), len(czs), tuple(diags), meta)
+    return PostselectedProgram(ir, pir, lay, tuple(plans), len(czs), tuple(diags), meta, device)
 
 
 def _wavelength(known: RealizedDevice, source: str, env: EnvironmentSample) -> float:

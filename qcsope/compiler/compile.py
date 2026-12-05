@@ -34,6 +34,7 @@ from qcsope.hardware import RealizedDevice
 from qcsope.physics import NOMINAL_ENVIRONMENT, build_component, component_params
 from qcsope.physics.base import DetectorResponse, SourceEmission
 from qcsope.physics.env_model import EnvironmentModel
+from qcsope.provenance.trace import ProvenanceTrace
 
 __all__ = [
     "COMPILER_VERSION",
@@ -134,6 +135,22 @@ class CompiledProgram:
     synthesis: SynthesisResult
     physical_ir: PhysicalIR
     diagnostics: tuple[str, ...] = field(default_factory=tuple)
+    #: 編譯時使用的控制系統模型（:meth:`trace` 用）/ the control model the program was compiled
+    #: against (used by :meth:`trace`).
+    model: RealizedDevice | None = field(default=None, repr=False, compare=False)
+
+    def trace(self, op_index: int) -> ProvenanceTrace:
+        """第 ``op_index`` 個邏輯操作的 provenance trace（spec §9.5；參數取自編譯模型）。
+        Provenance trace of logical op ``op_index`` (parameters from the compile model).
+
+        Raises:
+            LookupError: 沒有該操作或程式沒有編譯模型 / no such op, or no compile model.
+        """
+        from qcsope.compiler.provenance import program_trace
+
+        if self.model is None:
+            raise LookupError("program has no compile model / 程式沒有編譯模型")
+        return program_trace(self, self.model, op_index)
 
     def with_setting(self, component: str, field_: str, value: float) -> CompiledProgram:
         """修改一個靜態控制設定（測試 A）/ change one static control setting (Test A)."""
@@ -145,6 +162,7 @@ class CompiledProgram:
             self.synthesis,
             self.physical_ir.with_setting(component, field_, value),
             self.diagnostics,
+            self.model,
         )
 
 
@@ -340,4 +358,4 @@ def _compile(
             f"COMP-W050: 目標態只能近似達到（Bloch 殘差 {syn.residual:.3g}，元件物理極限）/ the target is "
             f"only approximately reachable (Bloch residual {syn.residual:.3g}, a physical limit of the parts)",
         )
-    return CompiledProgram(ir, rot, (theta, phi), layout, syn, pir, diags)
+    return CompiledProgram(ir, rot, (theta, phi), layout, syn, pir, diags, device)

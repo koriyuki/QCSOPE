@@ -243,6 +243,7 @@ def extract_measurement(
             "overrides": {k: dict(v) for k, v in sorted((overrides or {}).items())},
             "version": qcsope_version(),
             "seed": seed,
+            "provenance_fields": 1,  # 快取含 provenance 欄位（SPEC-PROV-004）/ cache holds provenance
         }
     )
     cache_file = Path(cache_dir) / f"{key.split(':', 1)[-1]}.npz" if cache_dir is not None else None
@@ -287,14 +288,35 @@ def extract_measurement(
         qcsope_version(),
         seed,
     )
-    instr = _measurement_instrument(effects, prov, probs)
+    params: list[ResolvedParam] = []
+    for cid in comps:
+        params.extend(nb.params(cid).values())
+    included = tuple(sorted({e for cid in comps for e in nb.model(cid).effects_included()}))
+    instr = _measurement_instrument(effects, prov, probs, included, tuple(params))
     if cache_file is not None:
-        _save_cached(cache_file, effects, prov, probs)
+        _save_cached(cache_file, effects, instr)
     return instr
 
 
+#: 單光子量測的 T0 → T1 步驟：兩個輸入模式的單光子以精確 Fock 計算（無截斷），丟棄光子內部頻譜模式與
+#: 視窗內的細部時間（假設光子點擊全在視窗內）/ the T0 → T1 step of a single-photon measurement:
+#: exact single-photon Fock calculation (no truncation); internal spectral modes and in-window timing
+#: are discarded (photon clicks are assumed inside the window).
+MEASUREMENT_STEP = ApproximationStep(
+    "T0",
+    "T1",
+    "instrument_extraction",
+    ("internal_spectral_modes", "fine_grained_timing_correlations"),
+    0.0,
+)
+
+
 def _measurement_instrument(
-    effects: Mapping[str, ComplexArray], prov: Provenance, probs: Sequence[Mapping[str, float]]
+    effects: Mapping[str, ComplexArray],
+    prov: Provenance,
+    probs: Sequence[Mapping[str, float]],
+    included: tuple[str, ...],
+    params: tuple[ResolvedParam, ...],
 ) -> Instrument:
     return Instrument(
         1,
@@ -304,6 +326,10 @@ def _measurement_instrument(
         {"0": (0,), "1": (1,), "erased": (), "invalid": ()},
         prov,
         {name: dict(p) for name, p in zip(("0", "1", "+", "+i"), probs, strict=True)},
+        included,
+        params,
+        (MEASUREMENT_STEP,),
+        "single_photon_measurement",
     )
 
 
@@ -319,13 +345,22 @@ def _provenance_json(prov: Provenance) -> dict[str, Any]:
     }
 
 
-def _save_cached(
-    path: Path, effects: Mapping[str, ComplexArray], prov: Provenance, probs: Sequence[Mapping[str, float]]
-) -> None:
+def _save_cached(path: Path, effects: Mapping[str, ComplexArray], instr: Instrument) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     meta = {
-        "provenance": _provenance_json(prov),
-        "probabilities": [dict(p) for p in probs],
+        "provenance": _provenance_json(instr.provenance),
+        "probabilities": [dict(instr.probabilities_by_input[n]) for n in ("0", "1", "+", "+i")],
+        "effects_included": list(instr.effects_included),
+        "params": [
+            {
+                "path": p.path,
+                "value_si": p.value_si,
+                "uncertainty_si": p.uncertainty_si,
+                "source_layer": p.source_layer,
+                "source_ref": p.source_ref,
+            }
+            for p in instr.params
+        ],
     }
     arrays: dict[str, Any] = {
         f"effect_{m}": np.asarray(effects[m], dtype=np.complex128) for m in MEASUREMENT_OUTCOMES
@@ -350,4 +385,10 @@ def _load_cached(path: Path) -> Instrument:
         pv["qcsope_version"],
         int(pv["seed"]),
     )
-    return _measurement_instrument(effects, prov, meta["probabilities"])
+    params = tuple(
+        ResolvedParam(p["path"], p["value_si"], p["uncertainty_si"], p["source_layer"], p["source_ref"])
+        for p in meta["params"]
+    )
+    return _measurement_instrument(
+        effects, prov, meta["probabilities"], tuple(meta["effects_included"]), params
+    )

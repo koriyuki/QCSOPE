@@ -175,7 +175,7 @@ class Result:
     #: 在另一個裝置實例（seed）上重跑同一程式的函式（後端提供）/ re-runs the program on another
     #: device instance (set by the backend).
     rerun: Callable[[int], Result] | None = field(default=None, repr=False, compare=False)
-    #: 每個邏輯操作的 provenance trace（目前由 T3 提供，spec §9.5）/ per-op provenance traces.
+    #: 每個邏輯操作的 provenance trace（T0、T1、T3、實驗室與 plugin，spec §9.5）/ per-op provenance traces.
     op_traces: tuple[ProvenanceTrace, ...] = field(default=(), repr=False, compare=False)
 
     # -- provenance (spec §9.5) ------------------------------------------------------------------
@@ -436,4 +436,14 @@ class Result:
             if (d / "physical_ir.json").exists()
             else None
         )
-        return Result(decoded, manifest, events, pir, summary.get("exact"))
+        prov = d / "provenance.jsonl"
+        traces = (
+            tuple(
+                ProvenanceTrace.from_json(json.loads(line))
+                for line in prov.read_text(encoding="utf-8").splitlines()
+                if line.strip()
+            )
+            if prov.exists()
+            else ()
+        )
+        return Result(decoded, manifest, events, pir, summary.get("exact"), op_traces=traces)

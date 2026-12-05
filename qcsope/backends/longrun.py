@@ -74,6 +74,7 @@ def t1_to_json(r: T1Result) -> dict[str, Any]:
         "weights_sq": None if r.weights_sq is None else dict(sorted(r.weights_sq.items())),
         "log_presurvival": r.log_presurvival,
         "log_weight_scale": r.log_weight_scale,
+        "independence_assumption": r.independence_assumption,
     }
 
 
@@ -91,6 +92,7 @@ def t1_from_json(d: Mapping[str, Any]) -> T1Result:
         None if d.get("weights_sq") is None else {str(k): float(v) for k, v in d["weights_sq"].items()},
         float(d.get("log_presurvival", 0.0)),
         float(d.get("log_weight_scale", 0.0)),
+        bool(d.get("independence_assumption", False)),
     )
 
 
@@ -104,7 +106,12 @@ def merge_t1_results(parts: Sequence[T1Result]) -> T1Result:
         raise ValueError("沒有區塊可合併 / no chunks to merge")
     first = parts[0]
     weighted = first.weights is not None
-    if any((p.weights is not None) != weighted or p.presurvival != first.presurvival for p in parts):
+    if any(
+        (p.weights is not None) != weighted
+        or p.presurvival != first.presurvival
+        or p.independence_assumption != first.independence_assumption
+        for p in parts
+    ):
         raise ValueError("區塊不一致 / inconsistent chunks")
     counts: dict[str, int] = {}
     aborts: dict[str, int] = {}
@@ -136,6 +143,7 @@ def merge_t1_results(parts: Sequence[T1Result]) -> T1Result:
         weights_sq if weighted else None,
         first.log_presurvival,
         scale if weighted else 0.0,
+        first.independence_assumption,
     )
 
 

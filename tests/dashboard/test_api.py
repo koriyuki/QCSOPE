@@ -51,7 +51,8 @@ def test_store_lists_runs(runs_dir: Path) -> None:
     runs = RunStore(runs_dir).list_runs()
     assert {"bell-full", "bell-bare", "shor-compiled"} <= {r["id"] for r in runs}
     full = next(r for r in runs if r["id"] == "bell-full")
-    assert full["has"] == sorted(["failure_rates", "manifest", "noise_budget", "results"])
+    # 結果帶 op trace（SPEC-PROV-003），所以 bundle 也有 provenance 頁 / results carry op traces
+    assert full["has"] == sorted(["failure_rates", "manifest", "noise_budget", "provenance", "results"])
     assert set(full) >= {"id", "name", "created", "kind", "status"}
 
 
