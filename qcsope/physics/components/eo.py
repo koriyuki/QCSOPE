@@ -6,6 +6,16 @@
     EO switch = MZI with EO arms; ER from coupler imbalance: δθ = ½ atan(1/√ER)
     switching: φ(t) follows V(t) with a 10–90 % rise time t_r (error-function edge)
 
+L2 切換邊緣（spec §7.6、SPEC-ENV-005）：驅動電壓由 ``voltage_previous`` 步進到 ``voltage``，光子在步階
+（邊緣 50 % 點）之後 ``switch_elapsed`` 通過，看到的有效電壓為
+``V_eff = V_prev + (V − V_prev) · F(switch_elapsed; t_r)``，F 為 :func:`edge_fraction`。未給
+``switch_elapsed`` 時取 t_r，即 §5.4 feed-forward 鏈為 EO 預留的建立時間（F(t_r) ≈ 0.995）。沒有
+``voltage_previous`` 時電壓是靜態的（F 不適用）。L0／L1 使用穩態電壓。
+L2 edge: the drive steps from ``voltage_previous`` to ``voltage`` and the photon passes
+``switch_elapsed`` after the step (the edge's 50 % point), seeing V_eff above. Without
+``switch_elapsed`` the settling time budgeted by the §5.4 feed-forward chain (t_r) is used; without
+``voltage_previous`` the voltage is static. L0 / L1 use the settled voltage.
+
 V_π 與 offset 的校正值優先（calibration ≻ design）。
 Calibrated V_π and offset take precedence.
 """
@@ -23,7 +33,7 @@ from qcsope.physics.base import ModeTransfer, ParamMap, PhysicalComponent
 from qcsope.physics.components.mzi import mzi_matrix
 from qcsope.physics.environment import EnvironmentSample
 
-__all__ = ["EOPhaseModulator", "EOSwitch", "edge_fraction", "eo_phase"]
+__all__ = ["EOPhaseModulator", "EOSwitch", "edge_fraction", "effective_voltage", "eo_phase"]
 
 _ERF_10_90 = 2.0 * math.sqrt(2.0) * 0.9061938024368232  # 10–90 % 寬度（以 σ 計）/ 10–90 % width in σ
 
@@ -34,6 +44,21 @@ def edge_fraction(t_s: float, rise_time_s: float) -> float:
         return 1.0 if t_s >= 0.0 else 0.0
     sigma = rise_time_s / _ERF_10_90
     return 0.5 * (1.0 + float(erf(t_s / (math.sqrt(2.0) * sigma))))
+
+
+def effective_voltage(
+    voltage: float, previous: float | None, elapsed_s: float | None, rise_time_s: float
+) -> float:
+    """光子看到的驅動電壓（erf 邊緣）/ the drive voltage the photon sees on an erf edge.
+
+    ``previous`` 為 None 表示沒有切換（靜態電壓）；``elapsed_s`` 為 None 時取 ``rise_time_s``（§5.4 鏈
+    預留的建立時間）/ ``previous`` None means no transition; ``elapsed_s`` None uses the budgeted
+    settling time ``rise_time_s``.
+    """
+    if previous is None:
+        return voltage
+    t = rise_time_s if elapsed_s is None else elapsed_s
+    return previous + (voltage - previous) * edge_fraction(t, rise_time_s)
 
 
 def eo_phase(voltage: float, v_pi: float, offset: float = 0.0) -> float:
@@ -65,11 +90,23 @@ class EOPhaseModulator(PhysicalComponent):
             references=("WangC2018",),
         ),
     }
-    failure_modes_: ClassVar[tuple[str, ...]] = ("drive_stuck", "phase_drift")
+    failure_modes_: ClassVar[tuple[str, ...]] = ()
+
+    def drive_voltage(self, params: ParamMap) -> float:
+        """光子看到的電壓：L2 走 erf 邊緣，L0／L1 為穩態 / the voltage the photon sees."""
+        v = self._opt(params, "voltage") or 0.0
+        if self.fidelity != "L2":
+            return v
+        return effective_voltage(
+            v,
+            self._opt(params, "voltage_previous"),
+            self._opt(params, "switch_elapsed"),
+            self._opt(params, "rise_time") or 0.0,
+        )
 
     def phase(self, params: ParamMap) -> float:
         """相位 / phase."""
-        v = self._opt(params, "voltage") or 0.0
+        v = self.drive_voltage(params)
         off = 0.0 if self.fidelity == "L0" else (self._opt(params, "offset") or 0.0)
         return eo_phase(v, self._get(params, "v_pi"), off)
 
@@ -105,7 +142,7 @@ class EOSwitch(PhysicalComponent):
             references=("WangC2018",),
         ),
     }
-    failure_modes_: ClassVar[tuple[str, ...]] = ("drive_stuck",)
+    failure_modes_: ClassVar[tuple[str, ...]] = ("switch_extinction",)
 
     def delta_theta(self, params: ParamMap) -> float:
         """由消光比反推耦合器誤差 δθ = ½ atan(1/√ER) / coupler error from the extinction ratio."""
@@ -117,6 +154,13 @@ class EOSwitch(PhysicalComponent):
     def derive_dynamics(self, params: ParamMap, env: EnvironmentSample, wavelength_m: float) -> ModeTransfer:
         v_pi = self._opt(params, "v_pi") or 1.0
         v = params["voltage"].value_si if "voltage" in params else (self._opt(params, "state") or 0.0) * v_pi
+        if self.fidelity == "L2":
+            v = effective_voltage(
+                v,
+                self._opt(params, "voltage_previous"),
+                self._opt(params, "switch_elapsed"),
+                self._opt(params, "switching_time") or 0.0,
+            )
         off = 0.0 if self.fidelity == "L0" else (self._opt(params, "offset") or 0.0)
         phi = math.pi + eo_phase(v, v_pi, off)  # V = 0 → φ = π → bar
         th = math.pi / 4.0 + self.delta_theta(params)

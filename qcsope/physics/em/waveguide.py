@@ -149,7 +149,7 @@ class Waveguide(PhysicalComponent):
             references=("Luke2015",),
         ),
     }
-    failure_modes_: ClassVar[tuple[str, ...]] = ("excess_loss", "phase_offset")
+    failure_modes_: ClassVar[tuple[str, ...]] = ("waveguide_loss", "absorption", "timing_offset")
 
     def n_eff(self, params: ParamMap, env: EnvironmentSample, wavelength_m: float) -> float:
         """有效折射率 / effective index."""

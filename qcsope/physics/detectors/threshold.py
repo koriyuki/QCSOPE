@@ -62,7 +62,7 @@ VALIDITY_DOMAINS: dict[str, ValidityDomain] = {
         references=("Hadfield2009", "Cova1996"),
     ),
 }
-FAILURE_MODES: tuple[str, ...] = ("dark_count", "blind")
+FAILURE_MODES: tuple[str, ...] = ("detector_efficiency", "dark_count", "dead_time", "jitter")
 
 
 def threshold_response(

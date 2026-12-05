@@ -123,7 +123,7 @@ class MZI(PhysicalComponent):
             references=("Yariv1973", "Luke2015"),
         ),
     }
-    failure_modes_: ClassVar[tuple[str, ...]] = ("heater_open", "phase_drift", "splitting_error")
+    failure_modes_: ClassVar[tuple[str, ...]] = ("phase_drift", "coupler_split_error", "waveguide_loss")
 
     # -- pieces ----------------------------------------------------------------------------------
     def _geometry(self, params: ParamMap, prefix: str) -> ChannelGeometry | None:

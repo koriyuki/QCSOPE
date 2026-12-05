@@ -52,7 +52,7 @@ class PolarizingBeamSplitter(PhysicalComponent):
             references=("BornWolf1999",),
         ),
     }
-    failure_modes_: ClassVar[tuple[str, ...]] = ("extinction_degraded",)
+    failure_modes_: ClassVar[tuple[str, ...]] = ()
 
     def derive_dynamics(self, params: ParamMap, env: EnvironmentSample, wavelength_m: float) -> ModeTransfer:
         if self.fidelity == "L0":

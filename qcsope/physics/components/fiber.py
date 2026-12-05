@@ -58,7 +58,7 @@ class FiberDelayLine(PhysicalComponent):
             references=("Malitson1965", "Prevedel2007"),
         ),
     }
-    failure_modes_: ClassVar[tuple[str, ...]] = ("excess_loss", "phase_drift")
+    failure_modes_: ClassVar[tuple[str, ...]] = ("absorption", "delay_line_loss")
 
     def derive_dynamics(self, params: ParamMap, env: EnvironmentSample, wavelength_m: float) -> ModeTransfer:
         length = self._get(params, "length")
@@ -104,7 +104,7 @@ class FiberCoupler(PhysicalComponent):
             references=("SnyderLove1983",),
         ),
     }
-    failure_modes_: ClassVar[tuple[str, ...]] = ("misalignment",)
+    failure_modes_: ClassVar[tuple[str, ...]] = ()
 
     def derive_dynamics(self, params: ParamMap, env: EnvironmentSample, wavelength_m: float) -> ModeTransfer:
         eta = 1.0 if self.fidelity == "L0" else self._get(params, "mode_overlap_efficiency")

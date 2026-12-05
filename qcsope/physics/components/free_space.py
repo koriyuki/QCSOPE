@@ -48,7 +48,7 @@ class FreeSpacePath(PhysicalComponent):
             references=("Ciddor1996",),
         ),
     }
-    failure_modes_: ClassVar[tuple[str, ...]] = ("beam_block",)
+    failure_modes_: ClassVar[tuple[str, ...]] = ("timing_offset",)
 
     def n_air(self, params: ParamMap, env: EnvironmentSample, wavelength_m: float) -> float:
         """空氣折射率 / air index."""

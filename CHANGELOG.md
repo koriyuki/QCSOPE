@@ -8,6 +8,9 @@
 ### 工程缺失書 EDR-2026-001 修正 · Engineering deficiency fixes
 
 - SPEC-ENV-001：晶片與室溫漂移改為 OU 共享過程（σ = `residual_std`／`fluctuation_std`，τ = 新的 QHDL 鍵 `correlation_time`；未給時用 60 s／600 s 並記入 `EnvironmentModel.assumptions`）；振動改為同一光學桌所有自由空間／光纖元件共用的 1/f PSD 過程（`OneOverFProcess`：頻帶內對數均分的 OU 疊加，rms = `amplitude_rms`；`white` 以 OU 近似，`table` 報 PHYS-E001）；不再有每次抽樣獨立的高斯；每個過程可逐步推進，T1 以 `EnvironmentModel.stream` 讓相鄰軌跡相隔一個 shot（§7.16 規則 3），宣告 `independence_assumption` 時才用平穩抽樣 · shared OU drift and 1/f vibration
+- SPEC-ENV-005：EO 相位調變器與 EO 開關的 L2 真的計算 erf 切換邊緣：V_eff = V_prev + (V − V_prev)·F(switch_elapsed; t_r)，新 runtime 欄位 `voltage_previous`、`switch_elapsed`（未給時取 §5.4 鏈預留的 t_r）；PIR 執行時記錄步階前的電壓 · L2 EO erf switching edge
+- SPEC-QHDL-003：所有元件的 `failure_modes()` 改為 §18 效果名稱，且正好等於該型別可注入的效果 · failure modes are injectable §18 effects
+- SPEC-QHDL-004（部分）：`qd_single_photon_source` 註冊表層級改為 L0–L2，`fidelity: L3` 現在拋出 QHDL-E007 · QD L3 rejected
 - SPEC-PROV-003：T0（單 qubit、postselected CZ）、T1（MBQC）、實驗室與 plugin 的結果都帶每個邏輯操作的 provenance trace（元件、參數來源層、效應、instrument、physics → T0 → T1 近似鏈）；編譯後程式提供 `program.trace(op_index)`；`Result.load` 讀回 `provenance.jsonl` · per-op traces on every route, `program.trace`, traces survive save/load
 - SPEC-PROV-004：`extract_measurement` 的 instrument 帶 `effects_included`、`params` 與 T0 → T1 `ApproximationStep`（快取也保存）· measurement instrument provenance
 - SPEC-PROV-005：T1 `independence_assumption=True` 記錄在 `T1Result`、manifest（`independence_assumptions`）與 trace；plugin 架構宣告其名義靜態環境假設 · declared independence assumptions

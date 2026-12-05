@@ -35,7 +35,7 @@ class ActiveDemux(PhysicalComponent):
             references=("WangH2017",),
         ),
     }
-    failure_modes_: ClassVar[tuple[str, ...]] = ("switch_stuck",)
+    failure_modes_: ClassVar[tuple[str, ...]] = ()
 
     def n_stages(self, params: ParamMap) -> int:
         """開關級數 ⌈log₂ n⌉ / number of switch stages."""
