@@ -197,6 +197,7 @@ QHDL hardware description: parsing, validation, five-layer state resolution (spe
 - `qcsope.hardware.canonical` — QHDL 的 canonical JSON 與雜湊（spec §6.6 ``Device.hash``）。
 - `qcsope.hardware.device` — ``Device``、``RealizedDevice`` 與五層狀態解析（spec §6.3、§6.6、§4.5）。
 - `qcsope.hardware.diagnostics` — QHDL 診斷訊息（spec §6.6）。
+- `qcsope.hardware.environment` — QHDL ``environment`` 溫度漂移設定（spec §7.14 規則 1–4、§27.E）。
 - `qcsope.hardware.fieldparse` — 把 YAML 欄位解析為 ``FieldValue``（spec §6.2–§6.3）。
 - `qcsope.hardware.model` — 已解析的 QHDL 資料結構（spec §6.3–§6.6）。
 - `qcsope.hardware.overlays` — 狀態層 overlay 檔（spec §6.1、§6.3）：``*.fab.yaml``、``*.instance.yaml``、``*.cal.yaml``。

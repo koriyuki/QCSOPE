@@ -18,6 +18,7 @@ from qcsope.backends import VirtualBackend
 from qcsope.experiment.presets import device_path
 from qcsope.frontend import QuantumCircuit
 from qcsope.hardware import RealizedDevice, device_from_mapping, load_device
+from qcsope.hardware.diagnostics import QHDLValidationError
 from qcsope.hardware.yamlio import safe_load
 from qcsope.physics.env_model import DEFAULT_CORRELATION_TIME_S, EnvironmentModel
 from qcsope.physics.environment import OneOverFProcess, OUProcess
@@ -76,16 +77,78 @@ def test_spec_env_001_correlation_time_from_qhdl() -> None:
     assert not any(a.startswith("chip_temperature") for a in model.assumptions)
 
 
-@pytest.mark.parametrize("tau", [0.0, -5.0])
-def test_spec_env_001_non_positive_correlation_time_errors(tau: float) -> None:
-    from qcsope.errors import PhysicsError
-
+@pytest.mark.parametrize("tau", [0.0, -5.0, float("inf")])
+def test_spec_env_001_non_positive_correlation_time_is_qhdl_e006(tau: float) -> None:
+    """§7.14 規則 2：解析期以 QHDL-E006 攔截 / rejected at parse time with QHDL-E006."""
     doc = _doc("p1_calibration_bench")
     doc["environment"] = copy.deepcopy(doc["environment"])
     doc["environment"]["chip_temperature"]["correlation_time"] = {"value": tau, "unit": "s"}
-    with pytest.raises(PhysicsError, match="correlation_time") as e:
-        EnvironmentModel.from_device(_realize(doc, "p1_calibration_bench"))
-    assert e.value.code == "PHYS-E001"
+    with pytest.raises(QHDLValidationError) as e:
+        _realize(doc, "p1_calibration_bench")
+    codes = {d.code: d.location for d in e.value.diagnostics}
+    assert "QHDL-E006" in codes
+    assert codes["QHDL-E006"].endswith("environment.chip_temperature.correlation_time")
+
+
+def test_spec_env_001_correlation_time_dimension_is_qhdl_e010() -> None:
+    doc = _doc("p1_calibration_bench")
+    doc["environment"] = copy.deepcopy(doc["environment"])
+    doc["environment"]["chip_temperature"]["correlation_time"] = {"value": 5, "unit": "nm"}
+    with pytest.raises(QHDLValidationError) as e:
+        _realize(doc, "p1_calibration_bench")
+    assert "QHDL-E010" in {d.code for d in e.value.diagnostics}
+
+
+def test_spec_env_001_defaults_reach_the_run_manifest() -> None:
+    """§7.14 規則 1、§21.1：預設值寫入 RunManifest ``environment_assumptions`` / defaults in the manifest."""
+    b = VirtualBackend(load_device(device_path("p1_calibration_bench"), preset="literature_2026"), seed=0)
+    qc = QuantumCircuit(1, 1)
+    qc.measure(0, 0)
+    m = b.run(qc, 10, seed=1).result().manifest  # type: ignore[union-attr]
+    assert m["environment_assumptions"] == ["chip_temperature.correlation_time = 60 s (default)"]
+    assert "independence_assumptions" not in m or not m["independence_assumptions"]
+    doc = _doc("p1_calibration_bench")
+    doc["environment"] = copy.deepcopy(doc["environment"])
+    doc["environment"]["chip_temperature"]["correlation_time"] = {"value": 5, "unit": "s"}
+    assert _realize(doc, "p1_calibration_bench").manifest_fields()["environment_assumptions"] == []
+
+
+def test_spec_env_001_constant_temperature_records_no_default() -> None:
+    """§7.14 規則 3：σ = 0 → 常數，無 OU、無預設紀錄 / σ = 0: constant, no process, no default."""
+    doc = _doc("p1_calibration_bench")
+    doc["environment"] = copy.deepcopy(doc["environment"])
+    doc["environment"]["chip_temperature"]["residual_std"] = {"value": 0, "unit": "mK"}
+    rd = _realize(doc, "p1_calibration_bench")
+    model = EnvironmentModel.from_device(rd)
+    assert not [p for p in model.processes if p.name == "chip_temperature"]
+    assert model.assumptions == ()
+    assert rd.manifest_fields()["environment_assumptions"] == []
+
+
+def test_spec_env_001_tabletop_chip_follows_the_room_trajectory() -> None:
+    """§7.14 規則 4：未給 chip_temperature → 晶片沿用室溫同一條軌跡 / chip follows the room OU."""
+    doc = _doc("p1_calibration_bench")
+    env = copy.deepcopy(doc["environment"])
+    env.pop("chip_temperature")
+    env["room_temperature"] = {
+        "value": 293.15,
+        "unit": "K",
+        "fluctuation_std": {"value": 0.2, "unit": "K"},
+    }
+    doc["environment"] = env
+    rd = _realize(doc, "p1_calibration_bench")
+    model = EnvironmentModel.from_device(rd)
+    names = [p.name for p in model.processes]
+    assert "chip_temperature" not in names
+    (air,) = [p for p in model.processes if p.name == "air_temperature"]
+    assert isinstance(air, OUProcess)
+    assert air.correlation_time_s == DEFAULT_CORRELATION_TIME_S["air_temperature"]
+    stream = model.stream(1e-3)
+    rng = np.random.default_rng(0)
+    for _ in range(3):
+        sample = stream.draw(rng, None)
+        assert sample.scalar("chip_temperature", 0.0) == sample.scalar("air_temperature", 1.0)
+    assert model.assumptions == ("room_temperature.correlation_time = 600 s (default)",)
 
 
 def test_spec_env_001_drift_is_correlated_in_time() -> None:

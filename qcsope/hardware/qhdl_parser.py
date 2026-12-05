@@ -24,6 +24,7 @@ import yaml
 
 from qcsope.errors import QHDLUnitError
 from qcsope.hardware.diagnostics import DiagnosticList
+from qcsope.hardware.environment import check_environment
 from qcsope.hardware.fieldparse import parse_layer, parse_layer_into
 from qcsope.hardware.model import ComponentDecl, Connection, FieldValue, OpticalGraph, TemplateDecl
 from qcsope.hardware.overlays import Overlay, overlay_from_mapping
@@ -564,6 +565,7 @@ def parse_document(
             diags.add("QHDL-E010", exc.message_zh, exc.message_en, f"{source}:timing.f_rep")
         if pd.f_rep_hz is not None and pd.f_rep_hz <= 0:
             diags.add("QHDL-E006", "f_rep 必須為正", "f_rep must be positive", f"{source}:timing.f_rep")
+    check_environment(doc.get("environment"), source, diags)
 
     # overlays 檔 / overlay files
     overlay_lists = doc.get("overlays") or {}

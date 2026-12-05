@@ -31,6 +31,7 @@ from scipy.special import ndtr, ndtri
 from qcsope.errors import QHDLError
 from qcsope.hardware.canonical import sha256_of
 from qcsope.hardware.diagnostics import Diagnostic, DiagnosticList, QHDLValidationError
+from qcsope.hardware.environment import environment_assumptions
 from qcsope.hardware.fieldparse import parse_layer
 from qcsope.hardware.model import (
     ComponentDecl,
@@ -619,6 +620,9 @@ class RealizedDevice:
             "fidelity_levels": dict(self.device.fidelity_levels()),
             "calibration_sources": list(self.calibration_sources),
             "model_validity_warnings": [d.code for d in self.diagnostics if d.code == "QHDL-W004"],
+            "environment_assumptions": list(
+                environment_assumptions(self.device.raw.get("environment") or {})
+            ),
             **(
                 {
                     "injections": {
