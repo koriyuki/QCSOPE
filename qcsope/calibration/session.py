@@ -23,7 +23,7 @@ from qcsope.compiler.pir import Instruction, PhysicalIR, StaticSetting
 from qcsope.engines.t0.network import NetworkBuilder, PortMode
 from qcsope.errors import BackendError
 from qcsope.hardware import RealizedDevice
-from qcsope.physics.base import DetectorResponse, SourceEmission
+from qcsope.physics.base import DetectorPOVM, SourceEmission
 from qcsope.physics.env_model import EnvironmentModel
 
 __all__ = ["Counts", "LabSession"]
@@ -115,7 +115,7 @@ class LabSession:
         instr = [Instruction(0, 0.0, "trigger_source", s) for s in sources]
         for det in detectors:
             resp = nb.action(det)
-            if not isinstance(resp, DetectorResponse):
+            if not isinstance(resp, DetectorPOVM):
                 raise BackendError("BACK-E002", f"{det} 不是探測器", f"{det} is not a detector")
             width = max(self.window_s, 10.0 * resp.jitter_sigma_s)
             t = t_emit + float(np.mean(arrival.get(det, [0.0])))

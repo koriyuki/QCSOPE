@@ -42,7 +42,7 @@ from qcsope.engines.t0.detection import capture_probability, click_pattern_distr
 from qcsope.errors import QCSOPEError
 from qcsope.hardware import RealizedDevice
 from qcsope.hardware.thermal import CrosstalkLink
-from qcsope.physics.base import DetectorResponse, SourceEmission
+from qcsope.physics.base import DetectorPOVM, SourceEmission
 from qcsope.physics.env_model import EnvironmentModel
 
 __all__ = [
@@ -166,7 +166,7 @@ def _pgf(
 def _dark_probability(session: LabSession, pir_windows: Mapping[str, tuple[float, float]], det: str) -> float:
     nb = session.builder({}, _any_source(session.model))
     resp = nb.action(det)
-    assert isinstance(resp, DetectorResponse)
+    assert isinstance(resp, DetectorPOVM)
     return 1.0 - math.exp(-resp.dark_count_rate_hz * pir_windows[det][1])
 
 

@@ -46,7 +46,7 @@ from qcsope.errors import CompileError
 from qcsope.frontend import LogicalIR, QuantumCircuit
 from qcsope.hardware import RealizedDevice
 from qcsope.physics import build_component, component_params
-from qcsope.physics.base import DetectorResponse, ModeTransfer, SourceEmission
+from qcsope.physics.base import DetectorPOVM, ModeTransfer, SourceEmission
 from qcsope.physics.env_model import EnvironmentModel
 from qcsope.physics.environment import EnvironmentSample
 from qcsope.provenance.trace import ProvenanceTrace
@@ -583,7 +583,7 @@ def _schedule(
     width_min = CompileOptions().detection_window_s
     for det in (*(d for pair in lay.detectors for d in pair), *lay.heralds):
         resp = nb.action(det)
-        assert isinstance(resp, DetectorResponse)
+        assert isinstance(resp, DetectorPOVM)
         width = max(width_min, 10.0 * resp.jitter_sigma_s)
         t_arr = emit + arrival.get(det, 0.0)
         slot = int(t_arr // slot_s)

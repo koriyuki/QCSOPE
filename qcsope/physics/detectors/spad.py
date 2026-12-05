@@ -10,7 +10,7 @@ from __future__ import annotations
 from typing import ClassVar
 
 from qcsope.hardware.registry import ValidityDomain
-from qcsope.physics.base import DetectorResponse, ParamMap, PhysicalComponent
+from qcsope.physics.base import DetectorPOVM, ParamMap, PhysicalComponent
 from qcsope.physics.detectors.threshold import (
     EFFECTS_BY_LEVEL,
     FAILURE_MODES,
@@ -33,9 +33,7 @@ class SPAD(PhysicalComponent):
     validity_domains: ClassVar[dict[str, ValidityDomain]] = VALIDITY_DOMAINS
     failure_modes_: ClassVar[tuple[str, ...]] = FAILURE_MODES
 
-    def derive_dynamics(
-        self, params: ParamMap, env: EnvironmentSample, wavelength_m: float
-    ) -> DetectorResponse:
+    def derive_dynamics(self, params: ParamMap, env: EnvironmentSample, wavelength_m: float) -> DetectorPOVM:
         del wavelength_m
         mem = self.memory_parameters(params) if self.fidelity == "L2" else {}
         return threshold_response(self, params, self.dark_count_rate(params, env), mem)

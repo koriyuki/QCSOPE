@@ -32,7 +32,7 @@ from qcsope.engines.t0.fock import FockEngine, MixedInput
 from qcsope.engines.t0.network import NetworkBuilder, PortMode
 from qcsope.hardware import RealizedDevice, ResolvedParam, RuntimeState
 from qcsope.hardware.canonical import sha256_of
-from qcsope.physics.base import DetectorResponse
+from qcsope.physics.base import DetectorPOVM
 from qcsope.physics.environment import NOMINAL_ENVIRONMENT, EnvironmentSample
 from qcsope.provenance.trace import ApproximationStep, ProvenanceTrace
 from qcsope.provenance.version import qcsope_version
@@ -258,12 +258,10 @@ def extract_measurement(
     )
     dets = occ0.detectors
     resp = {d: nb.action(d) for d in dets}
-    assert all(isinstance(r, DetectorResponse) for r in resp.values())
-    eff = np.array([r.efficiency for r in resp.values() if isinstance(r, DetectorResponse)])
+    assert all(isinstance(r, DetectorPOVM) for r in resp.values())
+    eff = np.array([r.efficiency for r in resp.values() if isinstance(r, DetectorPOVM)])
     widths = {d: (windows or {}).get(d, (0.0, 1e-9))[1] for d in dets}
-    p_dark = np.array(
-        [r.dark_probability(widths[d]) for d, r in resp.items() if isinstance(r, DetectorResponse)]
-    )
+    p_dark = np.array([r.dark_probability(widths[d]) for d, r in resp.items() if isinstance(r, DetectorPOVM)])
     lbits = [(0, rails)]
     probs: list[dict[str, float]] = []
     for a0, a1 in _INPUTS:

@@ -11,7 +11,7 @@ import numpy as np
 import pytest
 from phys_helpers import params
 
-from qcsope.physics.base import DetectorResponse
+from qcsope.physics.base import DetectorPOVM
 from qcsope.physics.detectors import SNSPD, SPAD
 from qcsope.physics.detectors.dynamics import (
     apply_memory,
@@ -26,7 +26,7 @@ from qcsope.physics.environment import EnvironmentSample
 ENV = EnvironmentSample()
 
 
-def _resp(**kw: object) -> DetectorResponse:
+def _resp(**kw: object) -> DetectorPOVM:
     base: dict[str, object] = {
         "efficiency": 0.8,
         "dark_count_rate_hz": 0.0,
@@ -36,7 +36,7 @@ def _resp(**kw: object) -> DetectorResponse:
         "effects": (),
     }
     base.update(kw)
-    return DetectorResponse(**base)  # type: ignore[arg-type]
+    return DetectorPOVM(**base)  # type: ignore[arg-type]
 
 
 @pytest.mark.parametrize("eta", [0.3, 0.9])
