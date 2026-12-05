@@ -363,7 +363,9 @@ def _pir(
     for ms in net.measurements:
         if ms.role == "output" and ms.clbit is not None:
             prefix = mods.module_prefix("mz", copies[ms.id])
-            lbits.append(LogicalBit(ms.clbit, "dual_rail", (f"{prefix}_d0", f"{prefix}_d1")))
+            # 邏輯位元 = 原始位元 ⊕ X frame（spec §11、§13.2）/ logical bit = raw ⊕ X frame
+            frame = (("x", tuple(ms.x_signals)), ("z", tuple(ms.z_signals)))
+            lbits.append(LogicalBit(ms.clbit, "dual_rail", (f"{prefix}_d0", f"{prefix}_d1"), frame))
     raw_dev = known.device.raw.get("device") or {}
     return PhysicalIR(
         device_hash=known.device.hash(),

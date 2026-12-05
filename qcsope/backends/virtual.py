@@ -493,7 +493,7 @@ class VirtualBackend(QuantumBackend):
         prog = self._program(program)
         phys = self.physics(prog, settings, env)
         pir = prog.physical_ir
-        lbits = [(b.clbit, (b.rails[0], b.rails[1])) for b in pir.logical_bits]
+        lbits = pir.rail_bits()
         return exact_outcomes(phys, lbits, pir.heralds, prog.logical_ir.n_clbits)
 
     def extract_measurement(
@@ -646,7 +646,7 @@ class VirtualBackend(QuantumBackend):
         run_seed = self.seed if seed is None else int(seed)
         period = shot_period(pir)
         events, trunc, effects, n_env = simulate_events(rd, pir, int(shots), run_seed, opts)
-        lbits = [(lb.clbit, (lb.rails[0], lb.rails[1])) for lb in pir.logical_bits]
+        lbits = pir.rail_bits()
         decoded = decode_events(events, lbits, pir.heralds, pir.windows(), n_clbits)
         manifest = {
             **rd.manifest_fields(),
