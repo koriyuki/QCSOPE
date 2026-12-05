@@ -196,7 +196,7 @@ _SPECS: list[ComponentSpec] = [
     _spec(
         "qd_single_photon_source",
         ports_=ports(("out", "optical_out")),
-        levels=_LEVELS_L0_L3,
+        levels=_LEVELS_L0_L2,
         design={
             "wavelength": q("length", req=True, phys=POS, typ=(700e-9, 1600e-9)),
             "radiative_lifetime": q("time", req=True, phys=POS, typ=(30e-12, 2e-9)),
@@ -490,14 +490,23 @@ _SPECS: list[ComponentSpec] = [
             "rise_time": q("time", phys=POS, typ=(1e-12, 1e-8)),
         },
         calibration={"v_pi": q("voltage", phys=POS), "offset": q("angle")},
-        runtime={"voltage": q("voltage")},
+        runtime={
+            "voltage": q("voltage"),
+            # L2 切換邊緣：上一個電壓與驅動步階後到光子通過的時間 / L2 edge: previous voltage and the
+            # time from the drive step to the photon
+            "voltage_previous": q("voltage"),
+            "switch_elapsed": q("time"),
+        },
         principle_zh="電光相位調變器：薄膜鈮酸鋰的 Pockels 效應，Δφ = π V / V_π，奈秒級可用於 feed-forward。",
         principle_en=(
             "Electro-optic phase modulator: Pockels effect in thin-film LiNbO3, Δφ = π V / V_π; "
             "nanosecond response suitable for feed-forward."
         ),
         references=("WangC2018",),
-        limitations=("Linear Pockels response; photorefractive drift not modelled.",),
+        limitations=(
+            "Linear Pockels response; photorefractive drift not modelled; L2 phase follows an erf edge of "
+            "the drive voltage (10–90 % = rise_time).",
+        ),
         model_factory="qcsope.physics.components.eo:EOPhaseModulator",
     ),
     _spec(
@@ -511,14 +520,22 @@ _SPECS: list[ComponentSpec] = [
             "v_pi": q("voltage", phys=POS, typ=(0.5, 20.0)),
         },
         calibration={"v_pi": q("voltage", phys=POS), "offset": q("angle")},
-        runtime={"voltage": q("voltage"), "state": integer(phys=(0, 1))},
+        runtime={
+            "voltage": q("voltage"),
+            "state": integer(phys=(0, 1)),
+            "voltage_previous": q("voltage"),
+            "switch_elapsed": q("time"),
+        },
         principle_zh="電光開關：電光臂的 MZI，切換兩輸出埠；消光比受耦合器失衡限制。",
         principle_en=(
             "Electro-optic switch: an MZI with electro-optic arms routing between two outputs; extinction "
             "limited by coupler imbalance."
         ),
         references=("WangC2018",),
-        limitations=("Finite extinction folded into a static crosstalk; rise-time model is linear.",),
+        limitations=(
+            "Finite extinction folded into a static crosstalk; L2 switching follows an erf edge of the "
+            "drive voltage (10–90 % = switching_time).",
+        ),
         model_factory="qcsope.physics.components.eo:EOSwitch",
     ),
     _spec(

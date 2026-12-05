@@ -184,7 +184,7 @@ class DirectionalCoupler(PhysicalComponent):
             references=("Yariv1973",),
         ),
     }
-    failure_modes_: ClassVar[tuple[str, ...]] = ("splitting_error",)
+    failure_modes_: ClassVar[tuple[str, ...]] = ("coupler_split_error",)
 
     def theta(self, params: ParamMap, env: EnvironmentSample, wavelength_m: float) -> float:
         """耦合角（calibration ≻ 模型）/ coupling angle (calibration ≻ model)."""

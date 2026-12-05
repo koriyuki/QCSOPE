@@ -184,7 +184,13 @@ class QuantumDotSource(PhysicalComponent):
             references=("Kiraz2004", "Fischer2016"),
         ),
     }
-    failure_modes_: ClassVar[tuple[str, ...]] = ("no_emission", "wavelength_drift", "blinking")
+    failure_modes_: ClassVar[tuple[str, ...]] = (
+        "source_efficiency",
+        "source_g2",
+        "source_dephasing",
+        "spectral_mismatch",
+        "photon_bandwidth",
+    )
 
     # ------------------------------------------------------------------ helpers
     def temperature(self, params: ParamMap, env: EnvironmentSample) -> float:

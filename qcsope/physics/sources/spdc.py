@@ -267,7 +267,7 @@ class SPDCSource(PhysicalComponent):
             references=("Graffitti2018", "Christ2011"),
         ),
     }
-    failure_modes_: ClassVar[tuple[str, ...]] = ("pump_off",)
+    failure_modes_: ClassVar[tuple[str, ...]] = ("photon_bandwidth",)
     n_max: ClassVar[int] = 3
 
     def mean_pairs(self, params: ParamMap) -> float:

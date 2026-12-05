@@ -114,7 +114,14 @@ def pir_runtime(rd: RealizedDevice, pir: PhysicalIR) -> RuntimeState:
         if ins.op == "set_switch" and ins.value is not None:
             rt.set(f"{ins.target}.route", float(ins.value), ins.slot * pir.slot_s + ins.offset_s)
         elif ins.op == "set_eo_phase" and ins.value is not None:
-            rt.set(f"{ins.target}.voltage", float(ins.value), ins.slot * pir.slot_s + ins.offset_s)
+            t = ins.slot * pir.slot_s + ins.offset_s
+            path = f"{ins.target}.voltage"
+            # 切換：記下步階前的電壓（L2 erf 邊緣用，SPEC-ENV-005）/ a transition: keep the voltage
+            # before the step for the L2 erf edge
+            before = rt.get(path) if rt.has(path) else 0.0
+            if before != float(ins.value):
+                rt.set(f"{ins.target}.voltage_previous", before, t)
+            rt.set(path, float(ins.value), t)
     return rt
 
 

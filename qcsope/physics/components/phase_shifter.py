@@ -221,7 +221,7 @@ class ThermoOpticPhaseShifter(PhysicalComponent):
             references=("Arbabi2013",),
         ),
     }
-    failure_modes_: ClassVar[tuple[str, ...]] = ("heater_open", "phase_drift")
+    failure_modes_: ClassVar[tuple[str, ...]] = ("phase_drift",)
 
     def phase(self, params: ParamMap, env: EnvironmentSample, wavelength_m: float) -> float:
         """相位 / phase."""

@@ -110,7 +110,7 @@ class TimeTagger(PhysicalComponent):
     type_name: ClassVar[str] = "time_tagger"
     effects_by_level: ClassVar[dict[str, tuple[str, ...]]] = _EFFECTS
     validity_domains: ClassVar[dict[str, ValidityDomain]] = _DOMAINS
-    failure_modes_: ClassVar[tuple[str, ...]] = ("timing_offset",)
+    failure_modes_: ClassVar[tuple[str, ...]] = ()
 
     def derive_dynamics(
         self, params: ParamMap, env: EnvironmentSample, wavelength_m: float

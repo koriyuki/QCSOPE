@@ -82,7 +82,7 @@ _VALIDITY_DOMAINS: dict[str, ValidityDomain] = {
         references=("Ghosh1999", "BornWolf1999"),
     ),
 }
-_FAILURE_MODES: tuple[str, ...] = ("angle_offset", "stage_stuck")
+_FAILURE_MODES: tuple[str, ...] = ("angular_misalignment",)
 
 
 def plate_birefringence(
