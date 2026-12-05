@@ -24,8 +24,9 @@ one shot per trajectory through :meth:`EnvironmentModel.stream` (§7.16 rule 3).
 靜態量 / static quantities: ``air_pressure``、``co2_ppm``、``relative_humidity``（Ciddor 空氣折射率）、
 ``cryo_temperature``（T = 0 K + ε）、``<波片>.angle_error``（旋轉台重複性，每次抽樣）。
 
-QHDL 未給 ``correlation_time`` 時使用 :data:`DEFAULT_CORRELATION_TIME_S` 並記錄在
-:attr:`EnvironmentModel.assumptions` / defaults used for missing correlation times are recorded.
+溫度的 σ、τ 與預設值由 :func:`qcsope.hardware.environment.temperature_drifts` 決定（§7.14 規則
+1–4）；使用到的預設值記錄在 :attr:`EnvironmentModel.assumptions` 與 RunManifest
+``environment_assumptions`` / σ, τ and defaults come from the hardware layer; defaults used are recorded.
 """
 
 from __future__ import annotations
@@ -39,6 +40,11 @@ import numpy as np
 
 from qcsope.errors import PhysicsError
 from qcsope.hardware import RealizedDevice, RuntimeState
+from qcsope.hardware.environment import (
+    DEFAULT_CORRELATION_TIME_S,
+    environment_assumptions,
+    temperature_drifts,
+)
 from qcsope.physics.base import T_REF_K
 from qcsope.physics.components.waveplate import RotationStage
 from qcsope.physics.environment import (
@@ -52,10 +58,6 @@ from qcsope.physics.environment import (
 from qcsope.units import parse_quantity
 
 __all__ = ["DEFAULT_CORRELATION_TIME_S", "EnvironmentModel", "EnvironmentStream"]
-
-#: QHDL 未給 ``correlation_time`` 時的 OU 相關時間（spec §7.16 表：溫度漂移 s–min）/ default OU
-#: correlation times when the QHDL gives none (spec §7.16 table: temperature drift is s–min)
-DEFAULT_CORRELATION_TIME_S: Mapping[str, float] = {"chip_temperature": 60.0, "air_temperature": 600.0}
 
 
 def _q(node: Any, dim: str) -> float | None:
@@ -94,23 +96,16 @@ class EnvironmentModel:
         env = rd.device.raw.get("environment") or {}
         means: dict[str, float] = {}
         aliases: dict[str, str] = {}
-        drift: dict[str, tuple[float, float | None]] = {}  # 鍵 → (σ, τ) / key → (std, tau)
         chip = env.get("chip_temperature")
         room = env.get("room_temperature")
         if isinstance(chip, Mapping):
             t = _q(chip, "temperature")
             if t is not None:
                 means["chip_temperature"] = t
-                sd = _q(chip.get("residual_std"), "temperature")
-                if sd:
-                    drift["chip_temperature"] = (sd, _q(chip.get("correlation_time"), "time"))
         if isinstance(room, Mapping):
             t = _q(room, "temperature")
             if t is not None:
                 means["air_temperature"] = t
-                sd = _q(room.get("fluctuation_std"), "temperature")
-                if sd:
-                    drift["air_temperature"] = (sd, _q(room.get("correlation_time"), "time"))
                 if "chip_temperature" not in means:  # 桌上型：元件在室溫 / tabletop: parts at room T
                     aliases["chip_temperature"] = "air_temperature"
         air = env.get("air")
@@ -137,29 +132,21 @@ class EnvironmentModel:
             means["cryo_temperature"] = cryo.temperature_k
         _apply_injections(rd, means, aliases)
         procs: list[EnvironmentProcess] = []
-        assumptions: list[str] = []
-        for key in ("chip_temperature", "air_temperature"):
-            if key in drift and key in means:
-                sd, tau = drift[key]
-                if tau is None:
-                    tau = DEFAULT_CORRELATION_TIME_S[key]
-                    assumptions.append(f"{key}.correlation_time = {tau:g} s (default; spec §7.16 s–min)")
-                elif not tau > 0.0:
-                    raise PhysicsError(
-                        "PHYS-E001",
-                        f"{key}.correlation_time 必須為正：{tau:g} s",
-                        f"{key}.correlation_time must be positive: {tau:g} s",
-                    )
-                procs.append(
-                    OUProcess(
-                        key, _shifters(rd) if key == "chip_temperature" else ("*",), means[key], sd, tau
-                    )
+        for key, d in temperature_drifts(env).items():
+            procs.append(
+                OUProcess(
+                    key,
+                    _shifters(rd) if key == "chip_temperature" else ("*",),
+                    means[key],
+                    d.std_k,
+                    d.correlation_time_s,
                 )
+            )
         vib = _vibration(rd, env, means)
         if vib is not None:
             procs.append(vib)
         procs.extend(_processes(rd, env))
-        return cls(means, {}, stages, aliases, tuple(procs), tuple(assumptions))
+        return cls(means, {}, stages, aliases, tuple(procs), environment_assumptions(env))
 
     @property
     def stochastic(self) -> bool:
