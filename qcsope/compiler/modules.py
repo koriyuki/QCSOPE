@@ -23,6 +23,7 @@ from __future__ import annotations
 import math
 from collections.abc import Mapping
 from dataclasses import dataclass, field, replace
+from pathlib import Path
 from typing import Any
 
 import numpy as np
@@ -36,7 +37,7 @@ from qcsope.channels.primitives import (
     extract_instrument,
     extract_preparation,
 )
-from qcsope.compiler.synthesis import synthesize_mzi
+from qcsope.compiler.synthesis import synthesize_eo_pm, synthesize_mzi
 from qcsope.errors import CompileError, PhysicsError
 from qcsope.hardware import RealizedDevice
 from qcsope.physics import NOMINAL_ENVIRONMENT, EnvironmentSample, build_component, component_params
@@ -186,6 +187,8 @@ class ModuleInstruments:
         env_points: 晶片溫度內插網格點數（±4σ）/ chip-temperature interpolation grid points (±4σ).
         overrides: 元件 → 參數 → SI 值，作用在萃取上（noise budget 的理想化）/ per-component SI
             parameter overrides applied to every extraction (noise-budget idealization).
+        cache_dir: fusion 與量測 instrument 的磁碟快取目錄（spec §9.3 步驟 5；``None`` 不快取）/ disk
+            cache of the fusion and measurement instruments (None: no cache).
     """
 
     def __init__(
@@ -195,8 +198,10 @@ class ModuleInstruments:
         wavelength_m: float = 925e-9,
         env_points: int = 5,
         overrides: Mapping[str, Mapping[str, float]] | None = None,
+        cache_dir: str | Path | None = None,
     ) -> None:
         self.rd = rd
+        self.cache_dir = cache_dir
         self.overrides = {c: dict(v) for c, v in (overrides or {}).items()}
         self._ov_key = repr(sorted((c, sorted(v.items())) for c, v in self.overrides.items()))
         self.known = known if known is not None else rd.known()
@@ -265,6 +270,7 @@ class ModuleInstruments:
                     env=self._env_nominal,
                     wavelength_m=self.wavelength_m,
                     overrides=self.overrides or None,
+                    cache_dir=self.cache_dir,
                 ),
             )
         return self._fus[kind]
@@ -304,6 +310,7 @@ class ModuleInstruments:
                     env=self.pump_env(float(f)),
                     wavelength_m=self.wavelength_m,
                     overrides=self.overrides or None,
+                    cache_dir=self.cache_dir,
                 )
                 for f in axis
             )
@@ -351,10 +358,8 @@ class ModuleInstruments:
                 ctrl[f"{prefix}_ps.target_phase"] = math.remainder(-a - off, 2 * math.pi) % (2 * math.pi)
             else:
                 pm = f"{prefix}_pm"
-                v_pi = _opt(self.known, f"{pm}.v_pi", 1.0)
-                off = _opt(self.known, f"{pm}.offset", 0.0)
-                phi = math.remainder(-a - off, 2 * math.pi)
-                ctrl[f"{pm}.voltage"] = phi * v_pi / math.pi
+                eo = synthesize_eo_pm(self.known, pm, -a, self.wavelength_m, env=self._env_nominal)
+                ctrl.update({f"{c}.{f}": v for c, f, v, _u in eo.settings})
         self._ctrl[key] = ctrl
         return ctrl
 
@@ -395,7 +400,14 @@ class ModuleInstruments:
         for k, v in self.controls(kind, angle, copy).items():
             rt.set(k, v, 0.0)
         return extract_measurement(
-            self.rd, ports, dets, rt, env, self.wavelength_m, overrides=self.overrides or None
+            self.rd,
+            ports,
+            dets,
+            rt,
+            env,
+            self.wavelength_m,
+            overrides=self.overrides or None,
+            cache_dir=self.cache_dir,
         )
 
     def _temperature_dependent(self, kind: str, copy: int) -> bool:

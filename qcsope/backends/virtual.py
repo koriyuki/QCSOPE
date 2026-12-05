@@ -42,6 +42,7 @@ from qcsope.backends.executor import (
     batch_physics,
     exact_outcomes,
     pir_runtime,
+    resolve_workers,
     shot_period,
     simulate_events,
     wavelength_of,
@@ -115,6 +116,11 @@ class VirtualBackend(QuantumBackend):
         qec: ``tier="T3"`` 的 QEC 選項（預設 ``QECOptions()``，d = 3）/ QEC options of ``tier="T3"``.
         logical_error_model: 直接使用的 :class:`~qcsope.logical.LogicalErrorModel`（例如理想極限），
             不由裝置推導 / a logical error model to use instead of deriving one (e.g. the ideal limit).
+        workers: T0 環境批次的平行 worker 數（``multiprocessing`` spawn）；``"auto"`` 在第一批夠慢時
+            用 ``min(CPU 數, 批數)``；結果與 worker 數無關（spec §12.2）/ parallel workers for T0
+            environment batches; results do not depend on the number of workers.
+        cache_dir: 通道萃取的磁碟快取（T1 的 fusion／量測 instrument 與 ``extract_measurement``；
+            spec §9.3 步驟 5）；``None`` 不快取 / disk cache for channel extraction (None: no cache).
     """
 
     def __init__(
@@ -131,6 +137,8 @@ class VirtualBackend(QuantumBackend):
         checkpoint_every_s: float = 600.0,
         qec: QECOptions | None = None,
         logical_error_model: Any = None,
+        workers: int | Literal["auto"] = "auto",
+        cache_dir: str | Path | None = None,
     ) -> None:
         if tier not in ("auto", "T0", "T1", "T3"):
             raise BackendError(
@@ -150,6 +158,9 @@ class VirtualBackend(QuantumBackend):
         self.fabrication = fabrication
         self.sampling = sampling
         self.checkpoint_every_s = float(checkpoint_every_s)
+        resolve_workers(workers, 1, 0.0)  # 立即驗證 / validate now
+        self.workers = workers
+        self.cache_dir = cache_dir
         if isinstance(calibration, Overlay):
             calibration = (calibration,)
         self._calibration: tuple[Overlay, ...] = tuple(calibration or ())
@@ -350,7 +361,7 @@ class VirtualBackend(QuantumBackend):
         rd = self.realized
         key = rd.hash()
         if self._mods is None or self._mods[0] != key:
-            self._mods = (key, ModuleInstruments(rd, known=rd.known()))
+            self._mods = (key, ModuleInstruments(rd, known=rd.known(), cache_dir=self.cache_dir))
         return self._mods[1]
 
     def sampling_mode(self, prog: MBQCProgram, shots: int) -> Literal["direct", "fusions"]:
@@ -522,7 +533,7 @@ class VirtualBackend(QuantumBackend):
             pir.windows(),
             overrides,
             self.seed,
-            cache_dir=cache_dir,
+            cache_dir=cache_dir if cache_dir is not None else self.cache_dir,
         )
 
     def run(
@@ -652,7 +663,7 @@ class VirtualBackend(QuantumBackend):
         validate_pir_against_device(pir, rd.device)
         run_seed = self.seed if seed is None else int(seed)
         period = shot_period(pir)
-        events, trunc, effects, n_env = simulate_events(rd, pir, int(shots), run_seed, opts)
+        events, trunc, effects, n_env = simulate_events(rd, pir, int(shots), run_seed, opts, self.workers)
         lbits = pir.rail_bits()
         decoded = decode_events(events, lbits, pir.heralds, pir.windows(), n_clbits)
         manifest = {

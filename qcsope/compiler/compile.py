@@ -14,10 +14,11 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from dataclasses import dataclass, field
-from typing import Literal
+from typing import Any, Literal
 
 from qcsope.compiler.angles import Rotation, rotation_of
 from qcsope.compiler.layout import QubitLayout, find_layout
+from qcsope.compiler.passes import CompileContext, CompilerPass, run_passes
 from qcsope.compiler.pir import Instruction, LogicalBit, PhysicalIR, StaticSetting
 from qcsope.compiler.synthesis import (
     MAX_RESIDUAL,
@@ -38,6 +39,7 @@ from qcsope.provenance.trace import ProvenanceTrace
 
 __all__ = [
     "COMPILER_VERSION",
+    "DIRECT_PASSES",
     "CompileOptions",
     "CompiledProgram",
     "QECOptions",
@@ -226,10 +228,202 @@ def _control_range(rd: RealizedDevice, mzi: str) -> tuple[float, float]:
     return (0.0, 0.1)
 
 
+@dataclass(frozen=True, slots=True)
+class Decomposed:
+    """P2 的輸出：合併的旋轉與要合成的目標 / P2 output: the merged rotation and the synthesis target."""
+
+    ir: LogicalIR
+    rotation: Rotation
+    theta: float
+    phi: float
+    mode: Literal["prepare", "measure"] = "prepare"
+
+
+@dataclass(frozen=True, slots=True)
+class Placed:
+    """P4.5 的輸出：物理路徑與工作波長 / P4.5 output: the physical path and operating wavelength."""
+
+    decomposed: Decomposed
+    layout: QubitLayout
+    wavelength_m: float
+
+
+@dataclass(frozen=True, slots=True)
+class Synthesized:
+    """P5 的輸出：控制量 / P5 output: the controls."""
+
+    placed: Placed
+    synthesis: SynthesisResult
+
+
+class FrontendPass(CompilerPass):
+    """P1：驗證、補上缺少的量測 / validate and add a missing measurement."""
+
+    name = "P1_frontend"
+
+    def run(self, ir: Any, ctx: CompileContext) -> LogicalIR:
+        return _frontend(ir)
+
+
+class DecomposePass(CompilerPass):
+    """P2：合併為一個旋轉，目標為 R|0⟩ 的 Bloch 向量 / merge into one rotation; target R|0⟩."""
+
+    name = "P2_decompose"
+
+    def run(self, ir: Any, ctx: CompileContext) -> Decomposed:
+        rot = _decompose(ir)
+        theta, phi = rot.bloch_of_zero()
+        return Decomposed(ir, rot, theta, phi)
+
+
+class LayoutPass(CompilerPass):
+    """P4.5：在裝置上找到 qubit 的物理路徑 / find the qubit's physical path on the device."""
+
+    name = "P4.5_layout"
+
+    def run(self, ir: Any, ctx: CompileContext) -> Placed:
+        layout = find_layout(ctx.known)
+        return Placed(ir, layout, source_wavelength(ctx.known, layout.source))
+
+
+class SynthesisPass(CompilerPass):
+    """P5：以控制系統的模型反解控制量（spec §10.7）/ invert the control model for the controls."""
+
+    name = "P5_synthesis"
+
+    def run(self, ir: Any, ctx: CompileContext) -> Synthesized:
+        known, opts, dec, layout = ctx.known, ctx.options, ir.decomposed, ir.layout
+        env = EnvironmentModel.from_device(known).nominal()  # 設定值 / set-points
+        if layout.encoding == "dual_rail":
+            syn = synthesize_mzi(
+                known,
+                layout.rotator[0],
+                dec.theta,
+                dec.phi,
+                ir.wavelength_m,
+                _control_range(known, layout.rotator[0]),
+                env,
+                dec.mode,
+                opts.max_synthesis_residual,
+            )
+        else:
+            syn = synthesize_waveplates(
+                known,
+                layout.rotator,
+                layout.source_pol,
+                dec.theta,
+                dec.phi,
+                ir.wavelength_m,
+                env,
+                dec.mode,
+                opts.max_synthesis_residual,
+            )
+        if syn.residual > TOLERANCE:
+            ctx.diagnostics.append(
+                f"COMP-W050: 目標態只能近似達到（Bloch 殘差 {syn.residual:.3g}，元件物理極限）/ the target is "
+                f"only approximately reachable (Bloch residual {syn.residual:.3g}, a physical limit of the parts)"
+            )
+        return Synthesized(ir, syn)
+
+
+class SchedulePass(CompilerPass):
+    """P6：觸發、開關與偵測視窗排程 → Physical IR / schedule trigger, switch and windows → PIR."""
+
+    name = "P6_schedule"
+
+    def run(self, ir: Any, ctx: CompileContext) -> CompiledProgram:
+        known, opts = ctx.known, ctx.options
+        syn: SynthesisResult = ir.synthesis
+        placed: Placed = ir.placed
+        dec, layout, lam = placed.decomposed, placed.layout, placed.wavelength_m
+        env = EnvironmentModel.from_device(known).nominal()
+        settings = tuple(StaticSetting(c, f, v, u) for c, f, v, u in syn.settings)
+        runtime = known.device.runtime_state()
+        for s in settings:
+            runtime.set(f"{s.component}.{s.field}", s.value, 0.0)
+        instr: list[Instruction] = [Instruction(0, 0.0, "trigger_source", layout.source)]
+        if layout.demux is not None and layout.routes is not None:
+            instr.append(Instruction(0, 0.0, "set_switch", layout.demux, float(layout.routes[0])))
+            runtime.set(f"{layout.demux}.route", float(layout.routes[0]), 0.0)
+        nb = NetworkBuilder(known, runtime, env, lam)
+        emission = nb.action(layout.source)
+        assert isinstance(emission, SourceEmission)
+        starts = [
+            PortMode(f"{layout.source}.{m}", emission.polarization.get(m, "")) for m in emission.modes_out
+        ]
+        net = nb.network(starts)
+        arrival: dict[str, float] = {}
+        for label, d in zip(net.modes_out, net.delays_s, strict=True):
+            arrival.setdefault(label.split(":", 1)[0], float(d))
+        slot_s = 1.0 / known.device.f_rep_hz if known.device.f_rep_hz else 12.5e-9
+        for det in (*layout.detectors, *layout.heralds):
+            resp = nb.action(det)
+            assert isinstance(resp, DetectorPOVM)
+            width = max(opts.detection_window_s, 10.0 * resp.jitter_sigma_s)
+            t_arr = emission.emission_delay_s + arrival.get(det, 0.0)
+            slot = int(t_arr // slot_s)
+            instr.append(
+                Instruction(
+                    slot, t_arr - slot * slot_s - width / 2.0, "detect_window", det, None, None, width
+                )
+            )
+        raw_dev = known.device.raw.get("device") or {}
+        a, b, g = dec.rotation.euler_zyz()
+        pir = PhysicalIR(
+            device_hash=known.device.hash(),
+            clock_source=str((known.device.raw.get("timing") or {}).get("clock_source", "pump_laser")),
+            slot_s=slot_s,
+            static_settings=settings,
+            instructions=tuple(instr),
+            logical_bits=tuple(
+                LogicalBit(op.clbits[0], layout.encoding, layout.detectors)
+                for op in dec.ir.ops
+                if op.name == "measure"
+            ),
+            heralds=layout.heralds,
+            metadata={
+                "compiler_version": COMPILER_VERSION,
+                "encoding": layout.encoding,
+                "platform": str(raw_dev.get("platform", "")),
+                "logical_ops": len(dec.ir.ops),
+                "synthesis_mode": dec.mode,
+                "target_theta": dec.theta,
+                "target_phi": dec.phi,
+                "euler_zyz_alpha": a,
+                "euler_zyz_beta": b,
+                "euler_zyz_gamma": g,
+                "predicted_p1": syn.predicted_p1,
+                "synthesis_residual": syn.residual,
+                "wavelength_m": lam,
+            },
+        )
+        return CompiledProgram(
+            dec.ir,
+            dec.rotation,
+            (dec.theta, dec.phi),
+            layout,
+            syn,
+            pir,
+            tuple(ctx.diagnostics),
+            ctx.device,
+        )
+
+
+#: 單 qubit 直接路徑的 pass 序列（P3／P4 只屬於 MBQC 路線）/ the single-qubit direct-path passes
+#: (P3 / P4 belong to the MBQC route only).
+DIRECT_PASSES: tuple[CompilerPass, ...] = (
+    FrontendPass(),
+    DecomposePass(),
+    LayoutPass(),
+    SynthesisPass(),
+    SchedulePass(),
+)
+
+
 def compile_circuit(
     circuit: QuantumCircuit | LogicalIR, device: RealizedDevice, options: CompileOptions | None = None
 ) -> CompiledProgram:
-    """編譯單 qubit 電路 / compile a single-qubit circuit.
+    """編譯單 qubit 電路（依序執行 :data:`DIRECT_PASSES`）/ compile a single-qubit circuit.
 
     Args:
         circuit: 電路 / circuit.
@@ -239,10 +433,10 @@ def compile_circuit(
     Raises:
         CompileError: COMP-E001、E010、E020、E030、E041、E050。
     """
-    ir = _frontend(circuit)
-    rot = _decompose(ir)
-    theta, phi = rot.bloch_of_zero()
-    return _compile(ir, rot, theta, phi, "prepare", device, options or CompileOptions())
+    ctx = CompileContext.create(device, options or CompileOptions())
+    prog, _stages = run_passes(circuit, ctx, DIRECT_PASSES)
+    assert isinstance(prog, CompiledProgram)
+    return prog
 
 
 def compile_measurement(
@@ -252,9 +446,10 @@ def compile_measurement(
     Measurement primitive: bit 0 corresponds to the input state |ψ(θ, φ)⟩.
 
     合成的是完整的 W†|0⟩ = |ψ⟩（而非只有 W|0⟩），因此可萃取量測 instrument；作為電路執行時等同
-    ``u(θ, φ, 0)†`` 後量測。
+    ``u(θ, φ, 0)†`` 後量測。P2 的目標由呼叫者給定，其餘 pass 與電路相同。
     Synthesizes W†|0⟩ = |ψ⟩ (not only W|0⟩), so the measurement instrument can be extracted; run as a
-    circuit it equals ``u(θ, φ, 0)†`` followed by a measurement.
+    circuit it equals ``u(θ, φ, 0)†`` followed by a measurement. The P2 target is given by the caller;
+    the other passes are the circuit ones.
     """
     ir = LogicalIR(
         1,
@@ -262,100 +457,8 @@ def compile_measurement(
         (LogicalOp("u", (0,), (-theta, 0.0, -phi)), LogicalOp("measure", (0,), (), (0,))),
         "measure_basis",
     )
-    return _compile(ir, _decompose(ir), theta, phi, "measure", device, options or CompileOptions())
-
-
-def _compile(
-    ir: LogicalIR,
-    rot: Rotation,
-    theta: float,
-    phi: float,
-    mode: Literal["prepare", "measure"],
-    device: RealizedDevice,
-    opts: CompileOptions,
-) -> CompiledProgram:
-    known = device.known()
-    env = EnvironmentModel.from_device(known).nominal()  # 設定值 / set-points
-    layout = find_layout(known)
-    lam = source_wavelength(known, layout.source)
-    if layout.encoding == "dual_rail":
-        syn = synthesize_mzi(
-            known,
-            layout.rotator[0],
-            theta,
-            phi,
-            lam,
-            _control_range(known, layout.rotator[0]),
-            env,
-            mode,
-            opts.max_synthesis_residual,
-        )
-    else:
-        syn = synthesize_waveplates(
-            known, layout.rotator, layout.source_pol, theta, phi, lam, env, mode, opts.max_synthesis_residual
-        )
-    settings = tuple(StaticSetting(c, f, v, u) for c, f, v, u in syn.settings)
-
-    # -- P6 schedule -------------------------------------------------------------------------------
-    runtime = known.device.runtime_state()
-    for s in settings:
-        runtime.set(f"{s.component}.{s.field}", s.value, 0.0)
-    instr: list[Instruction] = [Instruction(0, 0.0, "trigger_source", layout.source)]
-    if layout.demux is not None and layout.routes is not None:
-        instr.append(Instruction(0, 0.0, "set_switch", layout.demux, float(layout.routes[0])))
-        runtime.set(f"{layout.demux}.route", float(layout.routes[0]), 0.0)
-    nb = NetworkBuilder(known, runtime, env, lam)
-    emission = nb.action(layout.source)
-    assert isinstance(emission, SourceEmission)
-    starts = [PortMode(f"{layout.source}.{m}", emission.polarization.get(m, "")) for m in emission.modes_out]
-    net = nb.network(starts)
-    arrival: dict[str, float] = {}
-    for label, d in zip(net.modes_out, net.delays_s, strict=True):
-        arrival.setdefault(label.split(":", 1)[0], float(d))
-    slot_s = 1.0 / known.device.f_rep_hz if known.device.f_rep_hz else 12.5e-9
-    for det in (*layout.detectors, *layout.heralds):
-        resp = nb.action(det)
-        assert isinstance(resp, DetectorPOVM)
-        width = max(opts.detection_window_s, 10.0 * resp.jitter_sigma_s)
-        t_arr = emission.emission_delay_s + arrival.get(det, 0.0)
-        slot = int(t_arr // slot_s)
-        instr.append(
-            Instruction(slot, t_arr - slot * slot_s - width / 2.0, "detect_window", det, None, None, width)
-        )
-    raw_dev = known.device.raw.get("device") or {}
-    a, b, g = rot.euler_zyz()
-    pir = PhysicalIR(
-        device_hash=known.device.hash(),
-        clock_source=str((known.device.raw.get("timing") or {}).get("clock_source", "pump_laser")),
-        slot_s=slot_s,
-        static_settings=settings,
-        instructions=tuple(instr),
-        logical_bits=tuple(
-            LogicalBit(op.clbits[0], layout.encoding, layout.detectors)
-            for op in ir.ops
-            if op.name == "measure"
-        ),
-        heralds=layout.heralds,
-        metadata={
-            "compiler_version": COMPILER_VERSION,
-            "encoding": layout.encoding,
-            "platform": str(raw_dev.get("platform", "")),
-            "logical_ops": len(ir.ops),
-            "synthesis_mode": mode,
-            "target_theta": theta,
-            "target_phi": phi,
-            "euler_zyz_alpha": a,
-            "euler_zyz_beta": b,
-            "euler_zyz_gamma": g,
-            "predicted_p1": syn.predicted_p1,
-            "synthesis_residual": syn.residual,
-            "wavelength_m": lam,
-        },
-    )
-    diags: tuple[str, ...] = ()
-    if syn.residual > TOLERANCE:
-        diags = (
-            f"COMP-W050: 目標態只能近似達到（Bloch 殘差 {syn.residual:.3g}，元件物理極限）/ the target is "
-            f"only approximately reachable (Bloch residual {syn.residual:.3g}, a physical limit of the parts)",
-        )
-    return CompiledProgram(ir, rot, (theta, phi), layout, syn, pir, diags, device)
+    ctx = CompileContext.create(device, options or CompileOptions())
+    dec = Decomposed(ir, _decompose(ir), theta, phi, "measure")
+    prog, _stages = run_passes(dec, ctx, DIRECT_PASSES[2:])
+    assert isinstance(prog, CompiledProgram)
+    return prog
