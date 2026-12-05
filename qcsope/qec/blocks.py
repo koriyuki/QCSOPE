@@ -716,9 +716,9 @@ def block_error_model(lem: object) -> BlockErrorModel:
         edges = np.asarray(g.edges)
         if len(edges) == lat.n_edges:
             col = -1
-        elif len(edges) == ep and edges.min() == 0:
+        elif len(edges) == ep and int(np.min(edges)) == 0:
             col = 0
-        elif len(edges) == lat.dual.n_edges and edges.min() == ep:
+        elif len(edges) == lat.dual.n_edges and int(np.min(edges)) == ep:
             col = 1
         else:
             raise ValueError(f"group {g.cause} is not lattice-wide; cannot transfer to a block")
