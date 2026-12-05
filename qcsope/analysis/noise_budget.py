@@ -23,6 +23,7 @@ from qcsope.hardware import RealizedDevice
 from qcsope.physics import component_params
 from qcsope.physics.env_model import EnvironmentModel
 from qcsope.results import Estimate
+from qcsope.results.result import register_analysis
 
 __all__ = [
     "DEFAULT_GROUPS",
@@ -281,3 +282,20 @@ def noise_budget(
         for name, ov in (what_if or {}).items()
     }
     return NoiseBudget(metric_name, full, ideal, contrib, method, wi)
+
+
+def _result_noise_budget(
+    backend: VirtualBackend,
+    circuit: QuantumCircuit,
+    metric: Metric,
+    method: str,
+    shots: int | None,
+    groups: Sequence[str] | None,
+    seed: int,
+    metric_name: str,
+) -> NoiseBudget:
+    """``Result.noise_budget`` 的實作 / implementation behind ``Result.noise_budget``."""
+    return noise_budget(backend, circuit, metric, method, shots, groups, seed, metric_name)
+
+
+register_analysis("noise_budget", _result_noise_budget)

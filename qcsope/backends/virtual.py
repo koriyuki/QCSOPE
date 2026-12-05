@@ -70,6 +70,7 @@ from qcsope.physics.models import model_validity_warnings
 from qcsope.provenance.version import qcsope_version
 from qcsope.results import B1_LABEL_EN, B1_LABEL_ZH, Result
 from qcsope.results.decode import decode_events
+from qcsope.results.result import RunOrigin
 from qcsope.rng import make_generator
 
 __all__ = ["BackendCapabilities", "Job", "VirtualBackend"]
@@ -409,6 +410,8 @@ class VirtualBackend(QuantumBackend):
             "pir_sha256": hashlib.sha256(pir.dumps().encode("utf-8")).hexdigest(),
             "wall_time_s": time.perf_counter() - t0,
             "simulated_machine_time_s": int(shots) * prog.schedule.duration_s,
+            "feed_forward_latency_s": prog.schedule.latency_s if prog.schedule.ff_rules else None,
+            "feed_forward_latencies_s": {r.id: r.latency_s for r in prog.schedule.ff_rules},
         }
         weights = None
         if res.weights is not None:
@@ -542,6 +545,15 @@ class VirtualBackend(QuantumBackend):
             PIRError: PIR-E002/E003/E005（PIR 與裝置不符 / PIR does not match the device）。
             BackendError: BACK-E002（光路無法組裝）、BACK-E003（shots 不合法 / invalid shots）。
         """
+        job = self._dispatch(program, shots, seed, settings)
+        if isinstance(program, QuantumCircuit) and settings is None:
+            # 重跑類分析（Result.tomography、noise_budget）需要電路與後端 / for re-running analyses
+            job.result().origin = RunOrigin(self, program, int(shots), seed)
+        return job
+
+    def _dispatch(
+        self, program: Runnable, shots: int, seed: int | None, settings: ExecutionSettings | None
+    ) -> Job:
         if self.architecture != "photonic":
             return self._run_architecture(program, shots, seed)
         if self.tier == "T3":

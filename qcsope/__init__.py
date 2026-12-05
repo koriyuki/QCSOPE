@@ -23,6 +23,10 @@ from qcsope.backends import VirtualBackend
 from qcsope.frontend import QuantumCircuit
 from qcsope.hardware import load_device
 
+# 分析層在匯入時登錄 Result.tomography／noise_budget 的實作（results 在下層，不能反向匯入）/
+# the analysis layer registers Result.tomography / noise_budget on import (results sits below it)
+import qcsope.analysis  # noqa: F401  # isort: skip
+
 __all__ = [
     "QCSOPEError",
     "QHDLError",

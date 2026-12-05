@@ -12,7 +12,7 @@ import math
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import numpy as np
 
@@ -20,13 +20,19 @@ from qcsope.provenance.trace import ProvenanceTrace
 from qcsope.results.decode import SHOT_CLASSES, DecodedShots
 from qcsope.results.events import EventBatch
 
+if TYPE_CHECKING:
+    from qcsope.compiler.fusion import HardwareResourceReport
+
 __all__ = [
     "B1_LABEL_EN",
     "B1_LABEL_ZH",
     "Estimate",
     "ModelUncertainty",
     "Result",
+    "RunOrigin",
+    "TimingReport",
     "classical_fidelity",
+    "register_analysis",
     "total_variation",
     "wilson_interval",
 ]
@@ -35,6 +41,60 @@ B1_LABEL_ZH = "驗證平台，非目標架構"
 B1_LABEL_EN = "validation bench, not the target architecture"
 _Z95 = 1.959963984540054
 _BOOTSTRAP = 400
+
+#: 上層（``qcsope.analysis``）登錄的分析函式。results 位在後端之下，不能匯入分析層；分析層在匯入時
+#: 以 :func:`register_analysis` 登錄，``import qcsope`` 會載入它。
+#: Analysis functions registered by the upper layer. ``qcsope.results`` sits below the backends and
+#: must not import the analysis layer; that layer registers itself on import (``import qcsope``
+#: loads it).
+_ANALYSIS: dict[str, Callable[..., Any]] = {}
+_ANALYSIS_NAMES = ("tomography", "noise_budget")
+
+
+def register_analysis(name: str, fn: Callable[..., Any]) -> None:
+    """登錄 ``Result.tomography``／``Result.noise_budget`` 的實作 / register an analysis implementation.
+
+    Args:
+        name: ``"tomography"``（fn(backend, circuit, kind, shots, seed)）或 ``"noise_budget"``
+            （fn(backend, circuit, metric, method, shots, groups, seed, metric_name)）。
+    """
+    if name not in _ANALYSIS_NAMES:
+        raise ValueError(f"unknown analysis {name!r}; expected one of {_ANALYSIS_NAMES}")
+    _ANALYSIS[name] = fn
+
+
+@dataclass(frozen=True, slots=True)
+class RunOrigin:
+    """產生結果的後端與邏輯電路（供需要重跑的分析使用）/ backend and logical circuit behind a result.
+
+    Attributes:
+        backend: 執行的後端 / the backend that ran it.
+        circuit: 邏輯電路（``QuantumCircuit`` 或 ``LogicalIR``）/ the logical circuit.
+        shots / seed: 原本的執行參數 / the original run arguments.
+    """
+
+    backend: Any
+    circuit: Any
+    shots: int
+    seed: int | None
+
+
+@dataclass(frozen=True, slots=True)
+class TimingReport:
+    """時間報告（spec §13.3）/ timing report.
+
+    Attributes:
+        wall_time_s: 模擬花費的實際時間 / wall-clock time of the simulation.
+        simulated_machine_time_s: 被模擬機器執行全部 shot 的時間 / machine time of all shots.
+        feed_forward_latency_s: 最長 feed-forward 鏈的延遲；沒有 feed-forward 時為 None / longest
+            feed-forward chain, None without feed-forward.
+        feed_forward_latencies_s: 每條 feed-forward 規則的延遲 / latency per feed-forward rule.
+    """
+
+    wall_time_s: float
+    simulated_machine_time_s: float
+    feed_forward_latency_s: float | None = None
+    feed_forward_latencies_s: Mapping[str, float] = field(default_factory=dict)
 
 
 def wilson_interval(k: int, n: int, z: float = _Z95) -> tuple[float, float]:
@@ -177,6 +237,110 @@ class Result:
     rerun: Callable[[int], Result] | None = field(default=None, repr=False, compare=False)
     #: 每個邏輯操作的 provenance trace（T0、T1、T3、實驗室與 plugin，spec §9.5）/ per-op provenance traces.
     op_traces: tuple[ProvenanceTrace, ...] = field(default=(), repr=False, compare=False)
+    #: 產生此結果的後端與電路（後端提供；``tomography``、``noise_budget`` 需要）/ backend and circuit
+    #: behind this result (set by the backend; needed by ``tomography`` and ``noise_budget``).
+    origin: RunOrigin | None = field(default=None, repr=False, compare=False)
+
+    # -- reports (spec §13.3) --------------------------------------------------------------------
+    @property
+    def timing(self) -> TimingReport:
+        """時間報告：實際時間、模擬機器時間與 feed-forward 延遲 / wall, machine and FF times."""
+        ff = self.manifest.get("feed_forward_latency_s")
+        return TimingReport(
+            float(self.manifest.get("wall_time_s", math.nan)),
+            float(self.manifest.get("simulated_machine_time_s", math.nan)),
+            None if ff is None else float(ff),
+            {str(k): float(v) for k, v in dict(self.manifest.get("feed_forward_latencies_s", {})).items()},
+        )
+
+    @property
+    def resources(self) -> HardwareResourceReport:
+        """硬體資源（spec §10.5）。編譯器回報的資源寫在 manifest；沒有時（T0 單 qubit 路徑）由執行的
+        PIR 計算觸發的光源、偵測視窗的探測器與設定的開關。
+        Hardware resources. The compiler's report is in the manifest; otherwise (the T0
+        single-qubit route) they are counted from the executed PIR's triggered sources, windowed
+        detectors and set switches.
+
+        Raises:
+            LookupError: 既沒有資源報告也沒有 PIR / neither a resource report nor a PIR.
+        """
+        # 延遲匯入：compiler 經 engines 間接匯入 results.events，模組層級匯入會形成循環 /
+        # deferred: the compiler reaches results.events through the engines, a module-level import
+        # would be circular
+        from qcsope.compiler.fusion import HardwareResourceReport
+
+        flat = self.manifest.get("resources")
+        if flat is None:
+            if self.physical_ir_json is None:
+                raise LookupError("this result has no resource report / 此結果沒有資源報告")
+            flat = _pir_resources(self.physical_ir_json)
+        return HardwareResourceReport(**_resource_fields(flat))
+
+    def tomography(self, kind: str = "state", shots: int | None = -1, seed: int | None = None) -> Any:
+        """以 MLE（Hradil）重建單 qubit 態或過程（spec §13.3）：在同一後端以量測基底重跑電路。
+        MLE (Hradil) single-qubit state or process tomography by re-running the circuit in the
+        tomography bases on the same backend.
+
+        Args:
+            kind: ``"state"`` 或 ``"process"``。
+            shots: 每個設定的 shot 數；預設沿用此結果的 shot 數，None = 精確機率 / shots per setting;
+                defaults to this result's shots, None for exact probabilities.
+            seed: 預設沿用此結果的 seed / defaults to this result's seed.
+
+        Returns:
+            ``StateTomographyResult`` 或 ``ProcessTomographyResult``。
+
+        Raises:
+            ValueError: ``kind`` 不合法，或此結果不是由後端執行電路產生 / bad ``kind`` or no origin.
+        """
+        if kind not in ("state", "process"):
+            raise ValueError(f"kind must be 'state' or 'process', got {kind!r}")
+        origin = self._origin("tomography")
+        n = origin.shots if shots == -1 else shots
+        return _ANALYSIS["tomography"](origin.backend, origin.circuit, kind, n, _seed(seed, origin))
+
+    def noise_budget(
+        self,
+        method: str = "ablation",
+        metric: Callable[[Mapping[str, float]], float] | None = None,
+        metric_name: str = "metric",
+        shots: int | None = -1,
+        groups: Any = None,
+        seed: int | None = None,
+    ) -> Any:
+        """noise budget（spec §17）：在同一後端以理想化的效應組重跑 / re-run with idealized groups.
+
+        Args:
+            method: ``"ablation"`` 或 ``"inclusion"``。
+            metric: 機率（含被拒絕分類）→ 數值；預設為此結果最常見位元串的機率 / probabilities incl.
+                rejected classes → value; defaults to the probability of this result's top key.
+            shots: 預設沿用此結果的 shot 數；None = 精確機率 / defaults to this result's shots.
+
+        Returns:
+            ``NoiseBudget``。
+        """
+        origin = self._origin("noise_budget")
+        if metric is None:
+            probs = self.probabilities()
+            top = max(probs, key=lambda k: probs[k]) if probs else ""
+            metric_name = metric_name if metric_name != "metric" else f"P({top})"
+
+            def metric(p: Mapping[str, float]) -> float:
+                return float(p.get(top, 0.0))
+
+        n = origin.shots if shots == -1 else shots
+        return _ANALYSIS["noise_budget"](
+            origin.backend, origin.circuit, metric, method, n, groups, _seed(seed, origin), metric_name
+        )
+
+    def _origin(self, name: str) -> RunOrigin:
+        if self.origin is None:
+            raise ValueError(
+                f"{name} 需要由後端執行電路得到的結果 / {name} needs a result produced by a backend from a circuit"
+            )
+        if name not in _ANALYSIS:
+            raise ValueError(f"{name} is not registered; import qcsope.analysis / 請匯入 qcsope.analysis")
+        return self.origin
 
     # -- provenance (spec §9.5) ------------------------------------------------------------------
     def trace(self, op_index: int) -> ProvenanceTrace:
@@ -407,6 +571,10 @@ class Result:
             "shot_classes": self.shot_classes,
             "accepted_fraction": self.accepted_fraction,
             "exact": self.exact,
+            # 重要性抽樣權重（Σw, Σw²）/ importance weights
+            "weights": None
+            if self.weights is None
+            else {k: list(v) for k, v in sorted(self.weights.items())},
         }
         (d / "result.json").write_text(json.dumps(summary, indent=1, sort_keys=True), encoding="utf-8")
         np.savez_compressed(d / "decoded.npz", shot_class=self.decoded.shot_class, bits=self.decoded.bits)
@@ -446,4 +614,47 @@ class Result:
             if prov.exists()
             else ()
         )
-        return Result(decoded, manifest, events, pir, summary.get("exact"), op_traces=traces)
+        raw_w = summary.get("weights")
+        weights = None if raw_w is None else {k: (float(v[0]), float(v[1])) for k, v in raw_w.items()}
+        return Result(decoded, manifest, events, pir, summary.get("exact"), weights, op_traces=traces)
+
+
+def _seed(seed: int | None, origin: RunOrigin) -> int:
+    if seed is not None:
+        return int(seed)
+    return int(origin.seed) if origin.seed is not None else 0
+
+
+def _pir_resources(pir: Mapping[str, Any]) -> dict[str, Any]:
+    """由 PIR 指令計算：觸發的光源、偵測視窗的探測器與設定的開關（各取不同元件數）。
+    Count distinct triggered sources, windowed detectors and set switches in the PIR."""
+    by_op: dict[str, set[str]] = {}
+    for ins in pir.get("instructions", []):
+        by_op.setdefault(str(ins.get("op")), set()).add(str(ins.get("target")))
+    return {
+        "sources": len(by_op.get("trigger_source", set())),
+        "detectors": len(by_op.get("detect_window", set())),
+        "switches": len(by_op.get("set_switch", set())),
+    }
+
+
+def _resource_fields(flat: Mapping[str, Any]) -> dict[str, Any]:
+    """編譯器的扁平資源字典（``generators.<kind>``、``fusion.<kind>``…）→ ``HardwareResourceReport``
+    的欄位；每時槽峰值 ``peak.*`` 是排程細節，不在報告中。
+    The compiler's flat resource mapping → ``HardwareResourceReport`` fields; per-slot peaks
+    ``peak.*`` are schedule details outside the report."""
+
+    def sub(prefix: str) -> dict[str, int]:
+        return {k[len(prefix) :]: int(v) for k, v in flat.items() if k.startswith(prefix)}
+
+    return {
+        "sources": int(flat.get("sources", 0)),
+        "generators": sub("generators."),
+        "switches": int(flat.get("switches", 0)),
+        "detectors": int(flat.get("detectors", 0)),
+        "fusion_modules": sub("fusion."),
+        "measurement_modules": sub("measurement."),
+        "delay_lines": int(flat.get("delay_lines", 0)),
+        "delay_length_m": float(flat.get("delay_length_m", 0.0)),
+        "ancilla_photons": int(flat.get("ancilla_photons", 0)),
+    }
