@@ -22,7 +22,7 @@ from __future__ import annotations
 
 import math
 from collections.abc import Callable, Iterable, Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any, Protocol
 
 import numpy as np
@@ -76,19 +76,21 @@ class Outcome:
     weight: float = 1.0
 
 
-@dataclass(slots=True)  # mojo: mutable-state — 逐 shot 更新的 frame / per-shot frame
+@dataclass(frozen=True, slots=True)
 class PauliFrame:
-    """古典 signal 記錄（量測原始結果與 fusion 位元）/ classical signal record."""
+    """一條軌跡結束時的古典 signal 記錄（量測原始結果與 fusion 位元；``record=True`` 時放在
+    ``records[i]["frame"]``）/ a trajectory's classical signal record at its end."""
 
-    raw: dict[str, int] = field(default_factory=dict)
+    raw: Mapping[str, int] = field(default_factory=dict)
 
     def get(self, name: str) -> int:
         return self.raw[name]
 
 
-@dataclass(slots=True)  # mojo: mutable-state — 軌跡狀態 / trajectory state
+@dataclass(frozen=True, slots=True)
 class TrajectoryState:
-    """一條軌跡的量子態（spec §8.3）/ the quantum state of one trajectory.
+    """一條軌跡的量子態（spec §8.3）；每次作用產生新的狀態 / the quantum state of one trajectory;
+    every operation produces a new state.
 
     Attributes:
         psi: 以活著的 qubit 為軸的張量（每軸維度 2）/ tensor over live qubits (dimension 2 each).
@@ -97,9 +99,8 @@ class TrajectoryState:
     """
 
     psi: ComplexArray = field(default_factory=lambda: np.ones((), dtype=np.complex128))
-    labels: list[int] = field(default_factory=list)
-    erased: set[int] = field(default_factory=set)
-    frame: PauliFrame = field(default_factory=PauliFrame)
+    labels: tuple[int, ...] = ()
+    erased: frozenset[int] = frozenset()
 
     @property
     def n_live(self) -> int:
@@ -357,9 +358,12 @@ class T1Engine:
                 "提高 max_live（記憶體 ∝ 2^n）或改變量測順序",
                 "raise max_live (memory ∝ 2^n) or change the measurement order",
             )
-        st.psi = np.multiply.outer(st.psi, vec.reshape((2,) * len(qubits)))
-        st.labels.extend(int(q) for q in qubits)
-        self.peak_live = max(self.peak_live, st.n_live)
+        self.state = TrajectoryState(
+            np.multiply.outer(st.psi, vec.reshape((2,) * len(qubits))),
+            (*st.labels, *(int(q) for q in qubits)),
+            st.erased,
+        )
+        self.peak_live = max(self.peak_live, self.state.n_live)
 
     def prepare(self, qubits: Sequence[int], instr: Preparation, success_prob: float | None = None) -> int:
         """預告製備；回傳 1（預告且在 codespace）或 0（無預告）。假預告的 qubit 標為 erasure。
@@ -373,7 +377,8 @@ class T1Engine:
         k = int(self.rng.choice(len(w), p=w)) if len(w) > 1 else 0
         self._add(qubits, v[:, k])
         if self.rng.random() < float(instr.false_herald_fraction):
-            self.state.erased.update(int(q) for q in qubits)
+            st = self.state
+            self.state = replace(st, erased=st.erased | {int(q) for q in qubits})
         return 1
 
     def _contract(self, qubits: Sequence[int], k: ComplexArray) -> ComplexArray:
@@ -454,8 +459,11 @@ class T1Engine:
         label = labels[idx]
         p = float(probs[idx])
         prob = float(sum(ps[j] for j in range(len(ps)) if labels[j] == label)) / total
-        st.psi = out[idx].reshape(rest_shape) / math.sqrt(p)
-        st.labels = [lab for i, lab in enumerate(st.labels) if i not in axes]
+        self.state = TrajectoryState(
+            out[idx].reshape(rest_shape) / math.sqrt(p),
+            tuple(lab for i, lab in enumerate(st.labels) if i not in axes),
+            st.erased,
+        )
         erased = label in instr.erasure_outcomes or label == "invalid"
         return Outcome(label, tuple(instr.classical_bits.get(label, ())), prob, erased, weight)
 
@@ -469,8 +477,9 @@ class T1Engine:
         b = int(self.rng.random() < p1)
         sl = np.take(st.psi, b, axis=i)
         nrm = math.sqrt(p1 if b else 1.0 - p1)
-        st.psi = sl / nrm if nrm > 0 else sl
-        st.labels.pop(i)
+        self.state = TrajectoryState(
+            sl / nrm if nrm > 0 else sl, st.labels[:i] + st.labels[i + 1 :], st.erased
+        )
 
     def measure(self, qubit: int, instr: KrausInstrument, frame_adjusted_setting: float) -> Outcome:
         """單光子量測（instrument 已依 frame 調整後的設定萃取）/ single-photon measurement with an
@@ -581,7 +590,7 @@ class T1Engine:
                 return pattern.sample_env(self.rng)
             return env
 
-        raw: dict[str, int] = self.state.frame.raw
+        raw: dict[str, int] = {}  # 這條軌跡的 Pauli frame（signal）/ this trajectory's frame signals
         steps_by_signal: dict[str, MeasStep] = {s.signal: s for s in pattern.steps if isinstance(s, MeasStep)}
 
         resolved: dict[str, int] = {}
@@ -650,6 +659,8 @@ class T1Engine:
                         b ^= value(x)
                     bits[s.clbit] = b
                     known.add(s.clbit)
+        if record:
+            rec["frame"] = PauliFrame(dict(raw))
         rec["log_weight"] = log_weight
         rec["weight"] = math.exp(log_weight)
         return bits, rec

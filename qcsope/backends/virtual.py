@@ -20,6 +20,7 @@ Jobs run synchronously; checkpoint / resume and multiprocessing arrive in CP10 (
 from __future__ import annotations
 
 import copy
+import dataclasses
 import hashlib
 import math
 import time
@@ -554,7 +555,7 @@ class VirtualBackend(QuantumBackend):
         job = self._dispatch(program, shots, seed, settings)
         if isinstance(program, QuantumCircuit) and settings is None:
             # 重跑類分析（Result.tomography、noise_budget）需要電路與後端 / for re-running analyses
-            job.result().origin = RunOrigin(self, program, int(shots), seed)
+            job = Job(dataclasses.replace(job.result(), origin=RunOrigin(self, program, int(shots), seed)))
         return job
 
     def _dispatch(
@@ -578,8 +579,7 @@ class VirtualBackend(QuantumBackend):
         def rerun(k: int) -> Result:
             return self._instance(k)._run_impl(prog, shots, seed, settings).result()
 
-        job.result().rerun = rerun
-        return job
+        return Job(dataclasses.replace(job.result(), rerun=rerun))
 
     def _run_architecture(self, program: Runnable, shots: int, seed: int | None) -> Job:
         if self.requested_tier not in ("auto", "T0"):
@@ -606,8 +606,7 @@ class VirtualBackend(QuantumBackend):
             inst = self._instance(k)
             return run_architecture(fixed, inst.realized, int(shots), run_seed, {"platform": self.platform})
 
-        res.rerun = rerun
-        return Job(res)
+        return Job(dataclasses.replace(res, rerun=rerun))
 
     def _run_impl(
         self,

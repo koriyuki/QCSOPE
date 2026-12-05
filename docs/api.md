@@ -350,7 +350,7 @@ Calibration routines (spec §12.5, CP7) and literature calibration data (spec §
 | `DEFAULT_ORDER` | constant | `tuple` |
 | `ROUTINES` | constant | `dict` |
 | `CalibrationError(…)` | exception | 校正流程無法執行（CAL-E002）/ a calibration routine cannot run (CAL-E002). |
-| `CalibrationSet(results: 'list[RoutineResult]' = <factory>, skipped: 'list[str]' = <factory>) -> None` | class | 一組校正結果 / a set of calibration results. |
+| `CalibrationSet(results: 'tuple[RoutineResult, ...]' = (), skipped: 'tuple[str, ...]' = ()) -> None` | class | 一組校正結果 / a set of calibration results. |
 | `CountFit(…)` | class | 擬合結果 / fit result. |
 | `Counts(…)` | class | 一次量測的點擊統計 / click statistics of one measurement. |
 | `FitError(…)` | exception | 擬合失敗（CAL-E001）/ a fit failed (CAL-E001). |

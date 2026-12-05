@@ -213,7 +213,7 @@ class ModelUncertainty:
         )
 
 
-@dataclass(slots=True)  # mojo: mutable-state — 結果的延遲解碼快取 / lazily decoded result caches
+@dataclass(frozen=True, slots=True)
 class Result:
     """一次執行的結果 / the result of one run.
 

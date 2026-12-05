@@ -95,7 +95,7 @@ def test_calibration_set_merging_overlay_and_yaml_round_trip(tmp_path: Path) -> 
     dev = load_device(P1, preset="literature_2026")
     model = dev.realize(0).known()
     cal = CalibrationSet(
-        [
+        (
             _result("mzi_fringe", "mzi_q0.internal_phase.offset", 0.1),
             _result("mzi_fringe", "mzi_q0.internal_phase.offset", 0.2),  # 後者覆蓋 / later wins
             RoutineResult(
@@ -107,7 +107,7 @@ def test_calibration_set_merging_overlay_and_yaml_round_trip(tmp_path: Path) -> 
                 1.0,
                 10,
             ),
-        ]
+        )
     )
     assert cal.entries()["mzi_q0.internal_phase.offset"].value == 0.2
     assert cal.shots == 210
@@ -146,8 +146,8 @@ def test_run_calibration_unknown_and_skipped_routines() -> None:
         run_calibration(lab.drivers, dev.realize(0).known(), ["no_such_routine"])
     assert ei.value.code == "CAL-E002"
     cal = run_calibration(lab.drivers, dev.realize(0).known(), ["hom_dip", "waveplate_offset"])
-    assert cal.results == []
-    assert cal.skipped == ["hom_dip", "waveplate_offset"]
+    assert cal.results == ()
+    assert cal.skipped == ("hom_dip", "waveplate_offset")
 
 
 # ---------------------------------------------------------------------------------- drivers & lab

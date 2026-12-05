@@ -347,7 +347,7 @@ def _target_state(name: str, n: int) -> ComplexArray:
 
 
 # --------------------------------------------------------------------------------- simulation core
-@dataclass(slots=True)  # mojo: mutable-state — 模擬期間的工作狀態 / working state during a simulation
+@dataclass(frozen=True, slots=True)
 class _Simulation:
     """一次 T0 模擬的 Choi 累積結果（每個讀數或每個 outcome）/ accumulated Choi blocks of one T0 run."""
 
