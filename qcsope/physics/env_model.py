@@ -144,6 +144,12 @@ class EnvironmentModel:
                 if tau is None:
                     tau = DEFAULT_CORRELATION_TIME_S[key]
                     assumptions.append(f"{key}.correlation_time = {tau:g} s (default; spec §7.16 s–min)")
+                elif not tau > 0.0:
+                    raise PhysicsError(
+                        "PHYS-E001",
+                        f"{key}.correlation_time 必須為正：{tau:g} s",
+                        f"{key}.correlation_time must be positive: {tau:g} s",
+                    )
                 procs.append(
                     OUProcess(
                         key, _shifters(rd) if key == "chip_temperature" else ("*",), means[key], sd, tau

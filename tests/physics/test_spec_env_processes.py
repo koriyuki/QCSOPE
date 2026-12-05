@@ -76,6 +76,18 @@ def test_spec_env_001_correlation_time_from_qhdl() -> None:
     assert not any(a.startswith("chip_temperature") for a in model.assumptions)
 
 
+@pytest.mark.parametrize("tau", [0.0, -5.0])
+def test_spec_env_001_non_positive_correlation_time_errors(tau: float) -> None:
+    from qcsope.errors import PhysicsError
+
+    doc = _doc("p1_calibration_bench")
+    doc["environment"] = copy.deepcopy(doc["environment"])
+    doc["environment"]["chip_temperature"]["correlation_time"] = {"value": tau, "unit": "s"}
+    with pytest.raises(PhysicsError, match="correlation_time") as e:
+        EnvironmentModel.from_device(_realize(doc, "p1_calibration_bench"))
+    assert e.value.code == "PHYS-E001"
+
+
 def test_spec_env_001_drift_is_correlated_in_time() -> None:
     """相隔 τ 的兩個時刻相關係數 = e^{−1}（OU 解析式）/ correlation e^{−1} one τ apart."""
     rd = load_device(device_path("p1_calibration_bench"), preset="literature_2026").realize(seed=0)
