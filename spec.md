@@ -727,7 +727,7 @@ class PhysicalComponent(ABC):
 | QHDL-E003 | 連線端點不存在 · connection endpoint does not exist |
 | QHDL-E004 | 連線方向或種類不符（out→in、optical→optical）· port direction/kind mismatch |
 | QHDL-E005 | 輸入 port 有多於一條連線 · more than one connection into an input port |
-| QHDL-E006 | 非物理值（效率 ∉ [0,1]、負長度、負損耗）· non-physical value |
+| QHDL-E006 | 非物理值（效率 ∉ [0,1]、負長度、負損耗、非正的 `correlation_time`）· non-physical value (incl. non-positive `correlation_time`, §7.14) |
 | QHDL-E007 | 不支援的精度層級 · unsupported fidelity level |
 | QHDL-E008 | 循環 include · include cycle |
 | QHDL-E009 | `ref` 指向不存在的 template · dangling template ref |
@@ -963,9 +963,17 @@ Air index (free space): Ciddor(λ, P, T, RH, CO2)
 EnvironmentState(t) is sampled once per shot batch (slow drift) and per slot (fast noise) as configured.
 ```
 
-**[中]** OU 參數對應 QHDL `environment`：平均 = `value`；σ = `chip_temperature.residual_std` / `room_temperature.fluctuation_std`；τ_corr = 各自的 `correlation_time`（時間量）。`correlation_time` 為選填；未給時使用預設值 晶片 60 s、室溫 600 s（§7.16 表「s–min」範圍內），且所用預設值 MUST 記錄在 provenance 的 assumptions 中。`correlation_time` MUST 為正，否則拋出 PHYS-E001（與振動頻帶無效相同）。
+**[中]** OU 參數對應 QHDL `environment`：平均 = `value`；σ = `chip_temperature.residual_std` / `room_temperature.fluctuation_std`；τ_corr = 各自的 `correlation_time`（時間量）。規則：
+1. `correlation_time` 為選填；未給時使用預設值 晶片 60 s、室溫 600 s（§7.16 表「s–min」範圍內；亦列於 §27.E），且所用預設值 MUST 以字串（例如 `"chip_temperature.correlation_time = 60 s (default)"`）記錄在 RunManifest 的 `environment_assumptions` 欄位（§21.1）。此欄位記錄預設參數假設，與 `independence_assumptions`（§7.16 獨立性近似）分開。
+2. 驗證在 QHDL 解析期進行（§6.6）：`correlation_time` 單位維度不是時間時拋出 QHDL-E010；非正值或非有限值拋出 QHDL-E006。
+3. σ 為 0 或未給 `residual_std` / `fluctuation_std` 時，該溫度為常數，不建立 OU 過程，也不記錄 `correlation_time` 的預設值。
+4. 未給 `chip_temperature`（例如 B1 桌上型裝置）時，晶片溫度沿用 `room_temperature` 的同一條 OU 軌跡（τ_corr 取室溫的值，預設 600 s），而不另建一條獨立的晶片軌跡。
 
-**[EN]** OU parameters map to QHDL `environment`: mean = `value`; σ = `chip_temperature.residual_std` / `room_temperature.fluctuation_std`; τ_corr = the respective `correlation_time` (a time quantity). `correlation_time` is optional; when absent the defaults are 60 s (chip) and 600 s (room), within the §7.16 "s–min" range, and the default used MUST be recorded in the provenance assumptions. `correlation_time` MUST be positive, otherwise PHYS-E001 is raised (as for an invalid vibration band).
+**[EN]** OU parameters map to QHDL `environment`: mean = `value`; σ = `chip_temperature.residual_std` / `room_temperature.fluctuation_std`; τ_corr = the respective `correlation_time` (a time quantity). Rules:
+1. `correlation_time` is optional; when absent the defaults are 60 s (chip) and 600 s (room), within the §7.16 "s–min" range (also listed in §27.E), and each default used MUST be recorded as a string (e.g. `"chip_temperature.correlation_time = 60 s (default)"`) in the RunManifest field `environment_assumptions` (§21.1). That field holds default-parameter assumptions and is separate from `independence_assumptions` (§7.16 independence approximations).
+2. Validation happens at QHDL parse time (§6.6): a `correlation_time` whose dimension is not time raises QHDL-E010; a non-positive or non-finite value raises QHDL-E006.
+3. When σ is 0 or `residual_std` / `fluctuation_std` is absent, that temperature is constant: no OU process is built and no `correlation_time` default is recorded.
+4. When `chip_temperature` is absent (e.g. a B1 tabletop device), the chip follows the same OU trajectory as `room_temperature` (τ_corr taken from the room, default 600 s) instead of a separate chip trajectory.
 
 ### 7.15 古典時序電子學 · Classical Timing Electronics
 
@@ -2308,7 +2316,7 @@ runs/<id>/
   "qcsope_version": "0.1.0", "git_commit": "…", "python": "3.12.x", "numpy": "2.x", "platform": "win_amd64",
   "seed": 42, "seed_sequence_spawn_key": [], "device_hash": "sha256:…", "preset": "literature_2026",
   "tier": "T1", "abstraction_level": "physical", "fidelity_levels": {"mzi": "L2", "qd": "L1"},
-  "twin_level": "V1", "source": "simulation", "independence_assumptions": [], "model_validity_warnings": [],
+  "twin_level": "V1", "source": "simulation", "independence_assumptions": [], "environment_assumptions": [], "model_validity_warnings": [],
   "compile_options": {}, "shots_requested": 20000, "shots_completed": 20000,
   "wall_time_s": 812.4, "simulated_machine_time_s": 2.5e-4,
   "warnings": [], "compiled_with_known_answer": false
@@ -2983,6 +2991,11 @@ Fiber delay           L = c Δt / n_g
 
 **[EN]** See the §5.2 component table; the full list is `devices/photonic/presets/literature_2026.yaml`, with a bibliography key and verified status for every value.
 
+| 參數 Parameter | 預設 Default | 來源 Source |
+|---|---|---|
+| `environment.chip_temperature.correlation_time` | 60 s | §7.14 規則 1 · rule 1（§7.16 s–min） |
+| `environment.room_temperature.correlation_time` | 600 s | §7.14 規則 1 · rule 1（§7.16 s–min） |
+
 ### F. 參考文獻 · Bibliography
 
 **[中]** 標示 `[verify]` 的條目必須在首次使用前核對（§0）。
@@ -3042,9 +3055,9 @@ Fiber delay           L = c Δt / n_g
 | 版本 Version | 日期 Date | 變更 Changes |
 |---|---|---|
 | 0.1.0 | 2026-11-28 | 初版 · initial draft |
-| 0.2.2 | 2026-12-05 | 環境溫度 OU 相關時間 QHDL 鍵 `correlation_time`（§6.2 範例、§7.14；預設 晶片 60 s、室溫 600 s，記錄於 provenance） · QHDL key `correlation_time` for the chip/room temperature OU processes (defaults 60 s / 600 s, recorded in provenance) |
-| 0.2.1 | 2026-12-04 | 工程缺失書 EDR-2026-001 第 5 章修憲 · EDR-2026-001 ch. 5 amendment: 第 6 層暫態 `experiment` 狀態層（D23、§6.3 規則 7、§18 注入契約與 manifest、E1–E8 必經模擬引擎、§23.1、§23.4 拆分 `experiment.core` / `experiment.presets` 且無 `ignore_imports`、§27.B EXP-E001–E004）；plugin 命名空間效應詞彙（§5.5、§27.H）；量子點自旋源詞彙 `spin_dephasing`、`spin_rotation_jitter`、`selection_rule_error`（§27.H） · transient experiment layer, plug-in namespaced vocabulary, QD spin-source terms |
 | 0.2.0 | 2026-11-28 | 依審核意見 1 修訂 · revised per review 1: 真實硬體路線圖 CP17–CP19 與整合層（§1.2、§12.6）；V1/V2/V3 Digital Twin（§4.5）；QHDL 五層狀態（§6.1、§6.3）；Physical Provenance Trace（P9、§4.3、§9.5）；環境相關性與記憶效應（P10、§7.16、§9.6、§14.2）；Instrument CP-TNI/TP 條件修正（§9.2、§9.3）；硬體感知成本模型（§10.6）；B1/P1 角色（§5.3.1）；模型適用範圍與不確定度（P11、§7.17）；跨架構 plugin（§5.5） · real-hardware roadmap and integration layer, digital-twin levels, five-layer QHDL state, provenance trace, correlated noise, instrument CP-TNI/TP fix, cost model, B1/P1 roles, validity domains, cross-architecture plug-ins |
+| 0.2.1 | 2026-12-04 | 工程缺失書 EDR-2026-001 第 5 章修憲 · EDR-2026-001 ch. 5 amendment: 第 6 層暫態 `experiment` 狀態層（D23、§6.3 規則 7、§18 注入契約與 manifest、E1–E8 必經模擬引擎、§23.1、§23.4 拆分 `experiment.core` / `experiment.presets` 且無 `ignore_imports`、§27.B EXP-E001–E004）；plugin 命名空間效應詞彙（§5.5、§27.H）；量子點自旋源詞彙 `spin_dephasing`、`spin_rotation_jitter`、`selection_rule_error`（§27.H） · transient experiment layer, plug-in namespaced vocabulary, QD spin-source terms |
+| 0.2.2 | 2026-12-05 | 環境溫度 OU 相關時間 QHDL 鍵 `correlation_time`（§6.1 範例、§6.6 QHDL-E006、§7.14 規則 1–4、§21.1 `environment_assumptions`、§27.E；預設 晶片 60 s、室溫 600 s） · QHDL key `correlation_time` for the chip/room temperature OU processes: parse-time validation (QHDL-E010 / QHDL-E006), defaults 60 s / 600 s recorded in the new RunManifest field `environment_assumptions`, constant temperature when σ = 0, tabletop chip follows the room trajectory |
 
 ### H. Provenance 受控詞彙 · Provenance Controlled Vocabulary
 
