@@ -21,7 +21,7 @@ from qcsope.physics import (
     component_params,
     max_singular_value,
 )
-from qcsope.physics.base import ClassicalTiming, DetectorPOVM, SourceEmission
+from qcsope.physics.base import ComponentAction
 from qcsope.physics.components.mzi import MZI
 from qcsope.physics.em.waveguide import Waveguide
 from qcsope.provenance.vocabulary import PHYSICAL_EFFECTS, check_discarded, check_effects
@@ -149,7 +149,7 @@ def test_ac_02_8_example_devices_derive_physical_actions(name: str) -> None:
         model = build_component(rd, cid)
         p = component_params(rd, cid)
         act = model.derive_dynamics(p, NOMINAL_ENVIRONMENT, lam)
-        assert isinstance(act, ModeTransfer | SourceEmission | DetectorPOVM | ClassicalTiming)
+        assert isinstance(act, ComponentAction)  # 含 §6.5 的 EnvironmentAction / incl. EnvironmentAction
         if isinstance(act, ModeTransfer):
             assert max_singular_value(act.matrix) <= 1.0 + 1e-12
         assert act.effects == model.effects_included()

@@ -35,7 +35,6 @@ from qcsope.physics.materials import get_material
 __all__ = [
     "HalfWavePlate",
     "QuarterWavePlate",
-    "RotationStage",
     "jones_waveplate",
     "polarization_density",
     "rotation",
@@ -217,31 +216,3 @@ def polarization_density(
         rho += w_k * np.outer(out, out.conj())
     result: NDArray[np.complex128] = rho / w.sum()
     return result
-
-
-class RotationStage:
-    """電動旋轉台（非光學元件）：重複性誤差與解析度量化 / motorised rotation stage (not optical).
-
-    ``sample_error`` 是唯一使用亂數的地方，供環境模型產生 ``<波片>.angle_error``。
-    ``sample_error`` is the only place drawing randomness, used by the environment model.
-    """
-
-    type_name: ClassVar[str] = "rotation_stage"
-
-    def __init__(self, repeatability_sigma: float, resolution: float = 0.0) -> None:
-        if repeatability_sigma < 0.0 or resolution < 0.0:
-            raise PhysicsError(
-                "PHYS-E004", "旋轉台參數必須非負", "rotation-stage parameters must be non-negative"
-            )
-        self.sigma = repeatability_sigma
-        self.resolution = resolution
-
-    def commanded_position(self, target: float) -> float:
-        """解析度量化後的位置 / position after resolution quantization."""
-        if self.resolution == 0.0:
-            return target
-        return round(target / self.resolution) * self.resolution
-
-    def sample_error(self, rng: np.random.Generator, target: float) -> float:
-        """實際角度 − 目標角度 / actual minus target angle."""
-        return self.commanded_position(target) - target + float(rng.normal(0.0, self.sigma))
