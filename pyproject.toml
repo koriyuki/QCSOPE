@@ -136,10 +136,6 @@ source_modules = [
     "qcsope.logical",
 ]
 forbidden_modules = ["qcsope.gatedefs", "qcsope.validation"]
-# CP12：T3 是唯一允許「理想閘 + 錯誤通道」的層（spec §8.5）；後端只能經由這一個入口使用它
-# CP12: T3 is the only tier allowed "ideal gate + error channel" (spec §8.5); the backend reaches it
-# through this single entry point only
-ignore_imports = ["qcsope.backends.t3 -> qcsope.engines.t3.engine"]
 
 [[tool.importlinter.contracts]]
 id = "layers"
@@ -149,12 +145,16 @@ layers = [
     # CLI 的 `qcsope dashboard` 啟動儀表板，所以 cli 在 dashboard 之上 / the CLI starts the dashboard
     "qcsope.cli",
     "qcsope.dashboard",
-    # CP13：預設實驗 E1–E8 使用演算法（Grover）與分析（斷層掃描），所以 experiment 在它們之上
-    # CP13: the E1–E8 presets use algorithms (Grover) and analysis (tomography), so experiment sits above
-    "qcsope.experiment",
+    # CP13：預設實驗 E1–E8 使用演算法（Grover）與分析（斷層掃描），所以 presets 在它們之上
+    # CP13: the E1–E8 presets use algorithms (Grover) and analysis (tomography), so presets sit above
+    "qcsope.experiment.presets",
     "qcsope.algorithms | qcsope.analysis",
     "qcsope.integration",
     "qcsope.backends",
+    # spec §19.1：實驗核心只回呼傳入後端的公開方法，``backend.experiment()`` 直接匯入它
+    # spec §19.1: the experiment core only calls back into the backend it is given, so
+    # ``backend.experiment()`` imports it directly
+    "qcsope.experiment.core",
     # CP11：qec 使用 compiler 的模組 instrument；logical（CP12）建立在 qec 之上
     # CP11: qec uses the compiler's module instruments; logical (CP12) builds on qec
     "qcsope.logical",
@@ -166,10 +166,6 @@ layers = [
     "qcsope.hardware",
     "qcsope.kernels | qcsope.units | qcsope.rng",
 ]
-# CP13：spec §19.1 的 ``backend.experiment()`` 便利方法（延遲匯入，Experiment 只回呼後端的公開 API）
-# CP13: the spec §19.1 convenience ``backend.experiment()`` (lazy import; Experiment only calls back
-# into the backend's public API)
-ignore_imports = ["qcsope.backends.virtual -> qcsope.experiment"]
 
 # 真實後端不得接觸隱藏真值（AC-07.4）/ the real backend must not reach the hidden truth (AC-07.4)
 [[tool.importlinter.contracts]]

@@ -14,7 +14,7 @@ import pytest
 
 from qcsope.backends import VirtualBackend
 from qcsope.experiment import Experiment, ExperimentError
-from qcsope.experiment.effects import (
+from qcsope.experiment.core.effects import (
     EFFECTS,
     PULSE_FWHM_RANGE_S,
     REFERENCE_LAYER,

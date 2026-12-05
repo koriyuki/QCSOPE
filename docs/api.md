@@ -306,25 +306,33 @@ Core numerical kernels: pure functions over fixed-dtype arrays (spec §8.6, §23
 | `KernelRegistry() -> 'None'` | class | Kernel 實作的明確登錄表。 Explicit table of kernel implementations. |
 | `available_backends() -> 'tuple[Backend, ...]'` | function | 目前已安裝（至少有一個 kernel）的後端；``numpy`` 永遠可用。 Installed backends (with at least one kernel); ``numpy`` is always available. |
 | `default_registry` | constant | `KernelRegistry` 實例 / instance — Kernel 實作的明確登錄表。 Explicit table of kernel implementations. |
+| `dilate_lossy(s: 'NDArray[np.complex128]') -> 'NDArray[np.complex128]'` | function | 收縮 S（m × m，σ_max ≤ 1）的 Sz.-Nagy 么正擴張 U（2m × 2m）： U = [[S, W D W†], [V D V†, −S†]]，S = W Σ V†，D = √(1 − Σ²)。 Sz.-Nagy unitary dilation of a contraction; built from the SVD so a nearly unitary S still gives a unitary U to machine precision. Singular values are clipped to [0, 1]; the caller checks σ_max (PHYS-E004). |
+| `fock_amplitudes(…)` | function | ⟨t\|U\|s⟩ = Perm(U[t, s]) / √(Π s_i! Π t_j!)，對 ``outs`` 的每一列 t（spec §8.1）。 Amplitude from input occupation s to each output occupation t (column = input mode). |
 | `frame_cz_layer(x: 'U64', z: 'U64', pairs: 'NDArray[np.int64]') -> 'None'` | function | 依序對每一對 (a, b) 傳遞 CZ：Z_a ^= X_b、Z_b ^= X_a / propagate CZ for each pair, in order. |
-| `frame_inject(…)` | function | 每個 qubit、每個 shot 注入 Pauli 與 erasure；亂數由呼叫端給定。 |
+| `frame_inject(x: 'U64', z: 'U64', e: 'U64', probs: 'NDArray[np.float64]', rand: 'U64') -> 'None'` | function | 每個 qubit、每個 shot 注入 Pauli 與 erasure；亂數由呼叫端給定（spec §8.6、§23.5 規則 5）。 |
 | `get_kernel(name: 'str', backend: 'Backend' = 'numpy') -> 'Kernel'` | function | 從預設註冊表取得 kernel（spec §23.5 規則 6）。 Fetch a kernel from the default registry (spec §23.5 rule 6). |
 | `lindblad_rhs(rho: 'C128', h: 'C128', ls: 'C128') -> 'C128'` | function | rho: c128[d, d]；h: c128[d, d]；ls: c128[k, d, d]（k 可為 0）/ k may be 0. |
 | `permanent_glynn(a: 'NDArray[np.complex128]') -> 'complex'` | function | Glynn 公式：perm(A) = 2^{1−n} Σ_δ (Π_k δ_k) Π_j Σ_i δ_i a_ij，δ_1 = +1，Gray code 走訪。 Glynn formula with δ_1 = +1 and Gray-code ordering. |
 | `permanent_glynn_batch(a: 'NDArray[np.complex128]', chunk: 'int' = 16384) -> 'NDArray[np.complex128]'` | function | 一批 n×n 矩陣的永久式（Glynn，δ 矩陣向量化）/ permanents of a batch of n×n matrices. |
 | `permanent_ryser(a: 'NDArray[np.complex128]') -> 'complex'` | function | Ryser 公式（參考實作，O(2^n n²)）/ Ryser formula (reference). |
+| `sellmeier_n(…)` | function | n(λ) = √(1 + Σ_i B_i λ² / (λ² − C_i))，λ 以 µm、C_i 以 µm² 表示 / λ in µm, C_i in µm². |
 | `sv_apply_1q(psi: 'C128', q: 'int', k: 'C128') -> 'C128'` | function | ψ' = (K)_q ψ，K 為任意 2×2（不必是么正）/ apply an arbitrary 2×2 operator on qubit q. |
 | `sv_apply_2q(psi: 'C128', q0: 'int', q1: 'int', k: 'C128') -> 'C128'` | function | ψ' = (K)_{q0 q1} ψ；K 的基底為 \|b_{q0} b_{q1}⟩（q0 為高位）/ K acts on \|b_q0 b_q1⟩ with q0 the high bit. |
 | `sv_measure_project(psi: 'C128', q: 'int', p: 'C128') -> 'tuple[C128, float]'` | function | 以秩 1 的量測算符 K（2×2）作用在 qubit q 並移除該 qubit；回傳 (正規化後的 ψ', 機率)。 |
+| `tableau_cz(xs: 'U64', zs: 'U64', r: 'U64', a: 'int', b: 'int') -> 'None'` | function | CZ_ab = H_b CX_ab H_b：r ^= x_a x_b (z_a ⊕ z_b)，z_a ^= x_b，z_b ^= x_a。 |
+| `tableau_h(xs: 'U64', zs: 'U64', r: 'U64', q: 'int') -> 'None'` | function | H_q：r ^= x_q z_q，交換 x_q 與 z_q / r ^= x_q z_q, swap x_q and z_q. |
+| `tableau_s(xs: 'U64', zs: 'U64', r: 'U64', q: 'int') -> 'None'` | function | S_q：r ^= x_q z_q，z_q ^= x_q。 |
 | `uf_decode(…)` | function | 回傳修正 bool[e]：其邊界（端點奇偶）在非邊界頂點上等於 syndrome / the correction bool[e]. |
 
 子模組 / submodules:
 
 - `qcsope.kernels.frame` — Pauli-frame kernel（spec §8.6）：CZ 層與雜訊注入，uint64 封裝的 shot 位元。
 - `qcsope.kernels.lindblad` — Lindblad 右端項 kernel（spec §8.6 ``lindblad_rhs``）/ the Lindblad right-hand side kernel.
+- `qcsope.kernels.optics` — 光學 kernel：Sellmeier 色散、有損轉換的么正擴張、Fock 振幅（spec §8.6）。
 - `qcsope.kernels.permanent` — 永久式 kernel：Glynn（Gray code，O(n 2^n)）與 Ryser 交叉驗證（spec §8.1）。
 - `qcsope.kernels.registry` — Kernel 註冊表：以明確字典把 (名稱, 後端) 對應到實作（spec §23.5 規則 3、6）。
 - `qcsope.kernels.statevector` — 狀態向量 kernel（spec §8.6）：單／雙 qubit 算符與單 qubit 投影量測。
+- `qcsope.kernels.tableau` — Stabilizer tableau kernel（Aaronson–Gottesman，spec §8.6）：H、S、CZ 就地更新。
 - `qcsope.kernels.unionfind` — Union-find 解碼 kernel（spec §8.6 ``uf_decode``；Delfosse–Nickerson 2021，erasure 優先）。
 
 ## `qcsope.calibration`
@@ -369,8 +377,9 @@ Fault injection and experiment mode (spec §18, CP13).
 | `EFFECTS` | constant | `dict` |
 | `ENVIRONMENT` | constant | `str` |
 | `Effect(…)` | class | 一個 §18 效果 / one §18 effect. |
-| `Experiment(backend: 'VirtualBackend') -> 'None'` | class | 實驗：一串注入 + 可選的一個掃描 / an experiment: injections plus an optional sweep. |
+| `Experiment(backend: 'B') -> 'None'` | class | 實驗：一串注入 + 可選的一個掃描 / an experiment: injections plus an optional sweep. |
 | `ExperimentError(…)` | exception | EXP-E001…：實驗設定錯誤 / experiment configuration error. |
+| `InjectableBackend(*args, **kwargs)` | class | ``Experiment`` 需要的後端公開方法（spec §19.1：核心不匯入 ``qcsope.backends``）。 |
 | `Injection(component: 'str', effect: 'str', value: 'float', mode: 'Mode' = 'add') -> None` | class | 一次注入（值為效果空間的 SI 值）/ one injection (effect-space SI value). |
 | `ParamChange(…)` | class | 注入前後的一個物理參數（provenance 差異）/ one physical parameter before and after injection. |
 | `SweepResult(…)` | class | 掃描的每一點結果 / results of every sweep point. |
@@ -379,8 +388,7 @@ Fault injection and experiment mode (spec §18, CP13).
 
 子模組 / submodules:
 
-- `qcsope.experiment.effects` — §18 的效果表：每個效果對應到哪些元件型別的哪個物理參數（spec §18）。
-- `qcsope.experiment.experiment` — ``Experiment``：故障注入與掃描（spec §18）/ fault injection and sweeps (spec §18).
+- `qcsope.experiment.core` — 實驗模式核心：``Experiment``、§18 效果表與注入（spec §18、§19.1）。
 - `qcsope.experiment.presets` — 預設實驗 E1–E8（spec §18）：每個都只經由注入修改物理參數，再以物理引擎計算指標。
 
 ## `qcsope.analysis`

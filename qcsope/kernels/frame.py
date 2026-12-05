@@ -12,7 +12,7 @@ from __future__ import annotations
 import numpy as np
 from numpy.typing import NDArray
 
-__all__ = ["frame_cz_layer", "frame_inject"]
+__all__ = ["frame_cz_layer", "frame_inject", "shot_uniforms", "splitmix64"]
 
 U64 = NDArray[np.uint64]
 
@@ -32,25 +32,58 @@ def _bits_to_words(bits: NDArray[np.bool_]) -> U64:
     return np.ascontiguousarray(by.view(np.uint64).reshape(n, w))
 
 
-def frame_inject(x: U64, z: U64, e: U64, probs: NDArray[np.float64], rand: NDArray[np.float64]) -> None:
-    """每個 qubit、每個 shot 注入 Pauli 與 erasure；亂數由呼叫端給定。
+_GAMMA = np.uint64(0x9E3779B97F4A7C15)
+_M1 = np.uint64(0xBF58476D1CE4E5B9)
+_M2 = np.uint64(0x94D049BB133111EB)
 
-    Inject a Pauli and an erasure per qubit and shot from caller-supplied uniforms.
+
+def splitmix64(v: U64) -> U64:
+    """SplitMix64 的混合函式（Steele, Lea & Flood 2014），uint64 環繞運算 / the SplitMix64 finalizer."""
+    zz = np.asarray(v, dtype=np.uint64)
+    zz = (zz ^ (zz >> np.uint64(30))) * _M1
+    zz = (zz ^ (zz >> np.uint64(27))) * _M2
+    out: U64 = zz ^ (zz >> np.uint64(31))
+    return out
+
+
+def shot_uniforms(rand: U64) -> NDArray[np.float64]:
+    """u64[n, w, 4] 的鍵 → 每個 shot 的 [0, 1) 均勻數 f64[n, 64w, 4]（計數器式，位元精確）。
+    Keys u64[n, w, 4] → per-shot uniforms in [0, 1), f64[n, 64w, 4] (counter-based, bit-exact).
+
+    shot 位元 b（0..63）的均勻數 / the uniform of shot bit b:
+    u = (splitmix64(key + (b + 1)·γ) >> 11) · 2⁻⁵³，γ = 0x9E3779B97F4A7C15（uint64 環繞 / wrapping）。
+    """
+    keys = np.asarray(rand, dtype=np.uint64)
+    n, w, _ = keys.shape
+    steps = (np.arange(1, 65, dtype=np.uint64) * _GAMMA)[None, None, :, None]
+    with np.errstate(over="ignore"):
+        mixed = splitmix64(keys[:, :, None, :] + steps)  # (n, w, 64, 4)
+    u = (mixed >> np.uint64(11)).astype(np.float64) * (1.0 / 9007199254740992.0)
+    return u.reshape(n, 64 * w, 4)
+
+
+def frame_inject(x: U64, z: U64, e: U64, probs: NDArray[np.float64], rand: U64) -> None:
+    """每個 qubit、每個 shot 注入 Pauli 與 erasure；亂數由呼叫端給定（spec §8.6、§23.5 規則 5）。
+
+    Inject a Pauli and an erasure per qubit and shot from caller-supplied randomness.
 
     Args:
         x, z, e: u64[n, w]（就地更新 / updated in place）。
         probs: f64[n, 4] = (p_x, p_y, p_z, p_erasure)。
-        rand: f64[n, 64·w, 4]，[0, 1) 均勻亂數 / uniforms in [0, 1):
+        rand: u64[n, w, 4]：每個 (qubit, 字, 通道) 一個呼叫端給的 64 位元亂數鍵；字內 64 個 shot 的
+            均勻數由 :func:`shot_uniforms` 的計數器式 SplitMix64 導出（kernel 本身不抽亂數）/ one
+            caller-supplied random key per (qubit, word, channel); the 64 shots of a word get their
+            uniforms from the counter-based SplitMix64 of :func:`shot_uniforms` (the kernel draws
+            no randomness itself). 通道 / channels:
             u0 < p_x → X；p_x ≤ u0 < p_x + p_y → Y；p_x + p_y ≤ u0 < p_x + p_y + p_z → Z；
             u1 < p_e → erasure（E 位元設為 1），並以 u2 < ½ 加 X、u3 < ½ 加 Z（均勻 Pauli）。
-
-    §8.6 的 ``rand: u64[n,w,4]`` 改為每個 shot 的 f64 均勻數：機率門檻需要逐 shot 的亂數，而浮點比較
-    在各語言間位元一致。/ §8.6's ``rand: u64[n,w,4]`` becomes per-shot f64 uniforms: thresholds need a
-    uniform per shot, and float comparisons are bit-identical across languages.
     """
     n, w = x.shape
     pr = np.asarray(probs, dtype=np.float64).reshape(n, 4)
-    u = np.asarray(rand, dtype=np.float64).reshape(n, 64 * w, 4)
+    keys = np.asarray(rand, dtype=np.uint64)
+    if keys.shape != (n, w, 4):
+        raise ValueError(f"rand must be u64[{n}, {w}, 4], got {keys.shape}")
+    u = shot_uniforms(keys)
     px, py, pz, pe = (pr[:, k : k + 1] for k in range(4))
     u0 = u[..., 0]
     is_x = u0 < px

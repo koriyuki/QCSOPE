@@ -17,6 +17,8 @@ from dataclasses import dataclass
 
 import numpy as np
 
+from qcsope.kernels.tableau import tableau_cz, tableau_h, tableau_s
+
 __all__ = ["PauliString", "Tableau"]
 
 _ONE = np.uint64(1)
@@ -91,7 +93,7 @@ class Tableau:
         # 列 2n 是 rowsum 的暫存列 / row 2n is the rowsum scratch row
         self.x = np.zeros((2 * self.n + 1, self.w), dtype=np.uint64)
         self.z = np.zeros((2 * self.n + 1, self.w), dtype=np.uint64)
-        self.r = np.zeros(2 * self.n + 1, dtype=np.uint8)
+        self.r = np.zeros(2 * self.n + 1, dtype=np.uint64)
         for i in range(self.n):
             self.x[i, i >> 6] |= _ONE << np.uint64(i & 63)  # destabilizer X_i
             self.z[self.n + i, i >> 6] |= _ONE << np.uint64(i & 63)  # stabilizer Z_i
@@ -112,31 +114,25 @@ class Tableau:
 
     # -- gates -----------------------------------------------------------------------------
     def h(self, q: int) -> None:
-        w, m = self._col(q)
-        xa, za = (self.x[:, w] & m) != 0, (self.z[:, w] & m) != 0
-        self.r ^= (xa & za).astype(np.uint8)
-        swap = xa ^ za
-        self.x[swap, w] ^= m
-        self.z[swap, w] ^= m
+        self._col(q)
+        tableau_h(self.x, self.z, self.r, q)
 
     def s(self, q: int) -> None:
-        w, m = self._col(q)
-        xa, za = (self.x[:, w] & m) != 0, (self.z[:, w] & m) != 0
-        self.r ^= (xa & za).astype(np.uint8)
-        self.z[xa, w] ^= m
+        self._col(q)
+        tableau_s(self.x, self.z, self.r, q)
 
     def sdg(self, q: int) -> None:
         for _ in range(3):
             self.s(q)
 
     def x_gate(self, q: int) -> None:
-        self.r ^= self._zcol(q).astype(np.uint8)
+        self.r ^= self._zcol(q).astype(np.uint64)
 
     def z_gate(self, q: int) -> None:
-        self.r ^= self._xcol(q).astype(np.uint8)
+        self.r ^= self._xcol(q).astype(np.uint64)
 
     def y_gate(self, q: int) -> None:
-        self.r ^= (self._xcol(q) ^ self._zcol(q)).astype(np.uint8)
+        self.r ^= (self._xcol(q) ^ self._zcol(q)).astype(np.uint64)
 
     def cx(self, a: int, b: int) -> None:
         if a == b:
@@ -145,14 +141,14 @@ class Tableau:
         wb, mb = self._col(b)
         xa, za = (self.x[:, wa] & ma) != 0, (self.z[:, wa] & ma) != 0
         xb, zb = (self.x[:, wb] & mb) != 0, (self.z[:, wb] & mb) != 0
-        self.r ^= (xa & zb & ~(xb ^ za)).astype(np.uint8)
+        self.r ^= (xa & zb & ~(xb ^ za)).astype(np.uint64)
         self.x[xa, wb] ^= mb
         self.z[zb, wa] ^= ma
 
     def cz(self, a: int, b: int) -> None:
-        self.h(b)
-        self.cx(a, b)
-        self.h(b)
+        self._col(a)
+        self._col(b)
+        tableau_cz(self.x, self.z, self.r, a, b)
 
     def apply(self, name: str, qubits: Sequence[int]) -> None:
         """依名稱套用 Clifford 閘（h、s、sdg、x、y、z、cx、cz）/ apply a Clifford gate by name."""

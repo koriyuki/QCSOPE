@@ -7,9 +7,9 @@
 simulated device (FBQC memory experiments, T0 → T1 → T2) and runs the circuit lowered to Clifford + T
 on T3. The manifest records ``abstraction_level = "logical"``, the model, resources and QEC-W001.
 
-這是後端唯一匯入理想閘引擎（:mod:`qcsope.engines.t3.engine`）的地方，import 合約明確允許此邊
-（spec §8.5：T3 是唯一允許「理想閘 + 錯誤通道」的層）。This is the backend's only import of the
-ideal-gate engine; the import contract allows exactly this edge (spec §8.5).
+T3 引擎（spec §8.5：唯一允許「理想閘 + 錯誤通道」的層）經由 :mod:`qcsope.engines.t3.entry` 取得，
+後端不靜態匯入理想閘。The T3 engine (spec §8.5: the only tier allowed "ideal gate + error channel") is
+obtained through :mod:`qcsope.engines.t3.entry`; the backend never statically imports ideal gates.
 """
 
 from __future__ import annotations
@@ -22,7 +22,7 @@ from typing import Any
 import numpy as np
 
 from qcsope.compiler import QECOptions
-from qcsope.engines.t3.engine import T3Engine
+from qcsope.engines.t3.entry import t3_engine
 from qcsope.frontend import LogicalIR, QuantumCircuit
 from qcsope.hardware import RealizedDevice
 from qcsope.logical import LogicalErrorModel, build_logical_error_model, lower_ir, op_cost
@@ -85,7 +85,7 @@ def run_t3(
     t0 = time.perf_counter()
     ir = circuit.to_ir() if isinstance(circuit, QuantumCircuit) else circuit
     low, origin = lower_ir(ir)
-    run = T3Engine(make_generator(int(seed), (12,))).run(low, int(shots), model.noise(low))
+    run = t3_engine(make_generator(int(seed), (12,))).run(low, int(shots), model.noise(low))
     decoded = DecodedShots(np.zeros(int(shots), dtype=np.int8), run.bits)
     res = model.total_resources(low)
     manifest: dict[str, Any] = {

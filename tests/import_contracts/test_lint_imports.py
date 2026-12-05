@@ -65,6 +65,16 @@ def test_ac_00_5_real_tree_keeps_all_contracts(package_copy: Path) -> None:
     assert "4 kept, 0 broken" in out.stdout
 
 
+def test_spec_19_1_contracts_carry_no_ignore_imports(repo_root: Path) -> None:
+    """spec §19.1：合約 MUST NOT 帶任何 ``ignore_imports`` 豁免 / no ``ignore_imports`` exemption."""
+    import tomllib
+
+    cfg = tomllib.loads((repo_root / "pyproject.toml").read_text(encoding="utf-8"))
+    contracts = cfg["tool"]["importlinter"]["contracts"]
+    assert len(contracts) == 4
+    assert all("ignore_imports" not in c for c in contracts)
+
+
 # (違規模組路徑, 程式碼, 被破壞的合約名稱) / (module path, source, contract expected to break)
 VIOLATIONS = [
     (
@@ -81,6 +91,18 @@ VIOLATIONS = [
         "qcsope/compiler/_bad_ideal.py",
         "import qcsope.gatedefs\n",
         "Ideal gate matrices only in validation and abstract tiers",
+    ),
+    (
+        # T3 引擎只能經由 entry 取得 / backends reach T3 only through its entry point
+        "qcsope/backends/_bad_t3.py",
+        "import qcsope.engines.t3.engine\n",
+        "Ideal gate matrices only in validation and abstract tiers",
+    ),
+    (
+        # 實驗核心在後端之下 / the experiment core sits below the backends
+        "qcsope/experiment/core/_bad_layer.py",
+        "import qcsope.backends\n",
+        "Layered architecture",
     ),
     (
         "qcsope/hardware/_bad_layer.py",

@@ -25,7 +25,11 @@ from qcsope.hardware import load_device
 
 # 分析層在匯入時登錄 Result.tomography／noise_budget 的實作（results 在下層，不能反向匯入）/
 # the analysis layer registers Result.tomography / noise_budget on import (results sits below it)
-import qcsope.analysis  # noqa: F401  # isort: skip
+import qcsope.analysis  # isort: skip
+
+# T3 引擎在匯入時登錄到 qcsope.engines.t3.entry（後端不靜態匯入理想閘，spec §8.5、§19.1）
+# the T3 engine registers itself with qcsope.engines.t3.entry on import (spec §8.5, §19.1)
+import qcsope.engines.t3.engine  # noqa: F401  # isort: skip
 
 __all__ = [
     "QCSOPEError",

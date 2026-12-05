@@ -61,6 +61,7 @@ from qcsope.compiler.mbqc import MBQCProgram, compile_mbqc
 from qcsope.compiler.pir import PhysicalIR
 from qcsope.compiler.provenance import IID_PRIMITIVE_ENV, op_traces
 from qcsope.errors import BackendError
+from qcsope.experiment.core import Experiment
 from qcsope.frontend import LogicalIR, QuantumCircuit
 from qcsope.hardware import Device, RealizedDevice, load_device
 from qcsope.hardware.overlays import Overlay
@@ -441,14 +442,8 @@ class VirtualBackend(QuantumBackend):
         other._logical_model = None
         return other
 
-    def experiment(self) -> Any:
-        """故障注入實驗（spec §18、§19.1）/ a fault-injection experiment.
-
-        Returns:
-            :class:`qcsope.experiment.Experiment`.
-        """
-        from qcsope.experiment import Experiment
-
+    def experiment(self) -> Experiment[VirtualBackend]:
+        """故障注入實驗（spec §18、§19.1）/ a fault-injection experiment."""
         return Experiment(self)
 
     def _program(self, program: Program) -> CompiledProgram | PostselectedProgram:
