@@ -50,7 +50,7 @@ from numpy.typing import NDArray
 
 from qcsope.channels.extraction import Instrument, Provenance, _provenance_json
 from qcsope.engines.t0.amplitudes import amplitude_terms, isometry_extension
-from qcsope.engines.t0.fock import internal_coordinates
+from qcsope.engines.t0.fock import FockEngine, internal_coordinates
 from qcsope.engines.t0.network import NetworkBuilder, PortMode
 from qcsope.errors import SimulationError
 from qcsope.hardware import RealizedDevice, ResolvedParam, RuntimeState
@@ -402,6 +402,7 @@ def _simulate(
     window_s: float,
     ideal_photons: bool,
     branch_min_weight: float,
+    engine: FockEngine | None = None,
 ) -> _Simulation:
     nb = NetworkBuilder(rd, runtime, env, wavelength_m, overrides, fidelity)
     nq_in, nq_out = len(prim.qubits_in), len(prim.qubits_out)
@@ -413,6 +414,16 @@ def _simulate(
 
     # 輔助光子的光源：效率（√η 縮放輸入欄）與純度 x = √M / ancilla source efficiency and purity
     n_ph = prim.n_photons
+    if engine is not None and n_ph > engine.max_photons:
+        raise SimulationError(
+            "SIM-E001",
+            f"{prim.name} 需要 {n_ph} 個光子，超過 T0 上限 max_photons={engine.max_photons}",
+            f"{prim.name} needs {n_ph} photons, above the T0 limit max_photons={engine.max_photons}",
+            "提高 FockEngine.max_photons",
+            "raise FockEngine.max_photons",
+        )
+    if engine is not None:
+        branch_min_weight = max(branch_min_weight, engine.w_min)
     purity = [1.0] * n_ph
     if input_purity is not None:
         for k, x in enumerate(input_purity):
@@ -471,9 +482,12 @@ def _simulate(
                 g[k, :] = 0.0
                 g[:, k] = 0.0
                 g[k, k] = 1.0
-            terms = amplitude_terms(u, inputs, coords=internal_coordinates(g))
+            coords = internal_coordinates(g)
+            _check_modes(engine, s, coords.shape[0])
+            terms = amplitude_terms(u, inputs, coords=coords)
         else:
             labels = [k + 1 if k in private else 0 for k in range(n_ph)]
+            _check_modes(engine, s, len(set(labels)))
             terms = amplitude_terms(u, inputs, labels, merge_rows=env_rows, protect_rows=out_rows)
         _accumulate(terms, w, n_det, n_outm, nq_out, len(inputs), dim, patterns)
 
@@ -500,6 +514,22 @@ def _simulate(
         tuple(effects),
         multi * len(prim.ancillas),
     )
+
+
+def _check_modes(engine: FockEngine | None, s: ComplexArray, k_eff: int) -> None:
+    """m_spatial × K_eff 不得超過引擎的 ``max_modes``（SIM-E001）/ enforce the engine's mode cap."""
+    if engine is None:
+        return
+    modes = max(s.shape) * k_eff
+    if modes > engine.max_modes:
+        raise SimulationError(
+            "SIM-E001",
+            f"{max(s.shape)} 個空間模式 × {k_eff} 個內部模式 = {modes} 超過 T0 上限 max_modes={engine.max_modes}",
+            f"{max(s.shape)} spatial × {k_eff} internal = {modes} modes exceed the T0 limit "
+            f"max_modes={engine.max_modes}",
+            "提高 FockEngine.max_modes",
+            "raise FockEngine.max_modes",
+        )
 
 
 def _row_keys(a: NDArray[np.int64]) -> tuple[NDArray[np.int64], NDArray[np.int64]]:
@@ -745,13 +775,18 @@ def _cache_key(kind: str, rd: RealizedDevice, prim: PrimitiveRef, **kw: Any) -> 
     )
 
 
-def _approximations(sim: _Simulation, extra_bound: float = 0.0) -> tuple[ApproximationStep, ...]:
+def _approximations(
+    sim: _Simulation, extra_bound: float = 0.0, *, sampled: bool = False
+) -> tuple[ApproximationStep, ...]:
+    """T0 → T1 的近似；抽樣層析時 ``extra_bound`` 是重建與精確機率的最大總變差距離。
+    The T0 → T1 approximation; with sampled tomography ``extra_bound`` is the largest total
+    variation distance between the reconstructed and exact outcome distributions."""
     bound = sim.truncated_weight + sim.multiphoton_bound + extra_bound
     return (
         ApproximationStep(
             "T0",
             "T1",
-            "instrument_extraction",
+            "instrument_extraction_sampled_tomography" if sampled else "instrument_extraction",
             ("internal_spectral_modes", "fine_grained_timing_correlations"),
             bound,
         ),
@@ -771,6 +806,9 @@ def extract_instrument(
     window_s: float = 1e-9,
     seed: int = 0,
     cache_dir: str | Path | None = None,
+    engine: FockEngine | None = None,
+    tomography: Literal["exact", "sampled"] = "exact",
+    shots: int | None = None,
 ) -> Instrument:
     """萃取多光子基元的 instrument（spec §9.3）/ extract a multi-photon primitive's instrument.
 
@@ -782,7 +820,20 @@ def extract_instrument(
         input_gram: 輸入光子內部態的 Gram 矩陣（左上角）/ Gram matrix of the input photons.
         window_s: 暗計數視窗 / dark-count window.
         cache_dir: 快取目錄（鍵 = 全部輸入的 SHA-256）/ cache directory.
+        engine: T0 引擎；給定時套用其 ``max_photons``／``max_modes``（SIM-E001）與 ``w_min``
+            （低於它的雜質分支被截斷並回報）/ T0 engine; its photon/mode caps and ``w_min`` apply.
+        tomography: ``"exact"`` 直接由 T0 機率得到 Choi；``"sampled"`` 模擬有限次數的層析實驗
+            （見 :func:`_sampled_tomography`）/ exact Choi from T0, or a finite-shot tomography run.
+        shots: ``"sampled"`` 時每個設定（輸入態 × 輸出量測基底）的 shot 數 / shots per setting.
+
+    Raises:
+        ValueError: ``tomography`` 不合法，或 ``"sampled"`` 沒有給正的 ``shots``。
+        SimulationError: SIM-E001（超過引擎上限 / engine limits）。
     """
+    if tomography not in ("exact", "sampled"):
+        raise ValueError(f"tomography must be 'exact' or 'sampled', got {tomography!r}")
+    if tomography == "sampled" and (shots is None or shots < 1):
+        raise ValueError("tomography='sampled' needs shots ≥ 1 / 抽樣層析需要 shots ≥ 1")
     prim = P1_PRIMITIVES[primitive] if isinstance(primitive, str) else primitive
     if prim.kind != "instrument":
         raise ValueError(f"{prim.name} is a preparation; use extract_preparation / 請用 extract_preparation")
@@ -790,7 +841,8 @@ def extract_instrument(
         "instrument", rd, prim, control=dict(control or {}), env=env, wavelength_m=wavelength_m,
         overrides={k: dict(v) for k, v in (overrides or {}).items()},
         input_purity=list(input_purity or []), input_gram=input_gram if input_gram is not None else [],
-        window_s=window_s, seed=seed,
+        window_s=window_s, seed=seed, tomography=tomography, shots=shots if tomography == "sampled" else None,
+        engine=None if engine is None else [engine.max_photons, engine.max_modes, engine.w_min],
     )  # fmt: skip
     cache_file = Path(cache_dir) / f"{key.split(':', 1)[-1]}.npz" if cache_dir is not None else None
     if cache_file is not None and cache_file.exists():
@@ -798,7 +850,7 @@ def extract_instrument(
     table = _l0_table(rd, prim, control, wavelength_m)
     sim = _simulate(
         rd, prim, _runtime(rd, control), env, wavelength_m, overrides, None,
-        input_purity, input_gram, window_s, False, 0.0,
+        input_purity, input_gram, window_s, False, 0.0, engine,
     )  # fmt: skip
     nq_in, nq_out = len(prim.qubits_in), len(prim.qubits_out)
     d_out, n_in = sim.d_out, sim.n_in
@@ -837,6 +889,12 @@ def extract_instrument(
     erasure = (
         frozenset({"erased", "fail"} & set(outcomes)) if prim.rule == "codespace" else frozenset({"erased"})
     )
+    extra_bound = 0.0
+    if tomography == "sampled":
+        classical = frozenset(fails) if nq_out > 0 else frozenset(outcomes)
+        outcomes, extra_bound = _sampled_tomography(
+            outcomes, nq_in, nq_out, classical, int(shots or 0), np.random.default_rng(seed)
+        )
     prov = Provenance(
         rd.hash(),
         sim.network_components,
@@ -862,7 +920,7 @@ def extract_instrument(
         probs,
         sim.effects,
         sim.params,
-        _approximations(sim),
+        _approximations(sim, extra_bound, sampled=tomography == "sampled"),
         prim.name,
     )
     if cache_file is not None:
@@ -1135,6 +1193,187 @@ def extract_instrument_family(
 
 
 # ------------------------------------------------------------------------------------- caching
+_TOMO_STATES = (
+    np.array([1.0, 0.0], dtype=np.complex128),
+    np.array([0.0, 1.0], dtype=np.complex128),
+    np.array([1.0, 1.0], dtype=np.complex128) / math.sqrt(2.0),
+    np.array([1.0, 1.0j], dtype=np.complex128) / math.sqrt(2.0),
+)
+_PAULI_EIGEN = (
+    (np.array([1.0, 1.0]) / math.sqrt(2.0), np.array([1.0, -1.0]) / math.sqrt(2.0)),
+    (np.array([1.0, 1.0j]) / math.sqrt(2.0), np.array([1.0, -1.0j]) / math.sqrt(2.0)),
+    (np.array([1.0, 0.0]), np.array([0.0, 1.0])),
+)
+
+
+def _kron_all(mats: Sequence[ComplexArray]) -> ComplexArray:
+    out: ComplexArray = np.ones((1, 1), dtype=np.complex128)
+    for m in mats:
+        out = np.asarray(np.kron(out, m), dtype=np.complex128)
+    return out
+
+
+def _sampled_tomography(
+    outcomes: Mapping[str, tuple[ComplexArray, ...]],
+    nq_in: int,
+    nq_out: int,
+    classical: frozenset[str],
+    shots: int,
+    rng: np.random.Generator,
+    max_iter: int = 20000,
+    tol: float = 1e-12,
+) -> tuple[dict[str, tuple[ComplexArray, ...]], float]:
+    """有限次數的 instrument 層析（spec §9.3 步驟 2–3）/ finite-shot instrument tomography.
+
+    實驗：輸入 {|0⟩, |1⟩, |+⟩, |+i⟩}^⊗n_in，每個 qubit 輸出以 X／Y／Z 量測，每個設定 ``shots`` 次；
+    次數由精確 instrument 的 Born 機率（等於 T0 的偵測機率）以多項分布抽出。erasure／失敗等沒有
+    輸出 qubit 的 outcome 只記錄 outcome 本身。重建：整體 instrument 的最大概似（Fiurášek–Hradil
+    的 RρR 迭代推廣到 instrument：J_m ← (I⊗Λ^{−1/2}) R_m J_m R_m (I⊗Λ^{−1/2})，Λ = Σ_m Tr_out
+    R_m J_m R_m），因此每個 J_m 半正定、各 outcome 只是 TNI、而總和正好 TP；不會把單一 outcome
+    投影成 CPTP。
+    Experiment: inputs {|0⟩, |1⟩, |+⟩, |+i⟩}^⊗n_in, every output qubit measured in X/Y/Z, ``shots``
+    per setting; counts are multinomial draws from the exact instrument's Born probabilities (the
+    T0 detection probabilities). Outcomes without output qubits (erasure, failure) record only the
+    outcome. Reconstruction: maximum likelihood over the whole instrument (the Fiurášek–Hradil RρR
+    iteration extended to instruments), so each J_m is PSD, each outcome only TNI and the sum
+    exactly TP; no single outcome is projected to CPTP.
+
+    Returns:
+        (重建的 Kraus 算符, 各設定中重建與精確機率的最大總變差距離) / reconstructed Kraus operators
+        and the largest total-variation distance to the exact probabilities over the settings.
+    """
+    n_in = 2**nq_in
+    d_out = 2**nq_out
+    labels = sorted(outcomes)
+    dims = {m: 1 if m in classical else d_out for m in labels}
+
+    def exact_choi(m: str) -> ComplexArray:
+        ks = outcomes[m]
+        if m in classical:
+            e = sum((k.conj().T @ k for k in ks), np.zeros((n_in, n_in), dtype=np.complex128))
+            return np.asarray(e.T, dtype=np.complex128)
+        vs = [k.reshape(-1) for k in ks]
+        return sum((np.outer(v, v.conj()) for v in vs), np.zeros((d_out * n_in,) * 2, dtype=np.complex128))
+
+    rhos = [
+        _kron_all([np.outer(_TOMO_STATES[i], _TOMO_STATES[i].conj()) for i in idx])
+        for idx in itertools.product(range(4), repeat=nq_in)
+    ]
+    bases: list[list[ComplexArray]] = []
+    for idx in itertools.product(range(3), repeat=nq_out):
+        projs = []
+        for bits in itertools.product((0, 1), repeat=nq_out):
+            vec = _kron_all(
+                [
+                    _PAULI_EIGEN[b][o].astype(np.complex128).reshape(-1, 1)
+                    for b, o in zip(idx, bits, strict=True)
+                ]
+            )
+            projs.append(vec @ vec.conj().T)
+        bases.append(projs)
+    if nq_out == 0:
+        bases = [[np.ones((1, 1), dtype=np.complex128)]]
+    truth = {m: exact_choi(m) for m in labels}
+    ops: dict[str, list[ComplexArray]] = {m: [] for m in labels}
+    freq: dict[str, list[float]] = {m: [] for m in labels}
+    setting_cells: list[list[tuple[str, int]]] = []
+    for rho in rhos:
+        for projs in bases:
+            cells: list[tuple[str, ComplexArray]] = []
+            for m in labels:
+                if m in classical:
+                    cells.append((m, rho.T.astype(np.complex128)))
+                else:
+                    cells.extend((m, np.asarray(np.kron(pr, rho.T), dtype=np.complex128)) for pr in projs)
+            p = np.array([float(np.real(np.trace(truth[m] @ op))) for m, op in cells])
+            p = np.clip(p, 0.0, None)
+            counts = rng.multinomial(shots, p / p.sum())
+            index: list[tuple[str, int]] = []
+            for (m, op), c in zip(cells, counts, strict=True):
+                index.append((m, len(ops[m])))
+                ops[m].append(op)
+                freq[m].append(c / shots)
+            setting_cells.append(index)
+    stacks = {m: np.array(ops[m]) for m in labels}
+    fvec = {m: np.array(freq[m]) for m in labels}
+
+    def probs(j: Mapping[str, ComplexArray]) -> dict[str, NDArray[np.float64]]:
+        return {m: np.real(np.einsum("cij,ji->c", stacks[m], j[m])) for m in labels}
+
+    def ptrace_out(a: ComplexArray, d: int) -> ComplexArray:
+        return np.asarray(np.einsum("aiaj->ij", a.reshape(d, n_in, d, n_in)), dtype=np.complex128)
+
+    def loglik(j: Mapping[str, ComplexArray]) -> float:
+        pn = probs(j)
+        return sum(float(np.sum(fvec[m] * np.log(np.maximum(pn[m], 1e-300)))) for m in labels)
+
+    def normalize(a: Mapping[str, ComplexArray]) -> dict[str, ComplexArray]:
+        """J_m ← (I⊗Λ^{−1/2}) A_m (I⊗Λ^{−1/2})，Λ = Σ_m Tr_out A_m：總和 TP / makes the sum TP."""
+        lam = sum((ptrace_out(a[m], dims[m]) for m in labels), np.zeros((n_in, n_in), dtype=np.complex128))
+        w, v = np.linalg.eigh(0.5 * (lam + lam.conj().T))
+        inv_sqrt = (v / np.sqrt(np.maximum(w, 1e-300))) @ v.conj().T
+        out_j = {}
+        for m in labels:
+            left = np.kron(np.eye(dims[m]), inv_sqrt)
+            jm = left @ a[m] @ left.conj().T
+            out_j[m] = np.asarray(0.5 * (jm + jm.conj().T), dtype=np.complex128)
+        return out_j
+
+    # 起點：線性反演（最小平方）→ 半正定截斷（保留滿秩）→ TP 正規化
+    # start: linear inversion (least squares) → PSD clipping (kept full rank) → TP normalization
+    start: dict[str, ComplexArray] = {}
+    n_set = len(setting_cells)
+    for m in labels:
+        dm = dims[m] * n_in
+        amat = stacks[m].transpose(0, 2, 1).reshape(len(fvec[m]), dm * dm)
+        x = np.linalg.lstsq(amat, fvec[m].astype(np.complex128), rcond=None)[0].reshape(dm, dm)
+        w, v = np.linalg.eigh(0.5 * (x + x.conj().T))
+        floor = 1e-3 / (dm * len(labels) * max(n_set, 1))
+        start[m] = np.asarray((v * np.maximum(w, floor)) @ v.conj().T, dtype=np.complex128)
+    j_est = normalize(start)
+    # 稀釋的 RρR（Řeháček 2007）：步長 ε 自適應，只接受使概似增加的步 /
+    # diluted RρR with an adaptive step ε; only likelihood-increasing steps are accepted
+    eps, cur = 1.0, loglik(j_est)
+    for _ in range(max_iter):
+        p_now = probs(j_est)
+        trial: dict[str, ComplexArray] = {}
+        for m in labels:
+            ratio = np.where(fvec[m] > 0, fvec[m] / np.maximum(p_now[m], 1e-300), 0.0)
+            r = np.einsum("c,cij->ij", ratio, stacks[m]) / n_set
+            step = (np.eye(r.shape[0]) + eps * r) / (1.0 + eps)
+            trial[m] = step @ j_est[m] @ step.conj().T
+        cand = normalize(trial)
+        new = loglik(cand)
+        if new >= cur:
+            gain = new - cur
+            j_est, cur = cand, new
+            eps = min(eps * 2.0, 1e6)
+            if gain < tol:
+                break
+        else:
+            eps *= 0.5
+            if eps < 1e-12:
+                break
+    # 與精確機率的距離 / distance to the exact probabilities
+    p_rec, p_true = probs(j_est), probs(truth)
+    tvd = max(0.5 * sum(abs(p_rec[m][k] - p_true[m][k]) for m, k in cells) for cells in setting_cells)
+    out: dict[str, tuple[ComplexArray, ...]] = {}
+    for m in labels:
+        j = 0.5 * (j_est[m] + j_est[m].conj().T)
+        if m in classical:
+            wk, vk = np.linalg.eigh(j.T)
+            ks = []
+            for lamk, vec in zip(wk, vk.T, strict=True):
+                if lamk > 1e-15:
+                    k = np.zeros((d_out, n_in), dtype=np.complex128)
+                    k[0, :] = math.sqrt(lamk) * vec.conj()
+                    ks.append(k)
+            out[m] = tuple(ks)
+        else:
+            out[m] = choi_to_kraus(j, d_out, n_in)
+    return out, float(tvd)
+
+
 def _save_instrument(path: Path, instr: Instrument) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     d_out, d_in = 2**instr.n_qubits_out, 2**instr.n_qubits_in
