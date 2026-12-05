@@ -89,9 +89,19 @@ def executable_pattern(
     env_model = EnvironmentModel.from_device(realized)
     sampler = None
     if sample_env and env_model.stochastic:
+        if independence_assumption:
+            # 宣告的 i.i.d. 近似：每次抽樣取平穩分布 / declared i.i.d.: stationary draws
 
-        def sampler(rng: np.random.Generator) -> Any:
-            return env_model.sample(rng)
+            def sampler(rng: np.random.Generator) -> Any:
+                return env_model.sample(rng)
+
+        else:
+            # 每條軌跡推進一個 shot 的時間，共享過程在 shot 之間相關（§7.16 規則 3）/ one shot of time
+            # per trajectory, so shared processes stay correlated between shots
+            stream = env_model.stream(max(sched.duration_s, sched.slot_s))
+
+            def sampler(rng: np.random.Generator) -> Any:
+                return stream.draw(rng)
 
     exe = ExecutablePattern(
         tuple(steps),

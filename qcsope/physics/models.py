@@ -48,6 +48,7 @@ __all__ = [
     "component_params",
     "component_settings",
     "load_model_plugins",
+    "model_validity_warnings",
     "physics_model",
 ]
 
@@ -198,3 +199,27 @@ def build_component(rd: RealizedDevice, component_id: str) -> PhysicalComponent:
             f"type '{comp.type}' has no physics model yet (not modelled yet)",
         )
     return cls(component_id, comp.fidelity, component_settings(rd, component_id))
+
+
+def model_validity_warnings(
+    rd: RealizedDevice, wavelength_m: float, runtime: RuntimeState | None = None
+) -> list[dict[str, str]]:
+    """執行期的模型適用範圍檢查（spec §7.17 規則 2）：每個元件在其精度層級、以實際參數（含 runtime 與
+    實驗注入）、名義環境與工作波長檢查 ``ValidityDomain``；超出時回傳 QHDL-W004 供 manifest 記錄。
+    Run-time validity check (spec §7.17 rule 2): every component at its fidelity level, with its
+    effective parameters (runtime and injections included), the nominal environment and the working
+    wavelength; out-of-domain values give QHDL-W004 entries for the manifest."""
+    from qcsope.physics.env_model import EnvironmentModel
+
+    env = EnvironmentModel.from_device(rd).nominal()
+    out: list[dict[str, str]] = []
+    load_model_plugins()
+    for cid in sorted(rd.device.components):
+        if rd.device.components[cid].type not in MODEL_REGISTRY:
+            continue  # 沒有物理模型（例如低溫平台只提供 ε）就沒有適用範圍 / no model, no validity domain
+        model = build_component(rd, cid)
+        for d in model.validity_warnings(component_params(rd, cid, runtime), env, wavelength_m):
+            out.append(
+                {"code": d.code, "component": cid, "message_zh": d.message_zh, "message_en": d.message_en}
+            )
+    return out

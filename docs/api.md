@@ -234,7 +234,7 @@ Physics models: materials, waveguides, components, sources, detectors, environme
 - `qcsope.physics.detectors` — 探測器模型（spec §7.12）/ detector models.
 - `qcsope.physics.electronics` — 古典時序電子學（spec §7.15、§5.4）：時間標記器、FPGA 控制器、即時解碼器與 feed-forward 鏈。
 - `qcsope.physics.em` — 電磁：slab 解析解、有限差分模式求解、有效折射率法、波導與耦合器（spec §7.2、§7.3）。
-- `qcsope.physics.env_model` — 裝置環境模型（spec §7.14、§7.16 的 CP3 子集）：由 QHDL ``environment`` 區塊產生環境樣本。
+- `qcsope.physics.env_model` — 裝置環境模型（spec §7.14、§7.16）：由 QHDL ``environment`` 區塊產生環境樣本。
 - `qcsope.physics.environment` — 環境樣本與共享隨機過程（spec §7.13、§7.14、§7.16）。
 - `qcsope.physics.linear` — 線性光學的共用運算：損耗擴張與么正性檢查（spec §7.9）。
 - `qcsope.physics.materials` — 材料色散（spec §7.1）/ material dispersion (spec §7.1).

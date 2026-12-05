@@ -417,7 +417,7 @@ class ModuleInstruments:
             return self._meas[key]
         if key not in self._fam:
             t0 = float(self._env_nominal.scalar("chip_temperature", 298.15))
-            sd = float(self.env_model.stds.get("chip_temperature", 0.0)) or 1e-3
+            sd = self.env_model.std("chip_temperature") or 1e-3
             axis = np.linspace(t0 - 4 * sd, t0 + 4 * sd, self.env_points)
             grid = []
             for t in axis:

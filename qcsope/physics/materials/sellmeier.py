@@ -207,17 +207,68 @@ _K0, _K1, _K2, _K3 = 238.0185, 5792105.0, 57.362, 167917.0  # Ciddor 1996 eq. (1
 _P_STD, _T_STD, _XC_STD = 101325.0, 288.15, 450.0
 
 
-def air_index(
-    wavelength_m: float, pressure_pa: float = _P_STD, temperature_k: float = _T_STD, co2_ppm: float = _XC_STD
-) -> float:
-    """空氣折射率：Ciddor (1996) 標準乾空氣色散 + 理想氣體密度修正（spec §7.14）。
-    Air index: Ciddor (1996) standard dry-air dispersion with an ideal-gas density correction.
+# 水氣折射率（20 °C、1333 Pa）與 BIPM 飽和蒸氣壓、增強因子、壓縮因子係數（Ciddor 1996 附錄）
+# water-vapour refractivity (20 °C, 1333 Pa) and the BIPM saturation-pressure, enhancement and
+# compressibility coefficients (Ciddor 1996 appendix)
+_W = (295.235, 2.6422, -0.032380, 0.004028)
+_SVP = (1.2378847e-5, -1.9121316e-2, 33.93711047, -6.3431645e3)
+_ENH = (1.00062, 3.14e-8, 5.6e-7)
+_Z_A = (1.58123e-6, -2.9331e-8, 1.1043e-10)
+_Z_B = (5.707e-6, -2.051e-8)
+_Z_C = (1.9898e-4, -2.376e-6)
+_Z_D, _Z_E = 1.83e-11, -0.765e-8
+_R_GAS, _M_W = 8.314510, 0.018015
 
-    限制：忽略水氣與壓縮因子（相對誤差約 1e-8 量級的 n−1 修正）。
-    Limitation: water vapour and the compressibility factor are neglected.
+
+def _compressibility(p: float, t_k: float, x_w: float) -> float:
+    t = t_k - 273.15
+    a0, a1, a2 = _Z_A
+    b0, b1 = _Z_B
+    c0, c1 = _Z_C
+    pt = p / t_k
+    return (
+        1.0
+        - pt * (a0 + a1 * t + a2 * t * t + (b0 + b1 * t) * x_w + (c0 + c1 * t) * x_w * x_w)
+        + pt * pt * (_Z_D + _Z_E * x_w * x_w)
+    )
+
+
+def _water_fraction(p: float, t_k: float, rh: float) -> float:
+    """水氣莫耳分率 x_w = f · h · svp / p（BIPM）/ water-vapour mole fraction."""
+    if rh <= 0.0:
+        return 0.0
+    a, b, c, d = _SVP
+    svp = math.exp(a * t_k * t_k + b * t_k + c + d / t_k)
+    t = t_k - 273.15
+    f = _ENH[0] + _ENH[1] * p + _ENH[2] * t * t
+    return f * rh * svp / p
+
+
+def air_index(
+    wavelength_m: float,
+    pressure_pa: float = _P_STD,
+    temperature_k: float = _T_STD,
+    co2_ppm: float = _XC_STD,
+    relative_humidity: float = 0.0,
+) -> float:
+    """空氣折射率：Ciddor (1996) 完整方程式（乾空氣 + CO₂ + 水氣、BIPM 壓縮因子；spec §7.14）。
+    Air index: the full Ciddor (1996) equations (dry air with CO₂ and water vapour, BIPM
+    compressibility; spec §7.14).
+
+    Args:
+        relative_humidity: 相對濕度 h ∈ [0, 1] / relative humidity.
     """
     sigma2 = (1.0 / (wavelength_m / _UM)) ** 2
     n_as_minus_1 = 1e-8 * (_K1 / (_K0 - sigma2) + _K3 / (_K2 - sigma2))
     n_axs_minus_1 = n_as_minus_1 * (1.0 + 0.534e-6 * (co2_ppm - _XC_STD))
-    density_ratio = (pressure_pa / _P_STD) * (_T_STD / temperature_k)
-    return 1.0 + n_axs_minus_1 * density_ratio
+    w0, w1, w2, w3 = _W
+    n_ws_minus_1 = 1.022e-8 * (w0 + w1 * sigma2 + w2 * sigma2**2 + w3 * sigma2**3)
+    m_a = 1e-3 * (28.9635 + 12.011e-6 * (co2_ppm - 400.0))  # 含 CO₂ 的乾空氣莫耳質量 / molar mass
+    # 標準乾空氣（15 °C、101325 Pa）與純水氣（20 °C、1333 Pa）的密度 / reference densities
+    rho_axs = _P_STD * m_a / (_compressibility(_P_STD, _T_STD, 0.0) * _R_GAS * _T_STD)
+    rho_ws = 1333.0 * _M_W / (_compressibility(1333.0, 293.15, 1.0) * _R_GAS * 293.15)
+    x_w = _water_fraction(pressure_pa, temperature_k, relative_humidity)
+    z = _compressibility(pressure_pa, temperature_k, x_w)
+    rho_a = pressure_pa * m_a * (1.0 - x_w) / (z * _R_GAS * temperature_k)
+    rho_w = pressure_pa * _M_W * x_w / (z * _R_GAS * temperature_k)
+    return 1.0 + (rho_a / rho_axs) * n_axs_minus_1 + (rho_w / rho_ws) * n_ws_minus_1

@@ -32,6 +32,7 @@ _QUANTITY_KEYS = frozenset(
         "conditions",
         "fluctuation_std",
         "residual_std",
+        "correlation_time",
         "stabilization",
         "note",
     }

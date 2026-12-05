@@ -7,6 +7,11 @@
 
 ### 工程缺失書 EDR-2026-001 修正 · Engineering deficiency fixes
 
+- SPEC-ENV-001：晶片與室溫漂移改為 OU 共享過程（σ = `residual_std`／`fluctuation_std`，τ = 新的 QHDL 鍵 `correlation_time`；未給時用 60 s／600 s 並記入 `EnvironmentModel.assumptions`）；振動改為同一光學桌所有自由空間／光纖元件共用的 1/f PSD 過程（`OneOverFProcess`：頻帶內對數均分的 OU 疊加，rms = `amplitude_rms`；`white` 以 OU 近似，`table` 報 PHYS-E001）；不再有每次抽樣獨立的高斯；每個過程可逐步推進，T1 以 `EnvironmentModel.stream` 讓相鄰軌跡相隔一個 shot（§7.16 規則 3），宣告 `independence_assumption` 時才用平穩抽樣 · shared OU drift and 1/f vibration
+- SPEC-ENV-002：每次 T0／T1 執行以實際參數（runtime、注入）、名義環境與工作波長檢查每個元件的 `ValidityDomain`（`model_validity_warnings`），QHDL-W004 寫入 manifest 的 `model_validity` · run-time validity domains
+- SPEC-ENV-004：空氣折射率改為完整 Ciddor 1996（水氣、CO₂、BIPM 壓縮因子），讀取 QHDL `environment.air.humidity`；633 nm、20 °C 乾空氣 1.000271800 與 NIST 計算器一致 · Ciddor with humidity
+- SPEC-ENV-006：`sample_processes` 以 `Generator.spawn`（SeedSequence）衍生每個過程的串流 · SeedSequence streams
+
 - DEF-SPEC-001（程式部分）：移除 PR #13 未經核准加入受控詞彙的 `failure_basis_choice`、`inter_edge_correlations`、`resource_state_assembly_detail`、`boundary_conditions`；失敗基底隨機化是精確建模的協定選擇（`discarded: none` 附理由）；i.i.d. 對照模型改以 `independence_assumptions` 宣告（§7.16 規則 5），`QECResult.independence_assumptions` 與 JSON 一併輸出；6-ring 組裝誤差折入製備 Pauli 記為 `inter_primitive_mode_entanglement` · removed unapproved vocabulary terms
 - DEF-ENG-012（部分）：`channels.primitives` 與 `logical.model` 不再以 `if e in PHYSICAL_EFFECTS` 靜默丟棄未定義詞彙，改為 `check_effects` 報錯；自旋 cluster 源的 `photon_loss` 改為 §27.H 的 `source_inefficiency` · no silent vocabulary filtering
 - DEF-PHYS-001：解碼延遲自洽 —— 緩衝時間 Δt → 延遲損耗 → 錯誤模型 → 解碼統計 → Δt 以 pilot shot 定點迭代（`decoder_latency_fixed_point` 近似步驟），回報的 Δt 與 η 就是模擬所用的值；MWPM 成本 k(E+V)⌈log₂V⌉ + k³ 與 union-find／查表分開；佇列以 Lindley 遞迴；feed-forward 鏈（讀出 → 時間標記 → 控制器 → DAC → EO）改由 QHDL 元件讀取（`qcsope.physics.electronics`：`time_tagger`、`fpga_controller`、`realtime_decoder` 模型，`device_feedforward`），L0 電子學為瞬時；排程每個 feed-forward 跳躍至少一個時槽（因果下限）· self-consistent decoder latency and device-derived feed-forward chain
