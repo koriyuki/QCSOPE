@@ -159,6 +159,7 @@ Compiler (spec §10): circuit → Physical IR. Single-qubit circuits take the di
 - `qcsope.compiler.pattern` — P3：MBQC 量測圖樣（Danos–Kashefi–Panangaden measurement calculus，spec §10.4）。
 - `qcsope.compiler.pir` — Physical IR（spec §11）：虛擬與真實後端共用的低階程式。
 - `qcsope.compiler.plan` — P4.5：物理路徑搜尋與成本模型（spec §10.6）/ P4.5: physical path search and cost model.
+- `qcsope.compiler.provenance` — 編譯後程式的 Physical Provenance Trace（spec P9、§9.5；SPEC-PROV-003）。
 - `qcsope.compiler.schedule` — P6：排程與 feed-forward（spec §10.8）/ P6: scheduling and feed-forward (spec §10.8).
 - `qcsope.compiler.stabilizer` — 符號 stabilizer 表（GF(2)），供 P4 推導 fusion 網路的 Pauli 副產物。
 - `qcsope.compiler.synthesis` — 控制合成 P5（spec §10.7）：以控制系統所知的模型反解元件控制量。

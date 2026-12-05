@@ -59,6 +59,7 @@ from qcsope.compiler.dialects import ArchitectureProgram
 from qcsope.compiler.linear_optics import PostselectedProgram, compile_postselected
 from qcsope.compiler.mbqc import MBQCProgram, compile_mbqc
 from qcsope.compiler.pir import PhysicalIR
+from qcsope.compiler.provenance import IID_PRIMITIVE_ENV, op_traces
 from qcsope.errors import BackendError
 from qcsope.frontend import LogicalIR, QuantumCircuit
 from qcsope.hardware import Device, RealizedDevice, load_device
@@ -153,6 +154,7 @@ class VirtualBackend(QuantumBackend):
         self._model_calibration: tuple[Overlay, ...] = ()
         self._device: Device | None = None
         self._realized: RealizedDevice | None = None
+        self._mods: tuple[str, Any] | None = None
         if device is not None:
             self.configure(device, preset)
 
@@ -323,7 +325,11 @@ class VirtualBackend(QuantumBackend):
 
         prog = program if isinstance(program, MBQCProgram) else compile_mbqc(program, self.model)
         exe, _ = executable_pattern(
-            prog, self.realized, sample_env=sample_env, independence_assumption=independence_assumption
+            prog,
+            self.realized,
+            self.module_instruments(),
+            sample_env=sample_env,
+            independence_assumption=independence_assumption,
         )
         rng = make_generator(self.seed if seed is None else int(seed), (8,))
         return T1Engine(max_live, rng).run_pattern(
@@ -333,6 +339,17 @@ class VirtualBackend(QuantumBackend):
             condition_on_heralds=condition_on_heralds or condition_on_fusions,
             condition_on_fusions=condition_on_fusions,
         )
+
+    def module_instruments(self) -> Any:
+        """被模擬實體的 FBQC 模組 instrument（快取；T1 執行與 provenance trace 共用）。
+        FBQC module instruments of the simulated instance (cached; shared by T1 runs and traces)."""
+        from qcsope.compiler.modules import ModuleInstruments
+
+        rd = self.realized
+        key = rd.hash()
+        if self._mods is None or self._mods[0] != key:
+            self._mods = (key, ModuleInstruments(rd, known=rd.known()))
+        return self._mods[1]
 
     def sampling_mode(self, prog: MBQCProgram, shots: int) -> Literal["direct", "fusions"]:
         """``sampling="auto"`` 的實際選擇 / the concrete choice behind ``sampling="auto"``."""
@@ -356,6 +373,7 @@ class VirtualBackend(QuantumBackend):
         decoded = t1_decoded(res, prog.logical_ir.n_clbits)
         rd = self.realized
         pir = prog.physical_ir
+        ind = (IID_PRIMITIVE_ENV,) if res.independence_assumption else ()
         manifest = {
             **rd.manifest_fields(),
             **_validity_fields(rd, pir),
@@ -380,7 +398,8 @@ class VirtualBackend(QuantumBackend):
             "abort_budget": dict(abort_budget(res)),
             "abort_budget_conditioned": res.conditioned,
             "max_live_qubits": res.max_live,
-            "independence_assumption": False,
+            "independence_assumption": bool(res.independence_assumption),
+            "independence_assumptions": list(ind),
             "compiled_with_known_answer": bool(
                 prog.logical_ir.metadata.get("compiled_with_known_answer", False)
             ),
@@ -395,7 +414,8 @@ class VirtualBackend(QuantumBackend):
         if res.weights is not None:
             sq = res.weights_sq or {}
             weights = {k: (float(w), float(sq.get(k, 0.0))) for k, w in res.weights.items()}
-        return Result(decoded, manifest, None, pir.to_json(), weights=weights)
+        traces = op_traces(prog, rd, mods=self.module_instruments(), independence_assumptions=ind)
+        return Result(decoded, manifest, None, pir.to_json(), weights=weights, op_traces=traces)
 
     def _instance(self, seed: int) -> VirtualBackend:
         """同一裝置的另一個實體（製程抽樣 seed 不同），控制模型不變（供模型不確定度使用）。
@@ -595,12 +615,14 @@ class VirtualBackend(QuantumBackend):
             return self._run_mbqc(program, int(shots), seed, t0)
         opts = settings or ExecutionSettings(env_batches=self.env_batches)
         extra: dict[str, Any] = {}
+        traced: CompiledProgram | PostselectedProgram | None = None
         if isinstance(program, PhysicalIR):
             pir = program
             n_clbits = max((b.clbit for b in pir.logical_bits), default=-1) + 1
             name = str(pir.metadata.get("circuit", "pir"))
             known_answer = bool(pir.metadata.get("compiled_with_known_answer", False))
         elif isinstance(program, PostselectedProgram):
+            traced = program
             pir = program.physical_ir
             n_clbits = program.logical_ir.n_clbits
             name = program.logical_ir.name
@@ -614,6 +636,7 @@ class VirtualBackend(QuantumBackend):
             }
         else:
             prog = self._program(program)
+            traced = prog
             pir = prog.physical_ir
             n_clbits = prog.logical_ir.n_clbits
             name = prog.logical_ir.name
@@ -649,7 +672,8 @@ class VirtualBackend(QuantumBackend):
             "simulated_machine_time_s": int(shots) * period,
             **extra,
         }
-        res = Result(decoded, manifest, events if self.keep_events else None, pir.to_json())
+        traces = op_traces(traced, rd) if traced is not None else ()
+        res = Result(decoded, manifest, events if self.keep_events else None, pir.to_json(), op_traces=traces)
         return Job(res)
 
     def get_results(self, job: Job) -> Result:

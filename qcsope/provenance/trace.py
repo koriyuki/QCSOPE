@@ -59,6 +59,19 @@ class ApproximationStep:
             "justification": self.justification,
         }
 
+    @classmethod
+    def from_json(cls, d: Mapping[str, Any]) -> ApproximationStep:
+        """:meth:`to_json` 的反函數 / inverse of :meth:`to_json`."""
+        bound = d.get("error_bound")
+        return cls(
+            str(d["from_tier"]),
+            str(d["to_tier"]),
+            str(d["method"]),
+            tuple(str(x) for x in d["discarded"]),
+            None if bound is None else float(bound),
+            str(d.get("justification", "")),
+        )
+
 
 @dataclass(frozen=True, slots=True)
 class ProvenanceTrace:
@@ -116,6 +129,35 @@ class ProvenanceTrace:
             "twin_level": self.twin_level,
             "fidelity_levels": dict(self.fidelity_levels),
         }
+
+    @classmethod
+    def from_json(cls, d: Mapping[str, Any]) -> ProvenanceTrace:
+        """:meth:`to_json` 的反函數（``Result.load`` 讀回 ``provenance.jsonl`` 用）/ inverse of
+        :meth:`to_json`, used by ``Result.load`` to read ``provenance.jsonl``."""
+        idx = d.get("logical_op_index")
+        return cls(
+            None if idx is None else int(idx),
+            str(d["logical_op"]),
+            tuple(str(c) for c in d["components"]),
+            str(d["compiled_path_id"]),
+            tuple(
+                ResolvedParam(
+                    str(p["path"]),
+                    float(p["value_si"]),
+                    None if p.get("uncertainty_si") is None else float(p["uncertainty_si"]),
+                    p["source_layer"],
+                    str(p.get("source_ref", "")),
+                )
+                for p in d["params"]
+            ),
+            tuple(str(e) for e in d["effects_included"]),
+            tuple(str(e) for e in d["effects_excluded"]),
+            tuple(str(h) for h in d["instrument_hashes"]),
+            tuple(ApproximationStep.from_json(a) for a in d["approximations"]),
+            tuple(str(a) for a in d["independence_assumptions"]),
+            str(d["twin_level"]),
+            {str(k): str(v) for k, v in d.get("fidelity_levels", {}).items()},
+        )
 
     def render(self, lang: Literal["zh", "en", "both"] = "both") -> str:
         """人類可讀的 trace（spec §9.5 範例格式）/ human-readable trace."""

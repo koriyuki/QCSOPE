@@ -8,6 +8,9 @@
 ### 工程缺失書 EDR-2026-001 修正 · Engineering deficiency fixes
 
 - SPEC-ENV-001：晶片與室溫漂移改為 OU 共享過程（σ = `residual_std`／`fluctuation_std`，τ = 新的 QHDL 鍵 `correlation_time`；未給時用 60 s／600 s 並記入 `EnvironmentModel.assumptions`）；振動改為同一光學桌所有自由空間／光纖元件共用的 1/f PSD 過程（`OneOverFProcess`：頻帶內對數均分的 OU 疊加，rms = `amplitude_rms`；`white` 以 OU 近似，`table` 報 PHYS-E001）；不再有每次抽樣獨立的高斯；每個過程可逐步推進，T1 以 `EnvironmentModel.stream` 讓相鄰軌跡相隔一個 shot（§7.16 規則 3），宣告 `independence_assumption` 時才用平穩抽樣 · shared OU drift and 1/f vibration
+- SPEC-PROV-003：T0（單 qubit、postselected CZ）、T1（MBQC）、實驗室與 plugin 的結果都帶每個邏輯操作的 provenance trace（元件、參數來源層、效應、instrument、physics → T0 → T1 近似鏈）；編譯後程式提供 `program.trace(op_index)`；`Result.load` 讀回 `provenance.jsonl` · per-op traces on every route, `program.trace`, traces survive save/load
+- SPEC-PROV-004：`extract_measurement` 的 instrument 帶 `effects_included`、`params` 與 T0 → T1 `ApproximationStep`（快取也保存）· measurement instrument provenance
+- SPEC-PROV-005：T1 `independence_assumption=True` 記錄在 `T1Result`、manifest（`independence_assumptions`）與 trace；plugin 架構宣告其名義靜態環境假設 · declared independence assumptions
 - spec 0.2.2 §7.14 規則 1–4：`correlation_time` 於 QHDL 解析期驗證（維度不符 QHDL-E010、非正或非有限 QHDL-E006，取代先前的 PHYS-E001）；使用的預設值寫入 RunManifest 新欄位 `environment_assumptions`（所有後端）；σ = 0 時不建立 OU 也不記錄預設；桌上型晶片沿用室溫軌跡 · parse-time `correlation_time` validation, `environment_assumptions` manifest field
 - SPEC-ENV-002：每次 T0／T1 執行以實際參數（runtime、注入）、名義環境與工作波長檢查每個元件的 `ValidityDomain`（`model_validity_warnings`），QHDL-W004 寫入 manifest 的 `model_validity` · run-time validity domains
 - SPEC-ENV-004：空氣折射率改為完整 Ciddor 1996（水氣、CO₂、BIPM 壓縮因子），讀取 QHDL `environment.air.humidity`；633 nm、20 °C 乾空氣 1.000271800 與 NIST 計算器一致 · Ciddor with humidity

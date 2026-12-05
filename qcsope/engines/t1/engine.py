@@ -218,6 +218,9 @@ class T1Result:
     #: 的乘積下溢；比例估計量與單位無關 / weights are stored in units of exp(log_weight_scale) so that
     #: products over ~2000 fusions do not underflow; ratio estimators are unit-free
     log_weight_scale: float = 0.0
+    #: 每個基元各自抽環境的 i.i.d. 近似（§7.16 規則 5；須寫入 manifest 與 provenance）/ the per-primitive
+    #: i.i.d. environment approximation (recorded in the manifest and provenance).
+    independence_assumption: bool = False
 
     @property
     def accepted(self) -> int:
@@ -563,7 +566,7 @@ class T1Engine:
             dict(sorted(counts.items())), int(shots), aborts, self.peak_live, tuple(records), presurvival,
             dict(sorted(weights.items())) if condition_on_fusions else None, w2,
             dict(sorted(weights_sq.items())) if condition_on_fusions else None,
-            log_pre, scale if condition_on_fusions else 0.0,
+            log_pre, scale if condition_on_fusions else 0.0, pattern.independence_assumption,
         )  # fmt: skip
 
     def _trajectory(

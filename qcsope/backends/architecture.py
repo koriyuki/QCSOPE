@@ -18,12 +18,14 @@ from __future__ import annotations
 import math
 import time
 from collections.abc import Mapping
+from dataclasses import replace
 from typing import Any
 
 import numpy as np
 
 from qcsope.channels.extractors import ProgramOutcome, channel_extractor
 from qcsope.compiler.dialects import ArchitectureProgram, path_generator, pir_dialect
+from qcsope.compiler.provenance import STATIC_PLUGIN_ENV, op_traces
 from qcsope.errors import BackendError, SimulationError
 from qcsope.frontend import LogicalIR, QuantumCircuit
 from qcsope.hardware import RealizedDevice
@@ -59,7 +61,7 @@ def compile_architecture(
             f"the {arch} path generator did not return an ArchitectureProgram",
         )
     pir_dialect(prog.physical_ir.dialect).validate(prog.physical_ir.doc)
-    return prog
+    return prog if prog.model is not None else replace(prog, model=known)
 
 
 def outcome(
@@ -129,6 +131,7 @@ def run_architecture(
         "pir_dialect": pir.dialect,
         "tier": "T0",
         "abstraction_level": "physical",
+        "independence_assumptions": [STATIC_PLUGIN_ENV],
         "seed": int(seed),
         "shots": int(shots),
         "circuit": program.logical_ir.name,
@@ -143,5 +146,10 @@ def run_architecture(
         **dict(extra_manifest or {}),
     }
     return Result(
-        decoded, manifest, None, pir.to_json(), exact=dict(zip(keys, (float(x) for x in p), strict=True))
+        decoded,
+        manifest,
+        None,
+        pir.to_json(),
+        exact=dict(zip(keys, (float(x) for x in p), strict=True)),
+        op_traces=op_traces(program, rd, independence_assumptions=(STATIC_PLUGIN_ENV,)),
     )

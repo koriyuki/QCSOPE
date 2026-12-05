@@ -34,6 +34,7 @@ from qcsope.backends.virtual import BackendCapabilities, Job, Program, Runnable,
 from qcsope.compiler import CompiledProgram, CompileOptions, compile_circuit, validate_pir_against_device
 from qcsope.compiler.compile import COMPILER_VERSION
 from qcsope.compiler.pir import PhysicalIR
+from qcsope.compiler.provenance import op_traces
 from qcsope.errors import BackendError
 from qcsope.frontend import LogicalIR, QuantumCircuit
 from qcsope.hardware import Device, RealizedDevice, load_device
@@ -133,16 +134,16 @@ class RealBackend:
         """以控制系統的模型編譯 / compile with the control system's model."""
         return compile_circuit(circuit, self.model, options)
 
-    def _pir(self, program: Runnable) -> tuple[PhysicalIR, int, str]:
+    def _pir(self, program: Runnable) -> tuple[PhysicalIR, int, str, CompiledProgram | None]:
         if isinstance(program, PhysicalIR):
             n = max((b.clbit for b in program.logical_bits), default=-1) + 1
-            return program, n, str(program.metadata.get("circuit", "pir"))
+            return program, n, str(program.metadata.get("circuit", "pir")), None
         if not isinstance(program, (CompiledProgram, QuantumCircuit, LogicalIR)):
             raise BackendError(
                 "BACK-E003", "RealBackend 尚不支援 MBQC 程式", "RealBackend does not run MBQC programs yet"
             )
         prog = program if isinstance(program, CompiledProgram) else self.compile(program)
-        return prog.physical_ir, prog.logical_ir.n_clbits, prog.logical_ir.name
+        return prog.physical_ir, prog.logical_ir.n_clbits, prog.logical_ir.name, prog
 
     # -- low-level lab control (spec §12.3) ------------------------------------------------------
     def load(self, pir: PhysicalIR) -> None:
@@ -198,7 +199,7 @@ class RealBackend:
                 f"shots must be a positive integer (got {shots!r})",
             )
         t0 = time.perf_counter()
-        pir, n_clbits, name = self._pir(program)
+        pir, n_clbits, name, prog = self._pir(program)
         self.load(pir)
         self.start()
         self.trigger(int(shots))
@@ -225,7 +226,9 @@ class RealBackend:
             "pir_sha256": hashlib.sha256(pir.dumps().encode("utf-8")).hexdigest(),
             "wall_time_s": time.perf_counter() - t0,
         }
-        return Job(Result(decoded, manifest, stream, pir.to_json()))
+        # 實驗室結果的 trace 依控制系統的模型（真實機器的參數未知）/ lab traces use the control model
+        traces = op_traces(prog, model) if prog is not None else ()
+        return Job(Result(decoded, manifest, stream, pir.to_json(), op_traces=traces))
 
     def get_results(self, job: Job) -> Result:
         return job.result()
