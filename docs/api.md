@@ -407,6 +407,7 @@ Analysis: tomography, noise budget and sensitivity (spec §13.3, §17); CP14 rou
 | 名稱 / name | 種類 / kind | 摘要 / summary |
 |---|---|---|
 | `DEFAULT_GROUPS` | constant | `tuple` |
+| `METHODS` | constant | `tuple` |
 | `FBQCReport(…)` | class | FBQC 執行報告（AC-09.2）/ FBQC run report. |
 | `GroupScan(…)` | class | 一個群組的一維掃描 / one group's 1D scan. |
 | `NoiseBudget(…)` | class | Noise budget 結果（spec §17）/ noise-budget result. |
@@ -415,17 +416,20 @@ Analysis: tomography, noise budget and sensitivity (spec §13.3, §17); CP14 rou
 | `RouteComparison(runs: 'tuple[RouteRun, ...]') -> None` | class | FBQC 與 postselected CZ 的比較（AC-14.2）/ FBQC vs post-selected CZ (AC-14.2). |
 | `SourceComparison(…)` | class | 量子點 vs SPDC（AC-14.1）/ quantum dot vs SPDC (AC-14.1). |
 | `StateTomographyResult(…)` | class | 態斷層掃描結果 / state tomography result. |
-| `applicable_groups(…)` | function | 對此裝置有作用的群組 / groups that act on this device. |
+| `applicable_groups(…)` | function | 對此裝置（路線）有作用的群組 / groups that act on this device (route). |
 | `compare_routes(…)` | function | AC-14.2：每個電路在兩條路線上執行 / run every circuit on both routes. |
 | `compare_sources(…)` | function | AC-14.1：同一晶片上的量子點與 SPDC 光源 / QD vs SPDC sources on the same chip. |
+| `excluded_groups(…)` | function | 對此裝置（路線）沒有作用的群組與原因；不會被靜默略過 / groups with no effect on this device (route) and why; they are reported, never dropped silently. |
 | `fbqc_noise_budget(…)` | function | FBQC 路線的 ablation noise budget，指標為 P(success \| accepted)（AC-09.3）。 Ablation noise budget on the FBQC route; the metric is P(success \| accepted). |
 | `fbqc_report(…)` | function | 編譯（MBQC 路線）、在 T1 上執行並產生報告 / compile (MBQC route), run on T1 and report. |
 | `group_overrides(rd: 'RealizedDevice', group: 'str') -> 'dict[str, dict[str, float]]'` | function | 群組理想化的參數覆蓋 / parameter overrides that idealize a group. |
 | `ideal_settings(…)` | function | 把多個群組設為理想的執行設定 / execution settings with several groups idealized. |
-| `noise_budget(…)` | function | 計算 noise budget / compute a noise budget. |
+| `noise_budget(…)` | function | 計算 noise budget（spec §17）/ compute a noise budget. |
+| `probability_metric(fn: 'Callable[[Mapping[str, float]], float]') -> 'Metric'` | function | 把「機率（含被拒絕分類，分母為全部 shot）→ 數值」包成 ``Result`` 指標 / wrap a metric on the probabilities incl. rejected classes as a ``Result`` metric. |
 | `process_fidelity(choi: 'ComplexArray', unitary: 'ComplexArray') -> 'float'` | function | 與么正 U 的過程 fidelity F = ⟨⟨U\|J\|U⟩⟩ / d²（J 的跡為 d）/ process fidelity with a unitary. |
 | `process_tomography(…)` | function | 單 qubit 過程斷層掃描（4 準備 × 3 基底）/ single-qubit process tomography. |
 | `qec_threshold_report(…)` | function | 產生閾值報告（時空體積 d × d × d）/ build the threshold report (spacetime volume d × d × d). |
+| `sensitivity_parameters(…)` | function | 敏感度分析的參數（``元件型別.參數``，裝置上存在且非零；ln 需要正值）/ parameters for the sensitivity method (``type.param`` present on the device and non-zero, since ln needs > 0). |
 | `state_fidelity(rho: 'ComplexArray', psi: 'ComplexArray') -> 'float'` | function | ⟨ψ\|ρ\|ψ⟩. |
 | `state_tomography(…)` | function | 單 qubit 態斷層掃描 / single-qubit state tomography. |
 
@@ -433,7 +437,7 @@ Analysis: tomography, noise budget and sensitivity (spec §13.3, §17); CP14 rou
 
 - `qcsope.analysis.comparison` — 架構對照報告（spec §5.1、CP14 AC-14.1／AC-14.2）。
 - `qcsope.analysis.fbqc` — FBQC 路線的報告與 noise budget（spec §17，CP9）。
-- `qcsope.analysis.noise_budget` — Noise budget（spec §17）：以 ablation / inclusion 把誤差歸因到物理誤差群組。
+- `qcsope.analysis.noise_budget` — Noise budget（spec §17）：以 ablation / inclusion / sensitivity 把誤差歸因到物理誤差群組。
 - `qcsope.analysis.qec_report` — FBQC 閾值報告（spec AC-11.8、P8）：如實指出是否低於閾值，並對每個主要參數做一維掃描。
 - `qcsope.analysis.tomography` — 單 qubit 態與過程斷層掃描（MLE）/ single-qubit state and process tomography with MLE.
 - `qcsope.analysis.what_if` — Noise budget 的 what-if 滑桿（spec §17、§20.2）：由 run bundle 重建後端，改變參數後以物理引擎重跑。

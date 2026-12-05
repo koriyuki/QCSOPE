@@ -12,8 +12,9 @@ memory (T2), a B1 calibration on MockLab, preset experiments E3/E5/E7 and the P2
 
 from __future__ import annotations
 
-from collections.abc import Callable, Mapping
+from collections.abc import Callable
 from pathlib import Path
+from typing import Any
 
 __all__ = ["DEMO_RUNS", "write_demo_runs"]
 
@@ -53,8 +54,8 @@ def write_demo_runs(root: str | Path, progress: Callable[[str], None] | None = N
     vb1 = VirtualBackend(device_path("p1_single_qubit"), preset="literature_2026", seed=3)
     res1 = vb1.run(h, 2000, seed=1).result()  # 電路直接執行：bundle 含 circuit.json，可 what-if
 
-    def accepted(p: Mapping[str, float]) -> float:
-        return p.get("0", 0.0) + p.get("1", 0.0)
+    def accepted(r: Any) -> float:
+        return float(r.accepted_fraction)
 
     nb = noise_budget(vb1, h, accepted, shots=None, metric_name="accepted fraction")
     write_run_bundle(out, res1, run_id="h-p1", ideal=ideal_distribution(h.to_ir()), noise_budget=nb)

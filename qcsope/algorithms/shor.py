@@ -26,14 +26,15 @@ Bit convention: x = Σ_j x_j 2^j with x_j in clbit j (character j of the bitstri
 from __future__ import annotations
 
 import math
-from collections.abc import Sequence
-from dataclasses import dataclass, field
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass, field, replace
 from fractions import Fraction
 from typing import Any, Literal
 
 from qcsope.algorithms.revsynth import append_mct, modmul_permutation, tbs
 from qcsope.frontend import QuantumCircuit
 from qcsope.rng import make_generator
+from qcsope.validation.ideal import ideal_distribution
 
 __all__ = [
     "SUPPORTED_A",
@@ -256,6 +257,19 @@ class FactorReport:
             Per-shot probability of factoring = acceptance × P(success | accepted).
         log10_p_success_per_shot: 同上的 log10 / its log10.
         shots: 用於估計的樣本數 / samples behind the estimates.
+        p_correct_r_given_accepted: P(r 正確 | 接受)：連分數得到真實週期 r 的機率質量（spec §16.2；
+            真實週期只在回報時以古典方式計算，不用於電路）/ probability mass of outcomes whose continued
+            fraction gives the true period r (computed classically for reporting only).
+        tvd_to_ideal: 各次執行（等量 shot）平均的條件分布與理想分布的總變異距離；shot 少時含抽樣雜訊 /
+            total-variation distance between the run-averaged conditional distribution and the ideal one
+            (includes sampling noise when shots are few).
+        abstraction_level: 執行的抽象層級（physical / logical …）/ abstraction level of the runs.
+        tier: 執行的模擬層級 / simulation tier of the runs.
+        resources: 資源估算：T3 為 QEC 硬體資源估算（§15 ``HardwareResourceReport``），實體層級為編譯後
+            程式的資源 / resource estimate: on T3 the QEC hardware estimate (§15
+            ``HardwareResourceReport``), on physical tiers the compiled program's resources.
+        threshold_verdict: T3 的 QEC 閾值判定（其他層級為 None）/ T3 QEC threshold verdict.
+        warnings: 執行 manifest 的警告（含 QEC-W001）/ warnings of the run manifests (incl. QEC-W001).
     """
 
     N: int
@@ -277,14 +291,28 @@ class FactorReport:
     log10_accepted_fraction: float | None = None
     log10_p_success_per_shot: float | None = None
     shots: int = 0
+    p_correct_r_given_accepted: float | None = None
+    tvd_to_ideal: float | None = None
+    abstraction_level: str | None = None
+    tier: str | None = None
+    resources: Mapping[str, Any] = field(default_factory=dict)
+    threshold_verdict: str | None = None
+    warnings: tuple[str, ...] = ()
 
     def to_json(self) -> dict[str, Any]:
         return {
+            "accepted_fraction": self.accepted_fraction,
+            "log10_accepted_fraction": self.log10_accepted_fraction,
+            "p_correct_r_given_accepted": self.p_correct_r_given_accepted,
+            "tvd_to_ideal": self.tvd_to_ideal,
+            "abstraction_level": self.abstraction_level,
+            "tier": self.tier,
+            "resources": dict(self.resources),
+            "threshold_verdict": self.threshold_verdict,
+            "warnings": list(self.warnings),
             "p_success_per_shot": self.p_success_per_shot,
             "log10_p_success_per_shot": self.log10_p_success_per_shot,
             "p_success_given_accepted": self.p_success_given_accepted,
-            "accepted_fraction": self.accepted_fraction,
-            "log10_accepted_fraction": self.log10_accepted_fraction,
             "conditioned": self.conditioned,
             "conditional_success": self.conditional_success,
             "N": self.N,
@@ -321,6 +349,17 @@ def _p_success(res: Any, n_count: int, N: int, a: int) -> float:  # noqa: N803
     )
 
 
+def _p_correct_r(probs: Mapping[str, float], n_count: int, N: int, a: int) -> float:  # noqa: N803
+    """P(r 正確)：連分數候選週期等於真實週期的機率質量 / mass of keys whose candidate period is the
+    true period."""
+    r = _period(a, N)
+    return float(math.fsum(p for k, p in probs.items() if _candidate_period(bits_to_int(k), n_count, N) == r))
+
+
+def _tvd(p: Mapping[str, float], q: Mapping[str, float]) -> float:
+    return 0.5 * math.fsum(abs(float(p.get(k, 0.0)) - float(q.get(k, 0.0))) for k in set(p) | set(q))
+
+
 def shor_factor(
     backend: Any,
     N: int = 15,  # noqa: N803
@@ -355,9 +394,31 @@ def shor_factor(
     outcomes: list[ShorOutcome] = []
     log_acc: list[float] = []
     p_cond: list[float] = []
+    p_r: list[float] = []
+    mixed: dict[str, float] = {}
+    manifests: list[Mapping[str, Any]] = []
     conditioned = False
+    ideal = ideal_distribution(qc.to_ir())
 
     def report(found: bool, factors: tuple[int, ...], runs: int) -> FactorReport:
+        return replace(_report(found, factors, runs), **_honest())
+
+    def _honest() -> dict[str, Any]:
+        """spec §16.2、§3 P8 的如實回報欄位 / the honest-reporting fields of §16.2 and §3 P8."""
+        last = manifests[-1] if manifests else {}
+        n_runs = len(p_r)
+        warns = dict.fromkeys(str(w) for m in manifests for w in (m.get("warnings") or ()))
+        return {
+            "p_correct_r_given_accepted": math.fsum(p_r) / n_runs if n_runs else None,
+            "tvd_to_ideal": _tvd({k: v / n_runs for k, v in mixed.items()}, ideal) if n_runs else None,
+            "abstraction_level": last.get("abstraction_level"),
+            "tier": last.get("tier"),
+            "resources": dict(last.get("resources") or {}),
+            "threshold_verdict": last.get("threshold_verdict"),
+            "warnings": tuple(warns),
+        }
+
+    def _report(found: bool, factors: tuple[int, ...], runs: int) -> FactorReport:
         if not log_acc:
             return FactorReport(N, base, variant, False, (), runs, tuple(measured), tuple(outcomes),
                                 variant == "compiled", conditioned=conditioned)  # fmt: skip
@@ -386,9 +447,15 @@ def shor_factor(
     for run in range(1, max_runs + 1):
         res = backend.run(prog, shots_per_run, seed + run).result()
         manifest = getattr(res, "manifest", {}) or {}
+        manifests.append(manifest)
         conditioned = conditioned or manifest.get("sampling") == "fusions"
         log_acc.append(_log10_acceptance(res, shots_per_run))
         p_cond.append(_p_success(res, n_count, N, base) if res.counts else 0.0)
+        if res.counts:  # 沒有被接受的 shot 時條件分布未定義 / undefined without accepted shots
+            probs = res.probabilities()
+            p_r.append(_p_correct_r(probs, n_count, N, base))
+            for k, v in probs.items():
+                mixed[k] = mixed.get(k, 0.0) + float(v)
         xs = [bits_to_int(k) for k, v in sorted(res.counts.items()) for _ in range(v)]
         measured.extend(xs)
         out = shor_postprocess(xs, n_count, N, base)

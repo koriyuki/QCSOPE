@@ -291,8 +291,8 @@ def _cmd_budget(args: argparse.Namespace) -> int:
     if not key:
         raise _UsageError("results.json 沒有計數，請用 --metric 指定位元串 / no counts; pass --metric")
 
-    def metric(p: Any) -> float:
-        return float(p.get(key, 0.0))
+    def metric(r: Any) -> float:
+        return float(r.probabilities(include_rejected=True).get(key, 0.0))
 
     shots = None if args.exact else int(args.shots or man.get("shots", 10_000))
     nb = noise_budget(
@@ -301,7 +301,10 @@ def _cmd_budget(args: argparse.Namespace) -> int:
     path = write_bundle_document(bundle, "noise_budget", nb.to_json())
     print(f"✓ {path}: {args.method}, P({key}) = {nb.total.value:.4g} (ideal {nb.ideal.value:.4g})")
     for g, est in sorted(nb.contributions.items(), key=lambda kv: -abs(kv[1].value)):
-        print(f"  {g:<24} Δ = {est.value:+.4g} ± {est.std_error:.2g}")
+        sym = "∂/∂ln" if args.method == "sensitivity" else "Δ"
+        print(f"  {g:<24} {sym} = {est.value:+.4g} ± {est.std_error:.2g}")
+    for g, why in nb.excluded.items():
+        print(f"  {g:<24} —  {why}")
     return 0
 
 
@@ -389,7 +392,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     p_qec.set_defaults(func=_cmd_qec)
     p_bud = sub.add_parser("budget", help="計算 run 的 noise budget / noise budget of a run")
     p_bud.add_argument("bundle", help="runs/<run id>（由 qcsope run 產生 / written by qcsope run）")
-    p_bud.add_argument("--method", choices=("ablation", "inclusion"), default="ablation")
+    p_bud.add_argument("--method", choices=("ablation", "inclusion", "sensitivity"), default="ablation")
     p_bud.add_argument("--metric", default="", help="位元串，指標 = 其機率（預設最常見者）/ bitstring")
     p_bud.add_argument("--shots", type=int, default=0, help="預設沿用 run 的 shots / default: the run's")
     p_bud.add_argument("--exact", action="store_true", help="精確機率（不抽樣）/ exact probabilities")

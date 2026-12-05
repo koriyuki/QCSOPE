@@ -12,11 +12,15 @@ from qcsope.analysis.comparison import (
 from qcsope.analysis.fbqc import FBQCReport, fbqc_noise_budget, fbqc_report
 from qcsope.analysis.noise_budget import (
     DEFAULT_GROUPS,
+    METHODS,
     NoiseBudget,
     applicable_groups,
+    excluded_groups,
     group_overrides,
     ideal_settings,
     noise_budget,
+    probability_metric,
+    sensitivity_parameters,
 )
 from qcsope.analysis.qec_report import GroupScan, QECThresholdReport, qec_threshold_report
 from qcsope.analysis.tomography import (
@@ -30,6 +34,7 @@ from qcsope.analysis.tomography import (
 
 __all__ = [
     "DEFAULT_GROUPS",
+    "METHODS",
     "FBQCReport",
     "GroupScan",
     "NoiseBudget",
@@ -41,14 +46,17 @@ __all__ = [
     "applicable_groups",
     "compare_routes",
     "compare_sources",
+    "excluded_groups",
     "fbqc_noise_budget",
     "fbqc_report",
     "group_overrides",
     "ideal_settings",
     "noise_budget",
+    "probability_metric",
     "process_fidelity",
     "process_tomography",
     "qec_threshold_report",
+    "sensitivity_parameters",
     "state_fidelity",
     "state_tomography",
 ]

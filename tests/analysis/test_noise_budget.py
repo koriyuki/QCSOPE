@@ -9,16 +9,28 @@ from __future__ import annotations
 import pytest
 from cp3_helpers import accepted_p1, backend, five_sigma, h_circuit
 
-from qcsope.analysis import DEFAULT_GROUPS, applicable_groups, group_overrides, noise_budget
+from qcsope.analysis import (
+    DEFAULT_GROUPS,
+    applicable_groups,
+    group_overrides,
+    noise_budget,
+    probability_metric,
+)
 
 
+@probability_metric
 def _accepted(p: dict[str, float]) -> float:
     return p.get("0", 0.0) + p.get("1", 0.0)
 
 
+@probability_metric
 def _success(p: dict[str, float]) -> float:
     """H 之後的「成功」= accepted 且結果為 0 的機率 × 2（理想值 1）/ ideal value 1."""
     return 2.0 * p.get("0", 0.0)
+
+
+def _acc(p: dict[str, float]) -> float:
+    return p.get("0", 0.0) + p.get("1", 0.0)
 
 
 @pytest.mark.platform_p1
@@ -41,7 +53,7 @@ def test_noise_budget_all_ideal_equals_ideal_sampled() -> None:
     nb = noise_budget(
         b,
         h_circuit(),
-        lambda p: accepted_p1(p) if _accepted(p) else 0.5,
+        probability_metric(lambda p: accepted_p1(p) if _acc(p) else 0.5),
         shots=shots,
         groups=["source_efficiency", "coupler_error", "phase_error", "environment_drift"],
         metric_name="P(1|accepted)",
