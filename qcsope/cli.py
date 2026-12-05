@@ -8,19 +8,42 @@ Command-line interface ``qcsope`` (spec §19.3).
   List QHDL diagnostics and hashes; exit code 1 on errors.
 * ``qcsope resume <bundle>``：由 ``job.json`` 與 ``progress.json`` 續跑並寫出 run bundle。
   Resume from ``job.json`` and ``progress.json`` and write the run bundle.
+* ``qcsope compile <circuit.py|.qasm> --device D --out prog.pir.json``：編譯並寫出 Physical IR。
+  Compile and write the Physical IR.
+* ``qcsope run <circuit.py|.qasm> --device D --shots N --preset P --tier auto --seed S --out runs/X``：
+  執行並寫出 run bundle（含 ``circuit.json``、``device.qhdl.yaml``）/ run and write the run bundle.
+* ``qcsope qec --device D --d 3 --rounds 3 --shots 1e6 --decoder uf --out runs/qec_d3``：FBQC 記憶實驗。
+  FBQC memory experiment (T2).
+* ``qcsope budget runs/X --method ablation``：由 bundle 的電路與裝置重跑 noise budget，寫入
+  ``noise_budget.json`` / re-run the noise budget from the bundle's circuit and device.
+* ``qcsope calibrate --device D --mocklab --routines all --out runs/cal``：在 MockLab 上校正。
+  Calibrate on MockLab.
 * ``qcsope dashboard [--port 8765] [--runs runs/] [--devices devices/] [--demo]``：啟動本機儀表板（http://127.0.0.1:8765）。
   Start the local dashboard (needs the ``dashboard`` extra).
+* ``qcsope bench``：效能預算 / performance budgets (§24.6).
+
+電路檔 / circuit files: ``.qasm`` 以 ``qs.from_qasm3`` 讀取（spec §19.2）；``.py`` 執行後取模組層級的
+``QuantumCircuit``（名為 ``circuit`` 或 ``qc`` 者優先，否則須恰好一個）。``.qasm`` is read with
+``qs.from_qasm3``; a ``.py`` file is executed and its module-level ``QuantumCircuit`` is used (``circuit``
+or ``qc`` first, otherwise there must be exactly one).
 """
 
 from __future__ import annotations
 
 import argparse
 import contextlib
+import json
+import runpy
 import sys
 from collections.abc import Sequence
 from pathlib import Path
+from typing import TYPE_CHECKING, Any
 
 from qcsope import __version__
+from qcsope.errors import QCSOPEError
+
+if TYPE_CHECKING:
+    from qcsope.frontend import QuantumCircuit
 
 __all__ = ["main"]
 
@@ -128,6 +151,212 @@ def _cmd_bench(args: argparse.Namespace) -> int:
     return 1 if over else 0
 
 
+class _UsageError(Exception):
+    """命令列輸入錯誤（結束碼 2）/ command-line input error (exit code 2)."""
+
+
+def load_circuit(path: str | Path) -> QuantumCircuit:
+    """讀取電路檔（``.qasm`` 或 ``.py``）/ load a circuit file (``.qasm`` or ``.py``).
+
+    Raises:
+        QASMUnsupported: ``.qasm`` 含子集以外的語法 / unsupported OpenQASM syntax.
+        ValueError: 副檔名不支援，或 ``.py`` 找不到唯一的電路 / unsupported suffix or no unique circuit.
+    """
+    from qcsope.frontend import QuantumCircuit, from_qasm3
+
+    p = Path(path)
+    if not p.is_file():
+        raise ValueError(f"找不到電路檔 / circuit file not found: {p}")
+    if p.suffix.lower() in (".qasm", ".qasm3"):
+        return from_qasm3(p.read_text(encoding="utf-8"), name=p.stem)
+    if p.suffix.lower() != ".py":
+        raise ValueError(f"電路檔必須是 .py 或 .qasm / circuit files are .py or .qasm: {p}")
+    ns = runpy.run_path(str(p), run_name="__qcsope_circuit__")
+    for key in ("circuit", "qc"):
+        if isinstance(ns.get(key), QuantumCircuit):
+            return ns[key]  # type: ignore[no-any-return]
+    found = [v for k, v in ns.items() if not k.startswith("_") and isinstance(v, QuantumCircuit)]
+    if len(found) != 1:
+        raise ValueError(
+            f"{p} 須在模組層級定義恰好一個 QuantumCircuit（或名為 circuit／qc）；找到 {len(found)} 個 / "
+            f"must define exactly one module-level QuantumCircuit (or one named circuit / qc); found "
+            f"{len(found)}"
+        )
+    return found[0]
+
+
+def _device(path: str, preset: str | None) -> Any:
+    from qcsope.hardware import load_device
+
+    p = Path(path)
+    if not p.is_file():
+        raise _UsageError(f"找不到裝置檔 / device file not found: {p}")
+    return load_device(p, preset=None if preset in (None, "none") else preset)
+
+
+def _bundle_target(out: str) -> tuple[Path, str]:
+    from qcsope.dashboard.bundle import valid_run_id
+
+    p = Path(out)
+    if not valid_run_id(p.name):
+        raise _UsageError(
+            f"--out 的最後一段必須是合法 run id / the last part of --out must be a run id: {out}"
+        )
+    return p.parent, p.name
+
+
+def _cmd_compile(args: argparse.Namespace) -> int:
+    from qcsope.backends import VirtualBackend
+
+    qc = load_circuit(args.circuit)
+    backend = VirtualBackend(_device(args.device, args.preset), tier=args.tier, seed=args.seed)
+    prog = backend.compile(qc)
+    pir = getattr(prog, "physical_ir", None)
+    if pir is None:
+        raise _UsageError(
+            f"tier {backend.tier} 不產生 Physical IR（T3 執行邏輯電路）/ tier {backend.tier} has no "
+            "Physical IR (T3 runs the logical circuit)"
+        )
+    out = Path(args.out)
+    out.parent.mkdir(parents=True, exist_ok=True)
+    out.write_text(pir.dumps(), encoding="utf-8")
+    print(f"✓ {args.circuit} → {out}  ({type(prog).__name__}, {len(pir.instructions)} instructions)")
+    return 0
+
+
+def _cmd_run(args: argparse.Namespace) -> int:
+    from qcsope.backends import VirtualBackend
+    from qcsope.dashboard.bundle import write_run_bundle
+
+    root, rid = _bundle_target(args.out)
+    qc = load_circuit(args.circuit)
+    dev = _device(args.device, args.preset)
+    backend = VirtualBackend(dev, tier=args.tier, seed=args.seed)
+    res = backend.run(qc, int(args.shots)).result()
+    path = write_run_bundle(root, res, run_id=rid, circuit=qc, device=dev)
+    probs = res.probabilities()
+    top = sorted(probs.items(), key=lambda kv: -kv[1])[:4]
+    print(f"✓ {path}: tier {res.manifest.get('tier')}, {int(args.shots)} shots")
+    print("  " + ", ".join(f"P({k}) = {v:.4g}" for k, v in top))
+    return 0
+
+
+_DECODERS = ("uf", "mwpm", "lookup")
+
+
+def _cmd_qec(args: argparse.Namespace) -> int:
+    from qcsope.dashboard.bundle import write_document_bundle
+    from qcsope.dashboard.reports import qec_doc, qec_provenance_doc
+    from qcsope.qec import LookupDecoder, MWPMDecoder, UnionFindDecoder
+    from qcsope.qec.decoders import Decoder
+
+    root, rid = _bundle_target(args.out)
+    shots = int(float(args.shots))
+    if shots < 1 or shots != float(args.shots):
+        raise _UsageError(f"--shots 必須是正整數 / --shots must be a positive integer: {args.shots}")
+    decoder: Decoder = (
+        UnionFindDecoder()
+        if args.decoder == "uf"
+        else MWPMDecoder()
+        if args.decoder == "mwpm"
+        else LookupDecoder()
+    )
+    rd = _device(args.device, args.preset).realize(args.seed)
+    doc = qec_doc(rd, args.d, args.rounds, shots, args.seed, decoder=decoder, detail_shots=args.detail_shots)
+    path = write_document_bundle(
+        root,
+        rid,
+        "qec",
+        {**rd.manifest_fields(), "tier": "T2", "abstraction_level": "syndrome", "shots": shots},
+        {"qec": doc, "provenance": qec_provenance_doc(doc)},
+        name=f"qec memory d={args.d}",
+    )
+    pl = doc["result"]["p_logical"]
+    print(f"✓ {path}: d = {args.d}, rounds = {args.rounds}, {shots} shots, decoder {args.decoder}")
+    print(f"  p_L = {pl['value']:.4g}  [{pl['low']:.4g}, {pl['high']:.4g}]")
+    return 0
+
+
+def _cmd_budget(args: argparse.Namespace) -> int:
+    from qcsope.analysis import noise_budget
+    from qcsope.backends import VirtualBackend
+    from qcsope.dashboard.bundle import read_json, write_bundle_document
+    from qcsope.frontend import LogicalIR, QuantumCircuit
+    from qcsope.hardware import load_device
+
+    bundle = Path(args.bundle)
+    need = ("manifest.json", "results.json", "circuit.json", "device.qhdl.yaml")
+    missing = [n for n in need if not (bundle / n).is_file()]
+    if missing:
+        raise _UsageError(
+            f"{bundle} 缺少 {', '.join(missing)}（請用 qcsope run 產生）/ is missing {', '.join(missing)} "
+            "(write it with qcsope run)"
+        )
+    man = read_json(bundle / "manifest.json")
+    qc = QuantumCircuit.from_ir(LogicalIR.from_json(json.loads((bundle / "circuit.json").read_text("utf-8"))))
+    dev = load_device(bundle / "device.qhdl.yaml", preset=None)
+    if dev.hash() != man.get("device_hash"):
+        raise _UsageError(
+            "device.qhdl.yaml 的雜湊與 manifest 不符 / device.qhdl.yaml does not match the manifest's device_hash"
+        )
+    tier = str(man.get("tier", "auto"))
+    backend = VirtualBackend(
+        dev,
+        tier=tier if tier in ("T0", "T1", "T3") else "auto",  # type: ignore[arg-type]
+        seed=int(man.get("realize_seed", man.get("seed", 0))),
+        env_batches=int(man.get("env_batches", 16)),
+    )
+    counts = read_json(bundle / "results.json").get("counts") or {}
+    key = args.metric or (max(counts, key=lambda k: counts[k]) if counts else "")
+    if not key:
+        raise _UsageError("results.json 沒有計數，請用 --metric 指定位元串 / no counts; pass --metric")
+
+    def metric(p: Any) -> float:
+        return float(p.get(key, 0.0))
+
+    shots = None if args.exact else int(args.shots or man.get("shots", 10_000))
+    nb = noise_budget(
+        backend, qc, metric, args.method, shots, seed=int(man.get("seed", 0)), metric_name=f"P({key})"
+    )
+    path = write_bundle_document(bundle, "noise_budget", nb.to_json())
+    print(f"✓ {path}: {args.method}, P({key}) = {nb.total.value:.4g} (ideal {nb.ideal.value:.4g})")
+    for g, est in sorted(nb.contributions.items(), key=lambda kv: -abs(kv[1].value)):
+        print(f"  {g:<24} Δ = {est.value:+.4g} ± {est.std_error:.2g}")
+    return 0
+
+
+def _cmd_calibrate(args: argparse.Namespace) -> int:
+    from qcsope.backends.mocklab import MockLab, reveal
+    from qcsope.calibration import run_calibration
+    from qcsope.dashboard.bundle import write_document_bundle
+    from qcsope.dashboard.reports import calibration_report
+
+    if not args.mocklab:
+        raise _UsageError(
+            "真實硬體校正需要 HW driver plug-in（CP17 起）；目前請加 --mocklab / calibrating real hardware "
+            "needs a hardware driver plug-in (from CP17); use --mocklab for now"
+        )
+    root, rid = _bundle_target(args.out)
+    dev = _device(args.device, args.preset)
+    lab = MockLab(dev, seed=args.lab_seed)
+    model = dev.realize(args.seed).known()
+    routines: Any = "all" if args.routines == "all" else [r for r in args.routines.split(",") if r]
+    cal = run_calibration(lab.drivers, model, routines, seed=args.seed)
+    path = write_document_bundle(
+        root,
+        rid,
+        "calibration",
+        {**model.as_mock().manifest_fields(), "tier": "T0"},
+        {"calibration": calibration_report(cal, model, reveal(lab).realized)},
+        name=f"MockLab calibration {dev.id}",
+    )
+    overlay = cal.to_yaml(model, path / "calibration.qhdl-cal.yaml")
+    print(f"✓ {path}: {len(cal.results)} routine(s), {len(cal.entries())} parameter(s) → {overlay.name}")
+    if cal.skipped:
+        print(f"  略過（裝置沒有對應元件）/ skipped (not applicable): {', '.join(cal.skipped)}")
+    return 0
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     """CLI 進入點 / CLI entry point.
 
@@ -150,6 +379,50 @@ def main(argv: Sequence[str] | None = None) -> int:
     p_res.add_argument("bundle", help="run bundle 目錄（含 job.json、progress.json）/ run-bundle directory")
     p_res.add_argument("--checkpoint-every-s", type=float, default=600.0, dest="checkpoint_every_s")
     p_res.set_defaults(func=_cmd_resume)
+    p_comp = sub.add_parser("compile", help="編譯電路為 Physical IR / compile a circuit to Physical IR")
+    p_comp.add_argument("circuit", help="circuit.py 或 / or circuit.qasm")
+    _device_args(p_comp)
+    p_comp.add_argument("--tier", choices=("auto", "T0", "T1"), default="auto")
+    p_comp.add_argument("--out", required=True, help="prog.pir.json")
+    p_comp.set_defaults(func=_cmd_compile)
+    p_run = sub.add_parser("run", help="執行電路並寫出 run bundle / run a circuit, write a run bundle")
+    p_run.add_argument("circuit", help="circuit.py 或 / or circuit.qasm")
+    _device_args(p_run)
+    p_run.add_argument("--shots", type=int, required=True)
+    p_run.add_argument("--tier", choices=("auto", "T0", "T1", "T3"), default="auto")
+    p_run.add_argument("--out", required=True, help="runs/<run id>")
+    p_run.set_defaults(func=_cmd_run)
+    p_qec = sub.add_parser("qec", help="FBQC 表面碼記憶實驗 / FBQC surface-code memory experiment")
+    _device_args(p_qec)
+    p_qec.add_argument("--d", type=int, default=3)
+    p_qec.add_argument("--rounds", type=int, default=3)
+    p_qec.add_argument("--shots", default="10000", help="可寫 1e6 / accepts 1e6")
+    p_qec.add_argument("--decoder", choices=_DECODERS, default="uf")
+    p_qec.add_argument(
+        "--detail-shots",
+        type=int,
+        default=2000,
+        dest="detail_shots",
+        help="逐 shot 解碼取延遲分布的 shot 數 / shots decoded one by one for the latency histogram",
+    )
+    p_qec.add_argument("--out", required=True, help="runs/<run id>")
+    p_qec.set_defaults(func=_cmd_qec)
+    p_bud = sub.add_parser("budget", help="計算 run 的 noise budget / noise budget of a run")
+    p_bud.add_argument("bundle", help="runs/<run id>（由 qcsope run 產生 / written by qcsope run）")
+    p_bud.add_argument("--method", choices=("ablation", "inclusion"), default="ablation")
+    p_bud.add_argument("--metric", default="", help="位元串，指標 = 其機率（預設最常見者）/ bitstring")
+    p_bud.add_argument("--shots", type=int, default=0, help="預設沿用 run 的 shots / default: the run's")
+    p_bud.add_argument("--exact", action="store_true", help="精確機率（不抽樣）/ exact probabilities")
+    p_bud.set_defaults(func=_cmd_budget)
+    p_cal = sub.add_parser("calibrate", help="校正流程 / calibration routines")
+    _device_args(p_cal)
+    p_cal.add_argument("--mocklab", action="store_true", help="在 MockLab 上校正 / calibrate on MockLab")
+    p_cal.add_argument(
+        "--lab-seed", type=int, default=1, dest="lab_seed", help="MockLab 隱藏實體 / hidden lab"
+    )
+    p_cal.add_argument("--routines", default="all", help="all 或逗號分隔 / all or comma-separated")
+    p_cal.add_argument("--out", default="runs/calibration", help="runs/<run id>")
+    p_cal.set_defaults(func=_cmd_calibrate)
     p_dash = sub.add_parser("dashboard", help="啟動本機儀表板 / start the local dashboard")
     p_dash.add_argument("--port", type=int, default=8765)
     p_dash.add_argument("--runs", default="runs", help="run bundle 目錄 / run-bundle directory")
@@ -171,8 +444,21 @@ def main(argv: Sequence[str] | None = None) -> int:
     if getattr(args, "func", None) is None:
         parser.print_help()
         return 0
-    result: int = args.func(args)
+    try:
+        result: int = args.func(args)
+    except _UsageError as exc:
+        print(f"✗ {exc}", file=sys.stderr)
+        return 2
+    except (QCSOPEError, ValueError) as exc:
+        print(f"✗ {exc}", file=sys.stderr)
+        return 1
     return result
+
+
+def _device_args(p: argparse.ArgumentParser) -> None:
+    p.add_argument("--device", required=True, help="*.qhdl.yaml")
+    p.add_argument("--preset", default="literature_2026", help="preset 名稱；none = 不套用 / none: no preset")
+    p.add_argument("--seed", type=int, default=0)
 
 
 if __name__ == "__main__":  # pragma: no cover

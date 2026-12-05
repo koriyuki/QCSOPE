@@ -45,12 +45,15 @@ User circuit front end, ``QuantumCircuit``, and the Logical IR (spec §10.2, §1
 |---|---|---|
 | `LogicalIR(…)` | class | 邏輯電路 / logical circuit. |
 | `LogicalOp(…)` | class | 一個邏輯操作 / one logical operation. |
+| `QASMUnsupported(…)` | exception | OpenQASM 3 子集以外的語法（spec §19.2；錯誤碼 CIRC-E002）。 OpenQASM 3 syntax outside the supported subset (spec §19.2; code CIRC-E002). |
 | `QuantumCircuit(n_qubits: 'int', n_clbits: 'int \| None' = None, name: 'str' = 'circuit') -> 'None'` | class | 量子電路 / quantum circuit. |
+| `from_qasm3(text: 'str', name: 'str' = 'qasm') -> 'QuantumCircuit'` | function | 把 OpenQASM 3 子集轉成 :class:`QuantumCircuit`（spec §19.2）。 Convert an OpenQASM 3 subset to a :class:`QuantumCircuit` (spec §19.2). |
 
 子模組 / submodules:
 
 - `qcsope.frontend.circuit` — ``QuantumCircuit``：Qiskit 風格的流暢 API，不依賴 Qiskit（spec §19.1）。
 - `qcsope.frontend.ir` — Logical IR（spec §10.2）：電路的邏輯操作序列，只含閘名、qubit 與角度。
+- `qcsope.frontend.qasm3` — OpenQASM 3 子集讀取器 ``from_qasm3``（spec §19.2，選配）。
 
 ## `qcsope.algorithms`
 
@@ -616,6 +619,7 @@ QCSOPE exception classes: every error carries an error code, a bilingual message
 | `KernelNotFoundError(message_zh: 'str', message_en: 'str', hint_zh: 'str' = '', hint_en: 'str' = '') -> 'None'` | exception | 要求的 kernel 或後端不存在（spec §8.6、§23.5）。 The requested kernel or kernel backend does not exist (spec §8.6, §23.5). |
 | `PIRError(…)` | exception | Physical IR 錯誤（spec §11、附錄 B）/ Physical IR error. |
 | `PhysicsError(…)` | exception | 物理模型無法求值：缺少參數、材料資料或模式（PHYS-E0xx，spec §7）。 A physics model cannot be evaluated: missing parameter, material data or mode (PHYS-E0xx, spec §7). |
+| `QASMUnsupported(…)` | exception | OpenQASM 3 子集以外的語法（spec §19.2；錯誤碼 CIRC-E002）。 OpenQASM 3 syntax outside the supported subset (spec §19.2; code CIRC-E002). |
 | `QCSOPEError(…)` | exception | 所有 QCSOPE 錯誤的基底類別。 Base class of all QCSOPE errors. |
 | `QHDLError(…)` | exception | QHDL 解析或驗證錯誤（spec §6.6）。 QHDL parse or validation error (spec §6.6). |
 | `QHDLUnitError(message_zh: 'str', message_en: 'str', hint_zh: 'str' = '', hint_en: 'str' = '') -> 'None'` | exception | 單位錯誤：維度不符或無法解析（QHDL-E010，spec §6.2）。 Unit error: dimension mismatch or unparseable unit (QHDL-E010, spec §6.2). |

@@ -20,7 +20,7 @@ except PackageNotFoundError:  # pragma: no cover - source tree without install /
 
 # 使用者 API（spec §19.1）/ user API
 from qcsope.backends import VirtualBackend
-from qcsope.frontend import QuantumCircuit
+from qcsope.frontend import QASMUnsupported, QuantumCircuit, from_qasm3
 from qcsope.hardware import load_device
 
 # 分析層在匯入時登錄 Result.tomography／noise_budget 的實作（results 在下層，不能反向匯入）/
@@ -35,6 +35,7 @@ import qcsope.engines.t3.engine  # noqa: F401  # isort: skip
 from qcsope import algorithms  # isort: skip
 
 __all__ = [
+    "QASMUnsupported",
     "QCSOPEError",
     "QHDLError",
     "QHDLUnitError",
@@ -44,6 +45,7 @@ __all__ = [
     "__version__",
     "algorithms",
     "format_quantity",
+    "from_qasm3",
     "load_device",
     "make_generator",
     "parse_quantity",

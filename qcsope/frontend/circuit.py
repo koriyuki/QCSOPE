@@ -195,6 +195,22 @@ class QuantumCircuit:
         qc._ops.extend(other._ops)
         return qc
 
+    @classmethod
+    def from_ir(cls, ir: LogicalIR) -> QuantumCircuit:
+        """由 LogicalIR 重建電路（例如 run bundle 的 ``circuit.json``）/ rebuild from a LogicalIR.
+
+        Raises:
+            CircuitError: IR 含無效操作 / the IR holds an invalid operation.
+        """
+        qc = cls(ir.n_qubits, ir.n_clbits, ir.name)
+        for op in ir.ops:
+            if op.name == "barrier":
+                qc.barrier(*op.qubits)
+            else:
+                qc.append(op.name, op.qubits, op.params, op.clbits)
+        qc.metadata = dict(ir.metadata)
+        return qc
+
     def to_ir(self) -> LogicalIR:
         """轉為 LogicalIR / convert to LogicalIR."""
         return LogicalIR(self.n_qubits, self.n_clbits, tuple(self._ops), self.name, dict(self.metadata))
