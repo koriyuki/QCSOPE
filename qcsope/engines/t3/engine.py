@@ -14,22 +14,18 @@ callers MUST record ``abstraction_level = "logical"``.
 
 from __future__ import annotations
 
-from collections.abc import Callable, Sequence
+from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Any
 
 import numpy as np
 from numpy.typing import NDArray
 
-from qcsope.engines.t3.pauli import PauliChannel
+from qcsope.engines.t3.entry import NoiseFn, register_t3_engine
 from qcsope.frontend.ir import LogicalIR, LogicalOp
 from qcsope.gatedefs import gate_matrix
 
 __all__ = ["NoiseFn", "T3Engine", "T3Run"]
-
-#: (op 索引, op) → [(qubits, 通道)]：在該 op 之後（量測與 reset 為之前）套用 / channels applied
-#: after the op (before it for measure and reset).
-NoiseFn = Callable[[int, LogicalOp], Sequence[tuple[tuple[int, ...], PauliChannel]]]
 
 _SINGLE = {"h", "x", "y", "z", "s", "sdg", "t", "tdg", "rx", "ry", "rz", "u"}
 _BEFORE = {"measure", "reset"}
@@ -176,3 +172,7 @@ class T3Engine:
             if name not in _BEFORE:
                 inject(i, op)
         return T3Run(bits, events)
+
+
+# 後端經由 entry 取得引擎（spec §19.1：合約不帶 ignore_imports）/ backends reach the engine via entry
+register_t3_engine(T3Engine)
