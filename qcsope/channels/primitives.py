@@ -52,6 +52,7 @@ from qcsope.channels.extraction import Instrument, Provenance, _provenance_json
 from qcsope.engines.t0.amplitudes import amplitude_terms, isometry_extension
 from qcsope.engines.t0.fock import internal_coordinates
 from qcsope.engines.t0.network import NetworkBuilder, PortMode
+from qcsope.errors import SimulationError
 from qcsope.hardware import RealizedDevice, ResolvedParam, RuntimeState
 from qcsope.hardware.canonical import sha256_of
 from qcsope.physics.base import DetectorPOVM, SourceEmission
@@ -1080,7 +1081,11 @@ class InstrumentFamily:
         )
         out = replace(ref, outcomes=outcomes, approximations=steps, probabilities_by_input={})
         if out.tp_error() > 1e-9 or any(out.max_effect_eigenvalue(m) > 1 + 1e-9 for m in outcomes):
-            raise ValueError("interpolated instrument violates CP-TNI/TP / 內插後違反 CP-TNI/TP")
+            raise SimulationError(
+                "SIM-E004",
+                f"內插後的 instrument 違反 CP-TNI／TP（TP 誤差 {out.tp_error():.3g}）",
+                f"the interpolated instrument violates CP-TNI/TP (TP error {out.tp_error():.3g})",
+            )
         return out
 
 

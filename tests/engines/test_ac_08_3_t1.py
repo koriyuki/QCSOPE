@@ -8,9 +8,9 @@ AC-08.3: the T1 qubit trajectory engine (spec §8.3).
 2. Erasure 傳遞：假預告的 qubit 被標記，後續 instrument 回報 erasure，pattern 中止為 erasure 類。
    Erasure propagates: falsely heralded qubits are flagged, later instruments report erasure, and the
    pattern aborts with an erasure reason.
-3. 超過 max_live → SIM-E003（不會悄悄截斷）；非破壞性 instrument → SIM-E004。
+3. 超過 max_live → SIM-E003（不會悄悄截斷）；非破壞性 instrument → ValueError（不是 CP／TP 違規）。
    Exceeding max_live raises SIM-E003 (never silently truncating); a non-destructive instrument
-   raises SIM-E004.
+   raises ValueError (it is not a CP/TP violation).
 
 此目錄在 QCSOPE_FORBID_IDEAL=1 下執行：測試只用自己寫的隨機 Kraus 算子，不用理想閘。
 This directory runs under QCSOPE_FORBID_IDEAL=1: the test only uses its own random Kraus operators.
@@ -197,10 +197,10 @@ def test_ac_08_3_max_live_raises_sim_e003() -> None:
     assert eng.state.n_live == 3
 
 
-def test_ac_08_3_non_destructive_instrument_sim_e004() -> None:
+def test_ac_08_3_non_destructive_instrument_is_rejected() -> None:
+    """非破壞性 instrument 不是 CP／TP 違規，所以不是 SIM-E004（SPEC-ENG-009）/ not a SIM-E004 case."""
     eng = T1Engine(rng=np.random.default_rng(0))
     eng.prepare((0,), Prep(1.0, 0.0, np.eye(2, dtype=np.complex128) / 2))
     keep = Instr({"id": (np.eye(2, dtype=np.complex128),)})
-    with pytest.raises(SimulationError) as exc:
+    with pytest.raises(ValueError, match="destructive"):
         eng.apply_instrument((0,), keep)
-    assert exc.value.code == "SIM-E004"
