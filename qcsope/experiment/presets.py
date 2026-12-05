@@ -33,7 +33,7 @@ import numpy as np
 
 from qcsope.analysis import process_fidelity, process_tomography
 from qcsope.backends import VirtualBackend
-from qcsope.experiment.experiment import Experiment
+from qcsope.experiment.core.experiment import Experiment
 from qcsope.frontend import QuantumCircuit
 from qcsope.hardware import Device, RealizedDevice, device_from_mapping, load_device
 from qcsope.hardware.yamlio import safe_load
@@ -129,11 +129,11 @@ def _h_circuit() -> QuantumCircuit:
     return qc
 
 
-def _changes(exp: Experiment) -> tuple[dict[str, Any], ...]:
+def _changes(exp: Experiment[VirtualBackend]) -> tuple[dict[str, Any], ...]:
     return tuple(c.to_json() for c in exp.changes())
 
 
-def _process_fidelity(exp: Experiment, qc: QuantumCircuit) -> float:
+def _process_fidelity(exp: Experiment[VirtualBackend], qc: QuantumCircuit) -> float:
     res = process_tomography(exp.backend_for(), qc)  # 精確機率 / exact probabilities
     return process_fidelity(res.choi, circuit_unitary(qc.to_ir()))
 

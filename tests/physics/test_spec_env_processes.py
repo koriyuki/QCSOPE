@@ -167,7 +167,7 @@ def test_spec_env_001_drift_is_correlated_in_time() -> None:
 def test_spec_env_001_two_mzis_share_the_drift() -> None:
     """§7.16 MUST (a)：兩個 L2 MZI 的相位誤差相關係數 = 1（同一晶片溫度、dφ/dT 同號）；關閉漂移時
     相位不再隨抽樣變化。Two L2 MZIs: phase-error correlation 1 with drift on; no spread with it off."""
-    from qcsope.experiment.effects import _wavelength
+    from qcsope.experiment.core.effects import _wavelength
 
     rd = load_device(device_path("p1_calibration_bench"), preset="literature_2026").realize(seed=0)
     model = EnvironmentModel.from_device(rd)

@@ -19,12 +19,12 @@ from __future__ import annotations
 
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, Any, Literal
+from typing import TYPE_CHECKING, Any, Generic, Literal, Protocol, Self, TypeVar
 
 import numpy as np
 from numpy.typing import NDArray
 
-from qcsope.experiment.effects import (
+from qcsope.experiment.core.effects import (
     EFFECTS,
     ENVIRONMENT,
     TEMPERATURE_KEYS,
@@ -36,10 +36,41 @@ from qcsope.physics.env_model import EnvironmentModel
 from qcsope.units import parse_quantity
 
 if TYPE_CHECKING:
-    from qcsope.backends.virtual import VirtualBackend
     from qcsope.results import Result
 
-__all__ = ["Experiment", "Injection", "ParamChange", "SweepResult"]
+__all__ = ["Experiment", "InjectableBackend", "Injection", "ParamChange", "SweepResult"]
+
+
+class _Job(Protocol):
+    def result(self, timeout_s: float | None = None) -> Result: ...
+
+
+class InjectableBackend(Protocol):
+    """``Experiment`` 需要的後端公開方法（spec §19.1：核心不匯入 ``qcsope.backends``）。
+
+    The public backend methods ``Experiment`` needs (spec §19.1: the core never imports
+    ``qcsope.backends``).
+    """
+
+    @property
+    def realized(self) -> RealizedDevice:
+        """後端模擬的實體 / the instance the backend simulates."""
+        ...
+
+    def with_realized(self, realized: RealizedDevice) -> Self:
+        """模擬另一個實體、控制模型不變的後端 / the same backend simulating another instance."""
+        ...
+
+    def compile(self, circuit: Any, options: Any = None) -> Any:
+        """編譯 / compile."""
+        ...
+
+    def run(self, program: Any, shots: int, seed: int | None = None) -> _Job:
+        """執行 / run."""
+        ...
+
+
+B = TypeVar("B", bound=InjectableBackend)
 
 Mode = Literal["set", "add", "scale"]
 
@@ -129,23 +160,22 @@ class SweepResult:
         }
 
 
-class Experiment:
+class Experiment(Generic[B]):
     """實驗：一串注入 + 可選的一個掃描 / an experiment: injections plus an optional sweep.
 
     Args:
-        backend: 要注入故障的 :class:`~qcsope.backends.VirtualBackend` / the backend to inject into.
+        backend: 要注入故障的模擬後端（例如 :class:`~qcsope.backends.VirtualBackend`）/ the simulating
+            backend to inject into.
     """
 
-    def __init__(self, backend: VirtualBackend) -> None:
+    def __init__(self, backend: B) -> None:
         self.backend = backend
         self._base: RealizedDevice = backend.realized.without_injections()
         self._steps: list[Injection] = []
         self._sweep: tuple[str, str, tuple[float, ...], Mode] | None = None
 
     # -- building -------------------------------------------------------------------------------------
-    def set_temperature(
-        self, kelvin: float, where: Literal["room", "chip", "cryo_epsilon"] = "room"
-    ) -> Experiment:
+    def set_temperature(self, kelvin: float, where: Literal["room", "chip", "cryo_epsilon"] = "room") -> Self:
         """設定溫度（K）：室溫、晶片溫度（偏離 TEC 設定點）或低溫 ε / set a temperature.
 
         Raises:
@@ -171,7 +201,7 @@ class Experiment:
         value: float,
         unit: str | None = None,
         mode: Mode = "add",
-    ) -> Experiment:
+    ) -> Self:
         """注入一個 §18 效果 / inject one §18 effect.
 
         Args:
@@ -201,7 +231,7 @@ class Experiment:
         values: Sequence[float],
         unit: str | None = None,
         mode: Mode = "set",
-    ) -> Experiment:
+    ) -> Self:
         """掃描一個效果（每點在其他注入之後套用；預設 ``set``）/ sweep one effect (applied last)."""
         eff = self._effect(effect)
         vs = tuple(
@@ -251,7 +281,7 @@ class Experiment:
             out.append(ParamChange(f"{ENVIRONMENT}.{key}", before, float(v), "design", "experiment"))
         return tuple(out)
 
-    def backend_for(self, extra: Sequence[Injection] = ()) -> VirtualBackend:
+    def backend_for(self, extra: Sequence[Injection] = ()) -> B:
         """模擬注入後實體的後端（控制模型不變）/ a backend simulating the injected instance."""
         return self.backend.with_realized(self.realized(extra))
 

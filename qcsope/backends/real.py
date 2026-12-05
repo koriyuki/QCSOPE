@@ -28,14 +28,16 @@ from typing import Any, Literal
 
 import numpy as np
 
+from qcsope.backends.base import BackendCapabilities, Job, QuantumBackend
 from qcsope.backends.drivers import DriverSet, TimeTagStream, apply_pir
 from qcsope.backends.executor import shot_period
-from qcsope.backends.virtual import BackendCapabilities, Job, Program, Runnable, VirtualBackend
+from qcsope.backends.virtual import Program, Runnable, VirtualBackend
 from qcsope.compiler import CompiledProgram, CompileOptions, compile_circuit, validate_pir_against_device
 from qcsope.compiler.compile import COMPILER_VERSION
 from qcsope.compiler.pir import PhysicalIR
 from qcsope.compiler.provenance import op_traces
 from qcsope.errors import BackendError
+from qcsope.experiment.core import Experiment
 from qcsope.frontend import LogicalIR, QuantumCircuit
 from qcsope.hardware import Device, RealizedDevice, load_device
 from qcsope.hardware.overlays import Overlay
@@ -46,7 +48,7 @@ from qcsope.results.decode import DecodedShots, decode_events
 __all__ = ["RealBackend"]
 
 
-class RealBackend:
+class RealBackend(QuantumBackend):
     """經由驅動操作的量子電腦 / a quantum computer operated through drivers.
 
     Args:
@@ -65,13 +67,26 @@ class RealBackend:
         calibration: Overlay | Sequence[Overlay] | None = None,
         seed: int = 0,
     ) -> None:
-        self.device = device if isinstance(device, Device) else load_device(device, preset=preset)
         self.drivers = drivers
         self.seed = int(seed)
+        self._overlays: tuple[Overlay, ...] = ()
+        self._last_pir: PhysicalIR | None = None
+        self.configure(device, preset)
         if isinstance(calibration, Overlay):
             calibration = (calibration,)
-        self._overlays: tuple[Overlay, ...] = tuple(calibration or ())
-        self._last_pir: PhysicalIR | None = None
+        self._overlays = tuple(calibration or ())
+
+    def configure(self, device: Device | str | Path, preset: str | None = "literature_2026") -> None:
+        """設定控制系統所用的裝置設計（spec §12.1）/ set the device design the control system uses.
+
+        換裝置後，先前的 calibration overlay 與已載入的 PIR 都屬於舊裝置，因此清除；需要時重新
+        ``calibrate()``。
+        Changing the device drops the previous calibration overlays and the loaded PIR, which belong to
+        the old device; ``calibrate()`` again as needed.
+        """
+        self.device = device if isinstance(device, Device) else load_device(device, preset=preset)
+        self._overlays = ()
+        self._last_pir = None
 
     # -- model -----------------------------------------------------------------------------------
     @property
@@ -109,6 +124,18 @@ class RealBackend:
             fabrication="known",
             calibration=self._overlays,
         )
+
+    def experiment(self) -> Experiment[VirtualBackend]:
+        """故障注入實驗（spec §12.1、§18），作用在數位分身上。
+
+        實驗室的硬體無法被軟體注入故障，所以注入作用在控制系統模型的分身（:meth:`twin`）上：
+        結果回答「若這台機器有這個故障會怎樣」，manifest 標示為虛擬後端，不會被當成實驗室量測。
+        Fault-injection experiment (spec §12.1, §18) on the digital twin. Software cannot inject faults
+        into lab hardware, so injections act on the twin of the control model (:meth:`twin`): results
+        answer "what if this machine had this fault", and their manifests name the virtual backend, so
+        they are never mistaken for lab measurements.
+        """
+        return Experiment(self.twin())
 
     # -- identity --------------------------------------------------------------------------------
     @property

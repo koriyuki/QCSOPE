@@ -12,7 +12,7 @@ import copy
 
 import pytest
 
-from qcsope.experiment.effects import EFFECTS
+from qcsope.experiment.core.effects import EFFECTS
 from qcsope.experiment.presets import device_path
 from qcsope.hardware import device_from_mapping
 from qcsope.hardware.diagnostics import QHDLValidationError

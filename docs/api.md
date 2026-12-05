@@ -377,8 +377,9 @@ Fault injection and experiment mode (spec §18, CP13).
 | `EFFECTS` | constant | `dict` |
 | `ENVIRONMENT` | constant | `str` |
 | `Effect(…)` | class | 一個 §18 效果 / one §18 effect. |
-| `Experiment(backend: 'VirtualBackend') -> 'None'` | class | 實驗：一串注入 + 可選的一個掃描 / an experiment: injections plus an optional sweep. |
+| `Experiment(backend: 'B') -> 'None'` | class | 實驗：一串注入 + 可選的一個掃描 / an experiment: injections plus an optional sweep. |
 | `ExperimentError(…)` | exception | EXP-E001…：實驗設定錯誤 / experiment configuration error. |
+| `InjectableBackend(*args, **kwargs)` | class | ``Experiment`` 需要的後端公開方法（spec §19.1：核心不匯入 ``qcsope.backends``）。 |
 | `Injection(component: 'str', effect: 'str', value: 'float', mode: 'Mode' = 'add') -> None` | class | 一次注入（值為效果空間的 SI 值）/ one injection (effect-space SI value). |
 | `ParamChange(…)` | class | 注入前後的一個物理參數（provenance 差異）/ one physical parameter before and after injection. |
 | `SweepResult(…)` | class | 掃描的每一點結果 / results of every sweep point. |
@@ -387,8 +388,7 @@ Fault injection and experiment mode (spec §18, CP13).
 
 子模組 / submodules:
 
-- `qcsope.experiment.effects` — §18 的效果表：每個效果對應到哪些元件型別的哪個物理參數（spec §18）。
-- `qcsope.experiment.experiment` — ``Experiment``：故障注入與掃描（spec §18）/ fault injection and sweeps (spec §18).
+- `qcsope.experiment.core` — 實驗模式核心：``Experiment``、§18 效果表與注入（spec §18、§19.1）。
 - `qcsope.experiment.presets` — 預設實驗 E1–E8（spec §18）：每個都只經由注入修改物理參數，再以物理引擎計算指標。
 
 ## `qcsope.analysis`
