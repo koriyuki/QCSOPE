@@ -540,6 +540,7 @@ Event stream, decoding and the Result object (spec §13).
 
 子模組 / submodules:
 
+- `qcsope.results.bundle` — Run bundle 檔案配置（spec §21.1）：``Result.save``／``Result.load`` 的實作。
 - `qcsope.results.decode` — 結果解碼（spec §13.2）：只使用探測器 id 與點擊時間，不讀取模擬的真實成因。
 - `qcsope.results.events` — 偵測事件串流（spec §13.1）/ detection event stream.
 - `qcsope.results.result` — Result 物件與統計估計（spec §13.3）/ the Result object and statistical estimates (spec §13.3).
@@ -572,6 +573,7 @@ Physical Provenance Trace and controlled vocabulary (spec §9.5, §27.H).
 
 子模組 / submodules:
 
+- `qcsope.provenance.manifest` — RunManifest（spec §21.1）：每個 run 的版本化 manifest 與執行環境欄位。
 - `qcsope.provenance.trace` — Physical provenance trace（spec §9.5）：由邏輯操作追溯到元件、效應、參數來源層與近似步驟。
 - `qcsope.provenance.version` — 套件版本（不經頂層套件匯入，避免層級循環）/ package version without importing the top-level package.
 - `qcsope.provenance.vocabulary` — Provenance 受控詞彙（spec §27.H）。

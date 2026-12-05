@@ -1,0 +1,348 @@
+"""Run bundle 檔案配置（spec §21.1）：``Result.save``／``Result.load`` 的實作。
+
+Run-bundle layout (spec §21.1): the implementation behind ``Result.save`` / ``Result.load``.
+
+::
+
+    runs/<id>/
+    ├── manifest.json          RunManifest（schema qcsope.run_manifest/0.1）
+    ├── device.qhdl.yaml       套用 preset／overrides 後的裝置（讀回得到同一 device_hash）
+    ├── realized_device.json   抽樣的製程實體（qcsope.realized_device/0.1）
+    ├── circuit.json           LogicalIR（qcsope.logical_ir/0.1）
+    ├── program.pir.json       Physical IR（qcsope.pir/0.1）
+    ├── channels/              萃取的 instrument（<hash>.npz）+ index.json（qcsope.channel_index/0.1）
+    ├── events/part-0000.npz   EventBatch 欄位；events/decoded-0000.npz 每個 shot 的分類與位元
+    ├── results.json           計數、shot 分類、估計（qcsope.results/0.1）
+    ├── provenance.jsonl       每個邏輯操作一行 ProvenanceTrace（qcsope.provenance_trace/0.1）
+    ├── progress.json          續跑狀態（qcsope.progress/0.1；長時間執行由 longrun 維護）
+    └── log.jsonl              結構化記錄（qcsope.log/0.1）
+
+**[中]** 只用 JSON、YAML、NPZ（``allow_pickle=False``）；每份 JSON（含 JSONL 的每一行）都有 ``schema``。
+舊版（無 schema 的 ``result.json``、``decoded.npz``、``events.npz``、``physical_ir.json``）由
+:func:`migrate_bundle` 轉成目前版本，:func:`load_result` 讀取時自動遷移（不改寫檔案）。
+
+**[EN]** JSON, YAML and NPZ only (``allow_pickle=False``); every JSON document, including each JSONL
+line, carries ``schema``. The unversioned legacy layout is converted by :func:`migrate_bundle`;
+:func:`load_result` migrates it on the fly without rewriting files.
+"""
+
+from __future__ import annotations
+
+import json
+import math
+from collections.abc import Iterable, Mapping
+from pathlib import Path
+from typing import TYPE_CHECKING, Any
+
+import numpy as np
+import yaml
+
+from qcsope.provenance.manifest import RUN_MANIFEST_SCHEMA
+from qcsope.provenance.trace import ProvenanceTrace
+from qcsope.results.decode import DecodedShots
+from qcsope.results.events import EventBatch
+
+if TYPE_CHECKING:
+    from qcsope.results.result import Result
+
+__all__ = [
+    "BUNDLE_LAYOUT",
+    "SCHEMA",
+    "load_result",
+    "log_entry",
+    "migrate_bundle",
+    "read_provenance",
+    "save_result",
+]
+
+#: 檔名（spec §21.1）/ file names
+BUNDLE_LAYOUT = {
+    "manifest": "manifest.json",
+    "device": "device.qhdl.yaml",
+    "realized_device": "realized_device.json",
+    "circuit": "circuit.json",
+    "program": "program.pir.json",
+    "channels": "channels/index.json",
+    "events": "events/part-0000.npz",
+    "decoded": "events/decoded-0000.npz",
+    "results": "results.json",
+    "provenance": "provenance.jsonl",
+    "progress": "progress.json",
+    "log": "log.jsonl",
+}
+
+#: 各文件的 schema / schema of each document
+SCHEMA = {
+    "manifest": RUN_MANIFEST_SCHEMA,
+    "realized_device": "qcsope.realized_device/0.1",
+    "circuit": "qcsope.logical_ir/0.1",
+    "channels": "qcsope.channel_index/0.1",
+    "results": "qcsope.results/0.1",
+    "provenance": "qcsope.provenance_trace/0.1",
+    "progress": "qcsope.progress/0.1",
+    "log": "qcsope.log/0.1",
+}
+
+
+def _dump(path: Path, doc: Mapping[str, Any]) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(
+        json.dumps(_clean(doc), indent=1, sort_keys=True, ensure_ascii=False, allow_nan=False),
+        encoding="utf-8",
+    )
+
+
+def _clean(x: Any) -> Any:
+    """可寫入嚴格 JSON 的物件（NaN／inf → null）/ strict-JSON value (NaN / inf → null)."""
+    if isinstance(x, Mapping):
+        return {str(k): _clean(v) for k, v in x.items()}
+    if isinstance(x, set | frozenset):
+        return [_clean(v) for v in sorted(x, key=str)]
+    if isinstance(x, list | tuple):
+        return [_clean(v) for v in x]
+    if isinstance(x, np.ndarray):
+        return _clean(x.tolist())
+    if isinstance(x, bool | np.bool_):
+        return bool(x)
+    if isinstance(x, int | np.integer):
+        return int(x)
+    if isinstance(x, float | np.floating):
+        v = float(x)
+        return v if math.isfinite(v) else None
+    if x is None or isinstance(x, str):
+        return x
+    return str(x)
+
+
+def log_entry(level: str, message: str, code: str = "", **fields: Any) -> dict[str, Any]:
+    """``log.jsonl`` 的一行 / one ``log.jsonl`` record."""
+    return {"schema": SCHEMA["log"], "level": level, "code": code, "message": message, **fields}
+
+
+def _log(result: Result) -> list[dict[str, Any]]:
+    man = result.manifest
+    out: list[dict[str, Any]] = []
+    for code in man.get("model_validity_warnings") or ():
+        out.append(log_entry("warning", "model validity warning", str(code)))
+    for w in man.get("warnings") or ():
+        out.append(log_entry("warning", str(w)))
+    for d in man.get("compile_diagnostics") or ():
+        text = d if isinstance(d, str) else json.dumps(d, sort_keys=True, default=str)
+        out.append(log_entry("info", text, "compile"))
+    out.append(
+        log_entry(
+            "info",
+            "run complete",
+            tier=man.get("tier"),
+            shots_completed=man.get("shots_completed", result.n_shots),
+            wall_time_s=man.get("wall_time_s"),
+        )
+    )
+    return out
+
+
+def _channels(result: Result, root: Path) -> dict[str, Any]:
+    used: dict[str, list[int]] = {}
+    for t in result.op_traces:
+        for h in t.instrument_hashes:
+            used.setdefault(h, [])
+            if t.logical_op_index is not None:
+                used[h].append(int(t.logical_op_index))
+    files: dict[str, str] = {}
+    for h, ins in sorted(result.instruments.items()):
+        name = f"{h.split(':', 1)[-1]}.npz"
+        ins.save_npz(root / "channels" / name)
+        files[h] = name
+    return {
+        "schema": SCHEMA["channels"],
+        "instruments": [
+            {"hash": h, "logical_ops": sorted(set(ops)), "file": files.get(h)}
+            for h, ops in sorted(used.items())
+        ],
+    }
+
+
+def save_result(
+    result: Result,
+    path: str | Path,
+    *,
+    circuit: Any = None,
+    device: Any = None,
+    realized: Any = None,
+    manifest_extra: Mapping[str, Any] | None = None,
+    results_extra: Mapping[str, Any] | None = None,
+    log: Iterable[Mapping[str, Any]] = (),
+) -> Path:
+    """依 spec §21.1 寫出 run bundle / write the §21.1 run bundle.
+
+    Args:
+        circuit / device / realized: 邏輯電路、``Device`` 與 ``RealizedDevice``；未給時取自
+            ``result.origin``（後端執行邏輯電路時設定）/ default to ``result.origin``.
+        manifest_extra: 加入 manifest 的欄位（例如儀表板的 ``run_id``）/ extra manifest fields.
+        results_extra: 加入 ``results.json`` 的欄位（例如理想分布、TVD）/ extra ``results.json`` fields.
+        log: 額外的 ``log.jsonl`` 紀錄 / extra log records.
+    Returns:
+        bundle 目錄 / the bundle directory.
+    """
+    d = Path(path)
+    d.mkdir(parents=True, exist_ok=True)
+    origin = result.origin
+    if origin is not None:
+        circuit = circuit if circuit is not None else origin.circuit
+        backend = origin.backend
+        device = device if device is not None else getattr(backend, "device", None)
+        realized = realized if realized is not None else getattr(backend, "realized", None)
+    _dump(
+        d / BUNDLE_LAYOUT["manifest"],
+        {"schema": RUN_MANIFEST_SCHEMA, **result.manifest, **dict(manifest_extra or {})},
+    )
+    if device is not None:
+        (d / BUNDLE_LAYOUT["device"]).write_text(
+            yaml.safe_dump(dict(device.raw), sort_keys=False, allow_unicode=True), encoding="utf-8"
+        )
+    if realized is not None:
+        _dump(d / BUNDLE_LAYOUT["realized_device"], realized.to_json())
+    if circuit is not None:
+        ir = circuit.to_ir() if hasattr(circuit, "to_ir") else circuit
+        _dump(d / BUNDLE_LAYOUT["circuit"], ir.to_json())
+    if result.physical_ir_json is not None:
+        (d / BUNDLE_LAYOUT["program"]).write_text(
+            json.dumps(result.physical_ir_json, sort_keys=True, indent=1, ensure_ascii=False),
+            encoding="utf-8",
+        )
+    _dump(d / BUNDLE_LAYOUT["channels"], _channels(result, d))
+    if isinstance(result.events, EventBatch):
+        result.events.save(d / BUNDLE_LAYOUT["events"])
+    (d / BUNDLE_LAYOUT["decoded"]).parent.mkdir(parents=True, exist_ok=True)
+    np.savez_compressed(
+        d / BUNDLE_LAYOUT["decoded"], shot_class=result.decoded.shot_class, bits=result.decoded.bits
+    )
+    summary = {
+        "schema": SCHEMA["results"],
+        "n_shots": result.n_shots,
+        "counts": result.counts,
+        "shot_classes": result.shot_classes,
+        "accepted_fraction": result.accepted_fraction,
+        "exact": result.exact,
+        # 重要性抽樣權重（Σw, Σw²）/ importance weights
+        "weights": None
+        if result.weights is None
+        else {k: list(v) for k, v in sorted(result.weights.items())},
+        **dict(results_extra or {}),
+    }
+    _dump(d / BUNDLE_LAYOUT["results"], summary)
+    with (d / BUNDLE_LAYOUT["provenance"]).open("w", encoding="utf-8") as fh:
+        for t in result.op_traces:
+            line = _clean({"schema": SCHEMA["provenance"], **t.to_json()})
+            fh.write(json.dumps(line, ensure_ascii=False, allow_nan=False) + "\n")
+    if not (d / BUNDLE_LAYOUT["progress"]).exists():  # longrun 自己維護 / longrun maintains its own
+        _dump(
+            d / BUNDLE_LAYOUT["progress"],
+            {"schema": SCHEMA["progress"], "status": "done", "shots_completed": result.n_shots},
+        )
+    with (d / BUNDLE_LAYOUT["log"]).open("w", encoding="utf-8") as fh:
+        for rec in (*_log(result), *log):
+            fh.write(json.dumps(_clean(rec), ensure_ascii=False, sort_keys=True, allow_nan=False) + "\n")
+    return d
+
+
+def read_provenance(path: str | Path) -> tuple[ProvenanceTrace, ...]:
+    """讀取 ``provenance.jsonl`` / read ``provenance.jsonl``."""
+    p = Path(path)
+    if not p.exists():
+        return ()
+    out = []
+    for line in p.read_text(encoding="utf-8").splitlines():
+        if line.strip():
+            doc = json.loads(line)
+            doc.pop("schema", None)
+            out.append(ProvenanceTrace.from_json(doc))
+    return tuple(out)
+
+
+def _is_legacy(d: Path) -> bool:
+    return not (d / BUNDLE_LAYOUT["results"]).exists() and (d / "result.json").exists()
+
+
+def migrate_bundle(path: str | Path) -> Path:
+    """把舊版（無 schema）的 bundle 就地轉成目前的 §21.1 配置 / migrate a legacy bundle in place.
+
+    舊檔案 ``result.json``、``decoded.npz``、``events.npz``、``physical_ir.json`` 轉寫後移除；已是目前
+    版本時不動 / legacy files are rewritten and removed; current bundles are left alone.
+    """
+    from qcsope.results.result import Result
+
+    d = Path(path)
+    if not _is_legacy(d):
+        return d
+    res = _load_legacy(d)
+    old_manifest = json.loads((d / BUNDLE_LAYOUT["manifest"]).read_text(encoding="utf-8"))
+    upgraded = Result(
+        res.decoded,
+        {"schema": RUN_MANIFEST_SCHEMA, **old_manifest},
+        res.events,
+        res.physical_ir_json,
+        res.exact,
+        res.weights,
+        op_traces=res.op_traces,
+    )
+    save_result(
+        upgraded, d, log=[log_entry("info", "migrated from the unversioned bundle layout", "migrate")]
+    )
+    for name in ("result.json", "decoded.npz", "events.npz", "physical_ir.json"):
+        (d / name).unlink(missing_ok=True)
+    return d
+
+
+def _load_legacy(d: Path) -> Result:
+    from qcsope.results.result import Result
+
+    manifest = json.loads((d / "manifest.json").read_text(encoding="utf-8"))
+    summary = json.loads((d / "result.json").read_text(encoding="utf-8"))
+    with np.load(d / "decoded.npz", allow_pickle=False) as z:
+        decoded = DecodedShots(z["shot_class"].astype(np.int8), z["bits"].astype(np.int8))
+    events = EventBatch.load(d / "events.npz") if (d / "events.npz").exists() else None
+    pir_f = d / "physical_ir.json"
+    pir = json.loads(pir_f.read_text(encoding="utf-8")) if pir_f.exists() else None
+    raw_w = summary.get("weights")
+    weights = None if raw_w is None else {k: (float(v[0]), float(v[1])) for k, v in raw_w.items()}
+    return Result(
+        decoded,
+        manifest,
+        events,
+        pir,
+        summary.get("exact"),
+        weights,
+        op_traces=read_provenance(d / "provenance.jsonl"),
+    )
+
+
+def load_result(path: str | Path) -> Result:
+    """讀取 run bundle（舊版自動遷移，不改寫檔案）/ load a run bundle (legacy migrated on the fly)."""
+    from qcsope.results.result import Result
+
+    d = Path(path)
+    if _is_legacy(d):
+        return _load_legacy(d)
+    manifest = json.loads((d / BUNDLE_LAYOUT["manifest"]).read_text(encoding="utf-8"))
+    summary = json.loads((d / BUNDLE_LAYOUT["results"]).read_text(encoding="utf-8"))
+    for name, doc in (("manifest", manifest), ("results", summary)):
+        if not str(doc.get("schema", "")).startswith(SCHEMA[name].rsplit("/", 1)[0] + "/"):
+            raise ValueError(f"{d / BUNDLE_LAYOUT[name]}: schema {doc.get('schema')!r} ≠ {SCHEMA[name]!r}")
+    with np.load(d / BUNDLE_LAYOUT["decoded"], allow_pickle=False) as z:
+        decoded = DecodedShots(z["shot_class"].astype(np.int8), z["bits"].astype(np.int8))
+    ev = d / BUNDLE_LAYOUT["events"]
+    events = EventBatch.load(ev) if ev.exists() else None
+    pf = d / BUNDLE_LAYOUT["program"]
+    pir = json.loads(pf.read_text(encoding="utf-8")) if pf.exists() else None
+    raw_w = summary.get("weights")
+    weights = None if raw_w is None else {k: (float(v[0]), float(v[1])) for k, v in raw_w.items()}
+    return Result(
+        decoded,
+        manifest,
+        events,
+        pir,
+        summary.get("exact"),
+        weights,
+        op_traces=read_provenance(d / BUNDLE_LAYOUT["provenance"]),
+    )

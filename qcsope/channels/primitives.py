@@ -229,6 +229,25 @@ class PreparationInstrument:
         v = np.asarray(psi, dtype=np.complex128)
         return float(np.real(v.conj() @ self.state_given_herald @ v))
 
+    def save_npz(self, path: str | Path) -> Path:
+        """存成 NPZ（ρ、預告機率與 provenance；spec §21.1 ``channels/``）/ save as NPZ."""
+        p = Path(path)
+        p.parent.mkdir(parents=True, exist_ok=True)
+        meta = {
+            "kind": "preparation",
+            "n_qubits": self.n_qubits,
+            "herald_prob": self.herald_prob,
+            "false_herald_fraction": self.false_herald_fraction,
+            "truncated_weight": self.truncated_weight,
+            "herald_patterns": [list(x) for x in self.herald_patterns],
+            "provenance": _provenance_json(self.provenance),
+            "effects": list(self.effects_included),
+            "approximations": [a.to_json() for a in self.approximations],
+            "name": self.name,
+        }
+        np.savez(p, rho=np.asarray(self.state_given_herald), meta=np.array(json.dumps(meta, sort_keys=True)))
+        return p
+
     def preparation_hash(self) -> str:
         return sha256_of(
             {

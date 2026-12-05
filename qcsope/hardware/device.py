@@ -605,6 +605,33 @@ class RealizedDevice:
             payload["environment_injections"] = dict(sorted(self.environment_injections.items()))
         return sha256_of(payload)
 
+    def to_json(self) -> dict[str, Any]:
+        """``realized_device.json``（spec §21.1）：抽樣實體每個元件數值參數的有效值與來源層。
+        ``realized_device.json`` (spec §21.1): every component's effective numeric parameters and their
+        source layers for this sampled instance."""
+        return {
+            "schema": "qcsope.realized_device/0.1",
+            "device_id": self.device.id,
+            "device_hash": self.device.hash(),
+            "realized_hash": self.hash(),
+            "instance_id": self.instance_id,
+            "realize_seed": self.seed,
+            "twin_level": self.twin_level,
+            "calibration_sources": list(self.calibration_sources),
+            "components": {
+                cid: {
+                    name: {
+                        "value_si": r.value_si,
+                        "uncertainty_si": r.uncertainty_si,
+                        "source_layer": r.source_layer,
+                        "source_ref": r.source_ref,
+                    }
+                    for name, r in self.params(cid).items()
+                }
+                for cid in sorted(self.device.components)
+            },
+        }
+
     def manifest_fields(self) -> dict[str, Any]:
         """寫入 run manifest 的裝置欄位（spec §21.1，含 ``twin_level``）。
         Device fields for the run manifest (spec §21.1, including ``twin_level``)."""

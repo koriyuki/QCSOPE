@@ -110,6 +110,15 @@ class Instrument:
             out += np.outer(v, v.conj())
         return out
 
+    def save_npz(self, path: str | Path) -> Path:
+        """存成 NPZ（Choi 矩陣 + provenance；allow_pickle=False，spec §21.1 ``channels/``）。
+        Save as NPZ (Choi matrices + provenance; for the run bundle's ``channels/``)."""
+        from qcsope.channels.primitives import _save_instrument
+
+        p = Path(path)
+        _save_instrument(p, self)
+        return p
+
     def instrument_hash(self) -> str:
         """Kraus 決定的 effect／Choi 與 provenance 的 SHA-256 / hash of the Choi matrices and provenance."""
         h = hashlib.sha256()

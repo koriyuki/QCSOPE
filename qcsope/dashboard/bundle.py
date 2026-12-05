@@ -8,8 +8,13 @@ Writing and reading run bundles (spec §21.1; the subset dashboard v1 uses).
 * ``results.json``（``qcsope.results/0.1``）：計數、機率、shot 分類、信賴區間、理想分布、TVD
 * ``noise_budget.json``（``qcsope.noise_budget/0.1``，選填 / optional）
 * ``failure_rates.json``（``qcsope.failure_rates/0.1``，選填 / optional）
-* CP13（選填 / optional）：``qec.json``、``calibration.json``、``experiments.json``、
-  ``provenance.json``（T2/T3 的近似鏈與丟棄的資訊 / approximation chain and discarded information）
+* CP13（選填 / optional）：``qec.json``、``calibration.json``、``experiments.json``
+* ``Result`` 的 run 另有 spec §21.1 的完整配置（``Result.save``）：``device.qhdl.yaml``、
+  ``realized_device.json``、``circuit.json``、``program.pir.json``、``channels/``、``events/``、
+  ``provenance.jsonl``、``progress.json``、``log.jsonl`` / runs of a ``Result`` also carry the full
+  §21.1 layout written by ``Result.save``.
+* Provenance 頁由 ``provenance.jsonl``（每個邏輯操作一行）或 QEC 的 ``qec.json`` 近似鏈組成，不另存
+  檔案 / the Provenance page is assembled from ``provenance.jsonl`` or the QEC approximation chain.
 
 只用 JSON；NaN / inf 寫成 null / JSON only; NaN and inf are written as null.
 """
@@ -25,7 +30,6 @@ from pathlib import Path
 from typing import Any
 
 import numpy as np
-import yaml
 
 from qcsope.results import Result
 
@@ -50,7 +54,9 @@ SCHEMAS = {
     "experiments": "qcsope.experiments/0.1",
     "provenance": "qcsope.provenance/0.1",
 }
-BUNDLE_FILES = {k: f"{k}.json" for k in SCHEMAS}
+BUNDLE_FILES = {k: f"{k}.json" for k in SCHEMAS} | {"provenance": "provenance.jsonl"}
+#: 由其他文件組成、不能直接寫入的種類 / kinds assembled from other files, never written directly
+_DERIVED = frozenset({"manifest", "results", "provenance"})
 _ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$")
 
 
@@ -152,9 +158,8 @@ def write_run_bundle(
         noise_budget: ``NoiseBudget``（或其 ``to_json()``）/ a noise budget.
         failure_rates: ``fbqc_failure_rates`` 的結果 / output of ``fbqc_failure_rates``.
         model_uncertainty: ``ModelUncertainty``（選填）/ optional model-uncertainty band.
-        extra: 其他文件 ``{kind: doc}``（kind 為 :data:`SCHEMAS` 的鍵）；帶 op trace 的結果（T3）自動
-            寫入 ``provenance`` / more documents; results with op traces (T3) get ``provenance``
-            automatically.
+        extra: 其他文件 ``{kind: doc}``（kind 為 :data:`SCHEMAS` 的鍵，provenance 除外：它來自
+            ``provenance.jsonl``）/ more documents (provenance comes from ``provenance.jsonl``).
         circuit: ``QuantumCircuit`` 或 ``LogicalIR``，寫成 ``circuit.json`` / written as ``circuit.json``.
         device: 已套用 preset／overrides 的 ``Device``，原樣寫成 ``device.qhdl.yaml``（spec §21.1；
             ``load_device`` 讀回得到相同的 device_hash）/ the resolved ``Device`` written as
@@ -169,21 +174,19 @@ def write_run_bundle(
     if not valid_run_id(rid):
         raise ValueError(f"run id 不合法 / invalid run id: {rid!r}")
     out = Path(root) / rid
-    out.mkdir(parents=True, exist_ok=True)
-    manifest = {
-        **result.manifest,
-        "run_id": rid,
-        "name": result.manifest.get("circuit", rid),
-        "created": created.isoformat(),
-        "kind": "run",
-        "status": "done",
-        "source": result.manifest.get("source", "simulation"),
-    }
-    _write(out / BUNDLE_FILES["manifest"], SCHEMAS["manifest"], manifest)
-    _write(
-        out / BUNDLE_FILES["results"],
-        SCHEMAS["results"],
-        _results_doc(result, ideal, success_keys, model_uncertainty),
+    result.save(
+        out,
+        circuit=circuit,
+        device=device,
+        manifest_extra={
+            "run_id": rid,
+            "name": result.manifest.get("circuit", rid),
+            "created": created.isoformat(),
+            "kind": "run",
+            "status": "done",
+            "source": result.manifest.get("source", "simulation"),
+        },
+        results_extra=jsonable(_results_doc(result, ideal, success_keys, model_uncertainty)),
     )
     if noise_budget is not None:
         nb = noise_budget.to_json() if hasattr(noise_budget, "to_json") else dict(noise_budget)
@@ -191,27 +194,13 @@ def write_run_bundle(
     if failure_rates is not None:
         fr = {**failure_rates, "abort_budget": result.manifest.get("abort_budget", {})}
         _write(out / BUNDLE_FILES["failure_rates"], SCHEMAS["failure_rates"], fr)
-    docs = dict(extra or {})
-    if "provenance" not in docs and result.op_traces:
-        from qcsope.dashboard.reports import provenance_doc
-
-        prov = provenance_doc(result)
-        if prov is not None:
-            docs["provenance"] = prov
-    _write_extra(out, docs)
-    if circuit is not None:
-        ir = circuit.to_ir() if hasattr(circuit, "to_ir") else circuit
-        (out / "circuit.json").write_text(json.dumps(ir.to_json(), ensure_ascii=False, indent=1), "utf-8")
-    if device is not None:
-        (out / "device.qhdl.yaml").write_text(
-            yaml.safe_dump(dict(device.raw), sort_keys=False, allow_unicode=True), "utf-8"
-        )
+    _write_extra(out, dict(extra or {}))
     return out
 
 
 def _write_extra(out: Path, docs: Mapping[str, Mapping[str, Any]]) -> None:
     for kind, doc in docs.items():
-        if kind not in SCHEMAS or kind in ("manifest", "results"):
+        if kind not in SCHEMAS or kind in _DERIVED:
             raise ValueError(f"未知的文件種類 / unknown document kind: {kind!r}")
         _write(out / BUNDLE_FILES[kind], SCHEMAS[kind], doc)
 

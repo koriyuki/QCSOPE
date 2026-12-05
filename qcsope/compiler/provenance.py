@@ -130,6 +130,7 @@ def _trace(
     path_id: str,
     instruments: Sequence[Instrument | PreparationInstrument] = (),
     independence: tuple[str, ...] = (),
+    sink: dict[str, Instrument | PreparationInstrument] | None = None,
 ) -> ProvenanceTrace:
     comps = tuple(dict.fromkeys(comps))
     params, effects, fid = _component_parts(rd, comps)
@@ -138,6 +139,9 @@ def _trace(
     for ins in instruments:
         t = ins.trace()
         hashes.extend(h for h in t.instrument_hashes if h not in hashes)
+        if sink is not None:
+            for h in t.instrument_hashes:
+                sink.setdefault(h, ins)
         effects.extend(e for e in t.effects_included if e not in effects)
         seen = {p.path for p in params}
         params.extend(p for p in t.params if p.path not in seen)
@@ -202,6 +206,7 @@ def _mbqc(
     rd: RealizedDevice,
     mods: ModuleInstruments | None,
     independence: tuple[str, ...],
+    sink: dict[str, Instrument | PreparationInstrument] | None = None,
 ) -> list[ProvenanceTrace]:
     mi = mods if mods is not None else ModuleInstruments(rd, known=rd.known())
     out = []
@@ -218,7 +223,7 @@ def _mbqc(
                 instruments.append(mi.fusion(_FUSION_KIND[prim.name]))
         modules = (path.choice.ff_module, path.choice.static_module)
         comps = (*path.components, *(c for c in modules if c in rd.device.components))
-        out.append(_trace(rd, i, op.name, comps, path.id, instruments, independence))
+        out.append(_trace(rd, i, op.name, comps, path.id, instruments, independence, sink))
     return out
 
 
@@ -250,6 +255,7 @@ def op_traces(
     *,
     mods: ModuleInstruments | None = None,
     independence_assumptions: tuple[str, ...] = (),
+    instruments: dict[str, Instrument | PreparationInstrument] | None = None,
 ) -> tuple[ProvenanceTrace, ...]:
     """程式中每個邏輯操作的 trace，參數取自 ``rd``（被模擬的實體或控制系統的模型）。
     One trace per logical op, with parameters taken from ``rd`` (the simulated instance or the model).
@@ -258,6 +264,9 @@ def op_traces(
         mods: MBQC 路線的 instrument 提供者（重用執行時的快取）/ MBQC instrument provider (reuses the
             run's cache).
         independence_assumptions: 執行宣告的獨立性假設（§7.16 規則 5）/ declared assumptions.
+        instruments: 若給定，填入 trace 引用的 instrument（雜湊 → instrument），供 run bundle 的
+            ``channels/``（spec §21.1）/ if given, filled with the instruments the traces cite (hash →
+            instrument) for the run bundle's ``channels/``.
     """
     ind = independence_assumptions
     if isinstance(program, CompiledProgram):
@@ -265,7 +274,7 @@ def op_traces(
     if isinstance(program, PostselectedProgram):
         return tuple(_gate_model(program, rd, ind))
     if isinstance(program, MBQCProgram):
-        return tuple(_mbqc(program, rd, mods, ind))
+        return tuple(_mbqc(program, rd, mods, ind, instruments))
     return tuple(_plugin(program, rd, ind))
 
 

@@ -8,7 +8,7 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any
 
-from qcsope.dashboard.bundle import BUNDLE_FILES, read_json, valid_run_id
+from qcsope.dashboard.bundle import BUNDLE_FILES, SCHEMAS, read_json, valid_run_id
 
 __all__ = ["RunNotFoundError", "RunStore"]
 
@@ -48,16 +48,41 @@ class RunStore:
                     "created": m.get("created", ""),
                     "kind": m.get("kind", "run"),
                     "status": m.get("status", "done"),
-                    "has": sorted(k for k, fn in BUNDLE_FILES.items() if (d / fn).is_file()),
+                    "has": self._has(d),
                 }
             )
         return sorted(out, key=lambda r: (str(r["created"]), r["id"]), reverse=True)
+
+    @staticmethod
+    def _has(d: Path) -> list[str]:
+        has = {k for k, fn in BUNDLE_FILES.items() if k != "provenance" and (d / fn).is_file()}
+        prov = d / BUNDLE_FILES["provenance"]
+        if (prov.is_file() and prov.stat().st_size > 0) or "qec" in has:
+            has.add("provenance")
+        return sorted(has)
 
     def document(self, run_id: str, kind: str) -> dict[str, Any]:
         """讀取 manifest / results / noise_budget / failure_rates / read one bundle document."""
         if kind not in BUNDLE_FILES:
             raise RunNotFoundError(kind)
-        f = self._dir(run_id) / BUNDLE_FILES[kind]
+        d = self._dir(run_id)
+        if kind == "provenance":
+            return self._provenance(d, run_id)
+        f = d / BUNDLE_FILES[kind]
         if not f.is_file():
             raise RunNotFoundError(f"{run_id}/{kind}")
         return read_json(f)
+
+    def _provenance(self, d: Path, run_id: str) -> dict[str, Any]:
+        """Provenance 頁：``provenance.jsonl`` 的 trace，或 QEC 記憶實驗的近似鏈（spec §20.2）。
+        Provenance page: the traces of ``provenance.jsonl`` or the QEC memory approximation chain."""
+        from qcsope.dashboard.reports import qec_provenance_doc, traces_provenance_doc
+        from qcsope.results.bundle import read_provenance
+
+        man = read_json(d / BUNDLE_FILES["manifest"])
+        doc = traces_provenance_doc(read_provenance(d / BUNDLE_FILES["provenance"]), man.get("tier"))
+        if doc is None and (d / BUNDLE_FILES["qec"]).is_file():
+            doc = qec_provenance_doc(read_json(d / BUNDLE_FILES["qec"]))
+        if doc is None:
+            raise RunNotFoundError(f"{run_id}/provenance")
+        return {"schema": SCHEMAS["provenance"], **doc}

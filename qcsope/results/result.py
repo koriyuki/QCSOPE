@@ -7,7 +7,6 @@ fidelity / TVD.
 
 from __future__ import annotations
 
-import json
 import math
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
@@ -16,7 +15,7 @@ from typing import TYPE_CHECKING, Any
 
 import numpy as np
 
-from qcsope.provenance.trace import ProvenanceTrace
+from qcsope.provenance.trace import ProvenanceTrace, summarize_traces
 from qcsope.results.decode import SHOT_CLASSES, DecodedShots
 from qcsope.results.events import EventBatch
 
@@ -240,6 +239,10 @@ class Result:
     #: 產生此結果的後端與電路（後端提供；``tomography``、``noise_budget`` 需要）/ backend and circuit
     #: behind this result (set by the backend; needed by ``tomography`` and ``noise_budget``).
     origin: RunOrigin | None = field(default=None, repr=False, compare=False)
+    #: trace 引用的萃取 instrument（雜湊 → instrument，帶 ``save_npz``），寫入 bundle 的 ``channels/``
+    #: / extracted instruments cited by the traces (hash → instrument with ``save_npz``), written to
+    #: the bundle's ``channels/``.
+    instruments: Mapping[str, Any] = field(default_factory=dict, repr=False, compare=False)
 
     # -- reports (spec §13.3) --------------------------------------------------------------------
     @property
@@ -356,19 +359,7 @@ class Result:
 
     def trace_summary(self) -> dict[str, Any]:
         """所有 trace 的元件、效應與各層丟棄的資訊 / components, effects and discarded info per tier."""
-        comps: set[str] = set()
-        effects: set[str] = set()
-        discarded: dict[str, set[str]] = {}
-        for t in self.op_traces:
-            comps.update(t.components)
-            effects.update(t.effects_included)
-            for a in t.approximations:
-                discarded.setdefault(f"{a.from_tier}→{a.to_tier}", set()).update(a.discarded)
-        return {
-            "components": sorted(comps),
-            "effects_included": sorted(effects),
-            "discarded": {k: sorted(v) for k, v in discarded.items()},
-        }
+        return summarize_traces(self.op_traces)
 
     # -- counts ----------------------------------------------------------------------------------
     @property
@@ -558,65 +549,36 @@ class Result:
         return self._bootstrap(lambda p: total_variation(p, ref))
 
     # -- persistence -----------------------------------------------------------------------------
-    def save(self, path: str | Path) -> Path:
-        """存成 run bundle 目錄 / save as a run-bundle directory."""
-        d = Path(path)
-        d.mkdir(parents=True, exist_ok=True)
-        (d / "manifest.json").write_text(
-            json.dumps(self.manifest, indent=1, sort_keys=True, ensure_ascii=False, default=str),
-            encoding="utf-8",
+    def save(
+        self,
+        path: str | Path,
+        *,
+        circuit: Any = None,
+        device: Any = None,
+        realized: Any = None,
+        manifest_extra: Mapping[str, Any] | None = None,
+        results_extra: Mapping[str, Any] | None = None,
+    ) -> Path:
+        """存成 spec §21.1 的 run bundle 目錄（見 :mod:`qcsope.results.bundle`）。
+        Save as a §21.1 run-bundle directory (see :mod:`qcsope.results.bundle`)."""
+        from qcsope.results.bundle import save_result
+
+        return save_result(
+            self,
+            path,
+            circuit=circuit,
+            device=device,
+            realized=realized,
+            manifest_extra=manifest_extra,
+            results_extra=results_extra,
         )
-        summary = {
-            "counts": self.counts,
-            "shot_classes": self.shot_classes,
-            "accepted_fraction": self.accepted_fraction,
-            "exact": self.exact,
-            # 重要性抽樣權重（Σw, Σw²）/ importance weights
-            "weights": None
-            if self.weights is None
-            else {k: list(v) for k, v in sorted(self.weights.items())},
-        }
-        (d / "result.json").write_text(json.dumps(summary, indent=1, sort_keys=True), encoding="utf-8")
-        np.savez_compressed(d / "decoded.npz", shot_class=self.decoded.shot_class, bits=self.decoded.bits)
-        if self.events is not None:
-            self.events.save(d / "events.npz")
-        if self.physical_ir_json is not None:
-            (d / "physical_ir.json").write_text(
-                json.dumps(self.physical_ir_json, indent=1, sort_keys=True), encoding="utf-8"
-            )
-        if self.op_traces:
-            with (d / "provenance.jsonl").open("w", encoding="utf-8") as fh:
-                for t in self.op_traces:
-                    fh.write(json.dumps(t.to_json(), ensure_ascii=False, default=str) + "\n")
-        return d
 
     @staticmethod
     def load(path: str | Path) -> Result:
-        """讀取 run bundle / load a run bundle."""
-        d = Path(path)
-        manifest = json.loads((d / "manifest.json").read_text(encoding="utf-8"))
-        summary = json.loads((d / "result.json").read_text(encoding="utf-8"))
-        with np.load(d / "decoded.npz", allow_pickle=False) as z:
-            decoded = DecodedShots(z["shot_class"].astype(np.int8), z["bits"].astype(np.int8))
-        events = EventBatch.load(d / "events.npz") if (d / "events.npz").exists() else None
-        pir = (
-            json.loads((d / "physical_ir.json").read_text(encoding="utf-8"))
-            if (d / "physical_ir.json").exists()
-            else None
-        )
-        prov = d / "provenance.jsonl"
-        traces = (
-            tuple(
-                ProvenanceTrace.from_json(json.loads(line))
-                for line in prov.read_text(encoding="utf-8").splitlines()
-                if line.strip()
-            )
-            if prov.exists()
-            else ()
-        )
-        raw_w = summary.get("weights")
-        weights = None if raw_w is None else {k: (float(v[0]), float(v[1])) for k, v in raw_w.items()}
-        return Result(decoded, manifest, events, pir, summary.get("exact"), weights, op_traces=traces)
+        """讀取 run bundle（舊版配置自動遷移）/ load a run bundle (legacy layout migrated)."""
+        from qcsope.results.bundle import load_result
+
+        return load_result(path)
 
 
 def _seed(seed: int | None, origin: RunOrigin) -> int:

@@ -16,6 +16,7 @@ from typing import Any
 import numpy as np
 
 from qcsope.hardware import RealizedDevice
+from qcsope.provenance.trace import ProvenanceTrace, summarize_traces
 from qcsope.results import Result
 
 __all__ = [
@@ -24,6 +25,7 @@ __all__ = [
     "provenance_doc",
     "qec_doc",
     "qec_provenance_doc",
+    "traces_provenance_doc",
 ]
 
 
@@ -149,15 +151,20 @@ def qec_provenance_doc(qec: Mapping[str, Any]) -> dict[str, Any]:
 
 # ------------------------------------------------------------------------------------- provenance
 def provenance_doc(result: Result) -> dict[str, Any] | None:
-    """T3（或任何帶 op trace 的）結果的 provenance；沒有 trace 時回傳 None。
-    Provenance of a result with op traces (T3); None when there are none."""
-    if not result.op_traces:
+    """帶 op trace 的結果的 Provenance 頁資料；沒有 trace 時回傳 None。
+    Provenance-page data of a result with op traces; None when there are none."""
+    return traces_provenance_doc(result.op_traces, result.manifest.get("tier"))
+
+
+def traces_provenance_doc(traces: Sequence[ProvenanceTrace], tier: Any) -> dict[str, Any] | None:
+    """由 ``provenance.jsonl`` 的 trace 組出 Provenance 頁資料 / Provenance-page data from the traces."""
+    if not traces:
         return None
     return {
-        "tier": result.manifest.get("tier"),
-        "traces": [t.to_json() for t in result.op_traces],
+        "tier": tier,
+        "traces": [t.to_json() for t in traces],
         "approximations": [],
-        "summary": result.trace_summary(),
+        "summary": summarize_traces(traces),
     }
 
 

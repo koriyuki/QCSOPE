@@ -37,6 +37,7 @@ from __future__ import annotations
 import hashlib
 import json
 import math
+import time
 from collections.abc import Mapping, Sequence
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
@@ -49,8 +50,8 @@ from qcsope.engines.t3.pauli import PauliChannel
 from qcsope.frontend.ir import LogicalIR, LogicalOp
 from qcsope.hardware import RealizedDevice
 from qcsope.logical.lowering import lower_ir, op_cost
+from qcsope.provenance.manifest import run_manifest
 from qcsope.provenance.trace import ApproximationStep, ProvenanceTrace
-from qcsope.provenance.version import qcsope_version
 from qcsope.provenance.vocabulary import check_effects
 from qcsope.qec.decoders import Decoder, MWPMDecoder, UnionFindDecoder
 from qcsope.qec.experiment import (
@@ -421,10 +422,16 @@ def _times(cycle: float, d: int) -> dict[str, float]:
 
 # ------------------------------------------------------------------------------ run bundles
 def _save_bundle(
-    root: Path, manifest: Mapping[str, Any], payload: Mapping[str, Any], trace: Sequence[ApproximationStep]
+    root: Path,
+    manifest: Mapping[str, Any],
+    payload: Mapping[str, Any],
+    trace: Sequence[ApproximationStep],
+    device: RealizedDevice,
 ) -> str:
+    # bundle id 只依物理設定（不含執行環境與時間）/ the id depends on the physical setup only
+    volatile = {"wall_time_s", "git_commit", "python", "numpy", "platform"}
     key = json.dumps(
-        {k: manifest[k] for k in sorted(manifest) if k != "wall_time_s"}, sort_keys=True, default=str
+        {k: manifest[k] for k in sorted(manifest) if k not in volatile}, sort_keys=True, default=str
     )
     bid = "qec-" + hashlib.sha256(key.encode("utf-8")).hexdigest()[:16]
     d = root / bid
@@ -434,9 +441,24 @@ def _save_bundle(
         encoding="utf-8",
     )
     (d / "qec" / "memory.json").write_text(json.dumps(payload, indent=1, sort_keys=True), encoding="utf-8")
-    with (d / "provenance.jsonl").open("w", encoding="utf-8") as fh:
-        for step in trace:
-            fh.write(json.dumps(step.to_json(), ensure_ascii=False) + "\n")
+    # spec §21.1：provenance.jsonl 每行一個 ProvenanceTrace；記憶實驗本身是一個操作（近似鏈 physics → T2）
+    # one ProvenanceTrace per line; the memory experiment is the one operation (chain physics → T2)
+    t = ProvenanceTrace(
+        None,
+        "fbqc_memory",
+        (),
+        f"fbqc_memory:{manifest.get('resource')}:d{manifest.get('d')}",
+        (),
+        (),
+        (),
+        (),
+        tuple(trace),
+        (),
+        device.twin_level,
+        dict(device.device.fidelity_levels()),
+    )
+    line = {"schema": "qcsope.provenance_trace/0.1", **t.to_json()}
+    (d / "provenance.jsonl").write_text(json.dumps(line, ensure_ascii=False) + "\n", encoding="utf-8")
     return bid
 
 
@@ -461,16 +483,15 @@ def _bundle(
     decoder: Decoder,
     seed: int,
     fusion_kind: str,
+    wall_time_s: float,
+    layer_period_s: float,
 ) -> tuple[str, Estimate]:
     ps, ds = s.spatial()
     k = int(np.sum(ps | ds))
     p_l = Estimate.proportion(k, s.shots)
     pe, pf = s.lattice_model.marginals()
     manifest = {
-        "schema": "qcsope.run_manifest/0.1",
         **device.manifest_fields(),
-        "qcsope_version": qcsope_version(),
-        "source": "simulation",
         "tier": "T2",
         "abstraction_level": "syndrome",
         "experiment": "fbqc_memory",
@@ -483,6 +504,9 @@ def _bundle(
         "shots_requested": s.shots,
         "shots_completed": s.shots,
         "warnings": [],
+        "wall_time_s": wall_time_s,
+        # 每個 shot 一層一個 pump 週期 / one pump period per layer per shot
+        "simulated_machine_time_s": s.shots * lattice.rounds * layer_period_s,
     }
     payload = {
         "schema": "qcsope.qec_memory/0.1",
@@ -493,7 +517,7 @@ def _bundle(
         "decoder_latency": s.latency.to_json(),
         "lattice": lattice.summary(),
     }
-    return _save_bundle(root, manifest, payload, s.lattice_model.trace), p_l
+    return _save_bundle(root, run_manifest(manifest), payload, s.lattice_model.trace, device), p_l
 
 
 # ------------------------------------------------------------------------------ build
@@ -602,10 +626,13 @@ def build_logical_error_model(
     root = Path(run_dir)
     lat = build_fbqc_lattice(d, d, resource)
     lat2 = build_fbqc_lattice(d + 2, d + 2, resource)
+    t0 = time.perf_counter()
     s1 = logical_failure_samples(lat, mdl, dec, shots, rng)
+    w1 = time.perf_counter() - t0
     s2 = logical_failure_samples(lat2, mdl, dec, shots, rng)
-    b1, pl1 = _bundle(root, device, s1, lat, dec, seed, fusion_kind)
-    b2, pl2 = _bundle(root, device, s2, lat2, dec, seed, fusion_kind)
+    w2 = time.perf_counter() - t0 - w1
+    b1, pl1 = _bundle(root, device, s1, lat, dec, seed, fusion_kind, w1, mdl.layer_period_s)
+    b2, pl2 = _bundle(root, device, s2, lat2, dec, seed, fusion_kind, w2, mdl.layer_period_s)
     pe, pf = s1.lattice_model.marginals()
     verdict = threshold_verdict({d: pl1, d + 2: pl2}, float(pe.mean()), (d, d + 2))
 

@@ -36,7 +36,7 @@ def write_demo_runs(root: str | Path, progress: Callable[[str], None] | None = N
     from qcsope.calibration import run_calibration
     from qcsope.compiler.compile import CompileOptions
     from qcsope.dashboard.bundle import write_document_bundle, write_run_bundle
-    from qcsope.dashboard.reports import calibration_report, experiments_doc, qec_doc, qec_provenance_doc
+    from qcsope.dashboard.reports import calibration_report, experiments_doc, qec_doc
     from qcsope.experiment.presets import device_path, run_preset
     from qcsope.frontend import QuantumCircuit
     from qcsope.hardware import load_device
@@ -86,7 +86,7 @@ def write_demo_runs(root: str | Path, progress: Callable[[str], None] | None = N
         "qec-p2",
         "qec",
         {**rd.manifest_fields(), "tier": "T2", "abstraction_level": "syndrome"},
-        {"qec": q, "provenance": qec_provenance_doc(q)},
+        {"qec": q},
         name="qec memory d=3",
     )
 
