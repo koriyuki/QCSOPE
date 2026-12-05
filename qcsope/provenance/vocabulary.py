@@ -56,6 +56,8 @@ _BUILTIN_EFFECTS: frozenset[str] = frozenset(
         "spin_dephasing",
         "spin_rotation_jitter",
         "selection_rule_error",
+        # 馬達旋轉台（spec v0.2.3 §6.5 規則 3）/ motorized rotation stage (spec v0.2.3)
+        "stage_positioning_error",
     }
 )
 
