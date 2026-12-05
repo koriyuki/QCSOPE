@@ -4,8 +4,8 @@
 
 | 欄位 Field | 值 Value |
 |---|---|
-| 文件版本 Document version | 0.2.1 (EDR-2026-001 amendment, see §27.G) |
-| 日期 Date | 2026-12-04 |
+| 文件版本 Document version | 0.2.2 (environment correlation-time amendment, see §27.G) |
+| 日期 Date | 2026-12-05 |
 | 狀態 Status | 待審核 Under review |
 | 授權 License | MIT |
 | Repo | https://github.com/koriyuki/QCSOPE |
@@ -464,8 +464,10 @@ device:
   description: "Small FBQC machine for CP8-CP13"
 
 environment:
-  room_temperature: {value: 293.15, unit: K, fluctuation_std: {value: 0.2, unit: K}}
-  chip_temperature: {value: 298.15, unit: K, stabilization: tec, residual_std: {value: 1.0, unit: mK}}
+  room_temperature: {value: 293.15, unit: K, fluctuation_std: {value: 0.2, unit: K},
+                     correlation_time: {value: 600, unit: s}}     # OU τ_corr (§7.14); default 600 s
+  chip_temperature: {value: 298.15, unit: K, stabilization: tec, residual_std: {value: 1.0, unit: mK},
+                     correlation_time: {value: 60, unit: s}}      # OU τ_corr (§7.14); default 60 s
   cryostat:
     epsilon: {value: 1.5, unit: K}     # T_cryo = 0 K + epsilon  (user knob)
   vibration:
@@ -960,6 +962,10 @@ Vibration: phase noise φ_vib(t) with PSD S(f) ∝ 1/f in band, scaled to amplit
 Air index (free space): Ciddor(λ, P, T, RH, CO2)
 EnvironmentState(t) is sampled once per shot batch (slow drift) and per slot (fast noise) as configured.
 ```
+
+**[中]** OU 參數對應 QHDL `environment`：平均 = `value`；σ = `chip_temperature.residual_std` / `room_temperature.fluctuation_std`；τ_corr = 各自的 `correlation_time`（時間量）。`correlation_time` 為選填；未給時使用預設值 晶片 60 s、室溫 600 s（§7.16 表「s–min」範圍內），且所用預設值 MUST 記錄在 provenance 的 assumptions 中。`correlation_time` MUST 為正，否則拋出 PHYS-E001（與振動頻帶無效相同）。
+
+**[EN]** OU parameters map to QHDL `environment`: mean = `value`; σ = `chip_temperature.residual_std` / `room_temperature.fluctuation_std`; τ_corr = the respective `correlation_time` (a time quantity). `correlation_time` is optional; when absent the defaults are 60 s (chip) and 600 s (room), within the §7.16 "s–min" range, and the default used MUST be recorded in the provenance assumptions. `correlation_time` MUST be positive, otherwise PHYS-E001 is raised (as for an invalid vibration band).
 
 ### 7.15 古典時序電子學 · Classical Timing Electronics
 
@@ -3036,6 +3042,7 @@ Fiber delay           L = c Δt / n_g
 | 版本 Version | 日期 Date | 變更 Changes |
 |---|---|---|
 | 0.1.0 | 2026-11-28 | 初版 · initial draft |
+| 0.2.2 | 2026-12-05 | 環境溫度 OU 相關時間 QHDL 鍵 `correlation_time`（§6.2 範例、§7.14；預設 晶片 60 s、室溫 600 s，記錄於 provenance） · QHDL key `correlation_time` for the chip/room temperature OU processes (defaults 60 s / 600 s, recorded in provenance) |
 | 0.2.1 | 2026-12-04 | 工程缺失書 EDR-2026-001 第 5 章修憲 · EDR-2026-001 ch. 5 amendment: 第 6 層暫態 `experiment` 狀態層（D23、§6.3 規則 7、§18 注入契約與 manifest、E1–E8 必經模擬引擎、§23.1、§23.4 拆分 `experiment.core` / `experiment.presets` 且無 `ignore_imports`、§27.B EXP-E001–E004）；plugin 命名空間效應詞彙（§5.5、§27.H）；量子點自旋源詞彙 `spin_dephasing`、`spin_rotation_jitter`、`selection_rule_error`（§27.H） · transient experiment layer, plug-in namespaced vocabulary, QD spin-source terms |
 | 0.2.0 | 2026-11-28 | 依審核意見 1 修訂 · revised per review 1: 真實硬體路線圖 CP17–CP19 與整合層（§1.2、§12.6）；V1/V2/V3 Digital Twin（§4.5）；QHDL 五層狀態（§6.1、§6.3）；Physical Provenance Trace（P9、§4.3、§9.5）；環境相關性與記憶效應（P10、§7.16、§9.6、§14.2）；Instrument CP-TNI/TP 條件修正（§9.2、§9.3）；硬體感知成本模型（§10.6）；B1/P1 角色（§5.3.1）；模型適用範圍與不確定度（P11、§7.17）；跨架構 plugin（§5.5） · real-hardware roadmap and integration layer, digital-twin levels, five-layer QHDL state, provenance trace, correlated noise, instrument CP-TNI/TP fix, cost model, B1/P1 roles, validity domains, cross-architecture plug-ins |
 
