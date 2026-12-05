@@ -23,6 +23,7 @@ __all__ = [
     "ideal_cz",
     "ideal_distribution",
     "ideal_measurement_effects",
+    "ideal_mzi_unitary",
     "ideal_output_state",
     "ideal_type_ii_fusion_effects",
 ]
@@ -185,6 +186,16 @@ def ideal_measurement_effects(theta: float, phi: float) -> dict[str, ComplexMatr
     e0 = np.outer(psi, psi.conj())
     zero = np.zeros((2, 2), dtype=np.complex128)
     return {"0": e0, "1": np.eye(2, dtype=np.complex128) - e0, "erased": zero, "invalid": zero.copy()}
+
+
+def ideal_mzi_unitary(phi_int: float, phi_ext: float) -> ComplexMatrix:
+    """理想 MZI（兩個 50:50 耦合器 B = [[1, i], [i, 1]]/√2）：diag(e^{iφ_ext}, 1)·B·diag(e^{iφ_int}, 1)·B。
+    Ideal MZI with two 50:50 couplers: diag(e^{iφ_ext}, 1)·B·diag(e^{iφ_int}, 1)·B."""
+    b = np.array([[1, 1j], [1j, 1]], dtype=np.complex128) / math.sqrt(2.0)
+    out: ComplexMatrix = (
+        np.diag([np.exp(1j * phi_ext), 1.0]) @ b @ np.diag([np.exp(1j * phi_int), 1.0]) @ b
+    ).astype(np.complex128)
+    return out
 
 
 def bell_state(xx: int, zz: int) -> NDArray[np.complex128]:
