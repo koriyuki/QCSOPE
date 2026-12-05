@@ -119,7 +119,15 @@ def cases_frame_inject(rng: np.random.Generator) -> list[Case]:
         x, z, e = _frames(rng, n, w)
         probs = rng.uniform(0, 0.3, size=(n, 4))
         probs[0] = (0.0, 0.0, 0.0, 0.0) if n > 1 else probs[0]
-        out.append([("x", x), ("z", z), ("e", e), ("probs", probs), ("rand", rng.random((n, 64 * w, 4)))])
+        out.append(
+            [
+                ("x", x),
+                ("z", z),
+                ("e", e),
+                ("probs", probs),
+                ("rand", rng.integers(0, 2**64, size=(n, w, 4), dtype=np.uint64)),
+            ]
+        )
     return out
 
 
@@ -189,6 +197,73 @@ def cases_lindblad(rng: np.random.Generator) -> list[Case]:
     return out
 
 
+def cases_sellmeier(rng: np.random.Generator) -> list[Case]:
+    # 熔融石英（Malitson 1965）與隨機係數 / fused silica and random coefficients
+    silica = (np.array([0.6961663, 0.4079426, 0.8974794]), np.array([0.0684043, 0.1162414, 9.896161]) ** 2)
+    out: list[Case] = [[("lam_um", np.linspace(0.4, 1.6, 7)), ("b", silica[0]), ("c", silica[1])]]
+    out.append([("lam_um", np.array([0.925])), ("b", np.zeros(0)), ("c", np.zeros(0))])
+    for j in (1, 2, 3):
+        out.append(
+            [
+                ("lam_um", rng.uniform(0.5, 2.0, size=5)),
+                ("b", rng.uniform(0.1, 2.0, size=j)),
+                ("c", rng.uniform(0.0, 0.1, size=j)),
+            ]
+        )
+    return out
+
+
+def _contraction(rng: np.random.Generator, m: int, scale: float) -> np.ndarray:
+    a = _crand(rng, m, m)
+    return np.asarray(scale * a / np.linalg.norm(a, 2), dtype=np.complex128)
+
+
+def cases_dilate(rng: np.random.Generator) -> list[Case]:
+    out: list[Case] = [[("s", np.zeros((1, 1), dtype=np.complex128))]]
+    q, _ = np.linalg.qr(_crand(rng, 3, 3))
+    out.append([("s", np.asarray(q, dtype=np.complex128))])  # 么正 / unitary
+    for m, sc in ((1, 0.5), (2, 0.9), (4, 0.7), (5, 1.0)):
+        out.append([("s", _contraction(rng, m, sc))])
+    return out
+
+
+def cases_fock(rng: np.random.Generator) -> list[Case]:
+    out: list[Case] = []
+    for m, s in ((2, (1, 1)), (3, (1, 1, 1)), (3, (2, 0, 1)), (4, (0, 2, 0, 1))):
+        q, _ = np.linalg.qr(_crand(rng, m, m))
+        n = sum(s)
+        outs = [t for t in np.ndindex(*(n + 1,) * m) if sum(t) == n]
+        outs.append(tuple([n + 1] + [0] * (m - 1)))  # 光子數不同 → 0 / wrong photon number
+        out.append([("u", np.asarray(q, dtype=np.complex128)), ("s", np.array(s, dtype=np.int64)),
+                    ("outs", np.array(outs, dtype=np.int64))])  # fmt: skip
+    return out
+
+
+def _tableau(rng: np.random.Generator, n: int) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    w = (n + 63) // 64
+    words = [rng.integers(0, 2**64, size=(2 * n, w), dtype=np.uint64) for _ in range(2)]
+    mask = np.uint64((1 << (n % 64)) - 1) if n % 64 else np.uint64(2**64 - 1)
+    for a in words:
+        a[:, -1] &= mask
+    return words[0], words[1], rng.integers(0, 2, size=2 * n, dtype=np.uint64)
+
+
+def cases_tableau_1q(rng: np.random.Generator) -> list[Case]:
+    out: list[Case] = []
+    for n, q in ((1, 0), (3, 2), (70, 65), (130, 3)):
+        xs, zs, r = _tableau(rng, n)
+        out.append([("xs", xs), ("zs", zs), ("r", r), ("q", np.int64(q))])
+    return out
+
+
+def cases_tableau_cz(rng: np.random.Generator) -> list[Case]:
+    out: list[Case] = []
+    for n, a, b in ((2, 0, 1), (3, 2, 0), (70, 1, 66), (130, 129, 64)):
+        xs, zs, r = _tableau(rng, n)
+        out.append([("xs", xs), ("zs", zs), ("r", r), ("a", np.int64(a)), ("b", np.int64(b))])
+    return out
+
+
 GENERATORS: dict[str, Callable[[np.random.Generator], list[Case]]] = {
     "permanent_glynn": cases_permanent,
     "permanent_ryser": cases_ryser,
@@ -200,10 +275,22 @@ GENERATORS: dict[str, Callable[[np.random.Generator], list[Case]]] = {
     "frame_inject": cases_frame_inject,
     "uf_decode": cases_uf,
     "lindblad_rhs": cases_lindblad,
+    "sellmeier_n": cases_sellmeier,
+    "dilate_lossy": cases_dilate,
+    "fock_amplitudes": cases_fock,
+    "tableau_h": cases_tableau_1q,
+    "tableau_s": cases_tableau_1q,
+    "tableau_cz": cases_tableau_cz,
 }
 
 #: 就地 kernel：輸出為前幾個參數 / in-place kernels: outputs are the leading arguments
-IN_PLACE: dict[str, int] = {"frame_cz_layer": 2, "frame_inject": 3}
+IN_PLACE: dict[str, int] = {
+    "frame_cz_layer": 2,
+    "frame_inject": 3,
+    "tableau_h": 3,
+    "tableau_s": 3,
+    "tableau_cz": 3,
+}
 
 
 def run_case(fn: Callable[..., Any], name: str, args: list[Any]) -> list[np.ndarray]:

@@ -18,6 +18,7 @@ import numpy as np
 from numpy.typing import NDArray
 
 from qcsope.errors import PhysicsError
+from qcsope.kernels.optics import dilate_lossy
 
 __all__ = ["dilate", "max_singular_value", "survival_probabilities", "unitarity_error"]
 
@@ -52,16 +53,9 @@ def dilate(s: ComplexArray, tol: float = 1e-12) -> ComplexArray:
             f"模式轉換矩陣不是收縮（σ_max = {smax:.6g} > 1），違反能量守恆",
             f"mode-transfer matrix is not a contraction (σ_max = {smax:.6g} > 1); violates energy conservation",
         )
-    # 以 SVD 建構，使近乎么正的 S 也得到機器精度的么正 U（避免 √(I − SS†) 的捨入放大）。
-    # Built from the SVD so that a nearly unitary S still gives U unitary to machine precision
-    # (avoids round-off amplification in √(I − SS†)).
-    w, sig, vh = np.linalg.svd(sq)
-    sig = np.clip(sig, 0.0, 1.0)
-    d = np.sqrt(np.clip(1.0 - sig * sig, 0.0, None))
-    v = vh.conj().T
-    top = np.hstack([sq, (w * d) @ w.conj().T])
-    bottom = np.hstack([(v * d) @ v.conj().T, -sq.conj().T])
-    out: ComplexArray = np.vstack([top, bottom])
+    # 數值核心在 kernel（SVD 建構，近乎么正的 S 也得到機器精度的么正 U）/ the numerical core is the
+    # dilate_lossy kernel (SVD-based, so a nearly unitary S still gives a unitary U)
+    out: ComplexArray = dilate_lossy(sq.astype(np.complex128))
     return out
 
 

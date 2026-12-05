@@ -190,33 +190,47 @@ void frame_cz_layer(UArr x, UArr z, const IArr &pairs_in) {
   }
 }
 
-void frame_inject(UArr x, UArr z, UArr e, const FArr &probs_in, const FArr &rand_in) {
+// SplitMix64 finalizer (Steele, Lea & Flood 2014); unsigned arithmetic wraps mod 2^64.
+inline std::uint64_t splitmix64(std::uint64_t v) {
+  v = (v ^ (v >> 30)) * 0xBF58476D1CE4E5B9ULL;
+  v = (v ^ (v >> 27)) * 0x94D049BB133111EBULL;
+  return v ^ (v >> 31);
+}
+
+void frame_inject(UArr x, UArr z, UArr e, const FArr &probs_in, const UArr &rand_in) {
   check_frame(x, "X");
   check_frame(z, "Z");
   check_frame(e, "E");
   const py::ssize_t n = x.shape(0), w = x.shape(1);
   if (probs_in.size() != 4 * n) throw py::value_error("probs must be f64[n, 4]");
-  if (rand_in.size() != n * 64 * w * 4) throw py::value_error("rand must be f64[n, 64w, 4]");
+  if (rand_in.ndim() != 3 || rand_in.shape(0) != n || rand_in.shape(1) != w || rand_in.shape(2) != 4)
+    throw py::value_error("rand must be u64[n, w, 4]");
   auto X = x.mutable_unchecked<2>();
   auto Z = z.mutable_unchecked<2>();
   auto E = e.mutable_unchecked<2>();
+  auto K = rand_in.unchecked<3>();
   const double *pr = probs_in.data();
-  const double *u = rand_in.data();
+  const std::uint64_t gamma = 0x9E3779B97F4A7C15ULL;
+  const double scale = 1.0 / 9007199254740992.0;  // 2^-53
   for (py::ssize_t i = 0; i < n; ++i) {
     const double px = pr[4 * i], py_ = pr[4 * i + 1], pz = pr[4 * i + 2], pe = pr[4 * i + 3];
     const double cxy = px + py_, cxyz = (px + py_) + pz;
-    for (py::ssize_t s = 0; s < 64 * w; ++s) {
-      const double *v = u + ((i * 64 * w) + s) * 4;
-      const bool is_x = v[0] < px;
-      const bool is_y = v[0] >= px && v[0] < cxy;
-      const bool is_z = v[0] >= cxy && v[0] < cxyz;
-      const bool hit = v[1] < pe;
-      const bool fx = (is_x || is_y) != (hit && v[2] < 0.5);
-      const bool fz = (is_z || is_y) != (hit && v[3] < 0.5);
-      const std::uint64_t bit = std::uint64_t(1) << (s % 64);
-      if (fx) X(i, s / 64) ^= bit;
-      if (fz) Z(i, s / 64) ^= bit;
-      if (hit) E(i, s / 64) |= bit;
+    for (py::ssize_t j = 0; j < w; ++j) {
+      for (std::uint64_t b = 0; b < 64; ++b) {
+        double v[4];
+        for (int k = 0; k < 4; ++k)
+          v[k] = static_cast<double>(splitmix64(K(i, j, k) + (b + 1) * gamma) >> 11) * scale;
+        const bool is_x = v[0] < px;
+        const bool is_y = v[0] >= px && v[0] < cxy;
+        const bool is_z = v[0] >= cxy && v[0] < cxyz;
+        const bool hit = v[1] < pe;
+        const bool fx = (is_x || is_y) != (hit && v[2] < 0.5);
+        const bool fz = (is_z || is_y) != (hit && v[3] < 0.5);
+        const std::uint64_t bit = std::uint64_t(1) << b;
+        if (fx) X(i, j) ^= bit;
+        if (fz) Z(i, j) ^= bit;
+        if (hit) E(i, j) |= bit;
+      }
     }
   }
 }

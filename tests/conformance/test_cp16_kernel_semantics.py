@@ -97,7 +97,7 @@ def test_cp16_frame_inject_statistics() -> None:
     x = np.zeros((n, w), dtype=np.uint64)
     z, e = x.copy(), x.copy()
     probs = np.array([[0.1, 0.05, 0.2, 0.0], [0.0, 0.0, 0.0, 0.4]])
-    frame_inject(x, z, e, probs, rng.random((n, 64 * w, 4)))
+    frame_inject(x, z, e, probs, rng.integers(0, 2**64, size=(n, w, 4), dtype=np.uint64))
     s = 64 * w
     bx, bz, be = (unpack_bits(v, s) for v in (x, z, e))
     assert abs(bx[0].mean() - 0.15) < 0.01
