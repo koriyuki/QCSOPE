@@ -618,7 +618,7 @@ def _self_consistent(
             break
         buf = new
     lem = lattice_model(lattice, model, buf, correlated=correlated)
-    spread = float(buf.max() - buf.min())
+    spread = float(np.max(buf) - np.min(buf))
     step = ApproximationStep(
         "T2",
         "T2",

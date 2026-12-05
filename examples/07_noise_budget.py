@@ -14,6 +14,7 @@ from _common import DEVICES
 from qcsope.analysis import noise_budget
 from qcsope.backends import VirtualBackend
 from qcsope.frontend import QuantumCircuit
+from qcsope.results import Result
 
 qc = QuantumCircuit(1, 1, name="h")
 qc.h(0)
@@ -21,8 +22,9 @@ qc.measure(0, 0)
 vb = VirtualBackend(DEVICES / "photonic/p1_single_qubit.qhdl.yaml", preset="literature_2026", seed=3)
 
 
-def accepted(p: dict[str, float]) -> float:
-    return p.get("0", 0.0) + p.get("1", 0.0)
+def accepted(r: Result) -> float:
+    """Metric on the whole Result (SPEC-EXP-001) / 以整個 Result 計算的指標。"""
+    return float(r.accepted_fraction)
 
 
 nb = noise_budget(vb, qc, accepted, shots=None, metric_name="accepted fraction")
