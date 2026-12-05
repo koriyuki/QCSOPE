@@ -71,8 +71,16 @@ def status_doc(store: RunStore, dstore: DeviceStore) -> dict[str, Any]:
 
 
 def static_dir() -> Path:
-    """前端檔案（原生 ES modules + vendored Plotly.js）/ front-end files."""
-    return Path(str(resources.files("qcsope.dashboard") / "static"))
+    """前端檔案（原生 ES modules + vendored Plotly.js）/ front-end files.
+
+    原始碼在 repo 的 ``web/``（spec §23.1）；wheel 把它打包成 ``qcsope/dashboard/static``。
+    The sources live in the repository's ``web/`` (spec §23.1); the wheel ships them as
+    ``qcsope/dashboard/static``.
+    """
+    packaged = Path(str(resources.files("qcsope.dashboard") / "static"))
+    if packaged.is_dir():
+        return packaged
+    return Path(__file__).resolve().parents[2] / "web"
 
 
 def _require(module: str = "fastapi") -> Any:

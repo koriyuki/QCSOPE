@@ -105,7 +105,7 @@ def test_edr_full_bench_workflow_covers_every_workload() -> None:
 
     from qcsope.bench import WORKLOADS
 
-    wf = Path(__file__).resolve().parents[2] / ".github/workflows/bench-full.yml"
+    wf = Path(__file__).resolve().parents[2] / ".github/workflows/bench.yml"
     job = yaml.safe_load(wf.read_text(encoding="utf-8"))["jobs"]["workload"]
     assert job["strategy"]["matrix"]["key"] == [w.key for w in WORKLOADS]
     run = " ".join(str(s.get("run", "")) for s in job["steps"])
