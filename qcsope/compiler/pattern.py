@@ -25,6 +25,7 @@ import itertools
 import math
 from collections.abc import Mapping
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Any, Literal
 
 from qcsope.compiler.native import NativeLogicalIR, normalize_angle
@@ -117,6 +118,68 @@ class MeasurementPattern:
 
     def degree(self, v: int) -> int:
         return len(self.neighbours(v))
+
+    def draw(self, path: str | Path | None = None) -> str:
+        """MBQC 圖（spec §19.1 ``prog.pattern.draw()``）：SVG 字串；給 ``path`` 時同時寫檔。
+        MBQC graph as an SVG string; with ``path`` it is also written to that file.
+
+        橫軸 = 量測次序（輸出節點在最右），縱軸 = 邏輯線；實線為 CZ 邊，虛線箭頭為 X signal 依賴。
+        節點標籤為 id 與 XY 平面角（π 的倍數）；輸出節點為方形（Z 量測）。
+        x = measurement order (outputs rightmost), y = logical wire; solid lines are CZ edges, dashed
+        arrows are X-signal dependencies. Labels give the id and XY angle (in units of π); output
+        nodes are squares (Z measurement).
+        """
+        order = [v for v in self.measurement_order if v in self.nodes]
+        order += sorted(v for v in self.nodes if v not in set(order))
+        col = {v: k for k, v in enumerate(order)}
+        dx, dy, pad = 56.0, 64.0, 40.0
+        pos = {v: (pad + dx * col[v], pad + dy * self.nodes[v].logical_wire) for v in self.nodes}
+        wires = max((n.logical_wire for n in self.nodes.values()), default=0) + 1
+        width = pad * 2 + dx * max(len(order) - 1, 0)
+        height = pad * 2 + dy * max(wires - 1, 0)
+        out = [
+            f'<svg xmlns="http://www.w3.org/2000/svg" width="{width:.0f}" height="{height:.0f}" '
+            f'viewBox="0 0 {width:.0f} {height:.0f}" font-family="sans-serif" font-size="10">',
+            f"<title>{_xml(self.name)}</title>",
+            '<defs><marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" '
+            'markerHeight="6" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="#c05621"/></marker></defs>',
+        ]
+        for a, b in sorted(self.edges):
+            (x1, y1), (x2, y2) = pos[a], pos[b]
+            out.append(
+                f'<line class="edge" x1="{x1:.1f}" y1="{y1:.1f}" x2="{x2:.1f}" y2="{y2:.1f}" stroke="#4a5568"/>'
+            )
+        for v, n in sorted(self.nodes.items()):
+            for d in sorted(n.x_deps):
+                if d in pos:
+                    (x1, y1), (x2, y2) = pos[d], pos[v]
+                    out.append(
+                        f'<path class="xdep" d="M{x1:.1f},{y1 - 14:.1f} Q{(x1 + x2) / 2:.1f},{min(y1, y2) - 34:.1f} '
+                        f'{x2:.1f},{y2 - 14:.1f}" fill="none" stroke="#c05621" stroke-dasharray="3,2" '
+                        'marker-end="url(#arrow)"/>'
+                    )
+        for v, n in sorted(self.nodes.items()):
+            x, y = pos[v]
+            fill = "#ebf8ff" if n.is_input else "#ffffff"
+            if n.is_output:
+                out.append(
+                    f'<rect class="node" x="{x - 11:.1f}" y="{y - 11:.1f}" width="22" height="22" fill="{fill}" stroke="#2b6cb0"/>'
+                )
+                label = "Z"
+            else:
+                out.append(
+                    f'<circle class="node" cx="{x:.1f}" cy="{y:.1f}" r="11" fill="{fill}" stroke="#2b6cb0"/>'
+                )
+                label = f"{n.angle / math.pi:.3g}π"
+            out.append(f'<text x="{x:.1f}" y="{y + 3.5:.1f}" text-anchor="middle">{v}</text>')
+            out.append(
+                f'<text x="{x:.1f}" y="{y + 24:.1f}" text-anchor="middle" fill="#4a5568">{_xml(label)}</text>'
+            )
+        out.append("</svg>")
+        svg = "\n".join(out)
+        if path is not None:
+            Path(path).write_text(svg, encoding="utf-8")
+        return svg
 
     def to_json(self) -> dict[str, Any]:
         return {
@@ -364,3 +427,8 @@ def pattern_has_gflow(p: MeasurementPattern) -> bool:
         if any(pos.get(d, len(pos)) >= here for d in (*n.x_deps, *n.z_deps)):
             return False
     return True
+
+
+def _xml(text: str) -> str:
+    """SVG 文字跳脫 / escape text for SVG."""
+    return text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")

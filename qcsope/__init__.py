@@ -31,6 +31,9 @@ import qcsope.analysis  # isort: skip
 # the T3 engine registers itself with qcsope.engines.t3.entry on import (spec §8.5, §19.1)
 import qcsope.engines.t3.engine  # noqa: F401  # isort: skip
 
+# spec §19.1：``qs.algorithms.shor_factor(...)`` / ``qs.algorithms`` per spec §19.1
+from qcsope import algorithms  # isort: skip
+
 __all__ = [
     "QCSOPEError",
     "QHDLError",
@@ -39,6 +42,7 @@ __all__ = [
     "RandomStreams",
     "VirtualBackend",
     "__version__",
+    "algorithms",
     "format_quantity",
     "load_device",
     "make_generator",

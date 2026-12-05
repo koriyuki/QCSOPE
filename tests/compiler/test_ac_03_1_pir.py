@@ -103,7 +103,9 @@ def test_ac_03_1_pir_round_trip_is_bit_identical(tmp_path: Path) -> None:
     again = PhysicalIR.loads(text)
     assert again == pir
     assert again.dumps() == text
-    path = pir.to_file(tmp_path / "prog.pir.json")
+    path = tmp_path / "prog.pir.json"
+    assert pir.to_json(path) == pir.to_json()  # spec §19.1 ``to_json("bell.pir.json")``
+    assert path.read_text(encoding="utf-8") == text
     assert PhysicalIR.from_file(path).dumps() == text
 
 
