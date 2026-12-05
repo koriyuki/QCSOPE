@@ -436,6 +436,7 @@ Analysis: tomography, noise budget and sensitivity (spec §13.3, §17); CP14 rou
 - `qcsope.analysis.noise_budget` — Noise budget（spec §17）：以 ablation / inclusion 把誤差歸因到物理誤差群組。
 - `qcsope.analysis.qec_report` — FBQC 閾值報告（spec AC-11.8、P8）：如實指出是否低於閾值，並對每個主要參數做一維掃描。
 - `qcsope.analysis.tomography` — 單 qubit 態與過程斷層掃描（MLE）/ single-qubit state and process tomography with MLE.
+- `qcsope.analysis.what_if` — Noise budget 的 what-if 滑桿（spec §17、§20.2）：由 run bundle 重建後端，改變參數後以物理引擎重跑。
 
 ## `qcsope.qec`
 

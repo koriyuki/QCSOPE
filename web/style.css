@@ -58,3 +58,12 @@ th, td { text-align: left; padding: 4px 8px; border-bottom: 1px solid var(--line
 .layer-experiment { border-color: var(--bad); color: var(--bad); }
 .layer-calibration { border-color: var(--good); color: var(--good); }
 code { font-size: 0.85em; }
+
+/* Run 頁與 what-if（spec §20.2）/ Run page and what-if */
+.whatif { display: flex; flex-wrap: wrap; gap: 16px; margin: 12px 0; }
+.whatif .note { flex-basis: 100%; }
+.whatif .cards { flex-basis: 100%; }
+.svgbox { background: #fff; border: 1px solid var(--line); border-radius: 8px; padding: 8px; overflow: auto; max-height: 420px; }
+.svgbox svg { max-width: 100%; height: auto; }
+table.data { border-collapse: collapse; margin: 8px 0; font-size: 13px; }
+table.data th, table.data td { border: 1px solid var(--line); padding: 2px 8px; text-align: left; }

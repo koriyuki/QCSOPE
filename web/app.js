@@ -1,9 +1,10 @@
 // QCSOPE 儀表板 v2（原生 ES modules，無建置步驟）/ dashboard v2 (native ES modules, no build step).
 import { $, RUNS, getDoc, getJSON, layout, plot, empty, fmt, cards, css, esc } from "./core.js";
+import { renderRun, renderWhatIf } from "./run.js";
 import { renderDevice, renderQEC, renderExperiments, renderCalibration, renderProvenance, renderTwin, DEVICES, SETUP } from "./pages2.js";
 
 const PAGES = {
-  results: renderResults, noise: renderNoise, failures: renderFailures,
+  run: renderRun, results: renderResults, noise: renderNoise, failures: renderFailures,
   device: renderDevice, qec: renderQEC, experiments: renderExperiments,
   calibration: renderCalibration, provenance: renderProvenance, twin: renderTwin,
 };
@@ -39,6 +40,7 @@ async function renderResults(run) {
 }
 
 async function renderNoise(run) {
+  await renderWhatIf(run);
   const nb = await getDoc(run, "noise_budget");
   if (!nb) {
     $("#noise-note").textContent = "此 run 沒有 noise budget / this run has no noise budget";

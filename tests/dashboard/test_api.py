@@ -52,7 +52,10 @@ def test_store_lists_runs(runs_dir: Path) -> None:
     assert {"bell-full", "bell-bare", "shor-compiled"} <= {r["id"] for r in runs}
     full = next(r for r in runs if r["id"] == "bell-full")
     # 結果帶 op trace（SPEC-PROV-003），所以 bundle 也有 provenance 頁 / results carry op traces
-    assert full["has"] == sorted(["failure_rates", "manifest", "noise_budget", "provenance", "results"])
+    # PIR（program.pir.json）與 MBQC 圖樣（ir.json）供 Run 頁 / PIR and MBQC pattern for the Run page
+    assert full["has"] == sorted(
+        ["failure_rates", "ir", "manifest", "noise_budget", "program", "provenance", "results"]
+    )
     assert set(full) >= {"id", "name", "created", "kind", "status"}
 
 
@@ -72,7 +75,7 @@ def test_http_contract(runs_dir: Path) -> None:
     assert c.get("/api/runs/bell-full/manifest").json()["compiled_with_known_answer"] is False
     for kind, schema in SCHEMAS.items():
         r = c.get(f"/api/runs/bell-full/{kind}")
-        if kind in {"qec", "calibration", "experiments", "provenance"}:
+        if kind in {"qec", "calibration", "experiments", "provenance", "circuit"}:
             assert r.status_code in (200, 404), kind  # 選用 / optional
             continue
         assert r.status_code == 200, kind

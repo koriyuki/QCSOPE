@@ -32,7 +32,6 @@ from __future__ import annotations
 
 import argparse
 import contextlib
-import json
 import runpy
 import sys
 from collections.abc import Sequence
@@ -279,34 +278,15 @@ def _cmd_qec(args: argparse.Namespace) -> int:
 
 def _cmd_budget(args: argparse.Namespace) -> int:
     from qcsope.analysis import noise_budget
-    from qcsope.backends import VirtualBackend
-    from qcsope.dashboard.bundle import read_json, write_bundle_document
-    from qcsope.frontend import LogicalIR, QuantumCircuit
-    from qcsope.hardware import load_device
+    from qcsope.analysis.what_if import load_bundle_run
+    from qcsope.dashboard.bundle import write_bundle_document
 
     bundle = Path(args.bundle)
-    need = ("manifest.json", "results.json", "circuit.json", "device.qhdl.yaml")
-    missing = [n for n in need if not (bundle / n).is_file()]
-    if missing:
-        raise _UsageError(
-            f"{bundle} 缺少 {', '.join(missing)}（請用 qcsope run 產生）/ is missing {', '.join(missing)} "
-            "(write it with qcsope run)"
-        )
-    man = read_json(bundle / "manifest.json")
-    qc = QuantumCircuit.from_ir(LogicalIR.from_json(json.loads((bundle / "circuit.json").read_text("utf-8"))))
-    dev = load_device(bundle / "device.qhdl.yaml", preset=None)
-    if dev.hash() != man.get("device_hash"):
-        raise _UsageError(
-            "device.qhdl.yaml 的雜湊與 manifest 不符 / device.qhdl.yaml does not match the manifest's device_hash"
-        )
-    tier = str(man.get("tier", "auto"))
-    backend = VirtualBackend(
-        dev,
-        tier=tier if tier in ("T0", "T1", "T3") else "auto",  # type: ignore[arg-type]
-        seed=int(man.get("realize_seed", man.get("seed", 0))),
-        env_batches=int(man.get("env_batches", 16)),
-    )
-    counts = read_json(bundle / "results.json").get("counts") or {}
+    try:
+        run = load_bundle_run(bundle)
+    except FileNotFoundError as exc:
+        raise _UsageError(str(exc)) from exc
+    man, qc, backend, counts = run.manifest, run.circuit, run.backend, run.counts
     key = args.metric or (max(counts, key=lambda k: counts[k]) if counts else "")
     if not key:
         raise _UsageError("results.json 沒有計數，請用 --metric 指定位元串 / no counts; pass --metric")

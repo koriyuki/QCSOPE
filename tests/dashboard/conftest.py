@@ -48,6 +48,7 @@ def runs_dir(tmp_path_factory: pytest.TempPathFactory) -> Path:
         noise_budget=nb,
         failure_rates=fbqc_failure_rates(prog, vb.realized),
         model_uncertainty=mu,
+        program=prog,
     )
     write_run_bundle(root, res, run_id="bell-bare")
     # AC-10.4：用已知答案編譯的 Shor / Shor compiled with the known answer
@@ -136,4 +137,11 @@ def runs_v2(runs_dir: Path, tmp_path_factory: pytest.TempPathFactory) -> Path:
     # devices/ 目錄中的裝置（Device / Twin 頁可解析）/ a device from the devices directory
     p2 = load_device(device_path("p2_fbqc_small"), preset="ideal").realize(0)
     write_document_bundle(root, "device-p2", "device", {**p2.manifest_fields(), "tier": "T0"}, {})
+    # T0 單光子 H 閘：Run 頁（事件、PIR）與 what-if 滑桿 / T0 H gate for the Run page and what-if
+    from qcsope.frontend import QuantumCircuit
+
+    h = QuantumCircuit(1, 1, name="h")
+    h.h(0).measure(0, 0)
+    vb1 = VirtualBackend(device_path("p1_single_qubit"), preset="literature_2026", seed=3)
+    write_run_bundle(root, vb1.run(h, 600, seed=1).result(), run_id="h-p1")
     return root
