@@ -27,9 +27,11 @@ def test_cp11_lattice_pairing() -> None:
     # 每個 fusion 恰好一條 primal 邊與一條 dual 邊 / one primal and one dual edge per fusion
     assert np.array_equal(np.sort(lat.primal_fusion), np.arange(lat.n_fusions))
     assert np.array_equal(np.sort(lat.dual_fusion), np.arange(lat.n_fusions))
-    # primal 軸向 ↔ dual 對角 / primal axis ↔ dual diagonal
+    # primal 軸向 ↔ dual 對角，型別依 fusion 位置的幾何（SPEC-QEC-001 電路層驗證）
+    # primal axis ↔ dual diagonal; types follow the fusion-site geometry (verified at circuit level)
     t_dual_of = lat.dual.edge_type[np.argsort(lat.dual_fusion)]
-    assert np.array_equal(t_dual_of, (lat.primal.edge_type + 3) % 6)
+    assert np.array_equal(t_dual_of >= 3, lat.primal.edge_type < 3)
+    assert np.array_equal(t_dual_of, np.asarray([4, 5, 3, 2, 0, 1])[lat.primal.edge_type])
     assert lat.summary()["resource_states"] == 2 * 36
 
 

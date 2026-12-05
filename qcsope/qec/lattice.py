@@ -1,11 +1,13 @@
 """FBQC 晶格（spec §14.1–14.2）/ FBQC lattices (spec §14.1–14.2).
 
 * ``ring6`` — 6-ring 資源態的 fusion 網路（Bartolucci et al. 2023）：每個單位晶胞 2 個 6-ring、6 個
-  fusion；每個 fusion 的 XX 與 ZZ 結果分別是 primal 與 dual 圖（:func:`~qcsope.qec.graph.ring6_graph`）
-  的一條邊。配對規則：primal 的軸向邊 k ↔ dual 的對角邊 k，primal 的對角邊 k ↔ dual 的軸向邊 k
-  （同一節點座標）。6-ring network: 2 six-rings and 6 fusions per unit cell; each fusion's XX and ZZ
-  outcomes are one primal and one dual edge. Pairing: primal axis edge k ↔ dual diagonal edge k and
-  vice versa (same node coordinate).
+  fusion；每個 fusion 的兩個結果分別是 primal 與 dual 圖（:func:`~qcsope.qec.graph.ring6_graph`）
+  的一條邊（邊位置的 fusion：XX → primal 軸向邊、ZZ → dual 對角邊；面位置的 fusion：ZZ → primal
+  對角邊、XX → dual 軸向邊）。配對依 fusion 的幾何位置（``_DUAL_TO_PRIMAL``），由電路層模擬驗證。
+  6-ring network: 2 six-rings and 6 fusions per unit cell; each fusion's two outcomes are one primal
+  and one dual edge (edge-site fusions: XX → primal axis, ZZ → dual diagonal; face-site fusions:
+  ZZ → primal diagonal, XX → dual axis). The pairing follows the fusion sites (``_DUAL_TO_PRIMAL``)
+  and is verified by the circuit-level simulation.
 * ``ring6_encoded22`` — 同一網路，每個資源態 qubit 以 (2,2) Shor 碼編碼（每個編碼 fusion = 4 個物理
   fusion）/ the same network with (2,2)-Shor encoded qubits.
 * ``rhg`` — RHG 叢集態（Raussendorf–Harrington–Goyal）：qubit 在 primal 立方晶格的邊與面上，以單一
@@ -31,6 +33,22 @@ from qcsope.qec.graph import SyndromeGraph, cubic_graph, ring6_graph
 __all__ = ["FBQCLattice", "Resource", "build_fbqc_lattice"]
 
 Resource = Literal["ring6", "ring6_encoded22", "rhg"]
+
+# 6-ring 網路（加倍座標 Z_{2L}³）：primal 節點 v 的 ring 中心在 2v、dual 節點 w 在 2w + (1,1,1)；
+# primal 邊 (t, v) 的 fusion 位置 = 2v + o_t，dual 邊 (t', w) 的位置 = 2w + (1,1,1) + o_t'
+# （o = RING6_OFFSETS）。同一位置的 primal 與 dual 邊屬於同一 fusion：dual 型 t' 在 w ↔ primal
+# 型 t 在 w + shift。由 qcsope.qec.circuit.ring6_network 的電路層模擬驗證（SPEC-QEC-001）。
+# 6-ring network in doubled coordinates: primal ring centres at 2v, dual at 2w + (1,1,1); the
+# primal edge (t, v) sits at fusion site 2v + o_t and the dual edge (t', w) at 2w + (1,1,1) + o_t'.
+# Edges at the same site share a fusion: dual type t' at w ↔ primal type t at w + shift.
+_DUAL_TO_PRIMAL: dict[int, tuple[int, tuple[int, int, int]]] = {
+    0: (4, (1, 0, 1)),
+    1: (5, (1, 1, 0)),
+    2: (3, (0, 1, 1)),
+    3: (2, (1, 0, 0)),
+    4: (0, (0, 1, 0)),
+    5: (1, (0, 0, 1)),
+}
 
 
 @dataclass(frozen=True, eq=False, slots=True)
@@ -102,10 +120,17 @@ def build_fbqc_lattice(d: int, rounds: int, resource: Resource = "ring6") -> FBQ
     if resource in ("ring6", "ring6_encoded22"):
         g = ring6_graph(d, rounds)
         n = g.n_nodes
-        # 邊索引 = type · n + node；dual 的邊 (type t) 對應 fusion (type (t+3) mod 6) / pairing
+        # 邊索引 = type · n + node；primal 邊的索引即 fusion 編號；dual 邊 (t', w) 的 fusion = 與它
+        # 共用同一 fusion 位置的 primal 邊（見 _DUAL_TO_PRIMAL）/ the fusion of dual edge (t', w) is the
+        # primal edge at the same fusion site (see _DUAL_TO_PRIMAL)
         t = g.edge_type
         node = g.edges[:, 0]
-        fusion_of_dual = ((t + 3) % 6) * n + node
+        shp = np.asarray(g.shape, dtype=np.int64)
+        coords = np.stack(np.unravel_index(node, g.shape), axis=1)
+        p_type = np.asarray([_DUAL_TO_PRIMAL[int(k)][0] for k in range(6)], dtype=np.int64)[t]
+        shift = np.asarray([_DUAL_TO_PRIMAL[int(k)][1] for k in range(6)], dtype=np.int64)[t]
+        p_node = np.ravel_multi_index(tuple(((coords + shift) % shp).T), g.shape)
+        fusion_of_dual = p_type * n + p_node
         primal = replace(
             g, edge_fusion=np.arange(g.n_edges, dtype=np.int64), name=f"{g.name}.primal", _cache={}
         )

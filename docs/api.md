@@ -482,7 +482,7 @@ Analysis: tomography, noise budget and sensitivity (spec §13.3, §17); CP14 rou
 子模組 / submodules:
 
 - `qcsope.qec.blossom` — 最大權重匹配（Edmonds blossom，Galil 1986 的原始-對偶 O(n³) 形式）。
-- `qcsope.qec.circuit` — 電路層交叉驗證（spec §14.3）：以 T2 完整模擬 RHG 叢集態的製備與量測。
+- `qcsope.qec.circuit` — 電路層交叉驗證（spec §14.3）：以 T2 完整模擬 6-ring 資源態製備 + fusion 網路（及 RHG 叢集）。
 - `qcsope.qec.decoders` — 解碼器（spec §14.4）：union-find（erasure 優先 + peeling）、MWPM（自寫 blossom）、查表。
 - `qcsope.qec.errors` — 物理 → syndrome 圖錯誤模型（spec §14.2）/ physics → syndrome-graph error model (spec §14.2).
 - `qcsope.qec.experiment` — 記憶實驗、閾值估計與裝置 → syndrome 模型（spec §14.5、§14.6）。
