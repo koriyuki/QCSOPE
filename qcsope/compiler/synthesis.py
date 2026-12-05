@@ -27,7 +27,14 @@ from qcsope.hardware import RealizedDevice, ResolvedParam
 from qcsope.physics import NOMINAL_ENVIRONMENT, EnvironmentSample, build_component, component_params
 from qcsope.physics.base import ModeTransfer
 
-__all__ = ["SynthesisResult", "bloch_vector", "synthesize_mzi", "synthesize_waveplates", "target_vector"]
+__all__ = [
+    "SynthesisResult",
+    "bloch_vector",
+    "synthesize_eo_pm",
+    "synthesize_mzi",
+    "synthesize_waveplates",
+    "target_vector",
+]
 
 TOLERANCE = 1e-6  # 視為「精確達到」/ treated as exactly reached
 MAX_RESIDUAL = 0.05  # 超過即 COMP-E050；之間為物理限制（例如有限消光比）/ above → COMP-E050
@@ -41,12 +48,13 @@ class SynthesisResult:
     Attributes:
         settings: (元件, 欄位, 值, 單位) / (component, field, value, unit).
         residual: 預測 Bloch 向量與目標的距離 / Bloch-vector distance of the prediction.
-        predicted_p1: 模型預測的 P(1) / predicted P(1).
+        predicted_p1: 模型預測的 P(1)；只設定相位的合成（EO 相位調變器）沒有這個量，為 NaN /
+            predicted P(1); NaN for phase-only synthesis (EO phase modulator).
     """
 
     settings: tuple[tuple[str, str, float, str], ...]
     residual: float
-    predicted_p1: float
+    predicted_p1: float = math.nan
 
 
 def target_vector(theta: float, phi: float) -> NDArray[np.float64]:
@@ -198,6 +206,73 @@ def synthesize_waveplates(
         resid,
         float((1.0 - v[2]) / 2.0),
     )
+
+
+def synthesize_eo_pm(
+    known: RealizedDevice,
+    pm_id: str,
+    phase: float,
+    wavelength_m: float,
+    voltage_range: tuple[float, float] | None = None,
+    env: EnvironmentSample = NOMINAL_ENVIRONMENT,
+    max_residual: float = MAX_RESIDUAL,
+) -> SynthesisResult:
+    """EO 相位調變器：使模型預測的透射相位為 ``phase``（模 2π）。
+    EO phase modulator: make the model-predicted transmission phase equal ``phase`` (mod 2π).
+
+    先以校正後的 L1 模型解析反解 V = (φ − offset)·V_π/π（取 2π 分支中 |V| 最小且在範圍內者），
+    再在元件模型本身（穩態電壓；L2 的 erf 邊緣由排程決定，不屬於設定值）以 LM 精修。殘差為
+    |e^{iφ_pred} − e^{iφ}|。
+    Analytic inverse of the calibrated L1 model V = (φ − offset)·V_π/π on the 2π branch with the
+    smallest in-range |V|, then LM refinement on the component model itself (settled voltage; the L2
+    erf edge depends on the schedule, not on the set-point). Residual = |e^{iφ_pred} − e^{iφ}|.
+
+    Args:
+        voltage_range: 驅動電壓範圍（V）；``None`` 時取 QHDL ``control.voltage`` 的範圍，沒有則不限 /
+            drive-voltage range; ``None`` reads the QHDL ``control.voltage`` range, unbounded if absent.
+
+    Raises:
+        CompileError: COMP-E050，範圍內無法達到 ``phase`` / ``phase`` unreachable within the range.
+    """
+    model = build_component(known, pm_id)
+    base = component_params(known, pm_id)
+    for k in ("voltage_previous", "switch_elapsed"):
+        base.pop(k, None)
+    if voltage_range is None:
+        fv = known.device.components[pm_id].layer("design").get("control.voltage")
+        rng = fv.range_si if fv is not None else None
+        voltage_range = (float(rng[0]), float(rng[1])) if rng is not None else (-math.inf, math.inf)
+    lo, hi = voltage_range
+
+    def transmission_phase(v: float) -> float:
+        p = dict(base)
+        p["voltage"] = _param(pm_id, "voltage", v)
+        act = model.derive_dynamics(p, env, wavelength_m)
+        assert isinstance(act, ModeTransfer)
+        return float(np.angle(act.matrix[0, 0]))
+
+    def err(v: float) -> NDArray[np.float64]:
+        d = np.exp(1j * transmission_phase(v)) - np.exp(1j * phase)
+        return np.array([d.real, d.imag])
+
+    v_pi = float(base["v_pi"].value_si)
+    off = float(base["offset"].value_si) if "offset" in base and model.fidelity != "L0" else 0.0
+    v0 = math.remainder(phase - off, 2 * math.pi) * v_pi / math.pi
+    period = 2.0 * abs(v_pi)
+    cands = sorted((v0 + k * period for k in range(-4, 5)), key=abs)
+    inside = [v for v in cands if lo <= v <= hi]
+    if not inside:
+        _check(math.inf, pm_id, max_residual)
+    start = inside[0]
+
+    def fun(x: NDArray[np.float64]) -> NDArray[np.float64]:
+        return err(float(x[0]))
+
+    res = least_squares(fun, [start], bounds=(lo, hi), xtol=1e-15, ftol=1e-15, gtol=1e-15)
+    v = float(res.x[0])
+    resid = float(np.linalg.norm(err(v)))
+    _check(resid, pm_id, max_residual)
+    return SynthesisResult(((pm_id, "voltage", v, "V"),), resid)
 
 
 def _check(resid: float, who: str, max_residual: float) -> None:

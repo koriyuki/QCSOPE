@@ -40,13 +40,13 @@ from qcsope.errors import CompileError
 
 __all__ = [
     "CandidatePath",
-    "CompileContext",
     "CostModel",
     "CostVector",
     "FBQCPathGenerator",
     "InstrumentCostModel",
     "OpParts",
     "PathGenerator",
+    "PathSearchContext",
     "PathSelector",
     "PhysicalPlan",
     "op_parts",
@@ -224,9 +224,10 @@ def op_parts(p: MeasurementPattern, owner: Mapping[tuple[int, int], int]) -> lis
     return parts
 
 
-@dataclass(slots=True)  # mojo: mutable-state — 編譯期間累積診斷 / accumulates diagnostics while compiling
-class CompileContext:
-    """編譯上下文（spec §10.1）/ compile context."""
+@dataclass(frozen=True, slots=True)
+class PathSearchContext:
+    """P4.5 路徑搜尋的輸入（spec §10.6）；改變多工度時以 ``replace`` 建立新的。
+    Inputs of the P4.5 path search (spec §10.6); a new one is made with ``replace`` when M changes."""
 
     device: Any
     options: Any
@@ -234,8 +235,6 @@ class CompileContext:
     mods: ModuleInstruments
     inv: FBQCInventory
     multiplexing: int = 1
-    diagnostics: list[str] = field(default_factory=list)
-    calibration: Any = None
 
 
 # ------------------------------------------------------------------------------------- paths
@@ -266,12 +265,12 @@ class PathGenerator(ABC):
     """架構相關的候選路徑產生器（光子、超導、離子）/ architecture-specific candidate generator."""
 
     @abstractmethod
-    def candidates(self, op: OpParts, ctx: CompileContext) -> Iterable[CandidatePath]: ...
+    def candidates(self, op: OpParts, ctx: PathSearchContext) -> Iterable[CandidatePath]: ...
 
 
 class CostModel(ABC):
     @abstractmethod
-    def evaluate(self, path: CandidatePath, op: OpParts, ctx: CompileContext) -> CostVector: ...
+    def evaluate(self, path: CandidatePath, op: OpParts, ctx: PathSearchContext) -> CostVector: ...
 
     def combine(self, costs: Sequence[CostVector]) -> CostVector:
         return combine_costs(costs)
@@ -286,7 +285,7 @@ class InstrumentCostModel(CostModel):
         self.tier = tier
         self._q: dict[Any, Any] = {}
 
-    def _prep(self, ctx: CompileContext, kind: str) -> tuple[float, float, float]:
+    def _prep(self, ctx: PathSearchContext, kind: str) -> tuple[float, float, float]:
         key = ("prep", kind)
         if key not in self._q:
             if self.tier == "analytic":
@@ -295,7 +294,7 @@ class InstrumentCostModel(CostModel):
                 self._q[key] = preparation_quality(ctx.mods.preparation(kind))
         return self._q[key]  # type: ignore[no-any-return]
 
-    def _fusion(self, ctx: CompileContext, kind: str) -> tuple[float, float, float]:
+    def _fusion(self, ctx: PathSearchContext, kind: str) -> tuple[float, float, float]:
         key = ("fusion", kind)
         if key not in self._q:
             if self.tier == "analytic":
@@ -304,7 +303,7 @@ class InstrumentCostModel(CostModel):
                 self._q[key] = fusion_quality(ctx.mods.fusion(kind))
         return self._q[key]  # type: ignore[no-any-return]
 
-    def _meas(self, ctx: CompileContext, kind: str, angle: float) -> tuple[float, float]:
+    def _meas(self, ctx: PathSearchContext, kind: str, angle: float) -> tuple[float, float]:
         key = ("meas", kind, round(angle % (2 * math.pi), 9))
         if key not in self._q:
             if self.tier == "analytic":
@@ -317,7 +316,7 @@ class InstrumentCostModel(CostModel):
                 self._q[key] = xy_measurement_quality(ctx.mods.measurement(kind, angle), angle)
         return self._q[key]  # type: ignore[no-any-return]
 
-    def delay_for(self, ctx: CompileContext, latency: float) -> tuple[float, float]:
+    def delay_for(self, ctx: PathSearchContext, latency: float) -> tuple[float, float]:
         """所需延遲 → (延遲線長度 m, 透射) / needed delay → (line length, transmission)."""
         for d in ctx.inv.delay_lines:
             if d.delay_s + 1e-15 >= latency:
@@ -328,7 +327,7 @@ class InstrumentCostModel(CostModel):
         self,
         path: CandidatePath,
         op: OpParts,
-        ctx: CompileContext,
+        ctx: PathSearchContext,
         delay_transmission: Mapping[int, float] | None = None,
     ) -> CostVector:
         ch = path.choice
@@ -410,7 +409,7 @@ class FBQCPathGenerator(PathGenerator):
     def __init__(self, cost_model: CostModel) -> None:
         self.cost_model = cost_model
 
-    def candidates(self, op: OpParts, ctx: CompileContext) -> Iterable[CandidatePath]:
+    def candidates(self, op: OpParts, ctx: PathSearchContext) -> Iterable[CandidatePath]:
         inv = ctx.inv
         fusions: list[FusionKind] = ["II"]
         if "II_boosted" in inv.fusion and op.n_fusions:

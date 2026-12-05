@@ -133,16 +133,19 @@ Compiler (spec §10): circuit → Physical IR. Single-qubit circuits take the di
 | 名稱 / name | 種類 / kind | 摘要 / summary |
 |---|---|---|
 | `COMPILER_VERSION` | constant | `str` |
+| `CompileContext(…)` | class | 編譯上下文（spec §10.1）/ compile context. |
 | `CompileOptions(…)` | class | 編譯選項（spec §10.1 的子集）/ compile options (subset of spec §10.1). |
 | `CompiledProgram(…)` | class | 保留所有中間表示供檢視 / holds every intermediate representation for inspection. |
+| `CompilerPass()` | class | 一個編譯 pass（spec §10.1）/ one compiler pass. |
 | `MBQCProgram(…)` | class | MBQC/FBQC 編譯結果 / an MBQC/FBQC compilation. |
 | `PhysicalIR(…)` | class | Physical IR 程式 / a Physical IR program. |
 | `PostselectedProgram(…)` | class | 編譯後的 postselected CZ 程式 / a compiled post-selected CZ program. |
 | `QECOptions(…)` | class | 有 QEC 執行（T3）的選項（spec §10.1、§15；CP12）/ options for runs with QEC (T3). |
-| `compile_circuit(…)` | function | 編譯單 qubit 電路 / compile a single-qubit circuit. |
+| `compile_circuit(…)` | function | 編譯單 qubit 電路（依序執行 :data:`DIRECT_PASSES`）/ compile a single-qubit circuit. |
 | `compile_mbqc(…)` | function | 以 FBQC 路線編譯 / compile via the FBQC route. |
 | `compile_measurement(…)` | function | 量測基元 dr_measure / pol_measure(θ, φ)：bit 0 對應輸入態 \|ψ(θ, φ)⟩（spec §9.4）。 Measurement primitive: bit 0 corresponds to the input state \|ψ(θ, φ)⟩. |
 | `compile_postselected(…)` | function | 編譯到 postselected CZ 晶片（只用控制系統的已知模型）/ compile onto the post-selected CZ chip. |
+| `run_passes(…)` | function | 依序執行 ``passes`` / run ``passes`` in order. |
 | `validate_pir_against_device(pir: 'PhysicalIR', device: 'Device') -> 'None'` | function | 檢查每個 target 存在、每個值在致動器範圍內、device hash 相符。 Check that every target exists, every value is within actuator range and the device hash matches. |
 
 子模組 / submodules:
@@ -156,6 +159,7 @@ Compiler (spec §10): circuit → Physical IR. Single-qubit circuits take the di
 - `qcsope.compiler.mbqc` — MBQC/FBQC 編譯管線（spec §10.1，CP8）/ the MBQC/FBQC compile pipeline (spec §10.1, CP8).
 - `qcsope.compiler.modules` — FBQC 模組清單與模組 instrument（spec §10.5–§10.8）/ FBQC module inventory and module instruments.
 - `qcsope.compiler.native` — P2 分解：LogicalIR → MBQC 原生指令集 {J(α), CZ, Z 量測}（spec §10.3）。
+- `qcsope.compiler.passes` — 編譯 pass 的共同介面（spec §10.1）/ the common compiler-pass interface (spec §10.1).
 - `qcsope.compiler.pattern` — P3：MBQC 量測圖樣（Danos–Kashefi–Panangaden measurement calculus，spec §10.4）。
 - `qcsope.compiler.pir` — Physical IR（spec §11）：虛擬與真實後端共用的低階程式。
 - `qcsope.compiler.plan` — P4.5：物理路徑搜尋與成本模型（spec §10.6）/ P4.5: physical path search and cost model.
