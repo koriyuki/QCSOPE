@@ -39,9 +39,14 @@ def test_ac_12_1_every_channel_traces_to_a_run_bundle() -> None:
     for bid in m.derived_from:
         d = root / bid
         manifest = json.loads((d / "manifest.json").read_text(encoding="utf-8"))
-        memory = json.loads((d / "qec" / "memory.json").read_text(encoding="utf-8"))
         assert manifest["id"] == bid
-        assert manifest["experiment"] == "fbqc_memory"
+        # 記憶實驗或邏輯區塊模擬（SPEC-QEC-005）/ a memory experiment or a logical-block simulation
+        if manifest["experiment"] == "fbqc_memory":
+            memory = json.loads((d / "qec" / "memory.json").read_text(encoding="utf-8"))
+        else:
+            assert manifest["experiment"].startswith("fbqc_logical_block:")
+            memory = json.loads((d / "qec" / "block.json").read_text(encoding="utf-8"))
+            assert memory["distance"] == manifest["d"]
         assert manifest["device_hash"] == device().realize(1).device.hash()
         assert manifest["shots_completed"] == SHOTS
         assert 0.0 <= memory["p_logical"]["value"] <= 1.0
@@ -50,6 +55,12 @@ def test_ac_12_1_every_channel_traces_to_a_run_bundle() -> None:
     for key in OP_KEYS:
         assert m.op_sources[key], key
         assert set(m.op_sources[key]) <= set(m.derived_from)
+    # SPEC-QEC-005：H、S、CNOT 來自各自邏輯區塊的 T2 模擬 / each from its own logical-block simulation
+    for key in ("h", "s", "cnot"):
+        (bid,) = m.op_sources[key]
+        manifest = json.loads((root / bid / "manifest.json").read_text(encoding="utf-8"))
+        assert manifest["experiment"] == f"fbqc_logical_block:{key}"
+        assert manifest["rounds"] * m.cycle_s / m.d == pytest.approx(m.time_per_op_s[key])
     # T3 結果的 manifest 也帶 derived_from / the T3 manifest carries derived_from too
     res = _shor_qec()
     assert res.manifest["derived_from"] == list(m.derived_from)

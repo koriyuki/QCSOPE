@@ -481,6 +481,7 @@ Analysis: tomography, noise budget and sensitivity (spec §13.3, §17); CP14 rou
 
 子模組 / submodules:
 
+- `qcsope.qec.blocks` — FBQC 邏輯區塊（spec §15）：由 6-ring fusion 網路的明確圖樣推導 syndrome 圖與邏輯 membrane，再以 T2 抽樣與解碼求邏輯操作的 Pauli 通道。
 - `qcsope.qec.blossom` — 最大權重匹配（Edmonds blossom，Galil 1986 的原始-對偶 O(n³) 形式）。
 - `qcsope.qec.circuit` — 電路層交叉驗證（spec §14.3）：以 T2 完整模擬 6-ring 資源態製備 + fusion 網路（及 RHG 叢集）。
 - `qcsope.qec.decoders` — 解碼器（spec §14.4）：union-find（erasure 優先 + peeling）、MWPM（自寫 blossom）、查表。
