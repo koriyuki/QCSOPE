@@ -51,7 +51,7 @@ def write_demo_runs(root: str | Path, progress: Callable[[str], None] | None = N
     h.h(0)
     h.measure(0, 0)
     vb1 = VirtualBackend(device_path("p1_single_qubit"), preset="literature_2026", seed=3)
-    res1 = vb1.run(vb1.compile(h), 2000, seed=1).result()
+    res1 = vb1.run(h, 2000, seed=1).result()  # 電路直接執行：bundle 含 circuit.json，可 what-if
 
     def accepted(p: Mapping[str, float]) -> float:
         return p.get("0", 0.0) + p.get("1", 0.0)
@@ -75,6 +75,7 @@ def write_demo_runs(root: str | Path, progress: Callable[[str], None] | None = N
         ideal=ideal_distribution(bell.to_ir()),
         success_keys=("00", "11"),
         failure_rates=fbqc_failure_rates(prog, vb2.realized),
+        program=prog,
     )
 
     say("qec-p2: d = 3 表面碼記憶（T2）/ d = 3 surface-code memory (T2)")

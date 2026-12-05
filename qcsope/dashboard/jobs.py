@@ -9,6 +9,8 @@ Experiment jobs of the dashboard (``POST /api/experiments``, ``GET /api/jobs/{id
 * ``{"knob": "chip_temperature", "value": ΔT}``：晶片溫度旋鈕（偏離 TEC 設定點的 K）→ E1 的過程保真度 /
   the chip-temperature knob → E1's process fidelity.
 * ``{"preset": "E3", "kwargs": {...}}``：執行一個預設實驗 / run a preset.
+* ``{"run": run id, "what_if": {滑桿: SI 值}, "shots": n | null}``：noise budget 的 what-if 滑桿，由
+  run bundle 重建後端重跑（null = 精確機率）/ the noise-budget what-if sliders, re-run from the bundle.
 * ``{"device": 檔名, "circuit": [[閘, [qubits], [params]], …], "injections": [{component, effect,
   value, unit, mode}], "shots": n}``：一般故障注入執行 / a general fault-injection run.
 
@@ -123,14 +125,26 @@ def _inject(req: Mapping[str, Any], resolve_device: Callable[[str], Any]) -> dic
     }
 
 
+def _what_if(bundle: Any, values: Mapping[str, float], key: str | None, shots: int | None) -> dict[str, Any]:
+    from qcsope.analysis.what_if import bundle_what_if
+
+    return bundle_what_if(bundle, values, metric_key=key, shots=shots)
+
+
 class JobManager:
     """背景 job 佇列（單一工作執行緒）/ background job queue (one worker thread).
 
     Args:
         resolve_device: 裝置檔名 → RealizedDevice（一般注入請求使用）/ device name → realized device.
+        resolve_run: run id → bundle 目錄（what-if 請求使用）/ run id → bundle directory (what-if).
     """
 
-    def __init__(self, resolve_device: Callable[[str], Any] | None = None) -> None:
+    def __init__(
+        self,
+        resolve_device: Callable[[str], Any] | None = None,
+        resolve_run: Callable[[str], Any] | None = None,
+    ) -> None:
+        self._resolve_run = resolve_run
         self._jobs: dict[str, dict[str, Any]] = {}
         self._lock = threading.Lock()
         self._pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="qcsope-job")
@@ -145,6 +159,21 @@ class JobManager:
             if pid not in _PRESET_KWARGS:
                 raise JobError(f"unknown preset {pid!r} / 未知的預設實驗")
             return lambda: _preset(pid, kw)
+        if "what_if" in req:
+            if self._resolve_run is None or "run" not in req:
+                raise JobError("what-if needs a run / what-if 需要 run")
+            values = req.get("what_if")
+            if not isinstance(values, dict) or not values or len(values) > 8:
+                raise JobError("what_if must map 1–8 sliders to values / what_if 需要 1–8 個滑桿")
+            try:
+                bundle = self._resolve_run(str(req["run"]))
+            except LookupError as e:
+                raise JobError(f"unknown run {req['run']!r} / 沒有這個 run") from e
+            shots = req.get("shots")
+            n = None if shots is None else max(1, min(int(shots), _MAX_SHOTS))
+            vals = {str(k): float(v) for k, v in values.items()}
+            key = req.get("metric_key")
+            return lambda: _what_if(bundle, vals, None if key is None else str(key), n)
         if "device" in req:
             if self._resolve is None:
                 raise JobError("no device store / 沒有裝置目錄")

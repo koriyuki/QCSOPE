@@ -35,7 +35,9 @@ from qcsope.results import Result
 
 __all__ = [
     "BUNDLE_FILES",
+    "EVENTS_PAGE_MAX",
     "SCHEMAS",
+    "ir_views_doc",
     "jsonable",
     "read_json",
     "valid_run_id",
@@ -53,10 +55,20 @@ SCHEMAS = {
     "calibration": "qcsope.calibration_report/0.1",
     "experiments": "qcsope.experiments/0.1",
     "provenance": "qcsope.provenance/0.1",
+    # Run 頁（spec §20.2）：電路、PIR 與 MBQC 圖樣／fusion 網路 / the Run page
+    "circuit": "qcsope.logical_ir/0.1",
+    "program": "qcsope.pir/0.1",
+    "ir": "qcsope.ir_views/0.1",
 }
-BUNDLE_FILES = {k: f"{k}.json" for k in SCHEMAS} | {"provenance": "provenance.jsonl"}
-#: 由其他文件組成、不能直接寫入的種類 / kinds assembled from other files, never written directly
-_DERIVED = frozenset({"manifest", "results", "provenance"})
+BUNDLE_FILES = {k: f"{k}.json" for k in SCHEMAS} | {
+    "provenance": "provenance.jsonl",
+    "program": "program.pir.json",
+}
+#: 由 ``Result.save`` 寫出或由其他文件組成、不能經 ``extra`` 寫入的種類 / kinds written by
+#: ``Result.save`` or assembled from other files, never written through ``extra``
+_DERIVED = frozenset({"manifest", "results", "provenance", "circuit", "program"})
+#: 事件分頁的上限 / maximum events per page
+EVENTS_PAGE_MAX = 10_000
 _ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$")
 
 
@@ -150,6 +162,7 @@ def write_run_bundle(
     now: Callable[[], _dt.datetime] | None = None,
     circuit: Any = None,
     device: Any = None,
+    program: Any = None,
 ) -> Path:
     """把結果寫成 ``root/<run_id>/`` / write a result as ``root/<run_id>/``.
 
@@ -164,6 +177,8 @@ def write_run_bundle(
         device: 已套用 preset／overrides 的 ``Device``，原樣寫成 ``device.qhdl.yaml``（spec §21.1；
             ``load_device`` 讀回得到相同的 device_hash）/ the resolved ``Device`` written as
             ``device.qhdl.yaml`` (reloads to the same device hash).
+        program: 已編譯的程式；MBQC 程式另寫 ``ir.json``（圖樣 SVG 與 fusion 網路，Run 頁使用）/
+            the compiled program; MBQC programs also get ``ir.json`` (pattern SVG and fusion network).
     Returns:
         bundle 目錄 / the bundle directory.
     Raises:
@@ -194,8 +209,35 @@ def write_run_bundle(
     if failure_rates is not None:
         fr = {**failure_rates, "abort_budget": result.manifest.get("abort_budget", {})}
         _write(out / BUNDLE_FILES["failure_rates"], SCHEMAS["failure_rates"], fr)
-    _write_extra(out, dict(extra or {}))
+    docs = dict(extra or {})
+    ir = ir_views_doc(program) if program is not None else None
+    if ir is not None and "ir" not in docs:
+        docs["ir"] = ir
+    _write_extra(out, docs)
     return out
+
+
+def ir_views_doc(program: Any) -> dict[str, Any] | None:
+    """Run 頁的 IR 檢視：MBQC 圖樣（SVG）與 fusion 網路；其他程式回傳 None（電路與 PIR 另有檔案）。
+    IR views for the Run page: the MBQC pattern (SVG) and the fusion network; None for other programs
+    (the circuit and PIR have their own files)."""
+    pattern = getattr(program, "pattern", None)
+    network = getattr(program, "network", None)
+    if pattern is None or network is None:
+        return None
+    return {
+        "pattern_svg": pattern.draw(),
+        "pattern": {"nodes": len(pattern.nodes), "edges": len(pattern.edges)},
+        "fusion_network": {
+            "resource_states": len(network.resource_states),
+            "fusions": len(network.fusions),
+            "measurements": len(network.measurements),
+            "photonic_qubits": network.n_photonic_qubits,
+            "stream_width": network.stream_width,
+            "predicted_shot_success": network.predicted_shot_success,
+            "steps": [[k, int(i)] for k, i in network.steps],
+        },
+    }
 
 
 def _write_extra(out: Path, docs: Mapping[str, Mapping[str, Any]]) -> None:

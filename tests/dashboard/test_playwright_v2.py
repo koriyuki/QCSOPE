@@ -206,3 +206,27 @@ def test_v2_pages_without_documents(server: str, browser: Any) -> None:
         page.wait_for_selector(f"body[data-ready='{name}']", timeout=READY)
     assert errors == []
     page.close()
+
+
+# ------------------------------------------------------------------------------- SPEC-API-003
+def test_spec_api_003_run_page(server: str, browser: Any) -> None:
+    page, errors = _open(browser, f"{server}/?run=h-p1#run", "run")
+    assert page.locator("#run-circuit tbody tr").count() == 2  # h、measure
+    assert _charts(page, "run") == 3  # PIR、事件時間軸、點擊 / PIR, event timeline, clicks
+    assert "events" in page.locator("#run-events-note").inner_text()
+    assert errors == []
+    page.close()
+
+
+def test_spec_api_003_noise_what_if_slider(server: str, browser: Any) -> None:
+    page, errors = _open(browser, f"{server}/?run=h-p1#noise", "noise")
+    sel = "#whatif input[data-knob='detector_efficiency']"
+    assert page.locator(sel).count() == 1
+    page.fill(sel, "0.99")
+    page.dispatch_event(sel, "change")
+    page.wait_for_selector("#whatif-result[data-done='detector_efficiency:0.99']", timeout=120_000)
+    values = page.locator("#whatif-result .card .value").all_inner_texts()
+    base, what = float(values[0]), float(values[1])
+    assert what > base
+    assert errors == []
+    page.close()

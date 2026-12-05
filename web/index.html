@@ -17,6 +17,7 @@
   <header>
     <div class="brand">QCSOPE <span class="muted">儀表板 · dashboard v2</span></div>
     <nav>
+      <a href="#run" data-page="run">執行 Run</a>
       <a href="#results" data-page="results">結果 Results</a>
       <a href="#noise" data-page="noise">雜訊預算 Noise</a>
       <a href="#failures" data-page="failures">失敗率 Failures</a>
@@ -36,6 +37,26 @@
       All results come from an <strong>effective model</strong>, not a complete physical simulation.</p>
     <div id="setup-banner" class="warning" role="alert" hidden></div>
 
+    <section id="page-run" class="page" data-page="run" hidden>
+      <h1>執行 · Run</h1>
+      <p class="note">電路 → 圖樣 → fusion 網路 → PIR 的各層檢視，以及光子事件時間軸與偵測點擊。
+        Per-IR views (circuit → pattern → fusion network → PIR), the photon-event timeline and detector clicks.</p>
+      <div id="run-summary" class="cards"></div>
+      <h2>電路 · Circuit</h2>
+      <table id="run-circuit" class="data"></table>
+      <h2>MBQC 圖樣與 fusion 網路 · Pattern and fusion network</h2>
+      <div id="run-pattern" class="svgbox"></div>
+      <div id="run-network" class="cards"></div>
+      <h2>Physical IR</h2>
+      <div id="chart-pir" class="chart"></div>
+      <h2>光子事件 · Photon events</h2>
+      <p id="run-events-note" class="note"></p>
+      <div class="grid">
+        <div id="chart-events" class="chart"></div>
+        <div id="chart-clicks" class="chart"></div>
+      </div>
+    </section>
+
     <section id="page-results" class="page" data-page="results">
       <h1>結果 · Results</h1>
       <p id="known-answer" class="warning" role="alert" hidden>⚠ 此電路利用已知答案（週期）簡化，只供對照，不能當作分解成功的證據（compiled_with_known_answer = true）。
@@ -49,6 +70,7 @@
 
     <section id="page-noise" class="page" data-page="noise" hidden>
       <h1>雜訊預算 · Noise budget</h1>
+      <div id="whatif" class="whatif"></div>
       <p id="noise-note" class="note"></p>
       <div class="grid">
         <div id="chart-waterfall" class="chart"></div>

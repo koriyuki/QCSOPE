@@ -99,16 +99,19 @@ def create_app(runs: str | Path, devices: str | Path | None = DEFAULT_DEVICES) -
     REST（全部 JSON；spec §20.2）/ REST (all JSON):
 
     * ``GET /api/runs``、``GET /api/runs/{id}/{manifest|results|noise_budget|failure_rates|qec|
-      calibration|experiments|provenance}``
+      calibration|experiments|provenance|circuit|program|ir}``
+    * ``GET /api/runs/{id}/events?offset&limit``（分頁 EventBatch / paged EventBatch）、
+      ``GET /api/runs/{id}/what_if``（noise budget 滑桿 / noise-budget sliders）
     * ``GET /api/devices``、``GET /api/devices/{hash}/layout``、``…/twin``、``…/components/{id}``
-    * ``POST /api/experiments`` → job、``GET /api/jobs/{id}`` → ``{status, progress, result}``
+    * ``POST /api/experiments`` → job（含 ``{"run": id, "what_if": {...}}``）、``GET /api/jobs/{id}`` →
+      ``{status, progress, result}``
     """
     fastapi = _require()
     responses = _require("fastapi.responses")
     staticfiles = _require("fastapi.staticfiles")
     store = RunStore(runs)
     dstore = DeviceStore(devices, presets=(None, "ideal", "literature_2026"))
-    jobs = JobManager(dstore.by_file)
+    jobs = JobManager(dstore.by_file, store.bundle_dir)
     app = fastapi.FastAPI(title="QCSOPE dashboard", version="2")
     app.state.jobs = jobs
 
@@ -137,6 +140,30 @@ def create_app(runs: str | Path, devices: str | Path | None = DEFAULT_DEVICES) -
 
     for kind in SCHEMAS:
         app.add_api_route(f"/api/runs/{{run_id}}/{kind}", route(kind), methods=["GET"])
+
+    def events(run_id: str, offset: int = 0, limit: int = 1000) -> dict[str, Any]:
+        try:
+            return store.events(run_id, offset, limit)
+        except RunNotFoundError as e:
+            raise not_found(e) from e
+        except ValueError as e:
+            raise fastapi.HTTPException(status_code=422, detail=str(e)) from e
+
+    def what_if_knobs(run_id: str) -> dict[str, Any]:
+        from qcsope.analysis.what_if import bundle_knobs
+
+        try:
+            d = store.bundle_dir(run_id)
+        except RunNotFoundError as e:
+            raise not_found(e) from e
+        try:
+            return {"schema": "qcsope.what_if_knobs/0.1", **bundle_knobs(d)}
+        except (FileNotFoundError, ValueError) as e:
+            # 無法重建（缺 circuit.json／device.qhdl.yaml）不是錯誤，頁面顯示說明 / not rebuildable
+            return {"schema": "qcsope.what_if_knobs/0.1", "supported": False, "knobs": [], "reason": str(e)}
+
+    app.add_api_route("/api/runs/{run_id}/events", events, methods=["GET"])
+    app.add_api_route("/api/runs/{run_id}/what_if", what_if_knobs, methods=["GET"])
 
     # -- devices --------------------------------------------------------------------------------------
     def list_devices() -> list[dict[str, Any]]:

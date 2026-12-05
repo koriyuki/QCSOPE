@@ -1,0 +1,224 @@
+"""Noise budget 的 what-if 滑桿（spec §17、§20.2）：由 run bundle 重建後端，改變參數後以物理引擎重跑。
+
+What-if sliders of the noise budget (spec §17, §20.2): rebuild the backend from a run bundle, change
+parameters and re-run through the physics engines.
+
+**[中]** 每個滑桿對應一種元件參數（例如所有 SNSPD 的 ``system_efficiency``），值以 SI 套用為
+``ExecutionSettings.overrides``；與 noise budget 的理想化相同，只改執行設定、不改裝置。基準值與
+what-if 值用同一個 seed 與 shot 數（或同為精確機率），所以差值只來自參數。bundle 必須含
+``circuit.json`` 與 ``device.qhdl.yaml``（spec §21.1）。
+
+**[EN]** Each slider maps to one kind of component parameter (e.g. every SNSPD's
+``system_efficiency``), applied in SI as ``ExecutionSettings.overrides``; like the noise-budget
+idealizations it changes the execution settings, not the device. Baseline and what-if use the same
+seed and shots (or both exact probabilities), so the difference comes from the parameter alone. The
+bundle must hold ``circuit.json`` and ``device.qhdl.yaml`` (spec §21.1).
+"""
+
+from __future__ import annotations
+
+import json
+import math
+from collections.abc import Mapping
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+
+from qcsope.backends import ExecutionSettings, VirtualBackend
+from qcsope.frontend import LogicalIR, QuantumCircuit
+from qcsope.hardware import RealizedDevice, load_device
+from qcsope.results import Estimate
+
+__all__ = ["KNOBS", "BundleRun", "Knob", "bundle_knobs", "bundle_what_if", "load_bundle_run"]
+
+
+@dataclass(frozen=True, slots=True)
+class Knob:
+    """一種 what-if 滑桿 / one kind of what-if slider.
+
+    Attributes:
+        key: 滑桿代號 / slider id.
+        component_types: 作用的 QHDL 元件型別 / QHDL component types it acts on.
+        param: 參數名稱 / parameter name.
+        lo, hi, step: SI 範圍與步長 / SI range and step.
+    """
+
+    key: str
+    label_zh: str
+    label_en: str
+    component_types: tuple[str, ...]
+    param: str
+    unit: str
+    lo: float
+    hi: float
+    step: float
+
+
+#: 提供的滑桿（只列出裝置上存在的）/ the sliders offered (only those present on the device)
+KNOBS = (
+    Knob("detector_efficiency", "探測器效率", "detector efficiency", ("snspd",), "system_efficiency",
+         "", 0.5, 1.0, 0.01),
+    Knob("source_coupling", "光源光纖耦合效率", "source fiber coupling", ("qd_single_photon_source",),
+         "fiber_coupling_efficiency", "", 0.1, 1.0, 0.01),
+    Knob("dark_count_rate", "暗計數率", "dark-count rate", ("snspd",), "dark_count_rate", "Hz",
+         0.0, 10_000.0, 10.0),
+    Knob("waveguide_loss", "波導損耗", "waveguide loss", ("waveguide",), "loss", "1/m", 0.0, 50.0, 0.5),
+)  # fmt: skip
+_BY_KEY = {k.key: k for k in KNOBS}
+
+
+@dataclass(frozen=True, slots=True)
+class BundleRun:
+    """由 bundle 重建的執行 / a run rebuilt from a bundle."""
+
+    backend: VirtualBackend
+    circuit: QuantumCircuit
+    manifest: Mapping[str, Any]
+    counts: Mapping[str, int]
+
+
+def _read(path: Path) -> dict[str, Any]:
+    doc = json.loads(path.read_text(encoding="utf-8"))
+    if not isinstance(doc, dict):
+        raise ValueError(f"{path} 不是 JSON 物件 / is not a JSON object")
+    return doc
+
+
+def load_bundle_run(bundle: str | Path) -> BundleRun:
+    """由 bundle 的 ``circuit.json``、``device.qhdl.yaml`` 與 manifest 重建後端與電路。
+    Rebuild the backend and circuit from the bundle's ``circuit.json``, ``device.qhdl.yaml`` and manifest.
+
+    Raises:
+        FileNotFoundError: bundle 缺少必要檔案 / required files are missing.
+        ValueError: 裝置雜湊與 manifest 不符 / the device hash does not match the manifest.
+    """
+    d = Path(bundle)
+    need = ("manifest.json", "results.json", "circuit.json", "device.qhdl.yaml")
+    missing = [n for n in need if not (d / n).is_file()]
+    if missing:
+        raise FileNotFoundError(
+            f"{d} 缺少 {', '.join(missing)}（請重新執行以產生 §21.1 bundle）/ is missing {', '.join(missing)}"
+        )
+    man = _read(d / "manifest.json")
+    qc = QuantumCircuit.from_ir(LogicalIR.from_json(_read(d / "circuit.json")))
+    dev = load_device(d / "device.qhdl.yaml", preset=None)
+    if dev.hash() != man.get("device_hash"):
+        raise ValueError(
+            "device.qhdl.yaml 的雜湊與 manifest 不符 / device.qhdl.yaml does not match device_hash"
+        )
+    tier = str(man.get("tier", "auto"))
+    backend = VirtualBackend(
+        dev,
+        tier=tier if tier in ("T0", "T1", "T3") else "auto",  # type: ignore[arg-type]
+        seed=int(man.get("realize_seed", man.get("seed", 0))),
+        env_batches=int(man.get("env_batches", 16)),
+    )
+    counts = {str(k): int(v) for k, v in (_read(d / "results.json").get("counts") or {}).items()}
+    return BundleRun(backend, qc, man, counts)
+
+
+def _targets(rd: RealizedDevice, knob: Knob) -> list[str]:
+    return sorted(
+        cid
+        for cid, c in rd.device.components.items()
+        if c.type in knob.component_types and knob.param in rd.params(cid)
+    )
+
+
+def bundle_knobs(bundle: str | Path) -> dict[str, Any]:
+    """bundle 可用的滑桿與目前值（各目標元件的平均）/ sliders available for a bundle and their values."""
+    run = load_bundle_run(bundle)
+    rd = run.backend.realized
+    knobs = []
+    for k in KNOBS:
+        cids = _targets(rd, k)
+        if not cids:
+            continue
+        vals = [rd.resolve(f"{c}.{k.param}").value_si for c in cids]
+        knobs.append(
+            {
+                "key": k.key,
+                "label_zh": k.label_zh,
+                "label_en": k.label_en,
+                "unit": k.unit,
+                "min": k.lo,
+                "max": k.hi,
+                "step": k.step,
+                "value": math.fsum(vals) / len(vals),
+                "targets": [f"{c}.{k.param}" for c in cids],
+            }
+        )
+    return {
+        "tier": run.manifest.get("tier"),
+        "supported": run.backend.tier == "T0",
+        "metric_key": _metric_key(run, None),
+        "knobs": knobs,
+    }
+
+
+def _metric_key(run: BundleRun, key: str | None) -> str:
+    if key:
+        return key
+    return max(run.counts, key=lambda k: run.counts[k]) if run.counts else ""
+
+
+def _evaluate(
+    run: BundleRun, settings: ExecutionSettings, key: str, shots: int | None, seed: int
+) -> Estimate:
+    if shots is None:
+        p = run.backend.exact(run.circuit, settings, settings.environment)
+        v = float(p.get(key, 0.0))
+        return Estimate(v, v, v, 0.0, 0, "exact")
+    res = run.backend.run(run.circuit, shots=shots, seed=seed, settings=settings).result()
+    probs = res.probabilities(include_rejected=True)
+    n = int(sum(res.shot_classes.values()))
+    return Estimate.proportion(round(float(probs.get(key, 0.0)) * n), n)
+
+
+def bundle_what_if(
+    bundle: str | Path,
+    values: Mapping[str, float],
+    *,
+    metric_key: str | None = None,
+    shots: int | None = None,
+) -> dict[str, Any]:
+    """以滑桿值重跑並與基準比較 / re-run with slider values and compare with the baseline.
+
+    Args:
+        values: 滑桿代號 → SI 值 / slider id → SI value.
+        metric_key: 指標位元串（預設最常見者）；指標 = P(位元串)，分母含被拒絕的 shot / the metric
+            bitstring (default the most frequent); metric = P(bitstring) over all shots.
+        shots: None = 精確機率 / None means exact probabilities.
+    Raises:
+        ValueError: 未知滑桿、值超出範圍或非 T0 run / unknown slider, value out of range, not a T0 run.
+    """
+    run = load_bundle_run(bundle)
+    if run.backend.tier != "T0":
+        raise ValueError(
+            f"what-if 只支援 T0 run（此 run 為 {run.backend.tier}）/ what-if supports T0 runs only "
+            f"(this run is {run.backend.tier})"
+        )
+    rd = run.backend.realized
+    overrides: dict[str, dict[str, float]] = {}
+    for key, v in values.items():
+        knob = _BY_KEY.get(key)
+        if knob is None:
+            raise ValueError(f"未知的滑桿 / unknown slider {key!r}")
+        val = float(v)
+        if not (math.isfinite(val) and knob.lo <= val <= knob.hi):
+            raise ValueError(f"{key} = {val} 超出範圍 / out of range [{knob.lo}, {knob.hi}]")
+        for cid in _targets(rd, knob):
+            overrides.setdefault(cid, {})[knob.param] = val
+    key = _metric_key(run, metric_key)
+    seed = int(run.manifest.get("seed", 0))
+    eb = run.backend.env_batches
+    base = _evaluate(run, ExecutionSettings(env_batches=eb), key, shots, seed)
+    what = _evaluate(run, ExecutionSettings(overrides=overrides, env_batches=eb), key, shots, seed)
+    return {
+        "metric": f"P({key})",
+        "values": {k: float(v) for k, v in values.items()},
+        "overrides": overrides,
+        "baseline": base.to_json(),
+        "what_if": what.to_json(),
+        "delta": what.value - base.value,
+    }

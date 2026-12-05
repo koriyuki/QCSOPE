@@ -1,0 +1,119 @@
+// Run 頁與 noise budget 的 what-if 滑桿（spec §20.2）/ the Run page and noise-budget what-if sliders.
+import { $, RUNS, getDoc, getJSON, layout, plot, empty, fmt, cards, css, esc, table, postJSON, waitJob } from "./core.js";
+
+const CAUSES = ["光子 photon", "暗計數 dark", "afterpulse", "多光子 multi"];
+
+// ---------------------------------------------------------------------------------------- Run
+export async function renderRun(run) {
+  const [circ, pir, ir, man] = await Promise.all([
+    getDoc(run, "circuit"), getDoc(run, "program"), getDoc(run, "ir"), getDoc(run, "manifest"),
+  ]);
+  cards("#run-summary", [
+    ["tier", esc(man ? man.tier : "—")],
+    ["電路 circuit", esc(circ ? `${circ.name} · ${circ.n_qubits} qubits · ${circ.ops.length} ops` : "—")],
+    ["PIR", esc(pir ? `${pir.instructions.length} instructions · ${pir.static_settings.length} settings` : "—")],
+    ["git_commit", esc(man && man.git_commit ? man.git_commit.slice(0, 12) : "—")],
+  ]);
+  // 1. 電路 / circuit
+  if (circ) {
+    table("run-circuit", ["#", "op", "qubits", "params", "clbits"],
+      circ.ops.map((o, i) => [i, o.name, o.qubits.join(","), o.params.map((p) => fmt(p, 3)).join(","), o.clbits.join(",")]));
+  } else {
+    $("#run-circuit").innerHTML = "<caption>此 run 沒有 circuit.json / no circuit.json</caption>";
+  }
+  // 2. 圖樣與 fusion 網路（MBQC）/ pattern and fusion network (MBQC)
+  const box = $("#run-pattern");
+  if (ir) {
+    box.innerHTML = ir.pattern_svg;
+    const fn = ir.fusion_network;
+    cards("#run-network", [
+      ["圖樣節點 pattern nodes", String(ir.pattern.nodes)], ["圖樣邊 edges", String(ir.pattern.edges)],
+      ["資源態 resource states", String(fn.resource_states)], ["fusion", String(fn.fusions)],
+      ["量測 measurements", String(fn.measurements)], ["串流寬度 stream width", String(fn.stream_width)],
+    ]);
+  } else {
+    box.innerHTML = `<div class="empty">此程式沒有 MBQC 圖樣（單 qubit 或 postselected 路線）/ no MBQC pattern for this route</div>`;
+    $("#run-network").innerHTML = "";
+  }
+  // 3. PIR 時序 / PIR timing
+  if (pir && pir.instructions.length) {
+    const ins = pir.instructions;
+    const t = ins.map((x) => (x.slot ?? 0) * (pir.clock.slot_s || 0) + (x.offset_s ?? 0));
+    plot("chart-pir", [{
+      type: "scatter", mode: "markers", x: t, y: ins.map((x) => x.target), text: ins.map((x) => x.op),
+      marker: { color: css("--accent"), size: 9 }, hovertemplate: "%{text} → %{y}<br>t = %{x:.3e} s<extra></extra>",
+    }], layout("Physical IR 指令 · instructions", { xaxis: { type: "linear", title: { text: "t (s)" } }, yaxis: { type: "category" } }));
+  } else {
+    empty("chart-pir", "沒有 PIR（T3 執行邏輯電路）/ no PIR (T3 runs the logical circuit)");
+  }
+  // 4. 光子事件時間軸與偵測點擊 / photon-event timeline and detector clicks
+  const info = RUNS.get(decodeURIComponent(run));
+  const ev = info && info.has.includes("events") ? await getJSON(`/api/runs/${run}/events?offset=0&limit=2000`) : null;
+  if (!ev || !ev.total) {
+    empty("chart-events", "此 run 沒有事件（T1／T3 只存解碼結果）/ no events (T1/T3 keep decoded shots only)");
+    empty("chart-clicks", "—");
+    $("#run-events-note").textContent = "";
+    return;
+  }
+  const c = ev.columns;
+  const tIn = c.t_click_s.map((t, i) => t - c.shot[i] * ev.slot_s);
+  const traces = [0, 1, 2, 3].map((k) => {
+    const idx = c.true_cause.map((v, i) => (v === k ? i : -1)).filter((i) => i >= 0);
+    return { type: "scattergl", mode: "markers", name: CAUSES[k], x: idx.map((i) => c.shot[i]), y: idx.map((i) => tIn[i] * 1e9),
+      text: idx.map((i) => c.detector[i]), marker: { size: 5 }, hovertemplate: "shot %{x} · %{text}<br>%{y:.3f} ns<extra></extra>" };
+  }).filter((tr) => tr.x.length);
+  plot("chart-events", traces, layout(`光子事件時間軸（前 ${c.shot.length} / ${ev.total} 個）· event timeline`,
+    { xaxis: { type: "linear", title: { text: "shot" } }, yaxis: { title: { text: "t − shot·T (ns)" } } }));
+  const dets = Object.keys(ev.clicks_per_detector);
+  plot("chart-clicks", [{ type: "bar", x: dets, y: dets.map((d) => ev.clicks_per_detector[d]), marker: { color: css("--good") } }],
+    layout("偵測點擊 · detector clicks (all events)"));
+  $("#run-events-note").textContent = `${ev.total} 個事件、${ev.n_shots} shots；true_cause 只有模擬可得，解碼不使用 / ` +
+    `${ev.total} events over ${ev.n_shots} shots; true_cause exists only in simulation and is never used for decoding.`;
+}
+
+// -------------------------------------------------------------------------- what-if sliders
+export async function renderWhatIf(run) {
+  const box = $("#whatif");
+  const info = await getJSON(`/api/runs/${run}/what_if`).catch(() => null);
+  if (!info || (!info.knobs.length && info.reason)) {
+    box.innerHTML = `<p class="note">此 run 沒有可重建的電路與裝置（circuit.json、device.qhdl.yaml）/ this run cannot be rebuilt for what-if</p>`;
+    return;
+  }
+  if (!info.supported) {
+    box.innerHTML = `<p class="note">what-if 只支援 T0 run（此 run 為 ${esc(info.tier)}）/ what-if supports T0 runs only</p>`;
+    return;
+  }
+  box.innerHTML = `<p class="note">拖動滑桿後以物理引擎重跑（精確機率，指標 P(${esc(info.metric_key)})，分母含被拒絕的 shot）。
+    Moving a slider re-runs the physics engines (exact probabilities, metric P(${esc(info.metric_key)}) over all shots).</p>` +
+    info.knobs.map((k) => `<label class="knob">${esc(k.label_zh)} · ${esc(k.label_en)}${k.unit ? ` (${esc(k.unit)})` : ""}
+      <input type="range" data-knob="${esc(k.key)}" min="${k.min}" max="${k.max}" step="${k.step}" value="${k.value}">
+      <output data-out="${esc(k.key)}">${fmt(k.value, 3)}</output></label>`).join("") +
+    `<div id="whatif-result" class="cards"></div>`;
+  box.querySelectorAll("input[type=range]").forEach((input) => {
+    const out = box.querySelector(`output[data-out="${input.dataset.knob}"]`);
+    input.addEventListener("input", () => { out.textContent = fmt(Number(input.value), 3); });
+    input.addEventListener("change", async () => {
+      const res = $("#whatif-result");
+      res.dataset.busy = "1";
+      $("#status").textContent = `重算中 / recomputing ${input.dataset.knob} = ${input.value}…`;
+      try {
+        const job = await postJSON("/api/experiments", {
+          run: decodeURIComponent(run), what_if: { [input.dataset.knob]: Number(input.value) }, shots: null,
+        });
+        const r = await waitJob(job);
+        cards("#whatif-result", [
+          [`${esc(r.metric)} 基準 baseline`, fmt(r.baseline.value)],
+          [`${esc(r.metric)} @ ${esc(input.dataset.knob)} = ${fmt(Number(input.value), 3)}`, fmt(r.what_if.value)],
+          ["Δ", fmt(r.delta)],
+        ]);
+        res.dataset.done = `${input.dataset.knob}:${input.value}`;
+        $("#status").textContent = "";
+      } catch (e) {
+        $("#status").textContent = `錯誤 / error: ${e.message}`;
+        console.warn(e);
+      } finally {
+        delete res.dataset.busy;
+      }
+    });
+  });
+}
