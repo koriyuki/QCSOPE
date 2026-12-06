@@ -15,17 +15,20 @@ experiments.
 
 建模選擇（皆記錄於 trace）/ modelling choices (all recorded in the trace):
 
-* 一個邏輯週期 = d 層 fusion；idle、H、S 各一個週期（H、S 以晶格變形／量測基底改變實作，錯誤率取
-  同一記憶實驗）/ one logical cycle = d fusion layers; idle, H and S take one cycle each.
-* CNOT = lattice surgery（Horsman et al. 2012）：控制、目標與輔助 patch 各 2 個週期；ZZ／XX 合併的
-  parity 量測錯誤（時間切面失敗）分別造成目標的 X 與控制的 Z；輔助 patch 的 X／Z 型錯誤同樣傳到
-  目標／控制 / CNOT by lattice surgery: 2 cycles; time-cut failures of the ZZ / XX merges give X on
-  the target / Z on the control; the ancilla patch's X / Z errors propagate the same way.
+* 一個邏輯週期 = d 層 fusion；idle 一個週期 / one logical cycle = d fusion layers; idle takes one.
+* H = 時間方向 domain wall 區塊（:func:`qcsope.qec.blocks.hadamard_block`，max(d, 3) 層）、S = domain
+  wall + twist（Y 量測）區塊（:func:`qcsope.qec.blocks.phase_block`，2d 層）的 T2 模擬 / H and S:
+  T2 simulations of the domain-wall block and of the domain-wall-plus-twist block.
+* CNOT = lattice surgery 區塊（:func:`qcsope.qec.blocks.cnot_block`，2 個週期）的 T2 模擬：由 6-ring
+  fusion 圖樣推導 syndrome 圖與 membrane，以裝置的 fusion 錯誤抽樣、解碼，得到輸出上的 2-qubit
+  Pauli 通道 / CNOT: T2 simulation of the lattice-surgery block (2 cycles) — syndrome graph and
+  membranes derived from the fusion pattern, sampled with the device's fusion errors and decoded
+  into the output two-qubit Pauli channel.
 * 量測 = 一層橫向量測 + 解碼：X 翻轉機率取每層的 primal 失敗率 / transversal measurement: one layer.
-* T = magic state 注入（1 個週期）+ 機率 1/2 的 S 修正（保守地計 1 個週期）；注入態的錯誤
+* T = magic state 注入（1 個週期）+ 機率 1/2 的 S 修正（保守地每次都計入 S 區塊）；注入態的錯誤
   p_inj = 在 π/4 基底量測的錯誤（instrument，扣除 erasure 後重試）+ GHZ-3 qubit 的 Pauli 錯誤率總和；
   twirl 後為 Z 錯誤。15-to-1 蒸餾（Bravyi & Kitaev 2005）：p_out = 35 p³，接受率 1 − 15p。
-  T by injection (1 cycle) + the S correction (1 cycle, conservatively always); p_inj = the error of
+  T by injection (1 cycle) + the S correction (the S block, conservatively always); p_inj = the error of
   the π/4-basis measurement instrument (erasures retried) + the GHZ-3 qubit Pauli rates; a Z error
   after twirling. 15-to-1 distillation: p_out = 35 p³, acceptance 1 − 15p.
 * 不同操作與不同 patch 的邏輯錯誤彼此獨立（丟棄 ``logical_error_temporal_correlation``）/ logical
@@ -53,6 +56,14 @@ from qcsope.logical.lowering import lower_ir, op_cost
 from qcsope.provenance.manifest import run_manifest
 from qcsope.provenance.trace import ApproximationStep, ProvenanceTrace
 from qcsope.provenance.vocabulary import check_effects
+from qcsope.qec.blocks import (
+    LogicalBlock,
+    block_error_model,
+    cnot_block,
+    hadamard_block,
+    phase_block,
+    sample_block_channel,
+)
 from qcsope.qec.decoders import Decoder, MWPMDecoder, UnionFindDecoder
 from qcsope.qec.experiment import (
     DeviceQECModel,
@@ -77,7 +88,7 @@ __all__ = [
 
 OP_KEYS = ("idle", "h", "s", "cnot", "t", "measure")
 #: 每個操作的邏輯週期數（量測為一層 = 1/d 週期，於建立時換算）/ logical cycles per op.
-_CYCLES = {"idle": 1.0, "h": 1.0, "s": 1.0, "cnot": 2.0, "t": 2.0}
+_CYCLES = {"idle": 1.0, "t": 2.0}  # H、S、CNOT 取區塊層數 / H, S, CNOT from the block layers
 #: 15-to-1 工廠的大小（建模假設：16 個 patch，6 個週期；與 Litinski 2019 的緊湊區塊同一量級）/
 #: size of a 15-to-1 factory (modelling assumption of the same order as Litinski 2019's blocks).
 FACTORY_15TO1_PATCHES = 16
@@ -414,8 +425,14 @@ class LogicalErrorModel:
         }
 
 
+def _block_layers(d: int) -> dict[str, int]:
+    """邏輯區塊的層數（與 :mod:`qcsope.qec.blocks` 的建構一致）/ fusion layers of the logical blocks."""
+    return {"h": max(d, 3), "s": 2 * d, "cnot": 2 * d}
+
+
 def _times(cycle: float, d: int) -> dict[str, float]:
     out = {k: v * cycle for k, v in _CYCLES.items()}
+    out.update({k: n * cycle / d for k, n in _block_layers(d).items()})
     out["measure"] = cycle / d
     return out
 
@@ -427,6 +444,7 @@ def _save_bundle(
     payload: Mapping[str, Any],
     trace: Sequence[ApproximationStep],
     device: RealizedDevice,
+    payload_name: str = "memory",
 ) -> str:
     # bundle id 只依物理設定（不含執行環境與時間）/ the id depends on the physical setup only
     volatile = {"wall_time_s", "git_commit", "python", "numpy", "platform"}
@@ -440,14 +458,18 @@ def _save_bundle(
         json.dumps({**manifest, "id": bid}, indent=1, sort_keys=True, ensure_ascii=False, default=str),
         encoding="utf-8",
     )
-    (d / "qec" / "memory.json").write_text(json.dumps(payload, indent=1, sort_keys=True), encoding="utf-8")
+    (d / "qec" / f"{payload_name}.json").write_text(
+        json.dumps(payload, indent=1, sort_keys=True), encoding="utf-8"
+    )
     # spec §21.1：provenance.jsonl 每行一個 ProvenanceTrace；記憶實驗本身是一個操作（近似鏈 physics → T2）
     # one ProvenanceTrace per line; the memory experiment is the one operation (chain physics → T2)
+    op = str(manifest["experiment"]).split(":")[0]
+    label = manifest.get("resource") if payload_name == "memory" else manifest["experiment"].split(":")[-1]
     t = ProvenanceTrace(
         None,
-        "fbqc_memory",
+        op,
         (),
-        f"fbqc_memory:{manifest.get('resource')}:d{manifest.get('d')}",
+        f"{op}:{label}:d{manifest.get('d')}",
         (),
         (),
         (),
@@ -518,6 +540,64 @@ def _bundle(
         "lattice": lattice.summary(),
     }
     return _save_bundle(root, run_manifest(manifest), payload, s.lattice_model.trace, device), p_l
+
+
+_BLOCK_STEP = ApproximationStep(
+    "T2",
+    "T2",
+    "logical_block_sampling",
+    ("fine_grained_timing_correlations",),
+    justification=(
+        "block outcomes sampled from the memory experiment's fusion joint averaged over fusions (per-layer "
+        "buffering variation dropped); boundary single-qubit measurements given the fusion-outcome marginal "
+        "(conservative); lattice-wide drift groups transferred; ports read out perfectly (Bombin et al. 2023)"
+    ),
+)
+
+
+def _block_bundle(
+    root: Path,
+    device: RealizedDevice,
+    block: LogicalBlock,
+    errors: Mapping[str, float],
+    shots: int,
+    decoder: Decoder,
+    seed: int,
+    fusion_kind: str,
+    wall_time_s: float,
+    layer_period_s: float,
+) -> str:
+    """邏輯區塊 T2 模擬的 run bundle / run bundle of a logical-block simulation."""
+    manifest = {
+        **device.manifest_fields(),
+        "tier": "T2",
+        "abstraction_level": "syndrome",
+        "experiment": f"fbqc_logical_block:{block.name}",
+        "d": block.d,
+        "rounds": block.layers,
+        "decoder": decoder.name,
+        "fusion_kind": fusion_kind,
+        "seed": int(seed),
+        "shots_requested": shots,
+        "shots_completed": shots,
+        "warnings": [],
+        "wall_time_s": wall_time_s,
+        "simulated_machine_time_s": shots * block.layers * layer_period_s,
+    }
+    payload = {
+        "schema": "qcsope.qec_block/0.1",
+        "block": block.name,
+        "correlators": block.stabilizer_strings(),
+        "distance": block.distance(),
+        "syndrome_graph": {"nodes": block.graph.n_nodes, "edges": block.graph.n_edges},
+        "output_pauli_errors": dict(errors),
+        "p_logical": {
+            "value": (pl := float(sum(errors.values()))),
+            "stderr": float(np.sqrt(pl * (1.0 - pl) / max(shots, 1))),
+            "shots": shots,
+        },
+    }
+    return _save_bundle(root, run_manifest(manifest), payload, (_BLOCK_STEP,), device, "block")
 
 
 # ------------------------------------------------------------------------------ build
@@ -638,16 +718,21 @@ def build_logical_error_model(
 
     r = _rates(s1)
     idle = PauliChannel.from_xyz(r["p_x"], r["p_y"], r["p_z"])
-    idle2 = idle.power(2)
-    ax = idle2.probability("X") + idle2.probability("Y")
-    az = idle2.probability("Z") + idle2.probability("Y")
-    cnot = (
-        idle2.tensor(idle2)
-        .then(PauliChannel.from_errors(2, {"IX": r["p_time_primal"]}))
-        .then(PauliChannel.from_errors(2, {"ZI": r["p_time_dual"]}))
-        .then(PauliChannel.from_errors(2, {"IX": ax}))
-        .then(PauliChannel.from_errors(2, {"ZI": az}))
-    )
+    # H、S、CNOT：邏輯區塊的 T2 模擬（SPEC-QEC-005）/ T2 simulations of the logical blocks
+    bmodel = block_error_model(s1.lattice_model)
+    block_ch: dict[str, PauliChannel] = {}
+    block_ids: dict[str, str] = {}
+    for key, make in (("h", hadamard_block), ("s", phase_block), ("cnot", cnot_block)):
+        t0 = time.perf_counter()
+        blk = make(d)
+        if blk.layers != _block_layers(d)[key]:
+            raise RuntimeError(f"block {key}: {blk.layers} layers, expected {_block_layers(d)[key]}")
+        err, _ = sample_block_channel(blk, bmodel, dec, shots, rng)
+        wb = time.perf_counter() - t0
+        block_ch[key] = PauliChannel.from_errors(len(blk.inputs), err)
+        block_ids[key] = _block_bundle(
+            root, device, blk, err, shots, dec, seed, fusion_kind, wb, mdl.layer_period_s
+        )
     p_flip_layer = 1.0 - (1.0 - (r["p_x"] + r["p_y"])) ** (1.0 / d)
     measure = PauliChannel.from_xyz(p_flip_layer, 0.0, 0.0)
     p_inj, attempts, meas = _injection_error(mi, mdl.prep_pauli)
@@ -655,18 +740,22 @@ def build_logical_error_model(
     if distillation == "15to1":
         p_t, acc = distill_15to1(p_inj)
     t = PauliChannel.from_xyz(0.0, 0.0, p_t).then(idle.power(_CYCLES["t"]))
-    per_op = {"idle": idle, "h": idle, "s": idle, "cnot": cnot, "t": t, "measure": measure}
+    per_op = {"idle": idle, **block_ch, "t": t, "measure": measure}
     cycle = d * mdl.layer_period_s
 
     fusion = mi.fusion(fusion_kind)
     prep = mi.preparation("ghz3")
     ltrace = tuple(s1.lattice_model.trace)
     bundles = (b1,)
+    sources = {k: ((block_ids[k],) if k in block_ids else bundles) for k in OP_KEYS}
     why = {
         "idle": "one logical cycle = d fusion layers; primal spatial failure → X, dual → Z, both → Y",
-        "h": "lattice deformation / basis change over one cycle; error rate of the same memory experiment",
-        "s": "lattice deformation / basis change over one cycle; error rate of the same memory experiment",
-        "cnot": "lattice surgery, 2 cycles; time-cut failures of the ZZ / XX merges → X_target / Z_control",
+        "h": "T2 simulation of the transversal-H block (time-like domain wall, max(d,3) layers); syndrome "
+        "graph and membranes derived from the 6-ring fusion pattern; decoded output Pauli error",
+        "s": "T2 simulation of the phase-gate block (domain wall + twist with Y measurements, 2d layers); "
+        "syndrome graph and membranes derived from the 6-ring fusion pattern; decoded output Pauli error",
+        "cnot": "T2 simulation of the lattice-surgery CNOT block (ZZ merge then XX merge, 2d layers); "
+        "syndrome graph and membranes derived from the 6-ring fusion pattern; decoded output Pauli error",
         "measure": "transversal single-layer measurement + decoding; per-layer primal failure rate",
         "t": "magic-state injection via a π/4-basis measurement instrument; twirled to a Z error"
         + ("; 15-to-1 distillation p_out = 35 p^3" if distillation == "15to1" else ""),
@@ -676,8 +765,8 @@ def build_logical_error_model(
             k,
             device,
             (fusion, prep, meas) if k == "t" else (fusion, prep),
-            ltrace,
-            bundles,
+            (*ltrace, _BLOCK_STEP) if k in block_ids else ltrace,
+            sources[k],
             why[k],
             ("coherent_error_components",) if k == "t" else (),
         )
@@ -701,7 +790,7 @@ def build_logical_error_model(
         per_op=per_op,
         distillation=distillation,
         time_per_op_s=_times(cycle, d),
-        derived_from=(b1, b2),
+        derived_from=(b1, b2, *block_ids.values()),
         d=d,
         resource=resource,
         cycle_s=cycle,
@@ -711,7 +800,7 @@ def build_logical_error_model(
         distillation_acceptance=acc,
         injection_attempts=attempts,
         patch=PatchCost.of(lat, round(mdl.summary.get("multiplexing", 1.0))),
-        op_sources={k: bundles for k in OP_KEYS},
+        op_sources=sources,
         traces=traces,
         summary=summary,
         bundle_root=str(root),
