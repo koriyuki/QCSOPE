@@ -69,6 +69,7 @@ from qcsope.qec.experiment import (
     DeviceQECModel,
     LogicalFailureSamples,
     device_qec_model,
+    lattice_model,
     logical_failure_samples,
     threshold_verdict,
 )
@@ -719,7 +720,11 @@ def build_logical_error_model(
     r = _rates(s1)
     idle = PauliChannel.from_xyz(r["p_x"], r["p_y"], r["p_z"])
     # H、S、CNOT：邏輯區塊的 T2 模擬（SPEC-QEC-005）/ T2 simulations of the logical blocks
-    bmodel = block_error_model(s1.lattice_model)
+    # 跨 domain wall 的 fusion 多緩衝一層（SPEC-QEC-009）/ wall-crossing fusions buffer one more layer
+    bt = tuple(s1.latency.buffer_time_per_layer_s) or (s1.latency.buffer_time_s,)
+    buf_long = np.asarray(bt, dtype=float) + mdl.layer_period_s
+    long_lem = lattice_model(lat, mdl, buf_long)
+    bmodel = block_error_model(s1.lattice_model, long_lem)
     block_ch: dict[str, PauliChannel] = {}
     block_ids: dict[str, str] = {}
     for key, make in (("h", hadamard_block), ("s", phase_block), ("cnot", cnot_block)):

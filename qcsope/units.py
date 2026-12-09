@@ -37,7 +37,7 @@ from typing import Any
 
 from qcsope.errors import QHDLUnitError
 
-__all__ = ["format_quantity", "parse_quantity"]
+__all__ = ["format_quantity", "parse_quantity", "si_unit"]
 
 # 維度向量的基底順序 / Base order of the dimension vector:
 # (m, kg, s, A, K, mol, cd, dB, rad)
@@ -209,6 +209,12 @@ def _parse_unit(expr: str) -> tuple[float, _Dim]:
 def _expected_dim(expected_dimension: str) -> _Dim:
     unit = _NAMED_DIMENSIONS.get(expected_dimension, expected_dimension)
     return _parse_unit(unit)[1]
+
+
+def si_unit(expected_dimension: str) -> str:
+    """維度（具名維度或單位運算式）的 SI 單位字串，例如 ``length`` → ``m``、``dimensionless`` → ``1``。
+    The SI unit string of a dimension, e.g. ``length`` → ``m``, ``dimensionless`` → ``1``."""
+    return _dim_str(_expected_dim(expected_dimension))
 
 
 def _dim_str(dim: _Dim) -> str:

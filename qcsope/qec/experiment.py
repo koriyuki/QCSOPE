@@ -337,24 +337,35 @@ def lattice_model(
         )
         return base if correlated else base.iid_model()
     parts = [(w, _pipeline(lattice, f, model, buffer_time_s)) for w, f in model.drift_nodes]
-    j_mean = sum(w * p.joint[0] for w, p in parts)
-    r = np.array([p.joint[0, ERASE, ERASE] for _, p in parts])
     w = np.array([w for w, _ in parts])
-    m = float(j_mean[ERASE, ERASE])
-    var = float(np.sum(w * (r - m) ** 2))
-    r0 = min(float(r.min()), m)  # 最好的情況 / the best case
+    # 每個 fusion 各自做矩匹配（SPEC-QEC-007：不可只取第 0 個 fusion；backlog 讓各層不同）/
+    # moment matching per fusion (SPEC-QEC-007: never only fusion 0; the backlog makes layers differ)
+    j_mean = np.einsum("k,kfab->fab", w, np.stack([p.joint for _, p in parts]))  # [F, 3, 3]
+    r = np.stack([p.joint[:, ERASE, ERASE] for _, p in parts])  # [K, F]
+    m = j_mean[:, ERASE, ERASE]  # [F]
+    var = np.einsum("k,kf->f", w, (r - m[None, :]) ** 2)
+    r0 = np.minimum(r.min(axis=0), m)  # 最好的情況 / the best case
     a = m - r0
-    if a <= 1e-15 or var <= 1e-18:
-        q, c = 0.0, 0.0
+    # 共同事件機率 q 由對 fusion 平均的統計量決定（整個 shot 共用一個泵浦因子）；每個 fusion 的條件擊中
+    # 機率 c_f = a_f / (q (1 − r0_f)) 使各 fusion 的平均值逐一相符 / the shared event probability q
+    # comes from the fusion-averaged statistics (one pump factor per shot); per-fusion c_f makes every
+    # fusion's mean exact.
+    a_bar, v_bar = float(a.mean()), float(var.mean())
+    if a_bar <= 1e-15 or v_bar <= 1e-18:
+        q = 0.0
+        c = np.zeros_like(m)
     else:
-        delta = min((var + a * a) / a, 1.0 - r0)
-        q = a / delta
-        c = delta / max(1e-300, 1.0 - r0)
-    b = j_mean * ((1.0 - r0) / max(1e-300, 1.0 - m))
-    b[ERASE, ERASE] = r0
+        q = a_bar / min((v_bar + a_bar * a_bar) / a_bar, 1.0 - float(r0.mean()))
+        need = float(np.max(a / np.maximum(1e-300, 1.0 - r0)))  # c_f ≤ 1
+        q = min(1.0, max(q, need))
+        c = np.clip(a / (q * np.maximum(1e-300, 1.0 - r0)), 0.0, 1.0)
+    b = j_mean * ((1.0 - r0) / np.maximum(1e-300, 1.0 - m))[:, None, None]
+    b[:, ERASE, ERASE] = r0
     edges = np.arange(lattice.n_edges, dtype=np.int64)
     units = np.concatenate([lattice.primal_fusion, lattice.dual_fusion]).astype(np.int64)
-    grp = CorrelatedErrorGroup(edges, q, "erase", "env:pump_power_factor", p_conditional=c, units=units)
+    c_unit: float | NDArray[np.float64]
+    c_unit = float(c[0]) if np.allclose(c, c[0], rtol=0, atol=1e-15) else c[np.unique(units)]
+    grp = CorrelatedErrorGroup(edges, q, "erase", "env:pump_power_factor", p_conditional=c_unit, units=units)
     step = ApproximationStep(
         "T2",
         "T2",
@@ -362,13 +373,14 @@ def lattice_model(
         ("environment_fast_fluctuations_averaged",),
         justification=(
             f"pump factor N(1, {model.drift_std:g}) quasi-static per shot; {len(parts)}-node Gauss–Hermite; "
-            "mean and variance of the both-erased rate matched by one asymmetric two-point group"
+            "per-fusion mean of the both-erased rate matched exactly (layer backlog kept); one shared "
+            "asymmetric two-point event matches the fusion-averaged variance"
         ),
     )
     base = parts[0][1]
     lem = replace(
         base,
-        joint=np.broadcast_to(b, base.joint.shape).copy(),
+        joint=b,
         groups=(grp,),
         trace=(*base.trace, step),
         _marg={},

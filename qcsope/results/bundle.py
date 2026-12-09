@@ -162,6 +162,11 @@ def _channels(result: Result, root: Path) -> dict[str, Any]:
     }
 
 
+def result_estimates(result: Result) -> dict[str, Any]:
+    """每個位元串 P(鍵 | accepted) 的估計（含 95% 區間）/ per-key estimates with 95% intervals."""
+    return {k: result.success_probability(k.__eq__).to_json() for k in sorted(result.probabilities())}
+
+
 def save_result(
     result: Result,
     path: str | Path,
@@ -224,6 +229,10 @@ def save_result(
         "shot_classes": result.shot_classes,
         "accepted_fraction": result.accepted_fraction,
         "exact": result.exact,
+        # 儀表板 Results 頁需要的機率與逐鍵估計（SPEC-API-008）/ what the dashboard Results page reads
+        "probabilities": result.probabilities(),
+        "estimates": result_estimates(result),
+        "weighted": result.weights is not None,
         # 重要性抽樣權重（Σw, Σw²）/ importance weights
         "weights": None
         if result.weights is None

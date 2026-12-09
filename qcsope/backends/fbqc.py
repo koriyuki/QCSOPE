@@ -33,10 +33,13 @@ def executable_pattern(
     *,
     sample_env: bool = True,
     independence_assumption: bool = False,
+    environment: Any = None,
 ) -> tuple[ExecutablePattern, ModuleInstruments]:
     """建立 T1 可執行程式 / build the T1 executable.
 
     Args:
+        environment: 固定的 ``EnvironmentSample``（``ExecutionSettings.environment``）：每條軌跡都用它，
+            不抽樣 / a fixed environment used by every trajectory (no sampling).
         sample_env: 每條軌跡抽一個 ``EnvironmentSample``（§7.16 規則 3）/ one environment draw per
             trajectory.
         independence_assumption: 每個基元各自抽環境（i.i.d. 近似；須記錄於 manifest）/ per-primitive
@@ -88,7 +91,13 @@ def executable_pattern(
             )
     env_model = EnvironmentModel.from_device(realized)
     sampler = None
-    if sample_env and env_model.stochastic:
+    if environment is not None:
+        fixed = environment
+
+        def sampler(rng: np.random.Generator) -> Any:
+            return fixed
+
+    elif sample_env and env_model.stochastic:
         if independence_assumption:
             # 宣告的 i.i.d. 近似：每次抽樣取平穩分布 / declared i.i.d.: stationary draws
 

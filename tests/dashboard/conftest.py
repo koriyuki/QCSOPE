@@ -144,4 +144,14 @@ def runs_v2(runs_dir: Path, tmp_path_factory: pytest.TempPathFactory) -> Path:
     h.h(0).measure(0, 0)
     vb1 = VirtualBackend(device_path("p1_single_qubit"), preset="literature_2026", seed=3)
     write_run_bundle(root, vb1.run(h, 600, seed=1).result(), run_id="h-p1")
+    # SPEC-API-008：Result.save() 直接寫出的 bundle，以及沒有 estimates 的舊 bundle / a bundle written
+    # by Result.save() and a legacy bundle without estimates
+    import json
+
+    vb1.run(h, 300, seed=2).result().save(root / "h-saved")
+    legacy = vb1.run(h, 300, seed=3).result().save(root / "h-legacy")
+    doc = json.loads((legacy / "results.json").read_text(encoding="utf-8"))
+    for k in ("estimates", "probabilities"):
+        doc.pop(k, None)
+    (legacy / "results.json").write_text(json.dumps(doc), encoding="utf-8")
     return root

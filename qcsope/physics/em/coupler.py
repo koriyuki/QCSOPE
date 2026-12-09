@@ -24,7 +24,7 @@ from numpy.typing import NDArray
 
 from qcsope.errors import PhysicsError
 from qcsope.hardware.registry import ValidityDomain
-from qcsope.physics.base import ModeTransfer, ParamMap, PhysicalComponent
+from qcsope.physics.base import ModeTransfer, ParamMap, PhysicalComponent, overrides_model
 from qcsope.physics.em.geometry import ChannelGeometry, coupler_supermodes
 from qcsope.physics.environment import EnvironmentSample
 
@@ -191,7 +191,7 @@ class DirectionalCoupler(PhysicalComponent):
         if self.fidelity == "L0":
             return math.pi / 4.0
         cal = params.get("coupling_angle")
-        if cal is not None and cal.source_layer in ("calibration", "runtime"):
+        if cal is not None and overrides_model(cal):
             return cal.value_si
         geom = _geometry_or_none(params, dict(self.settings), "waveguide.")
         return coupler_theta(

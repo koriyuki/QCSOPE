@@ -31,7 +31,7 @@ import numpy as np
 from qcsope.backends.base import BackendCapabilities, Job, QuantumBackend
 from qcsope.backends.drivers import DriverSet, TimeTagStream, apply_pir
 from qcsope.backends.executor import shot_period
-from qcsope.backends.virtual import Program, Runnable, VirtualBackend
+from qcsope.backends.virtual import Program, Runnable, VirtualBackend, logical_circuit_of
 from qcsope.compiler import CompiledProgram, CompileOptions, compile_circuit, validate_pir_against_device
 from qcsope.compiler.compile import COMPILER_VERSION
 from qcsope.compiler.pir import PhysicalIR
@@ -45,6 +45,7 @@ from qcsope.provenance.manifest import run_manifest
 from qcsope.provenance.version import qcsope_version
 from qcsope.results import B1_LABEL_EN, B1_LABEL_ZH, Result
 from qcsope.results.decode import DecodedShots, decode_events
+from qcsope.results.result import RunOrigin
 
 __all__ = ["RealBackend"]
 
@@ -256,9 +257,17 @@ class RealBackend(QuantumBackend):
             "wall_time_s": time.perf_counter() - t0,
             "simulated_machine_time_s": int(shots) * shot_period(pir),
         }
+        opts = getattr(prog, "options", None)
+        if isinstance(opts, CompileOptions):  # SPEC-API-009
+            manifest["compile_options"] = opts.to_json()
         # 實驗室結果的 trace 依控制系統的模型（真實機器的參數未知）/ lab traces use the control model
         traces = op_traces(prog, model) if prog is not None else ()
-        return Job(Result(decoded, run_manifest(manifest), stream, pir.to_json(), op_traces=traces))
+        # 重跑類分析與 run bundle 需要來源（SPEC-ENG-012）；noise budget 是模型量，在數位分身上計算 /
+        # analyses and bundles need the origin; the noise budget is a model quantity, computed on the twin
+        origin = RunOrigin(self, logical_circuit_of(program), int(shots), seed, program, self.twin())
+        return Job(
+            Result(decoded, run_manifest(manifest), stream, pir.to_json(), op_traces=traces, origin=origin)
+        )
 
     def get_results(self, job: Job) -> Result:
         return job.result()

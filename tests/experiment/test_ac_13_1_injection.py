@@ -73,7 +73,9 @@ def test_ac_13_1_effect_changes_physics_only(effect: str) -> None:
     assert rd.known().hash() == base.known().hash()
     assert exp.backend_for().model.hash() == b.model.hash()
     fields = rd.manifest_fields()
-    assert fields["injections"]["params"] or fields["injections"]["environment"]
+    inj = fields["device"]["injections"]  # spec §18 位置 / location (SPEC-API-009)
+    assert inj["params"] or inj["environment"]
+    assert "injections" not in fields
     # 參數確實進入物理層 / the parameter really reaches the physics layer
     for c in changes:
         if c.path.startswith("environment."):
@@ -123,7 +125,10 @@ def test_ac_13_1_result_comes_from_the_injected_device_only() -> None:
     m = res.manifest["experiment"]  # type: ignore[union-attr]
     assert [i["effect"] for i in m["injections"]] == ["dark_count", "detector_efficiency"]
     assert {c["path"] for c in m["param_changes"]} >= {"det_r0.dark_count_rate", "det_r0.system_efficiency"}
-    assert res.manifest["injections"]  # type: ignore[union-attr]
+    assert res.manifest["device"]["injections"]  # type: ignore[union-attr]
+    units = {c["path"]: c["unit"] for c in m["param_changes"]}  # spec §18 ``unit``（SPEC-API-009）
+    assert units["det_r0.dark_count_rate"] == "s^-1"
+    assert units["det_r0.system_efficiency"] == "1"
 
 
 def test_ac_13_1_sweep_and_reset() -> None:
@@ -157,7 +162,7 @@ def test_ac_13_1_experiment_never_writes_result_fields() -> None:
     """AST：qcsope.experiment 只寫入 ``manifest``，從不指派 Result 的其他欄位 / the experiment package
     assigns no result field other than its manifest entry."""
     forbidden = {"counts", "decoded", "events", "weights", "shot_classes", "probabilities"}
-    for path in (ROOT / "qcsope" / "experiment").glob("*.py"):
+    for path in (ROOT / "qcsope" / "experiment").rglob("*.py"):
         tree = ast.parse(path.read_text(encoding="utf-8"))
         for node in ast.walk(tree):
             targets: list[ast.expr] = []

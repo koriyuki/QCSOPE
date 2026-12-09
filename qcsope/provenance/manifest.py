@@ -85,7 +85,7 @@ def host_platform() -> str:
     return sysconfig.get_platform().replace("-", "_").replace(".", "_")
 
 
-def run_manifest(fields: Mapping[str, Any]) -> dict[str, Any]:
+def run_manifest(fields: Mapping[str, Any], *, strict: bool = True) -> dict[str, Any]:
     """組出完整的 RunManifest / build the full RunManifest.
 
     Args:
@@ -93,6 +93,9 @@ def run_manifest(fields: Mapping[str, Any]) -> dict[str, Any]:
             / backend fields; ``shots`` defaults ``shots_requested`` / ``shots_completed``.
     Returns:
         含 §21.1 所有欄位的 manifest / a manifest holding every §21.1 field.
+        strict: False 時（沒有 ``Result`` 的文件 bundle：QEC、校正）不適用的欄位填 None 並列在
+            ``fields_not_applicable``，而不是報錯 / for document bundles without a ``Result``, fields
+            that do not apply are None and listed in ``fields_not_applicable`` instead of raising.
     Raises:
         ValueError: 缺少後端必須提供的欄位 / a backend-supplied field is missing.
     """
@@ -110,6 +113,11 @@ def run_manifest(fields: Mapping[str, Any]) -> dict[str, Any]:
         doc.setdefault("shots_requested", int(fields["shots"]))
         doc.setdefault("shots_completed", int(fields["shots"]))
     missing = [k for k in RUN_MANIFEST_FIELDS if k not in doc]
+    if missing and not strict:
+        for k in missing:
+            doc[k] = None
+        doc["fields_not_applicable"] = missing
+        return doc
     if missing:
         raise ValueError(f"RunManifest 缺少欄位 / RunManifest is missing fields: {', '.join(missing)}")
     return doc

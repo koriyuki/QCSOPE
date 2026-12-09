@@ -28,7 +28,7 @@ from numpy.typing import NDArray
 
 from qcsope.errors import PhysicsError
 from qcsope.hardware.registry import ValidityDomain
-from qcsope.physics.base import ModeTransfer, ParamMap, PhysicalComponent
+from qcsope.physics.base import ModeTransfer, ParamMap, PhysicalComponent, overrides_model
 from qcsope.physics.environment import EnvironmentSample
 from qcsope.physics.materials import get_material
 
@@ -116,7 +116,7 @@ def plate_retardance(
         / wavelength_m
     )
     cal = params.get("retardance")
-    if cal is not None and cal.source_layer == "calibration":
+    if cal is not None and overrides_model(cal):
         lam_d = c._opt(params, "design_wavelength") or wavelength_m
         gamma_d = (
             2.0 * math.pi * plate_birefringence(c, params, env, lam_d) * c._get(params, "thickness") / lam_d
@@ -131,8 +131,9 @@ def plate_angle(c: PhysicalComponent, params: ParamMap, env: EnvironmentSample) 
     if c.fidelity == "L0":
         return theta
     theta += c._opt(params, "angle_offset") or 0.0
-    if c.fidelity == "L2":
-        theta += env.scalar(f"{c.id}.angle_error", 0.0)
+    # 旋轉台自 L1 起輸出 ``<plate>.angle_error``（spec §6.5 規則 3；SPEC-ENV-007）：L1 起都要讀 /
+    # the rotation stage emits ``<plate>.angle_error`` from L1 (spec §6.5 rule 3): read from L1 on
+    theta += env.scalar(f"{c.id}.angle_error", 0.0)
     return theta
 
 

@@ -94,6 +94,14 @@ _MULTI = {"cx", "cz", "ccx", "ccz", "swap", "cswap"}
 _MIN_EXPECTED_ACCEPTED = 50.0
 
 
+def logical_circuit_of(program: Any) -> QuantumCircuit | LogicalIR | None:
+    """程式的邏輯電路（裸 PIR 沒有）/ the logical circuit behind a program (None for a bare PIR)."""
+    if isinstance(program, QuantumCircuit | LogicalIR):
+        return program
+    ir = getattr(program, "logical_ir", None)
+    return ir if isinstance(ir, LogicalIR) else None
+
+
 class VirtualBackend(QuantumBackend):
     """虛擬（模擬）量子電腦 / the virtual (simulated) quantum computer.
 
@@ -372,11 +380,58 @@ class VirtualBackend(QuantumBackend):
             return self.sampling
         return "fusions" if prog.predicted_shot_success * shots < _MIN_EXPECTED_ACCEPTED else "direct"
 
-    def _run_mbqc(self, prog: MBQCProgram, shots: int, seed: int | None, t0: float) -> Job:
+    def _run_mbqc(
+        self,
+        prog: MBQCProgram,
+        shots: int,
+        seed: int | None,
+        t0: float,
+        settings: ExecutionSettings | None = None,
+    ) -> Job:
         run_seed = self.seed if seed is None else int(seed)
         mode = self.sampling_mode(prog, shots)
-        res = self.run_t1(prog, shots, run_seed, condition_on_fusions=mode == "fusions")
-        return Job(self.mbqc_result(prog, res, run_seed, shots, mode, t0))
+        if settings is None:
+            res = self.run_t1(prog, shots, run_seed, condition_on_fusions=mode == "fusions")
+            return Job(self.mbqc_result(prog, res, run_seed, shots, mode, t0))
+        # ExecutionSettings 必須作用在 T1 上，不可靜默丟棄（SPEC-EXP-004）/ the settings must act on
+        # T1, never be dropped silently (SPEC-EXP-004)
+        from qcsope.backends.fbqc import executable_pattern
+        from qcsope.compiler.modules import ModuleInstruments
+        from qcsope.engines.t1 import T1Engine
+
+        unsupported = []
+        if settings.fidelity:
+            unsupported.append("fidelity")
+        if settings.max_source_occupation is not None:
+            unsupported.append("max_source_occupation")
+        if unsupported:
+            raise BackendError(
+                "BACK-E003",
+                f"FBQC（T1）路線不支援 ExecutionSettings 的 {', '.join(unsupported)}（只用於 T0 Fock 模擬）",
+                f"the FBQC (T1) route does not support ExecutionSettings.{', '.join(unsupported)} "
+                "(T0 Fock simulation only)",
+            )
+        rd = self.realized
+        mi = (
+            ModuleInstruments(rd, known=rd.known(), overrides=settings.overrides, cache_dir=self.cache_dir)
+            if settings.overrides
+            else self.module_instruments()
+        )
+        exe, _ = executable_pattern(prog, rd, mi, environment=settings.environment)
+        rng = make_generator(run_seed, (8,))
+        res = T1Engine(24, rng).run_pattern(
+            exe,
+            int(shots),
+            condition_on_heralds=mode == "fusions",
+            condition_on_fusions=mode == "fusions",
+        )
+        out = self.mbqc_result(prog, res, run_seed, shots, mode, t0)
+        man = dict(out.manifest)
+        man["execution_settings"] = {
+            "overrides": {c: dict(v) for c, v in settings.overrides.items()},
+            "fixed_environment": settings.environment is not None,
+        }
+        return Job(dataclasses.replace(out, manifest=man))
 
     def mbqc_result(
         self, prog: MBQCProgram, res: Any, run_seed: int, shots: int, mode: str, t0: float
@@ -565,10 +620,19 @@ class VirtualBackend(QuantumBackend):
             BackendError: BACK-E002（光路無法組裝）、BACK-E003（shots 不合法 / invalid shots）。
         """
         job = self._dispatch(program, shots, seed, settings)
-        if isinstance(program, QuantumCircuit) and settings is None:
-            # 重跑類分析（Result.tomography、noise_budget）需要電路與後端 / for re-running analyses
-            job = Job(dataclasses.replace(job.result(), origin=RunOrigin(self, program, int(shots), seed)))
-        return job
+        # 重跑類分析（Result.tomography、noise_budget）與 run bundle 需要電路、程式與後端；任何可執行的
+        # 程式都設定（SPEC-ENG-012）/ re-running analyses and the run bundle need the circuit, the
+        # program and the backend; set for every runnable (SPEC-ENG-012)
+        origin = RunOrigin(self, logical_circuit_of(program), int(shots), seed, program)
+        res = job.result()
+        # 實際使用的編譯選項（SPEC-API-009）：已編譯程式帶自己的選項；由電路編譯時為預設值 /
+        # the compile options actually used: compiled programs carry theirs; circuits use the defaults
+        opts = getattr(program, "options", None)
+        if opts is None and isinstance(program, QuantumCircuit | LogicalIR):
+            opts = CompileOptions()
+        if isinstance(opts, CompileOptions) and not res.manifest.get("compile_options"):
+            res = dataclasses.replace(res, manifest={**res.manifest, "compile_options": opts.to_json()})
+        return Job(dataclasses.replace(res, origin=origin))
 
     def _dispatch(
         self, program: Runnable, shots: int, seed: int | None, settings: ExecutionSettings | None
@@ -643,7 +707,7 @@ class VirtualBackend(QuantumBackend):
             )
         t0 = time.perf_counter()
         if isinstance(program, MBQCProgram):
-            return self._run_mbqc(program, int(shots), seed, t0)
+            return self._run_mbqc(program, int(shots), seed, t0, settings)
         opts = settings or ExecutionSettings(env_batches=self.env_batches)
         extra: dict[str, Any] = {}
         traced: CompiledProgram | PostselectedProgram | None = None

@@ -111,3 +111,28 @@ def test_edr_full_bench_workflow_covers_every_workload() -> None:
     run = " ".join(str(s.get("run", "")) for s in job["steps"])
     assert "--mode full" in run
     assert "--mode quick" not in run
+
+
+def test_spec_api_011_quick_extrapolation_over_budget_fails(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """外推估計已超出預算時 exit 1（外推能證明超標）/ exit 1 when the extrapolation already exceeds the
+    budget (an extrapolation can prove failure)."""
+    w = bench.Workload("slow", "慢", "slow", 1.0, 1000, 10, "shots")
+    monkeypatch.setattr(bench, "WORKLOADS", (w,))
+    monkeypatch.setattr(bench, "RUNNERS", {"slow": lambda units: (0.0, 0.5, "note")})
+    out = tmp_path / "b.json"
+    assert cli_main(["bench", "--mode", "quick", "--out", str(out)]) == 1
+    doc = json.loads(out.read_text(encoding="utf-8"))
+    assert doc["results"][0]["verdict"] == "predicted_over_budget"
+    assert doc["results"][0]["within_budget"] is None
+
+
+def test_spec_api_011_bench_workflow_runs_weekly() -> None:
+    import yaml
+
+    wf = Path(__file__).resolve().parents[2] / ".github/workflows/bench.yml"
+    doc = yaml.safe_load(wf.read_text(encoding="utf-8"))
+    on = doc.get("on", doc.get(True))  # YAML 1.1 把 on 讀成 True / YAML 1.1 reads "on" as True
+    assert on["schedule"][0]["cron"]
+    assert "schedule" in doc["jobs"]["workload"]["if"]

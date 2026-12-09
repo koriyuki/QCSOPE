@@ -337,6 +337,15 @@ _NON_GEOMETRIC = frozenset({"decay_length", "resolution", "repeatability_sigma"}
 _NUMERIC_KINDS = frozenset({"quantity", "dimensionless", "distribution", "int"})
 #: 優先序高於 calibration 的來源層（spec §6.3、§18）/ layers that take precedence over calibration
 _ABOVE_CALIBRATION = frozenset({"runtime", "experiment"})
+#: 直接給定有效值、優先於物理模型的來源層（spec §6.3 優先序 runtime ≻ experiment ≻ calibration；
+#: SPEC-QHDL-005）/ layers giving the effective value directly, above the physics model.
+MEASURED_LAYERS = frozenset({"calibration", "experiment", "runtime"})
+
+
+def overrides_model(p: object) -> bool:
+    """此參數是否來自優先於物理模型的層（calibration、experiment、runtime）/ whether a resolved
+    parameter comes from a layer that takes precedence over the physics model."""
+    return getattr(p, "source_layer", None) in MEASURED_LAYERS
 
 
 @dataclass(frozen=True, slots=True)

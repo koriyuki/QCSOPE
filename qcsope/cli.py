@@ -140,10 +140,10 @@ def _cmd_bench(args: argparse.Namespace) -> int:
         return 2
     results = run_bench(args.mode, keys, progress=print)
     path = write_report(results, args.out, args.mode)
-    # 外推（quick）不是達標證明；只有完整量測超標才失敗 / an extrapolation proves nothing; only a
-    # full measurement over budget fails
-    over = [r.key for r in results if r.within_budget is False]
-    unverified = [r.key for r in results if r.within_budget is None]
+    # 外推（quick）不是達標證明，但外推估計超標時也失敗（SPEC-API-011）/ an extrapolation proves no
+    # pass, but an extrapolated estimate over budget fails as well
+    over = [r.key for r in results if r.within_budget is False or r.predicted_over_budget]
+    unverified = [r.key for r in results if r.within_budget is None and not r.predicted_over_budget]
     if unverified:
         print(f"? 未驗證（外推）/ unverified (extrapolated): {', '.join(unverified)}")
     print(f"{'✗' if over else '✓'} report → {path}")
