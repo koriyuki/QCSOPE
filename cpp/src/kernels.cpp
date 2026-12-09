@@ -13,7 +13,9 @@
 #include <algorithm>
 #include <complex>
 #include <cstdint>
+#include <cmath>
 #include <deque>
+#include <limits>
 #include <stdexcept>
 #include <vector>
 
@@ -28,23 +30,22 @@ using UArr = py::array_t<std::uint64_t, py::array::c_style>;  // 就地：不得
 namespace {
 
 // ---------------------------------------------------------------- permanent (Glynn, Gray code)
-cd permanent_glynn(const CArr &a_in) {
-  auto a = a_in.unchecked<2>();
-  const py::ssize_t n = a.shape(0);
-  if (a.shape(1) != n) throw py::value_error("permanent needs a square matrix / 永久式需要方陣");
+// a(i, j) = p[i * rs + j * cs]
+cd perm_glynn_ptr(const cd *p, py::ssize_t n, py::ssize_t rs, py::ssize_t cs) {
   if (n == 0) return cd(1.0, 0.0);
-  if (n == 1) return a(0, 0);
+  if (n == 1) return p[0];
+  auto at = [&](py::ssize_t i, py::ssize_t j) { return p[i * rs + j * cs]; };
   std::vector<cd> row(n);
   for (py::ssize_t j = 0; j < n; ++j) {
     cd s = 0.0;
-    for (py::ssize_t i = 0; i < n; ++i) s += a(i, j);
+    for (py::ssize_t i = 0; i < n; ++i) s += at(i, j);
     row[j] = s;
   }
   std::vector<double> delta(n, 1.0);
   auto prod = [&]() {
-    cd p = 1.0;
-    for (py::ssize_t j = 0; j < n; ++j) p *= row[j];
-    return p;
+    cd q = 1.0;
+    for (py::ssize_t j = 0; j < n; ++j) q *= row[j];
+    return q;
   };
   cd total = prod();
   double sgn = 1.0;
@@ -58,11 +59,57 @@ cd permanent_glynn(const CArr &a_in) {
     while ((diff >> j) != 1) ++j;
     j += 1;  // 翻轉 δ_j（j = 1..n−1）/ flip δ_j
     delta[j] = -delta[j];
-    for (py::ssize_t c = 0; c < n; ++c) row[c] += 2.0 * delta[j] * a(j, c);
+    for (py::ssize_t c = 0; c < n; ++c) row[c] += 2.0 * delta[j] * at(j, c);
     sgn = -sgn;
     total += sgn * prod();
   }
   return total / std::ldexp(1.0, int(n - 1));
+}
+
+cd permanent_glynn(const CArr &a_in) {
+  if (a_in.ndim() != 2 || a_in.shape(0) != a_in.shape(1))
+    throw py::value_error("permanent needs a square matrix / 永久式需要方陣");
+  const py::ssize_t n = a_in.shape(0);
+  return perm_glynn_ptr(a_in.data(), n, n, 1);
+}
+
+CArr permanent_glynn_batch(const CArr &a_in) {
+  if (a_in.ndim() != 3 || a_in.shape(1) != a_in.shape(2))
+    throw py::value_error("batch permanent needs shape (N, n, n) / 需要 (N, n, n)");
+  const py::ssize_t nm = a_in.shape(0), n = a_in.shape(1);
+  CArr out(nm);
+  cd *o = out.mutable_data();
+  const cd *a = a_in.data();
+  for (py::ssize_t b = 0; b < nm; ++b) o[b] = perm_glynn_ptr(a + b * n * n, n, n, 1);
+  return out;
+}
+
+cd permanent_ryser(const CArr &a_in) {
+  if (a_in.ndim() != 2 || a_in.shape(0) != a_in.shape(1))
+    throw py::value_error("permanent needs a square matrix / 永久式需要方陣");
+  auto a = a_in.unchecked<2>();
+  const py::ssize_t n = a.shape(0);
+  if (n == 0) return cd(1.0, 0.0);
+  // Σ_{S ⊆ cols} (−1)^{|S|} Π_i Σ_{j∈S} a_ij，乘上 (−1)^n（Gray code 逐欄加減）/ Gray-code Ryser
+  std::vector<cd> rs(n, cd(0.0, 0.0));
+  cd total = 0.0;
+  std::uint64_t gray_prev = 0;
+  int size = 0;
+  const std::uint64_t count = std::uint64_t(1) << n;
+  for (std::uint64_t k = 1; k < count; ++k) {
+    const std::uint64_t gray = k ^ (k >> 1);
+    const std::uint64_t diff = gray ^ gray_prev;
+    int j = 0;
+    while ((diff >> j) != 1) ++j;
+    const double sg = (gray & diff) ? 1.0 : -1.0;
+    size += (gray & diff) ? 1 : -1;
+    gray_prev = gray;
+    for (py::ssize_t i = 0; i < n; ++i) rs[i] += sg * a(i, j);
+    cd prod = 1.0;
+    for (py::ssize_t i = 0; i < n; ++i) prod *= rs[i];
+    total += (size % 2 ? -1.0 : 1.0) * prod;
+  }
+  return (n % 2 ? -1.0 : 1.0) * total;
 }
 
 // ---------------------------------------------------------------- state vector
@@ -380,6 +427,219 @@ CArr lindblad_rhs(const CArr &rho_in, const CArr &h_in, const CArr &ls_in) {
   return out;
 }
 
+// ---------------------------------------------------------------- optics
+FArr sellmeier_n(const FArr &lam_in, const FArr &b_in, const FArr &c_in) {
+  const py::ssize_t k = lam_in.size(), j = b_in.size();
+  if (c_in.size() != j) throw py::value_error("B and C must have the same length / B 與 C 長度須相同");
+  const double *lam = lam_in.data(), *b = b_in.data(), *c = c_in.data();
+  FArr out(k);
+  double *o = out.mutable_data();
+  for (py::ssize_t i = 0; i < k; ++i) {
+    const double l2 = lam[i] * lam[i];
+    double n2 = 1.0;
+    for (py::ssize_t t = 0; t < j; ++t) n2 += b[t] * l2 / (l2 - c[t]);
+    o[i] = n2 > 0.0 ? std::sqrt(n2) : std::numeric_limits<double>::quiet_NaN();
+  }
+  return out;
+}
+
+// Hermitian 矩陣的循環 Jacobi 特徵分解（就地；回傳特徵值，v 為特徵向量欄）/ cyclic Jacobi
+// eigen-decomposition of a Hermitian matrix (a is overwritten; v receives eigenvector columns)
+std::vector<double> herm_jacobi(std::vector<cd> &a, std::vector<cd> &v, py::ssize_t m) {
+  v.assign(m * m, cd(0.0, 0.0));
+  for (py::ssize_t i = 0; i < m; ++i) v[i * m + i] = 1.0;
+  double norm = 0.0;
+  for (const cd &x : a) norm += std::norm(x);
+  const double eps = std::numeric_limits<double>::epsilon();
+  for (int sweep = 0; sweep < 100; ++sweep) {
+    double off = 0.0;
+    for (py::ssize_t p = 0; p < m; ++p)
+      for (py::ssize_t q = 0; q < m; ++q)
+        if (p != q) off += std::norm(a[p * m + q]);
+    if (off <= eps * eps * norm) break;  // 相對 ε² 收斂 / converged to relative ε²
+    for (py::ssize_t p = 0; p < m; ++p) {
+      for (py::ssize_t q = p + 1; q < m; ++q) {
+        const cd bpq = a[p * m + q];
+        const double ab = std::abs(bpq);
+        // 已可忽略的非對角元不旋轉（避免停滯後的數值漂移）/ skip negligible off-diagonals
+        if (ab <= 1e-3 * eps * std::sqrt(norm)) continue;
+        const cd ph = bpq / ab;
+        const double app = a[p * m + p].real(), aqq = a[q * m + q].real();
+        const double zeta = (aqq - app) / (2.0 * ab);
+        double t;
+        if (std::abs(zeta) > 1e150)
+          t = 0.5 / zeta;
+        else
+          t = (zeta >= 0 ? 1.0 : -1.0) / (std::abs(zeta) + std::sqrt(1.0 + zeta * zeta));
+        const double c = 1.0 / std::sqrt(1.0 + t * t), s = t * c;
+        // G = diag(1, conj(ph)) · [[c, s], [−s, c]]
+        const cd g00 = c, g01 = s, g10 = -s * std::conj(ph), g11 = c * std::conj(ph);
+        for (py::ssize_t k = 0; k < m; ++k) {  // A ← A G（欄）/ columns
+          const cd x = a[k * m + p], y = a[k * m + q];
+          a[k * m + p] = x * g00 + y * g10;
+          a[k * m + q] = x * g01 + y * g11;
+          const cd vx = v[k * m + p], vy = v[k * m + q];
+          v[k * m + p] = vx * g00 + vy * g10;
+          v[k * m + q] = vx * g01 + vy * g11;
+        }
+        for (py::ssize_t k = 0; k < m; ++k) {  // A ← G† A（列）/ rows
+          const cd x = a[p * m + k], y = a[q * m + k];
+          a[p * m + k] = std::conj(g00) * x + std::conj(g10) * y;
+          a[q * m + k] = std::conj(g01) * x + std::conj(g11) * y;
+        }
+      }
+    }
+  }
+  std::vector<double> w(m);
+  for (py::ssize_t i = 0; i < m; ++i) w[i] = a[i * m + i].real();
+  return w;
+}
+
+// √(I − X X†)（特徵值 ≤ gap 視為 0，與 NumPy 參考的 D 截斷相同）/ eigenvalues ≤ gap count as 0
+std::vector<cd> defect_root(const cd *x, py::ssize_t m, bool adjoint_first) {
+  std::vector<cd> h(m * m);
+  for (py::ssize_t i = 0; i < m; ++i)
+    for (py::ssize_t j = 0; j < m; ++j) {
+      cd acc = 0.0;
+      for (py::ssize_t k = 0; k < m; ++k)
+        acc += adjoint_first ? std::conj(x[k * m + i]) * x[k * m + j] : x[i * m + k] * std::conj(x[j * m + k]);
+      h[i * m + j] = (i == j ? 1.0 : 0.0) - acc;
+    }
+  std::vector<cd> v;
+  std::vector<double> w = herm_jacobi(h, v, m);
+  const double gap = 64.0 * std::numeric_limits<double>::epsilon();
+  std::vector<cd> out(m * m, cd(0.0, 0.0));
+  for (py::ssize_t k = 0; k < m; ++k) {
+    const double lam = std::min(w[k], 1.0);
+    if (lam <= gap) continue;
+    const double d = std::sqrt(lam);
+    for (py::ssize_t i = 0; i < m; ++i)
+      for (py::ssize_t j = 0; j < m; ++j) out[i * m + j] += d * v[i * m + k] * std::conj(v[j * m + k]);
+  }
+  return out;
+}
+
+CArr dilate_lossy(const CArr &s_in) {
+  if (s_in.ndim() != 2 || s_in.shape(0) != s_in.shape(1)) throw py::value_error("S must be square / S 須為方陣");
+  const py::ssize_t m = s_in.shape(0);
+  const cd *s = s_in.data();
+  const std::vector<cd> top = defect_root(s, m, false);  // √(I − S S†) = W D W†
+  const std::vector<cd> bot = defect_root(s, m, true);   // √(I − S† S) = V D V†
+  CArr out({2 * m, 2 * m});
+  cd *o = out.mutable_data();
+  const py::ssize_t n2 = 2 * m;
+  for (py::ssize_t i = 0; i < m; ++i)
+    for (py::ssize_t j = 0; j < m; ++j) {
+      o[i * n2 + j] = s[i * m + j];
+      o[i * n2 + m + j] = top[i * m + j];
+      o[(m + i) * n2 + j] = bot[i * m + j];
+      o[(m + i) * n2 + m + j] = -std::conj(s[j * m + i]);
+    }
+  return out;
+}
+
+CArr fock_amplitudes(const CArr &u_in, const IArr &s_in, const IArr &outs_in) {
+  if (u_in.ndim() != 2 || u_in.shape(0) != u_in.shape(1)) throw py::value_error("U must be square");
+  const py::ssize_t m = u_in.shape(0);
+  if (s_in.size() != m) throw py::value_error("s must have M entries");
+  if (outs_in.size() % (m ? m : 1) != 0) throw py::value_error("outs must be i64[r, M]");
+  const py::ssize_t r = m ? outs_in.size() / m : 0;
+  const cd *u = u_in.data();
+  const std::int64_t *s = s_in.data(), *outs = outs_in.data();
+  std::vector<py::ssize_t> cols;
+  double norm_in = 1.0;
+  for (py::ssize_t i = 0; i < m; ++i) {
+    if (s[i] < 0) throw py::value_error("occupations must be >= 0 / 佔據數須 >= 0");
+    for (std::int64_t k = 0; k < s[i]; ++k) cols.push_back(i);
+    norm_in *= std::tgamma(double(s[i]) + 1.0);
+  }
+  const py::ssize_t n = py::ssize_t(cols.size());
+  CArr out(r);
+  cd *o = out.mutable_data();
+  std::vector<cd> sub(n * n);
+  for (py::ssize_t k = 0; k < r; ++k) {
+    const std::int64_t *t = outs + k * m;
+    std::vector<py::ssize_t> rows;
+    double norm = norm_in;
+    for (py::ssize_t j = 0; j < m; ++j) {
+      if (t[j] < 0) throw py::value_error("occupations must be >= 0 / 佔據數須 >= 0");
+      for (std::int64_t c = 0; c < t[j]; ++c) rows.push_back(j);
+      norm *= std::tgamma(double(t[j]) + 1.0);
+    }
+    if (py::ssize_t(rows.size()) != n) {
+      o[k] = 0.0;
+      continue;
+    }
+    for (py::ssize_t a = 0; a < n; ++a)
+      for (py::ssize_t b = 0; b < n; ++b) sub[a * n + b] = u[rows[a] * m + cols[b]];
+    o[k] = perm_glynn_ptr(sub.data(), n, n, 1) / std::sqrt(norm);
+  }
+  return out;
+}
+
+// ---------------------------------------------------------------- stabilizer tableau (in place)
+struct Tab {
+  std::uint64_t *xs, *zs, *r;
+  py::ssize_t rows, w;
+};
+
+Tab tab(UArr &xs, UArr &zs, UArr &r) {
+  if (xs.ndim() != 2 || zs.ndim() != 2 || xs.shape(0) != zs.shape(0) || xs.shape(1) != zs.shape(1) ||
+      r.ndim() != 1 || r.shape(0) != xs.shape(0))
+    throw py::value_error("tableau needs xs, zs: u64[rows, w] and r: u64[rows]");
+  return {xs.mutable_data(), zs.mutable_data(), r.mutable_data(), xs.shape(0), xs.shape(1)};
+}
+
+void check_q(const Tab &t, std::int64_t q) {
+  if (q < 0 || q >= 64 * t.w) throw py::index_error("qubit out of range");
+}
+
+void tableau_h(UArr &xs, UArr &zs, UArr &r, std::int64_t q) {
+  Tab t = tab(xs, zs, r);
+  check_q(t, q);
+  const py::ssize_t w = q >> 6;
+  const std::uint64_t m = std::uint64_t(1) << (q & 63);
+  for (py::ssize_t i = 0; i < t.rows; ++i) {
+    std::uint64_t &x = t.xs[i * t.w + w], &z = t.zs[i * t.w + w];
+    const bool xa = x & m, za = z & m;
+    t.r[i] ^= std::uint64_t(xa && za);
+    if (xa != za) {
+      x ^= m;
+      z ^= m;
+    }
+  }
+}
+
+void tableau_s(UArr &xs, UArr &zs, UArr &r, std::int64_t q) {
+  Tab t = tab(xs, zs, r);
+  check_q(t, q);
+  const py::ssize_t w = q >> 6;
+  const std::uint64_t m = std::uint64_t(1) << (q & 63);
+  for (py::ssize_t i = 0; i < t.rows; ++i) {
+    const std::uint64_t x = t.xs[i * t.w + w];
+    std::uint64_t &z = t.zs[i * t.w + w];
+    const bool xa = x & m, za = z & m;
+    t.r[i] ^= std::uint64_t(xa && za);
+    if (xa) z ^= m;
+  }
+}
+
+void tableau_cz(UArr &xs, UArr &zs, UArr &r, std::int64_t a, std::int64_t b) {
+  if (a == b) throw py::value_error("cz needs two distinct qubits / cz 需要兩個不同的 qubit");
+  Tab t = tab(xs, zs, r);
+  check_q(t, a);
+  check_q(t, b);
+  const py::ssize_t wa = a >> 6, wb = b >> 6;
+  const std::uint64_t ma = std::uint64_t(1) << (a & 63), mb = std::uint64_t(1) << (b & 63);
+  for (py::ssize_t i = 0; i < t.rows; ++i) {
+    const bool xa = t.xs[i * t.w + wa] & ma, za = t.zs[i * t.w + wa] & ma;
+    const bool xb = t.xs[i * t.w + wb] & mb, zb = t.zs[i * t.w + wb] & mb;
+    t.r[i] ^= std::uint64_t(xa && xb && (za != zb));
+    if (xb) t.zs[i * t.w + wa] ^= ma;
+    if (xa) t.zs[i * t.w + wb] ^= mb;
+  }
+}
+
 }  // namespace
 
 PYBIND11_MODULE(_kernels, m) {
@@ -388,10 +648,19 @@ PYBIND11_MODULE(_kernels, m) {
   m.def("sv_apply_1q", &sv_apply_1q, py::arg("psi"), py::arg("q"), py::arg("k"));
   m.def("sv_apply_2q", &sv_apply_2q, py::arg("psi"), py::arg("q0"), py::arg("q1"), py::arg("k"));
   m.def("sv_measure_project", &sv_measure_project, py::arg("psi"), py::arg("q"), py::arg("p"));
-  m.def("frame_cz_layer", &frame_cz_layer, py::arg("x"), py::arg("z"), py::arg("pairs"));
-  m.def("frame_inject", &frame_inject, py::arg("x"), py::arg("z"), py::arg("e"), py::arg("probs"),
+  m.def("frame_cz_layer", &frame_cz_layer, py::arg("x").noconvert(), py::arg("z").noconvert(), py::arg("pairs"));
+  m.def("frame_inject", &frame_inject, py::arg("x").noconvert(), py::arg("z").noconvert(), py::arg("e").noconvert(), py::arg("probs"),
         py::arg("rand"));
   m.def("uf_decode", &uf_decode, py::arg("edges"), py::arg("erased"), py::arg("syndrome"),
         py::arg("boundary"));
   m.def("lindblad_rhs", &lindblad_rhs, py::arg("rho"), py::arg("h"), py::arg("ls"));
+  m.def("permanent_glynn_batch", &permanent_glynn_batch, py::arg("a"));
+  m.def("permanent_ryser", &permanent_ryser, py::arg("a"));
+  m.def("sellmeier_n", &sellmeier_n, py::arg("lam_um"), py::arg("b"), py::arg("c"));
+  m.def("dilate_lossy", &dilate_lossy, py::arg("s"));
+  m.def("fock_amplitudes", &fock_amplitudes, py::arg("u"), py::arg("s"), py::arg("outs"));
+  m.def("tableau_h", &tableau_h, py::arg("xs").noconvert(), py::arg("zs").noconvert(), py::arg("r").noconvert(), py::arg("q"));
+  m.def("tableau_s", &tableau_s, py::arg("xs").noconvert(), py::arg("zs").noconvert(), py::arg("r").noconvert(), py::arg("q"));
+  m.def("tableau_cz", &tableau_cz, py::arg("xs").noconvert(), py::arg("zs").noconvert(), py::arg("r").noconvert(), py::arg("a"),
+        py::arg("b"));
 }

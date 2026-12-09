@@ -77,13 +77,9 @@ def test_ac_16_1_cpp_backend_is_installed_when_requested() -> None:
     if os.environ.get("QCSOPE_REQUIRE_CPP") != "1":
         pytest.skip("QCSOPE_REQUIRE_CPP not set / 未要求 C++ 後端")
     assert "cpp" in available_backends()
-    assert set(default_registry.names("cpp")) == {
-        "permanent_glynn",
-        "sv_apply_1q",
-        "sv_apply_2q",
-        "sv_measure_project",
-        "frame_cz_layer",
-        "frame_inject",
-        "uf_decode",
-        "lindblad_rhs",
-    }
+    # 每個 §8.6 kernel 都有 C++ 實作，且引擎經 preferred_backend 用到它（SPEC-ENG-013）/
+    # every §8.6 kernel has a C++ implementation and the engines pick it (SPEC-ENG-013)
+    from qcsope.kernels import NUMPY_KERNELS, preferred_backend
+
+    assert set(default_registry.names("cpp")) == set(NUMPY_KERNELS)
+    assert {preferred_backend(n) for n in NUMPY_KERNELS} == {"cpp"}

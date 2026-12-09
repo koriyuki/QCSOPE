@@ -22,6 +22,8 @@ from qcsope.kernels.registry import (
     available_backends,
     default_registry,
     get_kernel,
+    kernel,
+    preferred_backend,
     register_cpp_backend,
 )
 from qcsope.kernels.statevector import sv_apply_1q, sv_apply_2q, sv_measure_project
@@ -62,10 +64,12 @@ __all__ = [
     "frame_cz_layer",
     "frame_inject",
     "get_kernel",
+    "kernel",
     "lindblad_rhs",
     "permanent_glynn",
     "permanent_glynn_batch",
     "permanent_ryser",
+    "preferred_backend",
     "sellmeier_n",
     "sv_apply_1q",
     "sv_apply_2q",

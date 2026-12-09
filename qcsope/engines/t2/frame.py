@@ -16,6 +16,8 @@ from dataclasses import dataclass
 
 import numpy as np
 
+from qcsope.kernels import kernel
+
 __all__ = ["CliffordLayer", "FrameSimulator", "pack_bits", "unpack_bits"]
 
 
@@ -85,9 +87,7 @@ class FrameSimulator:
             fx[b] ^= fx[a]
             fz[a] ^= fz[b]
         elif name == "cz":
-            a, b = qs
-            fz[a] ^= fx[b]
-            fz[b] ^= fx[a]
+            kernel("frame_cz_layer")(fx, fz, np.asarray(qs, dtype=np.int64).reshape(1, 2))
         else:
             raise ValueError(f"未支援的閘 / unsupported gate: {name}")
 

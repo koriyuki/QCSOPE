@@ -41,7 +41,7 @@ from numpy.typing import NDArray
 from scipy.linalg import expm
 
 from qcsope.errors import SimulationError
-from qcsope.kernels import lindblad_rhs
+from qcsope.kernels import kernel
 
 __all__ = [
     "MAX_STEPS",
@@ -109,7 +109,7 @@ def liouvillian(h: ComplexArray, c_ops: Sequence[ComplexArray]) -> ComplexArray:
 
 
 def _drho(rho: ComplexArray, h: ComplexArray, c_ops: ComplexArray) -> ComplexArray:
-    return np.asarray(lindblad_rhs(rho, h, c_ops), dtype=np.complex128)
+    return np.asarray(kernel("lindblad_rhs")(rho, h, c_ops), dtype=np.complex128)
 
 
 def evolve_density(
@@ -208,7 +208,7 @@ def _rk45_segment(
             yi = y
             for a, kj in zip(_DP_A[i], k, strict=False):
                 yi = yi + step * a * kj
-            k.append(lindblad_rhs(yi, _h_at(h, t + _DP_C[i] * step), cs))
+            k.append(kernel("lindblad_rhs")(yi, _h_at(h, t + _DP_C[i] * step), cs))
         y5 = y + step * sum(b * kj for b, kj in zip(_DP_B5, k, strict=True))
         y4 = y + step * sum(b * kj for b, kj in zip(_DP_B4, k, strict=True))
         if not np.all(np.isfinite(y5)):

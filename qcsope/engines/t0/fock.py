@@ -36,7 +36,7 @@ import numpy as np
 from numpy.typing import NDArray
 
 from qcsope.errors import SimulationError
-from qcsope.kernels import permanent_glynn
+from qcsope.kernels import kernel
 from qcsope.physics.base import DetectorPOVM
 from qcsope.physics.linear import dilate
 from qcsope.results.events import CAUSE_DARK, CAUSE_MULTI, CAUSE_PHOTON, EventBatch
@@ -344,7 +344,7 @@ class FockEngine:
         n = len(photons)
         m_out, m_in = net.S.shape
         vx, k = self._check_limits(net, photons, gram, internal, basis)
-        norm = permanent_glynn(vx.conj().T @ vx).real
+        norm = kernel("permanent_glynn")(vx.conj().T @ vx).real
         if norm <= 0.0:
             raise ValueError("photon state has zero norm / 光子態範數為 0")
         lossless = m_out == m_in and np.allclose(net.S.conj().T @ net.S, np.eye(m_in), atol=1e-12)
@@ -354,8 +354,26 @@ class FockEngine:
         w = np.einsum("rc,ckj->rkj", u[:, :m_in], vx.reshape(m_in, k, n)).reshape(n_rows * k, n)
         occs: list[NDArray[np.int64]] = []
         amps: list[complex] = []
+        fock_in = _fock_occupation(vx, m_in) if k == 1 else None
+        if fock_in is not None:
+            # 純 Fock 輸入（每顆光子恰在一個輸入模式）：fock_amplitudes kernel / pure Fock input
+            # (every photon exactly in one input mode): the fock_amplitudes kernel
+            outs = np.array(
+                [
+                    np.bincount(np.asarray(r), minlength=n_rows)
+                    for r in itertools.combinations_with_replacement(range(n_rows), n)
+                ],
+                dtype=np.int64,
+            ).reshape(-1, n_rows)
+            u_full = np.zeros((n_rows, n_rows), dtype=np.complex128)
+            u_full[:, :m_in] = u[:, :m_in]
+            s_full = np.zeros(n_rows, dtype=np.int64)
+            s_full[:m_in] = fock_in
+            a_all = np.asarray(kernel("fock_amplitudes")(u_full, s_full, outs), dtype=np.complex128)
+            keep = a_all != 0
+            return outs[keep], a_all[keep], n_rows, k
         for rows in itertools.combinations_with_replacement(range(n_rows * k), n):
-            amp = permanent_glynn(w[list(rows), :])
+            amp = kernel("permanent_glynn")(w[list(rows), :])
             if amp == 0:
                 continue
             c = np.bincount(np.asarray(rows), minlength=n_rows * k)
@@ -587,6 +605,20 @@ class FockEngine:
             int(shots),
             float(slot_s),
         )
+
+
+def _fock_occupation(vx: ComplexArray, m_in: int) -> NDArray[np.int64] | None:
+    """每欄恰為一個標準基底向量時回傳輸入佔據數，否則 None / input occupations when every photon
+    vector is exactly a standard basis vector, else None."""
+    if vx.shape[0] != m_in:
+        return None
+    occ = np.zeros(m_in, dtype=np.int64)
+    for col in vx.T:
+        nz = np.flatnonzero(col)
+        if nz.size != 1 or col[nz[0]] != 1.0:
+            return None
+        occ[nz[0]] += 1
+    return occ
 
 
 def _extended_inputs(

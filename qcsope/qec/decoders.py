@@ -27,6 +27,7 @@ from numpy.typing import NDArray
 from scipy.sparse import coo_matrix, csr_matrix
 from scipy.sparse.csgraph import breadth_first_order, connected_components, dijkstra, minimum_spanning_tree
 
+from qcsope.kernels import kernel, preferred_backend
 from qcsope.qec.blossom import min_weight_perfect_matching
 from qcsope.qec.graph import SyndromeGraph
 from qcsope.qec.latency import DecoderLatencyModel, mwpm_work
@@ -212,6 +213,17 @@ class UnionFindDecoder(Decoder):
         touched |= d
         clusters = int(np.unique(lab[touched]).size)
         self.last_stats = DecodeStats(steps, clusters, n_def)
+        if preferred_backend("uf_decode") == "cpp":
+            # 已長好的 support 當作 erasure 交給 uf_decode kernel（不再成長，只做 peeling）/ hand the grown
+            # support to the uf_decode kernel as erasures (no further growth, peeling only)
+            bnd = np.zeros(nv, dtype=bool)
+            if graph.has_boundary:
+                bnd[graph.n_nodes] = True
+            return np.asarray(
+                kernel("uf_decode")(np.asarray(graph.edges, dtype=np.int64), full, d, bnd), dtype=bool
+            )
+        # NumPy 參考 kernel 是逐點迴圈；向量化的 SciPy peeling 給出同樣合法的修正 / the NumPy reference
+        # kernel loops per vertex; the vectorized SciPy peeling gives an equally valid correction
         return peel(graph, syndrome, full)
 
 
