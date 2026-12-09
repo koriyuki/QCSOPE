@@ -28,6 +28,8 @@ from typing import Any, Literal
 
 import numpy as np
 
+from qcsope.rng import make_generator
+
 __all__ = ["WORKLOADS", "BenchResult", "Workload", "run_bench", "write_report"]
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -144,7 +146,7 @@ def _hom_scan(units: int) -> tuple[float, float, str]:
     bs = np.array([[s2, 1j * s2], [1j * s2, s2]], dtype=np.complex128)
     net = LinearOpticalNetwork(bs, ("i0", "i1"), ("o0", "o1"))
     ports = [np.eye(2, dtype=np.complex128)[k] for k in range(2)]
-    rng = np.random.default_rng(0)
+    rng = make_generator(0)
     t0 = time.perf_counter()
     eng = FockEngine()
     t1 = time.perf_counter()

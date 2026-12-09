@@ -15,6 +15,7 @@ from numpy.typing import NDArray
 
 from qcsope.compiler.native import NativeLogicalIR
 from qcsope.compiler.pattern import MeasurementPattern
+from qcsope.rng import make_generator
 from qcsope.validation.ideal import _embed
 
 __all__ = ["equal_up_to_phase", "j_matrix", "native_state", "native_unitary", "simulate_pattern_ideal"]
@@ -151,7 +152,7 @@ def simulate_pattern_ideal(p: MeasurementPattern, rng: np.random.Generator | Non
     returns the corrected linear map: the 2^n × 2^n unitary for open inputs, or the output state
     (shape (2^n, 1)) when inputs are prepared.
     """
-    g = rng if rng is not None else np.random.default_rng(0)
+    g = rng if rng is not None else make_generator(0)
     outcomes = {u: int(g.integers(2)) for u in p.measurement_order}
     scale = math.sqrt(2.0) ** len(p.measurement_order)
     k = len(p.inputs)

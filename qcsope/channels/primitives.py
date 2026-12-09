@@ -60,6 +60,7 @@ from qcsope.physics.environment import NOMINAL_ENVIRONMENT, EnvironmentSample
 from qcsope.provenance.trace import ApproximationStep, ProvenanceTrace
 from qcsope.provenance.version import qcsope_version
 from qcsope.provenance.vocabulary import check_effects
+from qcsope.rng import make_generator
 
 __all__ = [
     "P1_PRIMITIVES",
@@ -912,7 +913,7 @@ def extract_instrument(
     if tomography == "sampled":
         classical = frozenset(fails) if nq_out > 0 else frozenset(outcomes)
         outcomes, extra_bound = _sampled_tomography(
-            outcomes, nq_in, nq_out, classical, int(shots or 0), np.random.default_rng(seed)
+            outcomes, nq_in, nq_out, classical, int(shots or 0), make_generator(int(seed))
         )
     prov = Provenance(
         rd.hash(),

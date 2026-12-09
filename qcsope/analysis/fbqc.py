@@ -45,6 +45,7 @@ from qcsope.engines.t1 import T1Engine, T1Result
 from qcsope.frontend import LogicalIR, QuantumCircuit
 from qcsope.hardware import RealizedDevice
 from qcsope.results import Estimate, Result
+from qcsope.rng import make_generator
 from qcsope.validation.ideal import ideal_distribution
 
 __all__ = ["FBQCReport", "fbqc_failure_rates", "fbqc_noise_budget", "fbqc_report", "group_device_overrides"]
@@ -224,7 +225,7 @@ def _simulate(
         mi = ModuleInstruments(rd, known=rd.known(), overrides=ov)
         cache[gkey] = mi
     exe, _ = executable_pattern(prog, rd, mi, sample_env="environment_drift" not in groups)
-    eng = T1Engine(rng=np.random.default_rng(seed))
+    eng = T1Engine(rng=make_generator(int(seed)))
     res = eng.run_pattern(
         exe,
         shots,

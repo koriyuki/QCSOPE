@@ -39,6 +39,7 @@ from qcsope.engines.t2 import FrameSimulator, PauliString, Tableau
 from qcsope.qec.errors import ERASE, FLIP, OK, CorrelatedErrorGroup, LatticeErrorModel
 from qcsope.qec.graph import RING6_OFFSETS
 from qcsope.qec.lattice import FBQCLattice, build_fbqc_lattice
+from qcsope.rng import make_generator
 
 __all__ = [
     "RHGCluster",
@@ -203,8 +204,8 @@ def rhg_tableau_samples(
                 noisy.x_gate(int(k))
             if er_pauli[k] & 2:
                 noisy.z_gate(int(k))
-        r1 = np.random.default_rng(coins)
-        r2 = np.random.default_rng(coins)
+        r1 = make_generator(int(coins))
+        r2 = make_generator(int(coins))
         for k in range(n):
             b0 = ref.measure_pauli(xs[k], r1)
             b1 = noisy.measure_pauli(xs[k], r2)
@@ -431,8 +432,8 @@ def ring6_tableau_samples(
             if lost_pauli[k] & 2:
                 noisy.z_gate(int(k))
         ref = base.copy()
-        r1 = np.random.default_rng(coins)
-        r2 = np.random.default_rng(coins)
+        r1 = make_generator(int(coins))
+        r2 = make_generator(int(coins))
         for f in range(nf):
             bx = noisy.measure_pauli(xx_ops[f], r2)
             bz = noisy.measure_pauli(zz_ops[f], r2)

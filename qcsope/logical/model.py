@@ -75,6 +75,7 @@ from qcsope.qec.experiment import (
 )
 from qcsope.qec.lattice import FBQCLattice, Resource, build_fbqc_lattice
 from qcsope.results.result import Estimate
+from qcsope.rng import make_generator
 
 __all__ = [
     "FACTORY_15TO1_CYCLES",
@@ -703,7 +704,7 @@ def build_logical_error_model(
         dec = decoder if decoder is not None else UnionFindDecoder()
     mi = mods if mods is not None else ModuleInstruments(device, known=device.known())
     mdl = model if model is not None else device_qec_model(device, fusion_kind=fusion_kind, mods=mi)
-    rng = np.random.default_rng(seed)
+    rng = make_generator(int(seed))
     root = Path(run_dir)
     lat = build_fbqc_lattice(d, d, resource)
     lat2 = build_fbqc_lattice(d + 2, d + 2, resource)
