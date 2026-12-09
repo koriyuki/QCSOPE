@@ -72,6 +72,14 @@ class LinearOpticalNetwork:
             the interference (a delay τ_c gives e^{iω_k τ_c}); acts on photons with explicit
             internal states only. 輸出端的相位與光子計數對易、不影響統計，所以放在輸入端 /
             an output-side phase commutes with photon counting, hence the input side.
+        spectral: complex128[K, m_out, m_in] 或 None：內部基底為頻率格點 ω_k 時，每個頻率的轉換矩陣
+            S(ω_k)（由 :meth:`NetworkBuilder.spectral_network` 在每個波長重新推導元件作用；含路徑相依
+            的群延遲、GVD 與波片延遲色散，spec §7.2、§7.8、§8.1）。給定時 ``S`` 是中心頻率的矩陣，
+            光子須帶同一格點上的明確內部態 / per-frequency transfer matrices S(ω_k) when the internal
+            basis is a frequency grid (each component re-derived at every wavelength by
+            :meth:`NetworkBuilder.spectral_network`: path-dependent group delay, GVD and waveplate
+            retardance dispersion). ``S`` is then the centre-frequency matrix and photons must carry
+            explicit internal states on the same grid.
     """
 
     S: ComplexArray
@@ -80,10 +88,19 @@ class LinearOpticalNetwork:
     delays_s: NDArray[np.float64] = field(default_factory=lambda: np.zeros(0))
     input_delays_s: NDArray[np.float64] = field(default_factory=lambda: np.zeros(0))
     internal_phase: ComplexArray | None = None
+    spectral: ComplexArray | None = None
 
     def __post_init__(self) -> None:
         if self.S.shape != (len(self.modes_out), len(self.modes_in)):
             raise ValueError("S shape does not match mode labels / S 形狀與模式標籤不符")
+        if self.spectral is not None:
+            sp = np.asarray(self.spectral)
+            if sp.ndim != 3 or sp.shape[1:] != self.S.shape:
+                raise ValueError("spectral must be [K, m_out, m_in] / spectral 形狀須為 [K, m_out, m_in]")
+            if self.internal_phase is not None:
+                raise ValueError(
+                    "give either spectral or internal_phase / spectral 與 internal_phase 只能擇一"
+                )
         if self.internal_phase is not None:
             ph = np.asarray(self.internal_phase)
             if ph.ndim != 2 or ph.shape[0] != len(self.modes_in):
@@ -276,7 +293,7 @@ class FockEngine:
         # 上限對整個光路檢查，分塊之前（SPEC-ENG-011：分塊不可繞過 SIM-E001）/ limits are checked on
         # the whole network before splitting (SPEC-ENG-011: blocks never bypass SIM-E001)
         self._check_limits(net, photons, gram, internal)
-        blocks = _blocks(net.S, photons)
+        blocks = _blocks(net.S if net.spectral is None else np.abs(net.spectral).max(axis=0), photons)
         if len(blocks) > 1:
             return self._product(net, photons, gram, internal, blocks)
         counts, amps, n_rows, k = self._pure_output(net, photons, gram, internal)
@@ -313,7 +330,11 @@ class FockEngine:
                 "提高 max_photons 或降低光源多光子機率",
                 "raise max_photons or lower the source multi-photon probability",
             )
-        vx, k = _extended_inputs(net, photons, gram, internal, basis)
+        if net.spectral is not None:
+            q = _internal_span(net, [(photons, _require_internal(internal))]) if basis is None else basis
+            vx, k = np.zeros((0, n), dtype=np.complex128), int(q.shape[1])
+        else:
+            vx, k = _extended_inputs(net, photons, gram, internal, basis)
         modes = max(m_in, m_out) * k
         if modes > self.max_modes:
             raise SimulationError(
@@ -344,17 +365,23 @@ class FockEngine:
         n = len(photons)
         m_out, m_in = net.S.shape
         vx, k = self._check_limits(net, photons, gram, internal, basis)
-        norm = kernel("permanent_glynn")(vx.conj().T @ vx).real
+        fock_in: NDArray[np.int64] | None = None
+        if net.spectral is not None:
+            xi = _require_internal(internal)
+            q = _internal_span(net, [(photons, xi)]) if basis is None else basis
+            w, n_rows, norm = _spectral_outputs(net, photons, xi, q)
+        else:
+            norm = kernel("permanent_glynn")(vx.conj().T @ vx).real
+            lossless = m_out == m_in and np.allclose(net.S.conj().T @ net.S, np.eye(m_in), atol=1e-12)
+            u = net.S if lossless else dilate(net.S)
+            n_rows = u.shape[0]
+            # (U ⊗ I_K) 作用於擴展光子向量 / (U ⊗ I_K) on the extended photon vectors
+            w = np.einsum("rc,ckj->rkj", u[:, :m_in], vx.reshape(m_in, k, n)).reshape(n_rows * k, n)
+            fock_in = _fock_occupation(vx, m_in) if k == 1 else None
         if norm <= 0.0:
             raise ValueError("photon state has zero norm / 光子態範數為 0")
-        lossless = m_out == m_in and np.allclose(net.S.conj().T @ net.S, np.eye(m_in), atol=1e-12)
-        u = net.S if lossless else dilate(net.S)
-        n_rows = u.shape[0]
-        # (U ⊗ I_K) 作用於擴展光子向量 / (U ⊗ I_K) on the extended photon vectors
-        w = np.einsum("rc,ckj->rkj", u[:, :m_in], vx.reshape(m_in, k, n)).reshape(n_rows * k, n)
         occs: list[NDArray[np.int64]] = []
         amps: list[complex] = []
-        fock_in = _fock_occupation(vx, m_in) if k == 1 else None
         if fock_in is not None:
             # 純 Fock 輸入（每顆光子恰在一個輸入模式）：fock_amplitudes kernel / pure Fock input
             # (every photon exactly in one input mode): the fock_amplitudes kernel
@@ -402,6 +429,7 @@ class FockEngine:
                 tuple(net.modes_in[c] for c in cols),
                 tuple(net.modes_out[r] for r in rows),
                 internal_phase=None if net.internal_phase is None else np.asarray(net.internal_phase)[cols],
+                spectral=None if net.spectral is None else np.asarray(net.spectral)[:, rows][:, :, cols],
             )
             vecs = [np.asarray(photons[k], dtype=np.complex128).reshape(-1)[cols] for k in ph]
             g = None if gram is None else np.asarray(gram)[np.ix_(ph, ph)]
@@ -607,6 +635,61 @@ class FockEngine:
         )
 
 
+def _require_internal(internal: ComplexArray | None) -> ComplexArray:
+    if internal is None:
+        raise ValueError(
+            "a spectral network needs explicit internal states on its frequency grid (PhotonInput) / "
+            "頻譜光路需要同一頻率格點上的明確內部態"
+        )
+    return np.asarray(internal, dtype=np.complex128)
+
+
+def _spectral_unitaries(net: LinearOpticalNetwork) -> ComplexArray:
+    """每個頻率的（擴張後）么正的輸入欄 U_k[:, :m_in]，[K, n_rows, m_in] / per-frequency (dilated) columns."""
+    sp = np.asarray(net.spectral, dtype=np.complex128)
+    m_out, m_in = net.S.shape
+    eye = np.eye(m_in)
+    lossless = m_out == m_in and all(np.allclose(s.conj().T @ s, eye, atol=1e-12) for s in sp)
+    us = [s if lossless else dilate(s) for s in sp]
+    return np.stack([u[:, :m_in] for u in us])
+
+
+def _spectral_rows(
+    net: LinearOpticalNetwork, photons: Sequence[ComplexArray], internal: ComplexArray
+) -> ComplexArray:
+    """W[j, r, k] = Σ_c U_k[r, c] v_j[c] ξ_j[k]：光子 j 在輸出列 r 的頻譜振幅 / output spectra."""
+    m_in = net.S.shape[1]
+    xi = np.asarray(internal, dtype=np.complex128)
+    if xi.shape[0] != np.asarray(net.spectral).shape[0]:
+        raise ValueError(
+            "internal states must live on the network's frequency grid / 內部態須在光路的頻率格點上"
+        )
+    v = np.stack([np.asarray(p, dtype=np.complex128).reshape(m_in) for p in photons], axis=1)
+    out: ComplexArray = np.einsum("krc,cj,kj->jrk", _spectral_unitaries(net), v, xi)
+    return out
+
+
+def _spectral_outputs(
+    net: LinearOpticalNetwork, photons: Sequence[ComplexArray], internal: ComplexArray, q: ComplexArray
+) -> tuple[ComplexArray, int, float]:
+    """頻譜光路的擴展輸出向量（索引 r·K_eff + q）、輸出列數與輸入態範數 Perm(G)。
+    Extended output vectors of a spectral network (index r·K_eff + q), row count and Perm(G).
+
+    每個頻率分量經各自的 S(ω_k) 傳播；輸出頻譜投影到其張成子空間的正交基底 ``q``（K × K_eff）。
+    Every frequency component propagates through its own S(ω_k); output spectra are expressed on an
+    orthonormal basis ``q`` of their span. G_ij = ⟨v_i|v_j⟩⟨ξ_i|ξ_j⟩.
+    """
+    m_in = net.S.shape[1]
+    n = len(photons)
+    wj = _spectral_rows(net, photons, internal)  # (n, R, K)
+    n_rows = wj.shape[1]
+    w = np.einsum("jrk,kq->rqj", wj, q.conj()).reshape(n_rows * q.shape[1], n)
+    v = np.stack([np.asarray(p, dtype=np.complex128).reshape(m_in) for p in photons], axis=1)
+    g = (v.conj().T @ v) * (internal.conj().T @ internal)
+    norm = float(kernel("permanent_glynn")(g).real)
+    return np.asarray(w, dtype=np.complex128), int(n_rows), norm
+
+
 def _fock_occupation(vx: ComplexArray, m_in: int) -> NDArray[np.int64] | None:
     """每欄恰為一個標準基底向量時回傳輸入佔據數，否則 None / input occupations when every photon
     vector is exactly a standard basis vector, else None."""
@@ -676,7 +759,16 @@ def _internal_span(
     Orthonormal basis (K × K_eff, by SVD) of the span of φ_c ⊙ ξ_j over the input modes each
     photon actually occupies."""
     m_in = net.S.shape[1]
-    cols = []
+    cols: list[ComplexArray] = []
+    if net.spectral is not None:
+        # 輸出端：每個 (輸出列 r, 光子 j) 的頻譜向量 W_j[r, :] / output side: spectra W_j[r, :]
+        for photons, internal in configs:
+            wj = _spectral_rows(net, photons, internal)
+            cols.extend(wj.reshape(-1, wj.shape[-1]))
+        mat0 = np.stack(cols, axis=1)
+        u0, sv0, _ = np.linalg.svd(mat0, full_matrices=False)
+        keep0 = sv0 > 1e-12 * max(float(sv0[0]), 1.0)
+        return np.ascontiguousarray(u0[:, keep0])
     for photons, internal in configs:
         xi = _phased_internal(net, internal)
         for j, p in enumerate(photons):

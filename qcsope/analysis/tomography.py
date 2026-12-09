@@ -23,6 +23,7 @@ import numpy as np
 from numpy.typing import NDArray
 
 from qcsope.backends import VirtualBackend
+from qcsope.backends.executor import ExecutionSettings
 from qcsope.frontend import LogicalIR, QuantumCircuit
 from qcsope.frontend.ir import LogicalOp
 from qcsope.results.result import register_analysis
@@ -116,11 +117,15 @@ def _circuit(ops: Sequence[LogicalOp], extra: Sequence[str], name: str) -> Quant
 
 
 def _p0(
-    backend: VirtualBackend, qc: QuantumCircuit, shots: int | None, seed: int
+    backend: VirtualBackend,
+    qc: QuantumCircuit,
+    shots: int | None,
+    seed: int,
+    settings: ExecutionSettings | None = None,
 ) -> tuple[float, float, int]:
     """(P(0 | accepted), accepted fraction, accepted count) / P(0) among accepted shots."""
     if shots is None:
-        ex = backend.exact(qc)
+        ex = backend.exact(qc, settings)
         acc = ex.get("0", 0.0) + ex.get("1", 0.0)
         return (ex.get("0", 0.0) / acc if acc > 0 else 0.5), acc, 0
     res = backend.run(qc, shots=shots, seed=seed).result()
@@ -154,16 +159,23 @@ def mle_state(
 
 
 def state_tomography(
-    backend: VirtualBackend, circuit: QuantumCircuit, shots: int | None = None, seed: int = 0
+    backend: VirtualBackend,
+    circuit: QuantumCircuit,
+    shots: int | None = None,
+    seed: int = 0,
+    settings: ExecutionSettings | None = None,
 ) -> StateTomographyResult:
-    """單 qubit 態斷層掃描 / single-qubit state tomography."""
+    """單 qubit 態斷層掃描 / single-qubit state tomography.
+
+    ``settings`` 傳給精確執行（例如 ``ExecutionSettings(spectral_bins=K)``）/ passed to the exact run.
+    """
     body = _body(circuit)
     projectors: list[ComplexArray] = []
     weights: list[float] = []
     freqs: dict[str, float] = {}
     accf: dict[str, float] = {}
     for k, (name, gates, (e0, e1)) in enumerate(BASES):
-        p0, acc, n = _p0(backend, _circuit(body, gates, f"tomo_{name}"), shots, seed + k)
+        p0, acc, n = _p0(backend, _circuit(body, gates, f"tomo_{name}"), shots, seed + k, settings)
         freqs[name], accf[name] = p0, acc
         w = n if shots is not None else 1.0
         projectors += [np.outer(e0, e0.conj()), np.outer(e1, e1.conj())]

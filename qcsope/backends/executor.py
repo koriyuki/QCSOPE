@@ -39,7 +39,7 @@ from qcsope.engines.t0.wavepacket import ExponentialWavepacket, overlap
 from qcsope.errors import BackendError
 from qcsope.hardware import RealizedDevice, RuntimeState
 from qcsope.hardware.thermal import crosstalk_environment
-from qcsope.physics.base import DetectorPOVM, SourceEmission
+from qcsope.physics.base import C_LIGHT, DetectorPOVM, SourceEmission
 from qcsope.physics.detectors.dynamics import apply_memory
 from qcsope.physics.env_model import EnvironmentModel
 from qcsope.physics.environment import EnvironmentSample
@@ -76,6 +76,10 @@ class ExecutionSettings:
         max_source_occupation: 每個光源輸出埠的光子數上限（None = 不限）；用於多光子 ablation，被丟棄
             的組態計入截斷權重並重新正規化 / cap on photons per source port (None = none), for
             multi-photon ablations; dropped configurations count as truncated and are renormalized.
+        spectral_bins: 0 = 單色光路（中心波長）；K > 0 時在 K 個頻率格點上重新推導每個元件作用，光子帶
+            光源頻譜的內部態（T0 光譜相位 φ(ω)，spec §7.2、§7.8、§8.1）/ 0 = monochromatic network at
+            the centre wavelength; K > 0 re-derives every component on a K-point frequency grid and
+            the photons carry their source spectrum as internal state (T0 spectral phase φ(ω)).
     """
 
     overrides: Mapping[str, Mapping[str, float]] = field(default_factory=dict)
@@ -84,6 +88,7 @@ class ExecutionSettings:
     environment: EnvironmentSample | None = None
     max_photons: int = 8
     max_source_occupation: int | None = None
+    spectral_bins: int = 0
 
 
 @dataclass(frozen=True, slots=True)
@@ -194,7 +199,12 @@ def batch_physics(
         emissions.append(em)
         starts.extend(PortMode(f"{sid}.{m}", em.polarization.get(m, "")) for m in em.modes_out)
     windows = pir.windows()
-    net = nb.network(starts)
+    grid = _spectral_grid(emissions, lam, opts.spectral_bins)
+    net = (
+        nb.network(starts)
+        if grid is None
+        else nb.spectral_network(starts, [float(x) for x in C_LIGHT / grid])
+    )
     responses: dict[str, DetectorPOVM] = {}
     for d in sorted({lab.split(":", 1)[0] for lab in net.modes_out} | set(windows)):
         r = nb.action(d)
@@ -223,7 +233,9 @@ def batch_physics(
                 photons.extend([eye[offsets[k] + j]] * n_j)
                 origin.extend([k] * n_j)
         inp = MixedInput(w, tuple(photons))
-        if len(set(origin)) >= 2:
+        if grid is not None and photons:
+            inputs.append(_spectral_input(inp, origin, emissions, grid))
+        elif len(set(origin)) >= 2:
             inputs.extend(_distinguishable(inp, origin, emissions, t_arrive))
         else:
             inputs.append(inp)
@@ -250,6 +262,77 @@ def batch_physics(
         {d: windows.get(d, (0.0, shot_period(pir))) for d in det_ids},
         tuple(effects),
     )
+
+
+def _source_spectrum(em: SourceEmission, nu: NDArray[np.float64]) -> NDArray[np.complex128]:
+    """光源單光子頻譜振幅 f(ν)（格點上正規化）/ the source's single-photon spectral amplitude.
+
+    SPDC：濾波後的高斯（``bandwidth_hz`` = 強度 FWHM）；量子點：Lorentzian（``linewidth_hz`` = FWHM，
+    中心 ``center_frequency_hz``）。SPDC: filtered Gaussian; QD: Lorentzian line.
+    """
+    nu0 = C_LIGHT / em.wavelength_m
+    if "linewidth_hz" in em.internal:
+        gam = 0.5 * float(em.internal["linewidth_hz"])
+        c = float(em.internal.get("center_frequency_hz", nu0)) + float(
+            em.internal.get("frequency_offset_hz", 0.0)
+        )
+        amp = 1.0 / (gam + 1j * (nu - c))  # 指數衰減波包的頻譜 / spectrum of an exponential wavepacket
+    elif "bandwidth_hz" in em.internal:
+        sig = float(em.internal["bandwidth_hz"]) / (2.0 * math.sqrt(2.0 * math.log(2.0)))
+        amp = np.exp(-0.25 * ((nu - nu0) / sig) ** 2).astype(np.complex128)
+    else:
+        raise BackendError(
+            "BACK-E003",
+            f"{em.component_id} 沒有頻譜資訊，無法使用 spectral_bins",
+            f"{em.component_id} gives no spectrum; spectral_bins cannot be used",
+        )
+    out: NDArray[np.complex128] = np.asarray(amp / np.linalg.norm(amp), dtype=np.complex128)
+    return out
+
+
+def _spectral_grid(emissions: Sequence[SourceEmission], lam: float, bins: int) -> NDArray[np.float64] | None:
+    """涵蓋所有光源頻譜的共同頻率格點（高斯 ±4σ、Lorentzian ±16 FWHM）/ a common frequency grid
+    covering every source spectrum (Gaussian ±4σ, Lorentzian ±16 FWHM)."""
+    if bins <= 0:
+        return None
+    lo, hi = math.inf, -math.inf
+    for em in emissions:
+        c = C_LIGHT / em.wavelength_m
+        if "linewidth_hz" in em.internal:
+            c = float(em.internal.get("center_frequency_hz", c)) + float(
+                em.internal.get("frequency_offset_hz", 0.0)
+            )
+            half = 16.0 * float(em.internal["linewidth_hz"])  # Lorentzian 的翼 / Lorentzian wings
+        elif "bandwidth_hz" in em.internal:
+            half = 4.0 * float(em.internal["bandwidth_hz"]) / (2.0 * math.sqrt(2.0 * math.log(2.0)))
+        else:
+            _source_spectrum(em, np.array([C_LIGHT / lam]))  # 報錯 / raises BACK-E003
+            continue
+        lo, hi = min(lo, c - half), max(hi, c + half)
+    grid: NDArray[np.float64] = np.linspace(lo, hi, int(bins)) if bins > 1 else np.array([0.5 * (lo + hi)])
+    return grid
+
+
+def _spectral_input(
+    inp: MixedInput, origin: Sequence[int], emissions: Sequence[SourceEmission], nu: NDArray[np.float64]
+) -> MixedInput:
+    """頻譜模式的輸入組態：每個光子帶其光源的頻譜振幅 / photons carry their source's spectrum.
+
+    目前每個組態只能來自單一發射：不同光源光子的雜質分支（Gram 模型的 √M 私有模式）不在頻率格點上。
+    One emission per configuration for now: the impurity branch of photons from different sources
+    (the Gram model's private √M modes) does not live on the frequency grid.
+    """
+    if len(set(origin)) > 1:
+        raise BackendError(
+            "BACK-E003",
+            "spectral_bins 目前只支援每個組態的光子來自同一個發射",
+            "spectral_bins supports photons from a single emission per configuration only",
+            "多光源干涉請用預設的 Gram 模型（spectral_bins=0）",
+            "use the default Gram model (spectral_bins=0) for multi-source interference",
+        )
+    xi = _source_spectrum(emissions[origin[0]], nu)
+    internal = np.repeat(xi[:, None], len(inp.photons), axis=1)
+    return MixedInput(inp.weight, inp.photons, internal=internal)
 
 
 def _distinguishable(

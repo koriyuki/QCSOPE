@@ -25,6 +25,14 @@ def test_ac_13_2_e1_chip_temperature() -> None:
     r = run_preset("E1")
     _check(r)
     assert r.metrics["process_fidelity"][0] > 0.999
+    # SPEC-ENV-008：相位誤差由程序萃取，不是 2·arccos(√F) / phase error from the process, not 2·arccos(√F)
+    phase = np.array(r.metrics["equivalent_phase_error_rad"])
+    inverted = 2.0 * np.arccos(np.sqrt(np.minimum(1.0, r.metrics["process_fidelity"])))
+    assert phase[0] < 1e-6
+    assert not np.allclose(phase, inverted, atol=1e-3)
+    # 單點（儀表板旋鈕）仍相對於設定點 / a single point (dashboard knob) is still relative to the set-point
+    one = run_preset("E1", offsets_k=(2.0,))
+    assert one.metrics["equivalent_phase_error_rad"][0] == pytest.approx(phase[-1], rel=1e-6)
 
 
 def test_ac_13_2_e2_waveplate_angle_is_quadratic() -> None:
@@ -69,9 +77,26 @@ def test_ac_13_2_e6_two_photon_delay_follows_overlap() -> None:
 
 
 def test_ac_13_2_e7_cryo_epsilon_m_and_hom() -> None:
-    r = run_preset("E7")
+    r = run_preset("E7", grover_shots=0)
     _check(r)
     assert "grover2_success" not in r.metrics
+    # HOM 由 T0 引擎量測（帶統計誤差），且與 M 一致（g² ≈ 0）/ HOM measured by T0 (with error bars)
+    assert all(e > 0 for e in r.errors["hom_visibility"])
+    for v, m, e in zip(
+        r.metrics["hom_visibility"],
+        r.metrics["indistinguishability_M"],
+        r.errors["hom_visibility"],
+        strict=True,
+    ):
+        assert abs(v - m) < 4 * e + 0.01
+
+
+def test_spec_env_008_e7_runs_grover_by_default() -> None:
+    import inspect
+
+    from qcsope.experiment.presets import e7_cryo_epsilon
+
+    assert inspect.signature(e7_cryo_epsilon).parameters["grover_shots"].default > 0
 
 
 @pytest.mark.slow

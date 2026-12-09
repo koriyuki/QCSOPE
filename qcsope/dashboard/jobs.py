@@ -60,7 +60,7 @@ def _knob(name: str, value: float) -> dict[str, Any]:
     if name == "cryo_epsilon":
         if not 0.0 <= value <= 300.0:
             raise JobError("ε must be within 0–300 K / ε 須在 0–300 K")
-        r = e7_cryo_epsilon((value,))
+        r = e7_cryo_epsilon((value,), grover_shots=0)
     elif name == "chip_temperature":
         if not -50.0 <= value <= 50.0:
             raise JobError("ΔT must be within ±50 K / ΔT 須在 ±50 K")

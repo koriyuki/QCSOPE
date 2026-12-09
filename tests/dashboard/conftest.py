@@ -130,7 +130,7 @@ def runs_v2(runs_dir: Path, tmp_path_factory: pytest.TempPathFactory) -> Path:
         {"calibration": calibration_report(cal, model, reveal(lab).realized)},
         name="MockLab calibration b1",
     )
-    presets = [run_preset("E3"), run_preset("E5"), run_preset("E7")]
+    presets = [run_preset("E3"), run_preset("E5"), run_preset("E7", grover_shots=0)]
     write_document_bundle(
         root, "experiments-fast", "experiment", {"tier": "T0"}, {"experiments": experiments_doc(presets)}
     )

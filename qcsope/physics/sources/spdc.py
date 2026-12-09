@@ -328,7 +328,7 @@ class SPDCSource(PhysicalComponent):
                 self.id,
                 self.fidelity,
                 (),
-                internal={"purity": 1.0},
+                internal={"purity": 1.0, **self._bandwidth(params)},
             )
         probs, trunc, purity = self.pair_distribution(params)
         dist: dict[tuple[int, ...], float] = {(n, n): p for n, p in enumerate(probs)}
@@ -342,5 +342,12 @@ class SPDCSource(PhysicalComponent):
             self.fidelity,
             self.effects_included(),
             trunc,
-            internal={"purity": purity, "schmidt_number": 1.0 / purity},
+            internal={"purity": purity, "schmidt_number": 1.0 / purity, **self._bandwidth(params)},
         )
+
+    def _bandwidth(self, params: ParamMap) -> dict[str, float]:
+        """信號光子頻譜的強度 FWHM（Hz）：濾波頻寬，沒有濾波時為泵浦頻寬 / signal intensity FWHM:
+        the filter bandwidth, else the pump bandwidth (T0 spectral grid, spec §8.1)."""
+        fb = self._opt(params, "filter_bandwidth")
+        bw = fb if fb else (self._opt(params, "pump_bandwidth") or 0.44 / 2e-12)
+        return {"bandwidth_hz": float(bw)}

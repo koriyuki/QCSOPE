@@ -247,3 +247,33 @@ class NetworkBuilder:
         labels_in = tuple(f"{st.port}:{st.pol}" if st.pol else st.port for st in starts)
         labels_out = tuple(mode_label(c, p) for c, p in keys)
         return LinearOpticalNetwork(s, labels_in, labels_out, delays, in_delays)
+
+    def spectral_network(
+        self,
+        starts: Sequence[PortMode],
+        wavelengths_m: Sequence[float],
+        detector_modes: Sequence[tuple[str, str]] | None = None,
+        open_outputs: Sequence[str] = (),
+    ) -> LinearOpticalNetwork:
+        """頻率格點上的光路：每個波長重新推導所有元件作用（spec §7.2、§7.8、§8.1）。
+        The network on a frequency grid: every component action is re-derived at each wavelength.
+
+        傳播相位 φ(ω) = n_eff(ω) ω L / c（含群延遲與 GVD）、波片延遲 Γ(λ) 等色散都來自元件模型本身；
+        回傳的 ``S`` 為本建構器波長的矩陣，``spectral[k]`` 為 ``wavelengths_m[k]`` 的矩陣，輸出模式
+        以中心波長的模式為準。Dispersion (propagation phase incl. group delay and GVD, waveplate
+        retardance Γ(λ), …) comes from the component models themselves; ``S`` is the matrix at this
+        builder's wavelength and ``spectral[k]`` the one at ``wavelengths_m[k]``, on the centre
+        network's output modes.
+        """
+        centre = self.network(starts, detector_modes, open_outputs)
+        keys = [
+            (lab.split(":", 1)[0], lab.split(":", 1)[1]) if ":" in lab else (lab, "")
+            for lab in centre.modes_out
+        ]
+        if detector_modes is not None:
+            keys = list(detector_modes)
+        mats = []
+        for lam in wavelengths_m:
+            nb = NetworkBuilder(self.rd, self.runtime, self.env, float(lam), self.overrides, self.fidelity)
+            mats.append(nb.network(starts, keys, open_outputs).S)
+        return replace(centre, spectral=np.stack(mats).astype(np.complex128))
