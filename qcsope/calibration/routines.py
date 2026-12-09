@@ -42,7 +42,7 @@ from qcsope.engines.t0.detection import capture_probability, click_pattern_distr
 from qcsope.errors import QCSOPEError
 from qcsope.hardware import RealizedDevice
 from qcsope.hardware.thermal import CrosstalkLink
-from qcsope.physics.base import DetectorPOVM, SourceEmission
+from qcsope.physics.base import DetectorPOVM, SourceEmission, overrides_model
 from qcsope.physics.env_model import EnvironmentModel
 
 __all__ = [
@@ -602,7 +602,7 @@ def _eo_relative_phase(session: LabSession, path: _EOPath) -> float:
     off = 0.0
     try:
         p = session.model.resolve(f"{path.eo}.offset")
-        off = p.value_si if p.source_layer == "calibration" else 0.0
+        off = p.value_si if overrides_model(p) else 0.0
     except QCSOPEError:
         off = 0.0
     return float(np.angle(eo.matrix[0, 0]) - off - np.angle(arm.matrix[0, 0]))

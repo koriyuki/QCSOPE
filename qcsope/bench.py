@@ -66,9 +66,15 @@ class BenchResult:
     note: str = ""
 
     @property
+    def predicted_over_budget(self) -> bool:
+        """外推估計已超出預算（外推只能證明超標，不能證明達標；SPEC-API-011）/ the extrapolated
+        estimate already exceeds the budget (an extrapolation can show failure, never success)."""
+        return self.extrapolated and self.estimated_s > self.budget_s
+
+    @property
     def verdict(self) -> str:
         if self.within_budget is None:
-            return "unverified_extrapolation"
+            return "predicted_over_budget" if self.predicted_over_budget else "unverified_extrapolation"
         return "within_budget" if self.within_budget else "over_budget"
 
     def to_json(self) -> dict[str, Any]:
@@ -314,7 +320,7 @@ def run_bench(
 
 
 def _line(w: Workload, r: BenchResult) -> str:
-    mark = {"within_budget": "✓", "over_budget": "✗"}.get(r.verdict, "?")
+    mark = {"within_budget": "✓", "over_budget": "✗", "predicted_over_budget": "✗"}.get(r.verdict, "?")
     ext = " (extrapolated estimate, unverified)" if r.extrapolated else ""
     return f"{mark} {w.name_en:<34} {r.estimated_s:10.1f} s{ext} / budget {w.budget_s:.0f} s"
 

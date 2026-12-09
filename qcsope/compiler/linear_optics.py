@@ -389,6 +389,8 @@ class PostselectedProgram:
     #: 編譯時使用的控制系統模型（:meth:`trace` 用）/ the control model the program was compiled
     #: against (used by :meth:`trace`).
     model: RealizedDevice | None = field(default=None, repr=False, compare=False)
+    #: 編譯選項（RunManifest ``compile_options``）/ the compile options (RunManifest).
+    options: Any = field(default=None, compare=False)
 
     def trace(self, op_index: int) -> ProvenanceTrace:
         """第 ``op_index`` 個邏輯操作的 provenance trace（spec §9.5；參數取自編譯模型）。
@@ -436,7 +438,6 @@ def compile_postselected(
         CompileError: COMP-E060（裝置不支援）、COMP-E061（CZ 太多或 qubit 不符）、COMP-E001／COMP-E020
             （降階）/ unsupported device, too many CZs or qubits, lowering.
     """
-    del options
     known = device.known()
     lay = gate_model_layout(known)
     ir, segments, czs, measured = lower_gate_model(circuit)
@@ -537,7 +538,7 @@ def compile_postselected(
         "rotation_infidelity_max": max((x for p in plans for x in p.infidelity), default=0.0),
         "cz_phase_error_max": max((p.cz_phase_error for p in plans if p.kind == "cz"), default=0.0),
     }
-    return PostselectedProgram(ir, pir, lay, tuple(plans), len(czs), tuple(diags), meta, device)
+    return PostselectedProgram(ir, pir, lay, tuple(plans), len(czs), tuple(diags), meta, device, options)
 
 
 def _wavelength(known: RealizedDevice, source: str, env: EnvironmentSample) -> float:

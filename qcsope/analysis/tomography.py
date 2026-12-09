@@ -23,7 +23,7 @@ import numpy as np
 from numpy.typing import NDArray
 
 from qcsope.backends import VirtualBackend
-from qcsope.frontend import QuantumCircuit
+from qcsope.frontend import LogicalIR, QuantumCircuit
 from qcsope.frontend.ir import LogicalOp
 from qcsope.results.result import register_analysis
 
@@ -98,10 +98,11 @@ class ProcessTomographyResult:
     shots: int | None = None
 
 
-def _body(circuit: QuantumCircuit) -> list[LogicalOp]:
-    if circuit.to_ir().n_qubits != 1:
+def _body(circuit: QuantumCircuit | LogicalIR) -> list[LogicalOp]:
+    ir = circuit.to_ir() if isinstance(circuit, QuantumCircuit) else circuit
+    if ir.n_qubits != 1:
         raise ValueError("tomography supports single-qubit circuits only / 僅支援單 qubit 電路")
-    return [op for op in circuit.ops if op.name not in ("measure", "barrier")]
+    return [op for op in ir.ops if op.name not in ("measure", "barrier")]
 
 
 def _circuit(ops: Sequence[LogicalOp], extra: Sequence[str], name: str) -> QuantumCircuit:

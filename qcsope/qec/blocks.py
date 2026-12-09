@@ -689,23 +689,36 @@ class BlockErrorModel:
         single: (p_erase, p_flip | 未抹除) 單 qubit 量測 / single-qubit measurement rates.
         groups: 整個 shot 共用的群組 (p_event, effect, p_conditional, 顏色 或 −1 = 全部, 是否以 fusion
             為單元) / shot-wide groups.
+        joint_long: float[3, 3] 跨 domain wall 的次近鄰 fusion（``Outcome.long``，依賴光子多緩衝一層）
+            的聯合分佈；None = 與 ``joint`` 相同（SPEC-QEC-009）/ joint of the next-nearest fusions
+            across a domain wall, whose dependent photon is buffered one extra layer.
     """
 
     joint: NDArray[np.float64]
     single: tuple[float, float]
     groups: tuple[tuple[float, str, float, int, bool], ...] = ()
+    joint_long: NDArray[np.float64] | None = None
 
 
-def block_error_model(lem: object) -> BlockErrorModel:
+def block_error_model(lem: object, long_lem: object | None = None) -> BlockErrorModel:
     """由記憶實驗的 :class:`~qcsope.qec.errors.LatticeErrorModel` 取 fusion 聯合分佈（對 fusion 平均）、
     單 qubit 量測用該 fusion 結果的邊際，並轉移整片晶格共用的群組 / from a memory-experiment lattice
     model: the fusion joint averaged over fusions, single measurements given an outcome marginal,
-    and the lattice-wide groups transferred."""
+    and the lattice-wide groups transferred.
+
+    ``long_lem``：同一晶格、緩衝時間多一個層週期的模型，用於 ``Outcome.long`` 的 fusion（§14.2：延遲線
+    損耗依光子實際延遲）/ the same lattice with one more layer period of buffering, used for the
+    ``Outcome.long`` fusions (§14.2: delay-line loss follows the actual delay)."""
     from qcsope.qec.errors import LatticeErrorModel
 
     if not isinstance(lem, LatticeErrorModel):
         raise TypeError("lem must be a LatticeErrorModel")
     j = np.asarray(lem.joint, dtype=float).mean(axis=0)
+    j_long = None
+    if long_lem is not None:
+        if not isinstance(long_lem, LatticeErrorModel):
+            raise TypeError("long_lem must be a LatticeErrorModel")
+        j_long = np.asarray(long_lem.joint, dtype=float).mean(axis=0)
     m = 0.5 * (j.sum(axis=1) + j.sum(axis=0))
     pe = float(m[ERASE])
     pf = float(m[FLIP] / max(1e-300, m[0] + m[FLIP]))
@@ -722,8 +735,10 @@ def block_error_model(lem: object) -> BlockErrorModel:
             col = 1
         else:
             raise ValueError(f"group {g.cause} is not lattice-wide; cannot transfer to a block")
-        groups.append((float(g.p_event), str(g.effect), float(g.p_conditional), col, g.units is not None))
-    return BlockErrorModel(j, (pe, pf), tuple(groups))
+        # 逐 fusion 的條件機率對 fusion 平均（與 joint 一致）/ per-fusion values averaged like the joint
+        c = float(np.mean(g.unit_conditional()))
+        groups.append((float(g.p_event), str(g.effect), c, col, g.units is not None))
+    return BlockErrorModel(j, (pe, pf), tuple(groups), j_long)
 
 
 def _sample_outcomes(
@@ -743,7 +758,16 @@ def _sample_outcomes(
     if units:
         cdf = np.cumsum(model.joint.reshape(9))
         cdf[-1] = 1.0
-        cat = np.searchsorted(cdf, rng.random((shots, len(units))), side="right")
+        jl = model.joint if model.joint_long is None else model.joint_long
+        cdf_long = np.cumsum(jl.reshape(9))
+        cdf_long[-1] = 1.0
+        is_long = np.array([any(outs[t].long for t in unit_cols[u]) for u in units])
+        u01 = rng.random((shots, len(units)))
+        cat = np.where(
+            is_long[None, :],
+            np.searchsorted(cdf_long, u01, side="right"),
+            np.searchsorted(cdf, u01, side="right"),
+        )
         st = (cat // 3, cat % 3)
         for ui, u in enumerate(units):
             for t in unit_cols[u]:

@@ -127,8 +127,9 @@ def test_fock_disconnected_blocks_match_weakly_coupled_network() -> None:
     full = eng.output_distribution(_net(s2), photons, gram)
     keys = set(split) | set(full)
     assert max(abs(split.get(k, 0.0) - full.get(k, 0.0)) for k in keys) < 1e-5
-    # 區塊分解也繞過整體的光子數上限 / blocks bypass the whole-network photon cap
+    # 區塊分解不可繞過整體的光子數上限（SPEC-ENG-011, §8.1）/ blocks must not bypass the
+    # whole-network photon cap
     small = FockEngine(max_photons=2)
-    assert sum(small.output_distribution(_net(s), photons, gram).values()) == pytest.approx(
-        sum(split.values())
-    )
+    with pytest.raises(SimulationError) as e:
+        small.output_distribution(_net(s), photons, gram)
+    assert e.value.code == "SIM-E001"

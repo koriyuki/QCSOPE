@@ -230,3 +230,14 @@ def test_spec_api_003_noise_what_if_slider(server: str, browser: Any) -> None:
     assert what > base
     assert errors == []
     page.close()
+
+
+# ------------------------------------------------------------------------------- SPEC-API-008
+@pytest.mark.parametrize("run", ["h-saved", "h-legacy"])
+def test_spec_api_008_results_page_opens_saved_bundles(server: str, browser: Any, run: str) -> None:
+    """``Result.save()`` 的 bundle（與沒有 estimates 的舊 bundle）在 Results 頁正常顯示 / bundles
+    written by ``Result.save()`` (and legacy ones without estimates) render on the Results page."""
+    page, errors = _open(browser, f"{server}/?run={run}#results", "results")
+    assert _charts(page, "results") >= 1
+    assert errors == []
+    page.close()

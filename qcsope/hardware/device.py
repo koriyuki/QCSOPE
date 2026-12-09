@@ -652,13 +652,16 @@ class RealizedDevice:
             ),
             **(
                 {
-                    "injections": {
-                        "params": {
-                            f"{cid}.{p}": r.value_si
-                            for cid, v in sorted(self._injected.items())
-                            for p, r in sorted(v.items())
-                        },
-                        "environment": dict(sorted(self.environment_injections.items())),
+                    # spec §18：manifest["device"]["injections"]（SPEC-API-009）
+                    "device": {
+                        "injections": {
+                            "params": {
+                                f"{cid}.{p}": r.value_si
+                                for cid, v in sorted(self._injected.items())
+                                for p, r in sorted(v.items())
+                            },
+                            "environment": dict(sorted(self.environment_injections.items())),
+                        }
                     }
                 }
                 if self._injected or self.environment_injections

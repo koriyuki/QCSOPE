@@ -32,8 +32,9 @@ from qcsope.experiment.core.effects import (
     ExperimentError,
 )
 from qcsope.hardware import RealizedDevice
+from qcsope.hardware.registry import get_spec
 from qcsope.physics.env_model import EnvironmentModel
-from qcsope.units import parse_quantity
+from qcsope.units import parse_quantity, si_unit
 
 if TYPE_CHECKING:
     from qcsope.results import Result
@@ -96,6 +97,35 @@ class Injection:
         return {"component": self.component, "effect": self.effect, "value": self.value, "mode": self.mode}
 
 
+#: 可注入環境鍵的 SI 單位 / SI units of the injectable environment keys.
+_ENV_UNITS = {
+    "chip_temperature": "K",
+    "air_temperature": "K",
+    "cryo_temperature": "K",
+    "vibration_amplitude": "m",
+}
+
+
+def param_unit(rd: RealizedDevice, cid: str, param: str) -> str:
+    """元件參數的 SI 單位（由元件註冊表的欄位維度）/ the SI unit of a component parameter, from the
+    registry field dimension; ``1`` when dimensionless or unknown."""
+    comp = rd.device.components.get(cid)
+    spec = get_spec(comp.type) if comp is not None else None
+    if spec is None:
+        return "1"
+    for fields in (
+        spec.design_fields,
+        spec.fabrication_fields,
+        spec.instance_fields,
+        spec.calibration_fields,
+        spec.runtime_fields,
+    ):
+        for name, f in fields.items():
+            if (f.param or name) == param and f.kind in ("quantity", "distribution", "dimensionless"):
+                return si_unit(f.dimension)
+    return "1"
+
+
 @dataclass(frozen=True, slots=True)
 class ParamChange:
     """注入前後的一個物理參數（provenance 差異）/ one physical parameter before and after injection.
@@ -104,6 +134,7 @@ class ParamChange:
         path: ``元件.參數`` 或 ``environment.<鍵>`` / parameter path.
         before / after: SI 值（注入前不存在時 before 為 None）/ SI values (None if absent before).
         before_layer / after_layer: 解析出的狀態層 / resolved state layers.
+        unit: 值的 SI 單位（spec §18 manifest 的 ``unit``；``1`` = 無因次）/ SI unit of the values.
     """
 
     path: str
@@ -111,12 +142,14 @@ class ParamChange:
     after: float
     before_layer: str | None
     after_layer: str
+    unit: str = "1"
 
     def to_json(self) -> dict[str, Any]:
         return {
             "path": self.path,
             "before": self.before,
             "after": self.after,
+            "unit": self.unit,
             "before_layer": self.before_layer,
             "after_layer": self.after_layer,
         }
@@ -274,11 +307,21 @@ class Experiment(Generic[B]):
                     before, layer = float(b.value_si), str(b.source_layer)
                 except Exception:
                     before, layer = None, None
-                out.append(ParamChange(path, before, float(after.value_si), layer, str(after.source_layer)))
+                out.append(
+                    ParamChange(
+                        path,
+                        before,
+                        float(after.value_si),
+                        layer,
+                        str(after.source_layer),
+                        param_unit(rd, cid, p),
+                    )
+                )
         env0 = EnvironmentModel.from_device(self._base).nominal()
         for key, v in sorted(rd.environment_injections.items()):
             before = env0.scalar(key, float("nan")) if env0.has(key) else None
-            out.append(ParamChange(f"{ENVIRONMENT}.{key}", before, float(v), "design", "experiment"))
+            unit = _ENV_UNITS.get(key, "1")
+            out.append(ParamChange(f"{ENVIRONMENT}.{key}", before, float(v), "design", "experiment", unit))
         return tuple(out)
 
     def backend_for(self, extra: Sequence[Injection] = ()) -> B:

@@ -428,19 +428,26 @@ def shor_factor(
         l10_acc = (
             top + math.log10(sum(10 ** (x - top) for x in log_acc) / len(log_acc)) if top > -math.inf else top
         )
-        ps = sum(p_cond) / len(p_cond)
-        l10_ps = l10_acc + math.log10(ps) if ps > 0 and l10_acc > -math.inf else -math.inf
+        # 只對有被接受 shot 的執行平均（SPEC-QEC-008：沒有接受的執行條件機率未定義，不可當 0）/
+        # averaged over runs with accepted shots only (undefined otherwise, never 0)
+        ps: float | None = sum(p_cond) / len(p_cond) if p_cond else None
+        if ps is None:
+            l10_ps = math.nan
+        elif ps > 0 and l10_acc > -math.inf:
+            l10_ps = l10_acc + math.log10(ps)
+        else:
+            l10_ps = -math.inf
         return FactorReport(
             N, base, variant,
             found and not conditioned,
             factors, runs, tuple(measured), tuple(outcomes), variant == "compiled",
-            10**l10_ps if l10_ps > -math.inf else 0.0,
+            None if math.isnan(l10_ps) else (10**l10_ps if l10_ps > -math.inf else 0.0),
             conditioned,
             found and conditioned,
             ps,
             10**l10_acc if l10_acc > -math.inf else 0.0,
             l10_acc,
-            l10_ps,
+            None if math.isnan(l10_ps) else l10_ps,
             len(measured),
         )  # fmt: skip
 
@@ -450,8 +457,8 @@ def shor_factor(
         manifests.append(manifest)
         conditioned = conditioned or manifest.get("sampling") == "fusions"
         log_acc.append(_log10_acceptance(res, shots_per_run))
-        p_cond.append(_p_success(res, n_count, N, base) if res.counts else 0.0)
         if res.counts:  # 沒有被接受的 shot 時條件分布未定義 / undefined without accepted shots
+            p_cond.append(_p_success(res, n_count, N, base))
             probs = res.probabilities()
             p_r.append(_p_correct_r(probs, n_count, N, base))
             for k, v in probs.items():

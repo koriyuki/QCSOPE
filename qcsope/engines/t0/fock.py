@@ -273,6 +273,9 @@ class FockEngine:
         m_out = net.S.shape[0]
         if n == 0:
             return {(0,) * m_out: 1.0}
+        # 上限對整個光路檢查，分塊之前（SPEC-ENG-011：分塊不可繞過 SIM-E001）/ limits are checked on
+        # the whole network before splitting (SPEC-ENG-011: blocks never bypass SIM-E001)
+        self._check_limits(net, photons, gram, internal)
         blocks = _blocks(net.S, photons)
         if len(blocks) > 1:
             return self._product(net, photons, gram, internal, blocks)
@@ -287,20 +290,18 @@ class FockEngine:
             out[key] = out.get(key, 0.0) + p
         return out
 
-    def _pure_output(
+    def _check_limits(
         self,
         net: LinearOpticalNetwork,
         photons: Sequence[ComplexArray],
         gram: ComplexArray | None,
         internal: ComplexArray | None,
         basis: ComplexArray | None = None,
-    ) -> tuple[NDArray[np.int64], ComplexArray, int, int]:
-        """擴張後全部模式（系統 + 環境）× 內部模式上的純態輸出。
-        Pure output state on all dilated modes (system + environment) × internal modes.
+    ) -> tuple[ComplexArray, int]:
+        """§8.1 的 ``max_photons``／``max_modes`` 上限（SIM-E001）/ the §8.1 limits.
 
         Returns:
-            (佔據 int64[N, n_rows·K]、正規化振幅 complex[N]、n_rows、K) / occupations (index r·K + k),
-            normalized amplitudes, number of dilated rows and K.
+            (擴張輸入向量, 內部模式數 K) / extended input vectors and K.
         """
         n = len(photons)
         m_out, m_in = net.S.shape
@@ -323,6 +324,26 @@ class FockEngine:
                 "提高 max_modes、縮小內部基底或拆分光路",
                 "raise max_modes, shrink the internal basis or split the network",
             )
+        return vx, k
+
+    def _pure_output(
+        self,
+        net: LinearOpticalNetwork,
+        photons: Sequence[ComplexArray],
+        gram: ComplexArray | None,
+        internal: ComplexArray | None,
+        basis: ComplexArray | None = None,
+    ) -> tuple[NDArray[np.int64], ComplexArray, int, int]:
+        """擴張後全部模式（系統 + 環境）× 內部模式上的純態輸出。
+        Pure output state on all dilated modes (system + environment) × internal modes.
+
+        Returns:
+            (佔據 int64[N, n_rows·K]、正規化振幅 complex[N]、n_rows、K) / occupations (index r·K + k),
+            normalized amplitudes, number of dilated rows and K.
+        """
+        n = len(photons)
+        m_out, m_in = net.S.shape
+        vx, k = self._check_limits(net, photons, gram, internal, basis)
         norm = permanent_glynn(vx.conj().T @ vx).real
         if norm <= 0.0:
             raise ValueError("photon state has zero norm / 光子態範數為 0")

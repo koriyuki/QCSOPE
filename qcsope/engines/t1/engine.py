@@ -443,8 +443,11 @@ class T1Engine:
         n = len(qubits)
         rest_shape = tuple(d for i, d in enumerate(st.psi.shape) if i not in axes)
         mat = np.moveaxis(st.psi, axes, list(range(n))).reshape(2**n, -1)
-        out = kstack @ mat  # (R, rest)
-        probs = np.einsum("ij,ij->i", out.real, out.real) + np.einsum("ij,ij->i", out.imag, out.imag)
+        # 先以約化密度矩陣求各 Kraus 機率，只對抽中的那一列作用（R × 4^n，而非 R × 2^n × rest）/
+        # outcome probabilities from the reduced density matrix; only the sampled row is applied
+        # (R · 4^n work instead of R · 2^n · rest)
+        rho = mat @ mat.conj().T
+        probs = np.maximum(np.einsum("ij,ij->i", kstack @ rho, kstack.conj()).real, 0.0)
         total = float(probs.sum())
         weight = 1.0
         mask = probs > 0.0
@@ -466,8 +469,10 @@ class T1Engine:
         label = labels[idx]
         p = float(probs[idx])
         prob = float(sum(ps[j] for j in range(len(ps)) if labels[j] == label)) / total
+        row = kstack[idx] @ mat
+        p = float(np.vdot(row, row).real)
         self.state = TrajectoryState(
-            out[idx].reshape(rest_shape) / math.sqrt(p),
+            row.reshape(rest_shape) / math.sqrt(p),
             tuple(lab for i, lab in enumerate(st.labels) if i not in axes),
             st.erased,
         )

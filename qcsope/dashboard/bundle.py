@@ -31,6 +31,7 @@ from typing import Any
 
 import numpy as np
 
+from qcsope.provenance.manifest import run_manifest
 from qcsope.results import Result
 
 __all__ = [
@@ -121,9 +122,7 @@ def _results_doc(
 ) -> dict[str, Any]:
     probs = result.probabilities()
     keys = sorted(set(probs) | set(ideal or {}))
-    est: dict[str, Any] = {}
-    for k in keys:
-        est[k] = result.success_probability(k.__eq__).to_json()
+    est: dict[str, Any] = {k: result.success_probability(k.__eq__).to_json() for k in keys}
     doc: dict[str, Any] = {
         "circuit": result.manifest.get("circuit"),
         "counts": result.counts,
@@ -285,8 +284,9 @@ def write_document_bundle(
     created = (now or (lambda: _dt.datetime.now(_dt.UTC)))()
     out = Path(root) / run_id
     out.mkdir(parents=True, exist_ok=True)
+    # 完整的 §21.1 RunManifest（git_commit、python、numpy、platform…；SPEC-API-009）/ the full manifest
     man = {
-        **manifest,
+        **run_manifest(manifest, strict=False),
         "run_id": run_id,
         "name": name or run_id,
         "created": created.isoformat(),

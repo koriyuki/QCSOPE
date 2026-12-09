@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
+from functools import cache
 from importlib.metadata import PackageNotFoundError, version
 
 __all__ = ["qcsope_version"]
 
 
+@cache
 def qcsope_version() -> str:
     """已安裝的 qcsope 版本 / installed qcsope version."""
     try:

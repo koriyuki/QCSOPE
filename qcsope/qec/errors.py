@@ -304,8 +304,9 @@ class CorrelatedErrorGroup:
         p_event: 每個 shot 中共同原因發生的機率 / probability the cause fires in a shot.
         effect: ``erase``、``flip``、``erase_or_flip``（各 1/2）/ effect on the hit edges.
         cause: 例如 ``photon_loss:...``、``env:pump_power`` / e.g. the physical cause.
-        p_conditional: 事件發生時每個單元被擊中的機率（延伸欄位，預設 1）/ per-unit hit probability
-            given the event (extension, default 1).
+        p_conditional: 事件發生時每個單元被擊中的機率（延伸欄位，預設 1）；可為 float[n_units]
+            （依 :meth:`unit_ids` 的單元順序）/ per-unit hit probability given the event (extension,
+            default 1); may be float[n_units] in :meth:`unit_ids` order.
         units: int64[k] 單元編號；同單元的邊一起被擊中（例如一個 fusion 的兩個結果）；None = 每條邊
             自成一個單元 / unit id per edge; edges sharing a unit are hit together.
     """
@@ -314,7 +315,7 @@ class CorrelatedErrorGroup:
     p_event: float
     effect: Literal["erase", "flip", "erase_or_flip"]
     cause: str
-    p_conditional: float = 1.0
+    p_conditional: float | NDArray[np.float64] = 1.0
     units: NDArray[np.int64] | None = None
 
     def unit_ids(self) -> tuple[NDArray[np.int64], int]:
@@ -322,6 +323,21 @@ class CorrelatedErrorGroup:
             return np.arange(len(self.edges), dtype=np.int64), len(self.edges)
         u, inv = np.unique(np.asarray(self.units), return_inverse=True)
         return inv.astype(np.int64), len(u)
+
+    def unit_conditional(self) -> NDArray[np.float64]:
+        """每個單元的條件擊中機率 float[n_units] / per-unit conditional hit probability."""
+        _, nu = self.unit_ids()
+        c = np.asarray(self.p_conditional, dtype=float)
+        if c.ndim == 0:
+            return np.full(nu, float(c))
+        if c.shape != (nu,):
+            raise ValueError(f"p_conditional needs {nu} per-unit values, got shape {c.shape}")
+        return c
+
+    def edge_hit(self) -> NDArray[np.float64]:
+        """每條邊被擊中的機率 p_event · c[unit] / per-edge hit probability."""
+        uid, _ = self.unit_ids()
+        return np.asarray(self.p_event * self.unit_conditional()[uid], dtype=np.float64)
 
 
 @dataclass(frozen=True, slots=True)
@@ -386,7 +402,7 @@ class LatticeErrorModel:
             keep = 1.0 - pe
             pf = pf.copy()
             for g in self.groups:
-                hit = g.p_event * g.p_conditional
+                hit = g.edge_hit()
                 if g.effect == "erase":
                     keep[g.edges] *= 1.0 - hit
                 elif g.effect == "flip":
@@ -410,13 +426,7 @@ class LatticeErrorModel:
             for g in self.groups:
                 sel = (g.edges >= lo) & (g.edges < hi)
                 if sel.any():
-                    gs.append(
-                        replace(
-                            g,
-                            edges=g.edges[sel] - lo,
-                            units=None if g.units is None else np.asarray(g.units)[sel],
-                        )
-                    )
+                    gs.append(_subgroup(g, sel, lo))
             out.append(EdgeErrorModel(pe[lo:hi].copy(), pf[lo:hi].copy(), tuple(gs), self.trace))
         return out[0], out[1]
 
@@ -514,7 +524,7 @@ class LatticeErrorModel:
                 if not fire.any():
                     continue
                 uid, nu = g.unit_ids()
-                hit_u = rng.random((int(fire.sum()), nu)) < g.p_conditional
+                hit_u = rng.random((int(fire.sum()), nu)) < g.unit_conditional()[None, :]
                 hit = hit_u[:, uid]
                 rows = np.flatnonzero(fire)
                 if g.effect == "erase":
@@ -528,6 +538,22 @@ class LatticeErrorModel:
         rnd = rng.random((shots, e_tot)) < 0.5
         flips = np.where(erased, rnd, flips)
         return erased[:, :ep], flips[:, :ep], erased[:, ep:], flips[:, ep:]
+
+
+def _subgroup(g: CorrelatedErrorGroup, sel: NDArray[np.bool_], lo: int) -> CorrelatedErrorGroup:
+    """群組限制在被選的邊（本圖索引）；逐單元的條件機率跟著單元保留 / restrict a group to the
+    selected edges, keeping per-unit conditional probabilities with their units."""
+    c: float | NDArray[np.float64] = g.p_conditional
+    if np.ndim(c) > 0:
+        full_u = np.unique(np.asarray(g.units))
+        sub_u = np.unique(np.asarray(g.units)[sel])
+        c = g.unit_conditional()[np.searchsorted(full_u, sub_u)]
+    return replace(
+        g,
+        edges=g.edges[sel] - lo,
+        units=None if g.units is None else np.asarray(g.units)[sel],
+        p_conditional=c,
+    )
 
 
 def _per_fusion_etas(eta_per_photon: object, n_fusions: int) -> NDArray[np.float64]:

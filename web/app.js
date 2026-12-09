@@ -9,19 +9,30 @@ const PAGES = {
   calibration: renderCalibration, provenance: renderProvenance, twin: renderTwin,
 };
 
+function estimatesFrom(res) {
+  let probs = res.probabilities;
+  if (!probs && res.counts) {
+    const n = Object.values(res.counts).reduce((a, b) => a + b, 0) || 1;
+    probs = Object.fromEntries(Object.entries(res.counts).map(([k, v]) => [k, v / n]));
+  }
+  return Object.fromEntries(Object.entries(probs || {}).map(([k, v]) => [k, { value: v, low: v, high: v }]));
+}
+
 async function renderResults(run) {
   const [res, man] = await Promise.all([getDoc(run, "results"), getDoc(run, "manifest")]);
   $("#known-answer").hidden = !(man && man.compiled_with_known_answer);
   if (!res) { empty("chart-counts", "沒有結果 / no results"); empty("chart-classes", ""); return; }
-  const keys = Object.keys(res.estimates).sort();
-  const p = keys.map((k) => res.estimates[k].value);
-  const err = keys.map((k) => res.estimates[k].high - res.estimates[k].value);
-  const errm = keys.map((k) => res.estimates[k].value - res.estimates[k].low);
+  // 舊 bundle 可能只有 probabilities 或 counts（SPEC-API-008）/ older bundles may lack estimates
+  const est = res.estimates || estimatesFrom(res);
+  const keys = Object.keys(est).sort();
+  const p = keys.map((k) => est[k].value);
+  const err = keys.map((k) => est[k].high - est[k].value);
+  const errm = keys.map((k) => est[k].value - est[k].low);
   const traces = [{ type: "bar", name: "模擬 simulated (95% CI)", x: keys, y: p, marker: { color: css("--accent") },
     error_y: { type: "data", array: err, arrayminus: errm, visible: true } }];
   if (res.ideal) traces.push({ type: "bar", name: "理想 ideal", x: keys, y: keys.map((k) => res.ideal[k] || 0), marker: { color: css("--muted") } });
   plot("chart-counts", traces, layout("P(位元串 | accepted) vs 理想 · vs ideal", { barmode: "group", yaxis: { range: [0, 1.05] } }));
-  const cls = res.shot_classes;
+  const cls = res.shot_classes || {};
   plot("chart-classes", [{ type: "bar", x: Object.keys(cls), y: Object.values(cls), marker: { color: css("--good") } }],
     layout(res.weighted ? "Shot 分類（重要性抽樣的條件化樣本）· shot classes (conditioned samples)" : "Shot 分類 · shot classes"));
   const items = [

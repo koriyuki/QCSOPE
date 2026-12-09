@@ -12,6 +12,7 @@ need the CP8 MBQC compiler and report COMP-E020 for now.
 
 from __future__ import annotations
 
+import dataclasses
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from typing import Any, Literal
@@ -125,6 +126,20 @@ class CompileOptions:
     max_stream_width: int = 24
     qec: QECOptions | None = None
 
+    def to_json(self) -> dict[str, Any]:
+        """JSON 形式（RunManifest ``compile_options``，spec §21.1）/ JSON form for the manifest."""
+        out = _jsonable(dataclasses.asdict(self))
+        assert isinstance(out, dict)
+        return out
+
+
+def _jsonable(v: Any) -> Any:
+    if isinstance(v, Mapping):
+        return {str(k): _jsonable(x) for k, x in v.items()}
+    if isinstance(v, tuple | list):
+        return [_jsonable(x) for x in v]
+    return v
+
 
 @dataclass(frozen=True, slots=True)
 class CompiledProgram:
@@ -140,6 +155,9 @@ class CompiledProgram:
     #: 編譯時使用的控制系統模型（:meth:`trace` 用）/ the control model the program was compiled
     #: against (used by :meth:`trace`).
     model: RealizedDevice | None = field(default=None, repr=False, compare=False)
+    #: 編譯選項（記錄於 RunManifest ``compile_options``，SPEC-API-009）/ the compile options, recorded
+    #: in the RunManifest.
+    options: CompileOptions | None = field(default=None, compare=False)
 
     def trace(self, op_index: int) -> ProvenanceTrace:
         """第 ``op_index`` 個邏輯操作的 provenance trace（spec §9.5；參數取自編譯模型）。
@@ -165,6 +183,7 @@ class CompiledProgram:
             self.physical_ir.with_setting(component, field_, value),
             self.diagnostics,
             self.model,
+            self.options,
         )
 
 
@@ -406,6 +425,7 @@ class SchedulePass(CompilerPass):
             pir,
             tuple(ctx.diagnostics),
             ctx.device,
+            ctx.options,
         )
 
 

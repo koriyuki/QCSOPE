@@ -68,14 +68,21 @@ class RunOrigin:
 
     Attributes:
         backend: 執行的後端 / the backend that ran it.
-        circuit: 邏輯電路（``QuantumCircuit`` 或 ``LogicalIR``）/ the logical circuit.
+        circuit: 邏輯電路（``QuantumCircuit`` 或 ``LogicalIR``）；直接執行 PIR 時為 None / the logical
+            circuit; None when a bare PIR was run.
         shots / seed: 原本的執行參數 / the original run arguments.
+        program: 實際執行的程式（已編譯程式、PIR …）；None = 由 ``circuit`` 編譯 / the program that
+            was actually run (compiled program, PIR, …); None = compiled from ``circuit``.
+        noise_backend: 重跑 noise budget 用的模擬後端（實驗室結果用其數位分身）；None = ``backend`` /
+            the simulated backend for noise budgets (the digital twin for lab results).
     """
 
     backend: Any
     circuit: Any
     shots: int
     seed: int | None
+    program: Any = None
+    noise_backend: Any = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -299,6 +306,11 @@ class Result:
         if kind not in ("state", "process"):
             raise ValueError(f"kind must be 'state' or 'process', got {kind!r}")
         origin = self._origin("tomography")
+        if origin.circuit is None:
+            raise ValueError(
+                "tomography 需要邏輯電路；此結果由裸 PIR 執行 / tomography needs the logical circuit; "
+                "this result came from a bare PIR"
+            )
         n = origin.shots if shots == -1 else shots
         return _ANALYSIS["tomography"](origin.backend, origin.circuit, kind, n, _seed(seed, origin))
 
@@ -332,8 +344,12 @@ class Result:
                 return float(r.probabilities(include_rejected=True).get(top, 0.0))
 
         n = origin.shots if shots == -1 else shots
+        backend = origin.noise_backend if origin.noise_backend is not None else origin.backend
+        if origin.noise_backend is not None and metric_name and "twin" not in metric_name:
+            metric_name = f"{metric_name} [digital twin]"
+        runnable = origin.program if origin.program is not None else origin.circuit
         return _ANALYSIS["noise_budget"](
-            origin.backend, origin.circuit, metric, method, n, groups, _seed(seed, origin), metric_name
+            backend, runnable, metric, method, n, groups, _seed(seed, origin), metric_name
         )
 
     def _origin(self, name: str) -> RunOrigin:

@@ -1,5 +1,5 @@
 # bench.yml（spec §23.1）：完整 bench（spec §24.6、AC-16.2、EDR DEF-PHYS-003）：每個工作負載一個 job，以完整 shot 數量測，
-# 不外推。觸發：手動（workflow_dispatch），或 push 的 commit 訊息含 "[bench full]"。
+# 不外推。觸發：每週排程、手動（workflow_dispatch），或 push 的 commit 訊息含 "[bench full]"。
 # Full bench: one job per workload, measured at full shot counts with no extrapolation. Triggered by
 # hand, or by a push whose commit message contains "[bench full]".
 name: bench
@@ -7,13 +7,16 @@ name: bench
 on:
   workflow_dispatch:
   push:
+  # spec §24.1：每週執行（週日 18:00 UTC）/ weekly (Sundays 18:00 UTC) (SPEC-API-011)
+  schedule:
+    - cron: "0 18 * * 0"
 
 permissions:
   contents: read
 
 jobs:
   workload:
-    if: github.event_name == 'workflow_dispatch' || contains(github.event.head_commit.message, '[bench full]')
+    if: github.event_name == 'workflow_dispatch' || github.event_name == 'schedule' || contains(github.event.head_commit.message, '[bench full]')
     name: full bench ${{ matrix.key }}
     runs-on: ubuntu-latest
     # GitHub 主機 runner 的上限是 6 小時；最大預算（QEC d = 5）也是 6 小時

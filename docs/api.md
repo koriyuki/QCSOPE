@@ -643,6 +643,7 @@ Unit boundary: convert QHDL quantities to SI float64 and back (spec §3 P3, §6.
 |---|---|---|
 | `format_quantity(value_si: 'float', unit: 'str') -> 'dict[str, Any]'` | function | 把 SI 值格式化為指定單位的 QHDL 數量。 Format an SI value as a QHDL quantity in the given unit. |
 | `parse_quantity(obj: 'Any', expected_dimension: 'str') -> 'float'` | function | 把 QHDL 數量轉為 SI float64。 Convert a QHDL quantity to an SI float64. |
+| `si_unit(expected_dimension: 'str') -> 'str'` | function | 維度（具名維度或單位運算式）的 SI 單位字串，例如 ``length`` → ``m``、``dimensionless`` → ``1``。 The SI unit string of a dimension, e.g. ``length`` → ``m``, ``dimensionless`` → ``1``. |
 
 ## `qcsope.rng`
 
