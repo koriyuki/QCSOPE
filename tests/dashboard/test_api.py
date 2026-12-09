@@ -54,7 +54,8 @@ def test_store_lists_runs(runs_dir: Path) -> None:
     # 結果帶 op trace（SPEC-PROV-003），所以 bundle 也有 provenance 頁 / results carry op traces
     # PIR（program.pir.json）與 MBQC 圖樣（ir.json）供 Run 頁 / PIR and MBQC pattern for the Run page
     assert full["has"] == sorted(
-        ["failure_rates", "ir", "manifest", "noise_budget", "program", "provenance", "results"]
+        # circuit.json：已編譯程式的結果也帶 origin（SPEC-ENG-012）/ compiled programs keep their origin
+        ["circuit", "failure_rates", "ir", "manifest", "noise_budget", "program", "provenance", "results"]
     )
     assert set(full) >= {"id", "name", "created", "kind", "status"}
 

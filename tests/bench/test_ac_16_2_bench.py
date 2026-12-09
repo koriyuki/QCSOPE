@@ -42,9 +42,12 @@ def test_ac_16_2_workloads_match_spec_table() -> None:
 
 
 def test_ac_16_2_extrapolation_is_linear_in_run_phase(monkeypatch: pytest.MonkeyPatch) -> None:
-    w = bench.Workload("fake", "假", "fake", 10.0, 1000, 10, "shots")
+    w = bench.Workload("fake", "假", "fake", 20.0, 1000, 10, "shots")
     monkeypatch.setattr(bench, "WORKLOADS", (w,))
-    monkeypatch.setattr(bench, "RUNNERS", {"fake": lambda units: (1.0, 0.01 * units, "note")})
+    # 完整量測比外推慢（外推低估）/ the full run is slower than the extrapolation predicts
+    monkeypatch.setattr(
+        bench, "RUNNERS", {"fake": lambda units: (1.0, 0.01 * units if units < 1000 else 50.0, "note")}
+    )
     (r,) = bench.run_bench("quick")
     assert r.extrapolated
     assert r.estimated_s == pytest.approx(1.0 + 0.1 * 100)
