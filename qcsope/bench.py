@@ -320,7 +320,7 @@ def run_bench(
 
 
 def _line(w: Workload, r: BenchResult) -> str:
-    mark = {"within_budget": "✓", "over_budget": "✗"}.get(r.verdict, "?")
+    mark = {"within_budget": "✓", "over_budget": "✗", "predicted_over_budget": "✗"}.get(r.verdict, "?")
     ext = " (extrapolated estimate, unverified)" if r.extrapolated else ""
     return f"{mark} {w.name_en:<34} {r.estimated_s:10.1f} s{ext} / budget {w.budget_s:.0f} s"
 

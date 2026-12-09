@@ -1111,6 +1111,15 @@ class InstrumentFamily:
     grid: tuple[Instrument, ...]
     interpolation_error: float
     base_env: EnvironmentSample = NOMINAL_ENVIRONMENT
+    _chois: dict[str, ComplexArray] = field(default_factory=dict, compare=False, repr=False)
+
+    def _choi_stack(self, m: str) -> ComplexArray:
+        """各網格點的 Choi 矩陣（快取，[G, d, d]）/ Choi matrices of every grid point (cached)."""
+        hit = self._chois.get(m)
+        if hit is None:
+            hit = np.stack([g.choi(m) for g in self.grid])
+            self._chois[m] = hit
+        return hit
 
     def _weights(self, env: EnvironmentSample) -> list[tuple[int, float]]:
         names = list(self.axes)
@@ -1142,9 +1151,10 @@ class InstrumentFamily:
         d_in, d_out = 2**ref.n_qubits_in, 2**ref.n_qubits_out
         outcomes: dict[str, tuple[ComplexArray, ...]] = {}
         for m in ref.outcomes:
-            j = sum(
-                (w * self.grid[i].choi(m) for i, w in ws), np.zeros((d_in * d_out,) * 2, dtype=np.complex128)
-            )
+            stack = self._choi_stack(m)
+            j = np.zeros((d_in * d_out,) * 2, dtype=np.complex128)
+            for i, w in ws:
+                j += w * stack[i]
             outcomes[m] = choi_to_kraus(j, d_out, d_in)
         steps = (
             *ref.approximations,
