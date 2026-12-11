@@ -36,6 +36,7 @@ BIBLIOGRAPHY: Mapping[str, Reference] = {
     # --- spec §27.F ---
     "Arbabi2013": _r("Arbabi & Goddard, Opt. Lett. 38, 3878 (2013)", needs_verify=True),
     "Bartolucci2023": _r("Bartolucci et al., Nat. Commun. 14, 912 (2023)"),
+    "Bayerbach2023": _r("Bayerbach, D'Aurelio, van Loock & Barz, Sci. Adv. 9, eadf4080 (2023)"),
     "Browne2005": _r("Browne & Rudolph, Phys. Rev. Lett. 95, 010501 (2005)"),
     "Ciddor1996": _r("Ciddor, Appl. Opt. 35, 1566 (1996)"),
     "Delfosse2021": _r("Delfosse & Nickerson, Quantum 5, 595 (2021)"),
