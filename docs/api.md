@@ -246,6 +246,7 @@ Physics models: materials, waveguides, components, sources, detectors, environme
 - `qcsope.physics.env_model` — 裝置環境模型（spec §7.14、§7.16）：由 QHDL ``environment`` 區塊產生環境樣本。
 - `qcsope.physics.environment` — 環境樣本與共享隨機過程（spec §7.13、§7.14、§7.16）。
 - `qcsope.physics.linear` — 線性光學的共用運算：損耗擴張與么正性檢查（spec §7.9）。
+- `qcsope.physics.literature` — 文獻預設值與未查證常數（spec §0 ``[verify]``、§5.2、§22、§27.E/F）。
 - `qcsope.physics.materials` — 材料色散（spec §7.1）/ material dispersion (spec §7.1).
 - `qcsope.physics.models` — 元件型別 → 物理模型的明確註冊表，以及由 ``RealizedDevice`` 建立模型（spec §6.4、§23.5）。
 - `qcsope.physics.sources` — 光源模型：量子點、SPDC（spec §7.10、§7.11）/ source models: quantum dot, SPDC.
