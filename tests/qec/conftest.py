@@ -20,7 +20,7 @@ NEAR_THRESHOLD = {"bf_d*.fidelity": "L1", "bf_d*.system_efficiency": 0.995}
 def near_threshold_device(delay_l1: bool = False) -> RealizedDevice:
     ov: dict[str, Any] = dict(NEAR_THRESHOLD)
     if delay_l1:
-        ov["dl_*.fidelity"] = "L1"  # 光纖延遲線損耗 3 dB/km / fiber delay loss 3 dB/km
+        ov["dl_*.fidelity"] = "L1"  # 光纖延遲線損耗 2 dB/km（§5.2）/ fiber delay loss 2 dB/km (§5.2)
     return p2_device("ideal", overrides=ov)
 
 
@@ -38,6 +38,9 @@ def pump_drift_device(std: float = 0.1, near_threshold: bool = False) -> Realize
         "qd_gen.cavity_outcoupling_efficiency": 1.0,
         "qd_gen.fiber_coupling_efficiency": 1.0,
         "qd_gen.pure_dephasing_rate_0K": {"value": 0.0, "unit": "1/ns"},
+        # §5.2 的聲子耦合與漏光也歸零：效率鏈理想，只留泵浦漂移 / phonons and leakage off as well
+        "qd_gen.phonon.alpha": {"value": 0.0, "unit": "ps^2"},
+        "qd_gen.laser_leakage_fraction": 0.0,
     }
     if near_threshold:
         ov.update(NEAR_THRESHOLD)

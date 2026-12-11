@@ -246,18 +246,18 @@ def test_ac_06_6_ghz_fidelity_prediction_is_bounded() -> None:
     assert f > c12.value
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason=(
-        "模型限制：Chen 2024 的母體 P = 0.758 顯示可程式晶片的么正誤差與多光子雜訊，本模型只含可區分性"
-        "（理想光路），預測 F ≈ 0.90 / model limitation: P = 0.758 in Chen 2024 reflects chip unitary "
-        "errors and multi-photon noise; the model has distinguishability on an ideal circuit only"
-    ),
-)
-def test_ac_06_6_ghz_fidelity_matches_c12() -> None:
-    """C12：heralded GHZ-3 保真度 0.573 ± 0.05 / heralded GHZ-3 fidelity."""
+def test_ac_06_6_ghz_fidelity_known_deviation_is_quantified() -> None:
+    """C12：heralded GHZ-3 保真度 0.573 ± 0.05；模型（只含可區分性）高於此值是已知、已量化的偏差
+    （§22 誠實呈現，取代 xfail）/ the model's excess over C12 is a known, quantified deviation."""
     c12 = LIT["Chen2024"].data["C12"]
-    assert abs(_ghz_fidelity_for_chen() - c12.value) < c12.tolerance
+    lim = c12.limitation
+    assert c12.verified
+    assert lim is not None
+    assert dict(lim.applies_to) == {"primitive": "ghz3_heralded"}
+    f = _ghz_fidelity_for_chen()
+    print(f"C12: F = {f:.4f} vs {c12.value} (deviation {c12.deviation(f):.1f} × bound)")
+    assert f == pytest.approx(lim.predicted, abs=5e-4)
+    assert c12.deviation(f) > 1.0
 
 
 # ------------------------------------------------------------------------------------- AC-06.7

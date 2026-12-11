@@ -41,6 +41,7 @@ from qcsope.experiment.core import Experiment
 from qcsope.frontend import LogicalIR, QuantumCircuit
 from qcsope.hardware import Device, RealizedDevice, load_device
 from qcsope.hardware.overlays import Overlay
+from qcsope.physics.literature import literature_manifest_fields
 from qcsope.provenance.manifest import run_manifest
 from qcsope.provenance.version import qcsope_version
 from qcsope.results import B1_LABEL_EN, B1_LABEL_ZH, Result
@@ -239,6 +240,7 @@ class RealBackend(QuantumBackend):
         ident = self.identity
         manifest: dict[str, Any] = {
             **model.manifest_fields(),
+            **literature_manifest_fields(model.device),
             "qcsope_version": qcsope_version(),
             "compiler_version": COMPILER_VERSION,
             "tier": "lab",

@@ -49,8 +49,10 @@ def test_edr_spec_default_chain_and_device_values() -> None:
     assert dict(DEFAULT_CHAIN_S) == {"readout": 5e-9, "tagger": 10e-9, "dac": 10e-9, "eo": 1e-9}
     rd = load_device("devices/photonic/p2_fbqc_small.qhdl.yaml").realize(0)
     fpga = device_feedforward(rd, "fpga")
-    assert fpga.tagger_s == pytest.approx(20e-9)  # tt0.latency
-    assert fpga.decoder_fixed_s == pytest.approx(30e-9 + 1 / 250e6)  # fpga0 I/O + 1 clock
+    assert fpga.tagger_s == pytest.approx(10e-9)  # tt0.latency（§5.4 值，但讀自 QHDL / read from the QHDL）
+    assert fpga.sources["tagger"] == "tt0"
+    assert fpga.decoder_fixed_s == pytest.approx(8e-9 + 1 / 250e6)  # fpga0 I/O（§5.2 8 ns）+ 1 clock
+    assert fpga.sources["decoder"] == "fpga0"
     assert fpga.sources["readout"] == "spec_default"
     host = device_feedforward(rd, "host")
     assert host.decoder_fixed_s == pytest.approx(1e-6)  # dec0.fixed_latency

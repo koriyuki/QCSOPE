@@ -1,0 +1,78 @@
+# literature_2026 預設參數表（spec §5.2 元件表、§5.4 延遲鏈、§27.E）。
+# The literature_2026 default-parameter table (spec §5.2 component table, §5.4 latency chain, §27.E).
+#
+# 每筆 / every entry:
+#   type:       QHDL 元件型別 / QHDL component type
+#   param:      設計參數（QHDL design 的鍵；巢狀用點號）/ design parameter (dotted for nested keys)
+#   value/unit: §5.2 的數值；無因次量 unit 為 "1" / the §5.2 value; "1" for dimensionless
+#   refs:       文獻 key（qcsope.hardware.registry.BIBLIOGRAPHY）；"—" 的列為 [] / bibliography keys
+#   verified:   true 只在數值已逐字對照原文時 / true only once checked word-for-word against the source
+#   bound:      "max"/"min" 表示 §5.2 只給上下限（例如頻寬 > 10 GHz）/ §5.2 gives only a bound
+#
+# derived: §5.2 以光源的「量測結果」給出的數值（光纖端效率、g2、M）。它們不是 QHDL 參數，而是由 QD 模型
+# 在標稱 ε（cryostat 1.5 K）下推導；不變量測試確認 p2_fbqc_small 的推導值落在容差內。
+# derived: §5.2 numbers that are source *measurements* (fiber-coupled η, g2, M). They are not QHDL
+# parameters; the QD model derives them at the nominal ε (cryostat 1.5 K), and an invariant test checks
+# p2_fbqc_small reproduces them within the tolerance.
+preset: literature_2026
+spec_section: "5.2"
+entries:
+  # ---- 脈衝雷射 / pump laser（Keller 2003 只作原理依據 / principle only）
+  - {type: pulsed_laser, param: wavelength, value: 920, unit: nm, refs: [], verified: false}
+  - {type: pulsed_laser, param: repetition_rate, value: 80, unit: MHz, refs: [], verified: false}
+  - {type: pulsed_laser, param: pulse_fwhm, value: 5, unit: ps, refs: [], verified: false}
+  - {type: pulsed_laser, param: power_rms_fraction, value: 0.005, unit: "1", refs: [], verified: false}
+  # ---- 量子點源 / QD source
+  # Tomm 2021 的 τ_rad 是 47.5 ps（data/literature/tomm2021.yaml），§5.2 的 0.15 ns 不是該文數值，故未核對
+  # Tomm 2021 reports τ_rad = 47.5 ps; the §5.2 value 0.15 ns is not from that paper, so it stays unverified
+  - {type: qd_single_photon_source, param: wavelength, value: 925, unit: nm, refs: [Tomm2021], verified: false}
+  - {type: qd_single_photon_source, param: radiative_lifetime, value: 0.15, unit: ns, refs: [Tomm2021], verified: false}
+  - {type: qd_single_photon_source, param: phonon.alpha, value: 0.027, unit: ps^2, refs: [], verified: false}
+  - {type: qd_single_photon_source, param: phonon.omega_c, value: 2.2, unit: 1/ps, refs: [], verified: false}
+  # ---- 主動解多工器 / active demux
+  - {type: active_demux, param: stage_loss, value: 0.2, unit: dB, refs: [WangH2017], verified: false}
+  - {type: active_demux, param: switching_time, value: 5, unit: ns, refs: [WangH2017], verified: false}
+  # ---- SiN 波導 / waveguide
+  - {type: waveguide, param: loss, value: 0.5, unit: dB/cm, refs: [], verified: false}
+  # ---- 定向耦合器 / directional coupler
+  - {type: directional_coupler, param: gap, value: 300, unit: nm, refs: [], verified: false}
+  # ---- 熱光相移器 / thermo-optic phase shifter（dn/dT 在 materials.yaml / dn/dT lives in materials.yaml）
+  - {type: thermo_optic_phase_shifter, param: time_constant, value: 10, unit: us, refs: [Arbabi2013], verified: false}
+  # ---- EO 相位調變器 / EO phase modulator
+  - {type: eo_phase_modulator, param: v_pi, value: 2, unit: V, refs: [WangC2018], verified: false}
+  - {type: eo_phase_modulator, param: bandwidth, value: 10, unit: GHz, bound: min, refs: [WangC2018], verified: false}
+  - {type: eo_phase_modulator, param: insertion_loss, value: 0.5, unit: dB, refs: [WangC2018], verified: false}
+  # ---- EO 開關 / EO switch
+  - {type: eo_switch, param: extinction_ratio, value: 25, unit: dB, refs: [WangC2018], verified: false}
+  - {type: eo_switch, param: insertion_loss, value: 0.3, unit: dB, refs: [WangC2018], verified: false}
+  - {type: eo_switch, param: switching_time, value: 1, unit: ns, bound: max, refs: [WangC2018], verified: false}
+  # ---- 光纖延遲線 / fiber delay line
+  - {type: fiber_delay_line, param: loss, value: 2, unit: dB/km, refs: [], verified: false}
+  - {type: fiber_delay_line, param: group_index, value: 1.47, unit: "1", refs: [], verified: false}
+  # ---- PBS
+  - {type: polarizing_beam_splitter, param: extinction_ratio_t, value: 30, unit: dB, refs: [], verified: false}
+  # ---- SNSPD
+  - {type: snspd, param: system_efficiency, value: 0.95, unit: "1", refs: [Reddy2020], verified: false}
+  - {type: snspd, param: dark_count_rate, value: 1, unit: Hz, refs: [Reddy2020], verified: false}
+  - {type: snspd, param: reset_time, value: 20, unit: ns, refs: [Reddy2020], verified: false}
+  - {type: snspd, param: timing_jitter_fwhm, value: 15, unit: ps, refs: [Korzh2020], verified: false}
+  # ---- SPAD（對照 / comparison；§5.2 標 draft）
+  - {type: spad, param: system_efficiency, value: 0.65, unit: "1", refs: [], verified: false}
+  - {type: spad, param: dark_count_rate, value: 100, unit: Hz, refs: [], verified: false}
+  - {type: spad, param: dead_time, value: 22, unit: ns, refs: [], verified: false}
+  - {type: spad, param: afterpulse_probability, value: 0.005, unit: "1", refs: [], verified: false}
+  # ---- 時間標記器 / time tagger（延遲：§5.4）
+  - {type: time_tagger, param: resolution, value: 1, unit: ps, refs: [], verified: false}
+  - {type: time_tagger, param: jitter_rms, value: 5, unit: ps, refs: [], verified: false}
+  - {type: time_tagger, param: latency, value: 10, unit: ns, refs: [], verified: false}
+  # ---- FPGA 控制器 / FPGA controller
+  - {type: fpga_controller, param: clock_frequency, value: 250, unit: MHz, refs: [], verified: false}
+  - {type: fpga_controller, param: io_latency, value: 8, unit: ns, refs: [], verified: false}
+  # ---- 低溫平台 / cryostat
+  - {type: cryostat_stage, param: epsilon, value: 1.5, unit: K, refs: [], verified: false}
+
+derived:
+  # Tomm 2021 的量測值（data/literature/tomm2021.yaml 的 C1–C3，已核對）/ Tomm 2021 measured values
+  - {type: qd_single_photon_source, quantity: efficiency, value: 0.57, tolerance: 0.005, refs: [Tomm2021], verified: true}
+  - {type: qd_single_photon_source, quantity: g2, value: 0.021, tolerance: 0.001, refs: [Tomm2021], verified: true}
+  - {type: qd_single_photon_source, quantity: indistinguishability, value: 0.975, tolerance: 0.002, refs: [Tomm2021], verified: true}

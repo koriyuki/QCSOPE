@@ -24,6 +24,11 @@ data:
     verified: true
     verified_by: Claude (arXiv abstract and full text)
     verified_on: 2026-11-28
+    model_limitation:
+      applies_to: {component_type: qd_single_photon_source, fidelity: L2}
+      predicted: 0.0395
+      reason_zh: "L2 不含交叉偏振共振激發（p_X = 0.23）；共振高斯 π 脈衝的再激發使 L2 高估 g2"
+      reason_en: "L2 lacks cross-polarised resonant excitation (p_X = 0.23); re-excitation under a resonant Gaussian π pulse makes L2 overestimate g2"
 model:
   from_paper:
     radiative_lifetime: {value: 150, unit: ps}       # "radiative lifetime down to 150 ps"

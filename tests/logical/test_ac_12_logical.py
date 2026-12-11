@@ -98,7 +98,11 @@ def test_ac_12_2_zero_logical_error_equals_ideal(circuit: object) -> None:
         p = ideal.get(k, 0.0)
         sigma = math.sqrt(max(p * (1 - p), 1.0 / n) / n)
         assert abs(probs.get(k, 0.0) - p) <= 5 * sigma, (k, probs.get(k, 0.0), p)
-    assert res.manifest["warnings"] == []
+    # 沒有模型警告（QEC-W001 等）；只剩裝置的文獻列舉：§0 [verify] 未查證常數與 §22 已知偏差 /
+    # no model warnings; only the device's literature lists ([verify] constants, §22 known deviations)
+    man = res.manifest
+    assert [w for w in man["warnings"] if not w.startswith(("[verify] ", "[calibration] "))] == []
+    assert len(man["warnings"]) == len(man["unverified_constants"]) + len(man["calibration_deviations"])
     assert res.accepted_fraction == 1.0
 
 

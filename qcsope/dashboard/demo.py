@@ -41,6 +41,7 @@ def write_demo_runs(root: str | Path, progress: Callable[[str], None] | None = N
     from qcsope.experiment.presets import device_path, run_preset
     from qcsope.frontend import QuantumCircuit
     from qcsope.hardware import load_device
+    from qcsope.physics.literature import literature_manifest_fields
     from qcsope.validation.ideal import ideal_distribution
 
     say = progress or (lambda _m: None)
@@ -87,7 +88,12 @@ def write_demo_runs(root: str | Path, progress: Callable[[str], None] | None = N
         out,
         "qec-p2",
         "qec",
-        {**rd.manifest_fields(), "tier": "T2", "abstraction_level": "syndrome"},
+        {
+            **rd.manifest_fields(),
+            **literature_manifest_fields(rd.device),
+            "tier": "T2",
+            "abstraction_level": "syndrome",
+        },
         {"qec": q},
         name="qec memory d=3",
     )

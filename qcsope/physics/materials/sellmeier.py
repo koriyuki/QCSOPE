@@ -31,6 +31,7 @@ from qcsope.kernels import kernel
 
 __all__ = [
     "AIR",
+    "MATERIALS_FILE",
     "DispersionAxis",
     "Material",
     "air_index",
@@ -41,6 +42,8 @@ __all__ = [
 ]
 
 _DATA = Path(__file__).resolve().parent / "data" / "materials.yaml"
+#: 材料資料檔 / the material data file
+MATERIALS_FILE = _DATA
 _UM = 1e-6
 
 

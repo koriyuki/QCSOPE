@@ -69,6 +69,7 @@ from qcsope.hardware import Device, RealizedDevice, load_device
 from qcsope.hardware.overlays import Overlay
 from qcsope.physics.env_model import EnvironmentModel
 from qcsope.physics.environment import EnvironmentSample
+from qcsope.physics.literature import literature_manifest_fields
 from qcsope.physics.models import model_validity_warnings
 from qcsope.provenance.manifest import run_manifest
 from qcsope.provenance.version import qcsope_version
@@ -794,4 +795,6 @@ def _validity_fields(rd: RealizedDevice, pir: PhysicalIR) -> dict[str, Any]:
     return {
         "model_validity_warnings": static + [w["code"] for w in runtime],
         "model_validity": runtime,
+        # spec §0 [verify]：裝置用到的未查證常數（SPEC-ENV-010）/ unverified constants the device uses
+        **literature_manifest_fields(rd.device),
     }

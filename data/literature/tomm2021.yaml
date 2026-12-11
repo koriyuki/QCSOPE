@@ -24,6 +24,12 @@ data:
     verified: true
     verified_by: Claude (arXiv full text)
     verified_on: 2026-11-28
+    # 已知模型偏差（§22 誠實量化，取代 xfail）/ known model deviation (honest §22 quantification)
+    model_limitation:
+      applies_to: {component_type: qd_single_photon_source, fidelity: L2}
+      predicted: 0.0377
+      reason_zh: "L2 只有共振高斯 π 脈衝；論文用失諧脈衝＋腔偏振濾波，抑制再激發，故 L2 高估 g2"
+      reason_en: "L2 has only a resonant Gaussian π pulse; the paper's detuned, cavity-filtered pulse suppresses re-excitation, so L2 overestimates g2"
   - key: C3
     quantity: fiber_coupled_efficiency
     value: 0.57

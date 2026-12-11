@@ -44,6 +44,7 @@ from qcsope.rng import make_generator
 __all__ = [
     "RHGCluster",
     "Ring6Network",
+    "rhg_circuit_noise_samples",
     "rhg_cluster",
     "rhg_frame_samples",
     "rhg_syndrome_model",
@@ -153,6 +154,39 @@ def rhg_frame_samples(
     sim.inject_pauli(q, np.zeros(n), np.zeros(n), np.full(n, p_meas), rng)  # 結果翻轉 / outcome flip
     flips = sim.measure(q, "X", rng).T
     erased = sim.erased_mask(q).T
+    return _split(cl, erased, flips)
+
+
+def rhg_circuit_noise_samples(
+    cl: RHGCluster, p: float, shots: int, rng: np.random.Generator
+) -> tuple[NDArray[np.bool_], NDArray[np.bool_], NDArray[np.bool_], NDArray[np.bool_]]:
+    """標準電路層去極化雜訊（強度 p）下的 RHG 叢集（spec §22 C16，Fowler et al. 2012 的雜訊模型）：
+    |+⟩ 製備後單 qubit 去極化 p、每個 CZ 後雙 qubit 去極化 p（15 個非單位 Pauli 均分）、X 量測結果
+    以 p 翻轉。CZ 依叢集定義的順序逐一執行，錯誤在其後的 CZ 中傳播（含 hook 錯誤）。
+    The RHG cluster under standard circuit-level depolarizing noise of strength p (spec §22 C16, the
+    Fowler et al. 2012 noise model): single-qubit depolarizing p after |+⟩ preparation, two-qubit
+    depolarizing p after every CZ (the 15 non-identity Paulis equally likely), and X-outcome flips with
+    probability p. CZs run one by one in the cluster's order, so errors propagate through later CZs
+    (hook errors included). Idle errors are not modelled.
+    """
+    n = cl.n_qubits
+    sim = FrameSimulator(n, shots)
+    q = np.arange(n)
+    third = np.full(n, p / 3.0)
+    sim.inject_pauli(q, third, third, third, rng)
+    for a, b in cl.cz:
+        pair = (int(a), int(b))
+        sim.apply("cz", pair)
+        hit = rng.random(shots) < p
+        k = np.where(hit, rng.integers(1, 16, shots), 0)  # 4 位元：x_a z_a x_b z_b / Pauli bits
+        sim.inject_pauli_mask(
+            np.asarray(pair),
+            np.stack([(k & 1) > 0, (k & 4) > 0]),
+            np.stack([(k & 2) > 0, (k & 8) > 0]),
+        )
+    sim.inject_pauli(q, np.zeros(n), np.zeros(n), np.full(n, p), rng)  # 結果翻轉 / outcome flip
+    flips = sim.measure(q, "X", rng).T
+    erased = np.zeros_like(flips)
     return _split(cl, erased, flips)
 
 

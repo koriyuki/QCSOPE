@@ -1,0 +1,25 @@
+# Fowler, Mariantoni, Martinis & Cleland, "Surface codes: Towards practical large-scale quantum
+# computation", PRA 86, 032324 (2012)；arXiv:1208.0928（核對於 2026-12-11 / checked 2026-12-11）。
+# 電路層去極化雜訊下的表面碼閾值（每步錯誤率）；§22 C16 只要求量級 / the circuit-level threshold per
+# operation; §22 C16 asks only for the order of magnitude.
+paper: Fowler2012
+doi: 10.1103/PhysRevA.86.032324
+arxiv: "1208.0928"
+data:
+  - key: C16
+    quantity: circuit_level_threshold_per_step
+    value: 0.0057
+    uncertainty: null
+    tolerance: order
+    conditions:
+      noise: "depolarizing per step: single-qubit gates, CNOTs, preparation, measurement and idles"
+      decoder: minimum-weight perfect matching
+      note: "the paper also quotes 0.75 % for the planar RHG-style implementation of earlier work"
+    source: "Sec. II and Fig. 4: 'the threshold rate is p_th = 0.57%'; Sec. I: 'error threshold of 0.75% per operation'"
+    verified: true
+    verified_by: Claude (arXiv 1208.0928 full text; DOI via Crossref)
+    verified_on: 2026-12-11
+model:
+  from_paper:
+    planar_threshold_earlier_work: 0.0075
+  fitted: {}

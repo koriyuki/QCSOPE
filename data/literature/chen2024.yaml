@@ -19,6 +19,11 @@ data:
     verified: true
     verified_by: Claude (arXiv full text)
     verified_on: 2026-11-28
+    model_limitation:
+      applies_to: {primitive: ghz3_heralded}
+      predicted: 0.9022
+      reason_zh: "模型只含光子可區分性（理想光路）；論文的母體 P = 0.758 來自可程式晶片的么正誤差與多光子雜訊，模型未含，故高估保真度"
+      reason_en: "the model has photon distinguishability on an ideal circuit only; the paper's population P = 0.758 reflects chip unitary errors and multi-photon noise, so the model overestimates the fidelity"
 model:
   from_paper:
     g2: 0.028

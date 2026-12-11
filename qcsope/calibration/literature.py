@@ -13,9 +13,32 @@ from typing import Any
 
 from qcsope.hardware.yamlio import safe_load
 
-__all__ = ["DEFAULT_LITERATURE_DIR", "LiteratureDatum", "LiteraturePaper", "load_literature"]
+__all__ = [
+    "DEFAULT_LITERATURE_DIR",
+    "LiteratureDatum",
+    "LiteraturePaper",
+    "ModelLimitation",
+    "load_literature",
+]
 
 DEFAULT_LITERATURE_DIR = Path(__file__).resolve().parents[2] / "data" / "literature"
+
+
+@dataclass(frozen=True, slots=True)
+class ModelLimitation:
+    """已知且已量化的模型偏差（§22：誠實呈現，不用 xfail）/ a known, quantified model deviation.
+
+    Attributes:
+        applies_to: ``{"component_type", "fidelity"}`` 或 ``{"primitive"}`` / where it applies.
+        predicted: 模型在論文條件下的預測（測試鎖定此值）/ the model's prediction under the paper's
+            conditions (pinned by a test).
+        reason_zh / reason_en: 偏差的物理原因 / physical reason for the deviation.
+    """
+
+    applies_to: Mapping[str, str]
+    predicted: float
+    reason_zh: str
+    reason_en: str
 
 
 @dataclass(frozen=True, slots=True)
@@ -34,12 +57,17 @@ class LiteratureDatum:
     verified: bool
     verified_by: str | None
     verified_on: str | None
+    limitation: ModelLimitation | None = None
 
     def bound(self, sim_std: float = 0.0) -> float:
         """允許的偏差：2σ(文獻 ⊕ 模擬)，或註明的容差（取較大者）/ allowed deviation."""
         sigma = ((self.uncertainty or 0.0) ** 2 + sim_std**2) ** 0.5
         tol = self.tolerance if isinstance(self.tolerance, int | float) else 0.0
         return float(max(2.0 * sigma, float(tol)))
+
+    def deviation(self, predicted: float) -> float:
+        """預測與文獻之差，以允許偏差為單位（> 1 即超出 §22 容差）/ deviation in units of the bound."""
+        return (predicted - self.value) / self.bound()
 
 
 @dataclass(frozen=True, slots=True)
@@ -51,6 +79,17 @@ class LiteraturePaper:
     data: Mapping[str, LiteratureDatum]
     from_paper: Mapping[str, Any] = field(default_factory=dict)
     fitted: Mapping[str, Any] = field(default_factory=dict)
+
+
+def _limitation(raw: Mapping[str, Any] | None) -> ModelLimitation | None:
+    if not raw:
+        return None
+    return ModelLimitation(
+        {str(k): str(v) for k, v in (raw.get("applies_to") or {}).items()},
+        float(raw["predicted"]),
+        str(raw["reason_zh"]),
+        str(raw["reason_en"]),
+    )
 
 
 def load_literature(directory: Path | None = None) -> dict[str, LiteraturePaper]:
@@ -74,6 +113,7 @@ def load_literature(directory: Path | None = None) -> dict[str, LiteraturePaper]
                 verified=bool(d.get("verified", False)),
                 verified_by=d.get("verified_by"),
                 verified_on=None if d.get("verified_on") is None else str(d["verified_on"]),
+                limitation=_limitation(d.get("model_limitation")),
             )
         model = doc.get("model") or {}
         out[name] = LiteraturePaper(
