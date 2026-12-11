@@ -4,8 +4,8 @@
 
 | 欄位 Field | 值 Value |
 |---|---|
-| 文件版本 Document version | 0.2.3 (component environment-action amendment, see §27.G) |
-| 日期 Date | 2026-12-05 |
+| 文件版本 Document version | 0.2.4 (literature correction C10/C17, see §27.G) |
+| 日期 Date | 2026-12-12 |
 | 狀態 Status | 待審核 Under review |
 | 授權 License | MIT |
 | Repo | https://github.com/koriyuki/QCSOPE |
@@ -2358,14 +2358,14 @@ runs/<id>/
 | C7 | SNSPD 時間抖動 · jitter | < 3 ps | Korzh et al., Nat. Photon. 14, 250 (2020) `[verify]` | 模型可重現 · model reproduces | CP4 |
 | C8 | Type-II fusion 成功率（理論）· success (theory) | 0.5 | Browne & Rudolph, PRL 95, 010501 (2005) | ±1e-9 (L0) | CP6 |
 | C9 | Boosted fusion（理論）| 0.75 | Grice, PRA 84, 042331 (2011); Ewert & van Loock, PRL 113, 140403 (2014) | ±1e-9 (L0) | CP6 |
-| C10 | Boosted Bell 量測（實驗）· experiment | ≈ 0.69 | Bayerbach et al., Sci. Adv. 9, eadf4080 (2023) `[verify]` | ±0.03 | CP6 |
+| C10 | Boosted Bell 量測（實驗，兩顆輔助單光子；理論 0.625）· experiment (two ancillary single photons; theory 0.625) | 0.579 ± 0.014 | Bayerbach et al., Sci. Adv. 9, eadf4080 (2023) | ±0.03 | CP6 |
 | C11 | Heralded GHZ-3 理論機率 · theory herald probability | 1/32 | Varnava, Browne & Rudolph, PRL 100, 060502 (2008) `[verify]` | ±1e-9 (L0) | CP6 |
 | C12 | Heralded GHZ-3 實驗保真度 · experimental fidelity | 依論文 · per paper | Chen et al. / Cao et al., PRL 132 (2024) `[verify]` | ±0.05 | CP6 |
 | C13 | Postselected CZ 成功率 · success | 1/9 | Ralph et al., PRA 65, 062324 (2002); O'Brien et al., Nature 426, 264 (2003) | ±1e-9 (L0) | CP6 |
 | C14 | 6-ring FBQC erasure 閾值 · erasure threshold | ≈ 12 % `[verify]` | Bartolucci et al., Nat. Commun. 14, 912 (2023) | ±1.5 % | CP11 |
 | C15 | 表面碼 erasure 閾值（2D 鍵滲流）· surface-code erasure threshold | 0.5 | Stace, Barrett & Doherty, PRL 102, 200501 (2009) | ±0.02 | CP11 |
 | C16 | 表面碼電路層閾值量級 · circuit-level threshold scale | ≈ 1 % | Fowler et al., PRA 86, 032324 (2012) | 量級 · order of magnitude | CP11 |
-| C17 | Feed-forward 光子實驗延遲 · photonic feed-forward delays | 依論文 · per paper | Prevedel et al., Nature 445, 65 (2007) `[verify]` | 量級 · order | CP8 |
+| C17 | Feed-forward 光子實驗延遲 · photonic feed-forward delays | 145 ± 3 ns（含各級拆解 · with per-stage breakdown） | Prevedel et al., Nature 445, 65 (2007) | 量級 · order | CP8 |
 
 ---
 
@@ -3017,7 +3017,7 @@ Fiber delay           L = c Δt / n_g
 1. Aaronson, S. & Gottesman, D. Improved simulation of stabilizer circuits. *Phys. Rev. A* 70, 052328 (2004).
 2. Arbabi, A. & Goddard, L. L. Measurements of the refractive indices and thermo-optic coefficients of Si₃N₄ and SiOₓ using microring resonances. *Opt. Lett.* 38, 3878 (2013). `[verify]`
 3. Bartolucci, S. et al. Fusion-based quantum computation. *Nat. Commun.* 14, 912 (2023).
-4. Bayerbach, M. J., Simon, S. E. D. & Barz, S. Bell-state measurement exceeding 50% success probability with linear optics. *Sci. Adv.* 9, eadf4080 (2023). `[verify]`
+4. Bayerbach, M. J., D'Aurelio, S. E., van Loock, P. & Barz, S. Bell-state measurement exceeding 50% success probability with linear optics. *Sci. Adv.* 9, eadf4080 (2023).
 5. Browne, D. E. & Rudolph, T. Resource-efficient linear optical quantum computation. *Phys. Rev. Lett.* 95, 010501 (2005).
 6. Ciddor, P. E. Refractive index of air: new equations for the visible and near infrared. *Appl. Opt.* 35, 1566 (1996).
 7. Cogan, D. et al. Deterministic generation of indistinguishable photons in a cluster state. *Nat. Photon.* 17, 324 (2023). `[verify]`
@@ -3044,7 +3044,7 @@ Fiber delay           L = c Δt / n_g
 28. Miller, D. M., Maslov, D. & Dueck, G. W. A transformation based algorithm for reversible logic synthesis. *Proc. DAC* (2003).
 29. Nazir, A. & McCutcheon, D. P. S. Modelling exciton–phonon interactions in optically driven quantum dots. *J. Phys.: Condens. Matter* 28, 103002 (2016). `[verify]`
 30. O'Brien, J. L. et al. Demonstration of an all-optical quantum controlled-NOT gate. *Nature* 426, 264 (2003).
-31. Prevedel, R. et al. High-speed linear optics quantum computing using active feed-forward. *Nature* 445, 65 (2007). `[verify]`
+31. Prevedel, R. et al. High-speed linear optics quantum computing using active feed-forward. *Nature* 445, 65 (2007).
 32. Ralph, T. C., Langford, N. K., Bell, T. B. & White, A. G. Linear optical controlled-NOT gate in the coincidence basis. *Phys. Rev. A* 65, 062324 (2002).
 33. Raussendorf, R., Harrington, J. & Goyal, K. A fault-tolerant one-way quantum computer. *Ann. Phys.* 321, 2242 (2006).
 34. Reddy, D. V., Nerem, R. R., Nam, S. W., Mirin, R. P. & Verma, V. B. Superconducting nanowire single-photon detectors with 98% system detection efficiency at 1550 nm. *Optica* 7, 1649 (2020). `[verify]`
@@ -3071,6 +3071,7 @@ Fiber delay           L = c Δt / n_g
 | 0.2.1 | 2026-12-04 | 工程缺失書 EDR-2026-001 第 5 章修憲 · EDR-2026-001 ch. 5 amendment: 第 6 層暫態 `experiment` 狀態層（D23、§6.3 規則 7、§18 注入契約與 manifest、E1–E8 必經模擬引擎、§23.1、§23.4 拆分 `experiment.core` / `experiment.presets` 且無 `ignore_imports`、§27.B EXP-E001–E004）；plugin 命名空間效應詞彙（§5.5、§27.H）；量子點自旋源詞彙 `spin_dephasing`、`spin_rotation_jitter`、`selection_rule_error`（§27.H） · transient experiment layer, plug-in namespaced vocabulary, QD spin-source terms |
 | 0.2.2 | 2026-12-05 | 環境溫度 OU 相關時間 QHDL 鍵 `correlation_time`（§6.1 範例、§6.6 QHDL-E006、§7.14 規則 1–4、§21.1 `environment_assumptions`、§27.E；預設 晶片 60 s、室溫 600 s） · QHDL key `correlation_time` for the chip/room temperature OU processes: parse-time validation (QHDL-E010 / QHDL-E006), defaults 60 s / 600 s recorded in the new RunManifest field `environment_assumptions`, constant temperature when σ = 0, tabletop chip follows the room trajectory |
 | 0.2.3 | 2026-12-05 | 元件對環境的作用 `EnvironmentAction`（§6.5 第六種 `ComponentAction` 與規則 1–3、§7.13）：低溫平台與馬達旋轉台成為完整的 `PhysicalComponent`；§27.H 新增物理效應詞彙 `stage_positioning_error`（旋轉台量化殘差、校正偏移與重複性誤差）· component environment action `EnvironmentAction` (§6.5 sixth `ComponentAction` kind and rules 1–3, §7.13): the cryostat stage and the motorized rotation stage become full `PhysicalComponent`s; new §27.H physical-effect term `stage_positioning_error` (rotation-stage quantization residual, calibration offset and repeatability error) (audit SPEC-QHDL-004) |
+| 0.2.4 | 2026-12-12 | 文獻校正 · literature correction: §22 C10 由 ≈ 0.69 改為論文實驗值 0.579 ± 0.014（Bayerbach 2023 以兩顆輔助單光子，理論 0.625；舊值不在論文中）；C17 填入 Prevedel 2007 的 145 ± 3 ns；兩篇文獻已對照原文核對，移除 §22 與 §27.F 的 `[verify]`；更正 §27.F Bayerbach 2023 的作者（D'Aurelio、van Loock）· C10 corrected from ≈ 0.69 to the paper's measured 0.579 ± 0.014 (theory 0.625 with two ancillary single photons; the old value is not in the paper); C17 filled with Prevedel 2007's 145 ± 3 ns; both papers checked against the full text, `[verify]` removed in §22 and §27.F; §27.F author list of Bayerbach 2023 corrected (D'Aurelio, van Loock) (audit SPEC-ENV-010) |
 
 ### H. Provenance 受控詞彙 · Provenance Controlled Vocabulary
 
