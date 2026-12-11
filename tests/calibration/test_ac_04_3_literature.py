@@ -5,11 +5,13 @@ AC-04.3: literature calibration C1–C4, C6 (and C7), data in ``data/literature/
 每筆數據的 DOI 已經 Crossref 核對、數值已對照 arXiv 原文（見 YAML 的 ``source``）。模型條件分為
 論文報告值（``from_paper``）與等效擬合值（``fitted``）。L2 共振高斯 π 脈衝模型無法重現 Tomm 2021
 與 Somaschi 2016 的激發方式（失諧＋腔濾波脈衝、交叉偏振激發），因此 L2 的 g2 預測高於量測值；
-這些偏差記錄在 YAML 的 ``model_limitation``（預測值、原因），由測試鎖定並寫進 run manifest。
+這些以 ``xfail(strict=True)`` 標示，待補上對應物理後移除；偏差同時記錄在 YAML 的 ``model_limitation``
+（預測值、原因），由測試鎖定並寫進 run manifest。
 Every datum's DOI was checked with Crossref and its value against the arXiv text. The L2 resonant
 Gaussian π-pulse model cannot reproduce the papers' excitation schemes, so its g2 prediction is
-higher than measured; those deviations are recorded under ``model_limitation`` (prediction, reason),
-pinned by tests and reported in the run manifest.
+higher than measured; those cases stay ``xfail(strict=True)`` until the physics is added, and the
+deviations are recorded under ``model_limitation`` (prediction, reason), pinned by tests and reported
+in the run manifest.
 """
 
 from __future__ import annotations
@@ -120,10 +122,29 @@ def test_ac_04_3_c4_somaschi_indistinguishability_and_g2() -> None:
     assert abs(qd.g2(p) - dg.value) <= dg.bound()
 
 
+@pytest.mark.xfail(
+    strict=True,
+    reason="模型限制：L2 只有共振高斯 π 脈衝，不含失諧＋腔濾波激發 / L2 lacks the detuned cavity-filtered scheme",
+)
+def test_ac_04_3_c2_g2_l2_resonant_pulse_limitation() -> None:
+    d = LIT["Tomm2021"].data["C2"]
+    g2 = _qd("L2").g2(_qd_params("Tomm2021", fitted=False))
+    assert abs(g2 - d.value) <= d.bound()
+
+
+@pytest.mark.xfail(
+    strict=True, reason="模型限制：L2 不含交叉偏振激發（p_X = 0.23）/ L2 lacks cross-polarised excitation"
+)
+def test_ac_04_3_c4_g2_l2_resonant_pulse_limitation() -> None:
+    dg = LIT["Somaschi2016"].data["C4_g2"]
+    g2 = _qd("L2").g2(_qd_params("Somaschi2016", fitted=False))
+    assert abs(g2 - dg.value) <= dg.bound()
+
+
 @pytest.mark.parametrize(("paper", "key"), [("Tomm2021", "C2"), ("Somaschi2016", "C4_g2")])
 def test_ac_04_3_l2_g2_known_deviation_is_quantified(paper: str, key: str) -> None:
-    """C2 / C4：L2 的 g2 與文獻不符是已知、已量化的模型偏差（§22 誠實呈現，取代 xfail）。
-    The L2 g2 mismatch is a known, quantified model deviation (§22 honest reporting, replacing xfail):
+    """C2 / C4：L2 的 g2 與文獻不符是已知、已量化的模型偏差（§22 誠實呈現，與 xfail 並存）。
+    The L2 g2 mismatch is a known, quantified model deviation (§22 honest reporting next to the xfail):
     the recorded prediction is pinned to the model's current output, so a physics change must update
     the record, and the deviation is real and in the explained direction (L2 overestimates g2)."""
     d = LIT[paper].data[key]
