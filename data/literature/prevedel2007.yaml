@@ -1,0 +1,42 @@
+# Prevedel et al., "High-speed linear optics quantum computing using active feed-forward",
+# Nature 445, 65 (2007)；arXiv:quant-ph/0701017（核對於 2026-12-11 / checked 2026-12-11）。
+# 一次 feed-forward 的總延遲與逐級拆解（光子實驗的量級基準，§22 C17）/ total feed-forward latency
+# and its per-stage breakdown (an order-of-magnitude reference for photonic experiments).
+paper: Prevedel2007
+doi: 10.1038/nature05346
+arxiv: "quant-ph/0701017"
+data:
+  - key: C17
+    quantity: feedforward_latency_s
+    value: 145.0e-9
+    uncertainty: 3.0e-9
+    tolerance: order
+    conditions:
+      detectors: "Si avalanche photodiodes (35 ± 3 ns)"
+      logic: "coincidence / feed-forward logic (7.5 ns)"
+      modulator: "Pockels cell: EOM driver 65 ns + rise time 5 ns"
+      transport: "fibre to detector 15 ns + coaxial cables 17.5 ns"
+    source: "main text, paragraph on active feed-forward: 'requires, on average, 145±3 ns' with the breakdown"
+    verified: true
+    verified_by: Claude (arXiv quant-ph/0701017 full text; DOI via Crossref)
+    verified_on: 2026-12-11
+  - key: C17_delay_fibre
+    quantity: feedforward_delay_fibre_length_m
+    value: 30.0
+    uncertainty: null
+    tolerance: order
+    conditions: {delay: "30 m (150 ns) for the first feed-forward step; 60 m (300 ns) for the second"}
+    source: "same paragraph: 'Two single-mode fibres, 30 m (150 ns) and 60 m (300 ns) long'"
+    verified: true
+    verified_by: Claude (arXiv quant-ph/0701017 full text)
+    verified_on: 2026-12-11
+model:
+  from_paper:
+    fibre_to_detector: {value: 15, unit: ns}
+    detector_delay: {value: 35, unit: ns}
+    logic: {value: 7.5, unit: ns}
+    eom_driver: {value: 65, unit: ns}
+    pockels_rise_time: {value: 5, unit: ns}
+    coaxial_cables: {value: 17.5, unit: ns}
+    second_delay_fibre: {value: 60, unit: m}
+  fitted: {}

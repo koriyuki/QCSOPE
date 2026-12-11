@@ -15,7 +15,8 @@ from qcsope.hardware import device_from_mapping, load_device, load_overlay, vali
 
 REPO = Path(__file__).resolve().parents[2]
 EXAMPLES = sorted((REPO / "devices" / "photonic").glob("*.qhdl.yaml"))
-OVERLAYS = sorted((REPO / "devices" / "photonic").glob("*/*.yaml"))
+# presets/ 放的是 §27.E 文獻預設表，不是 overlay / presets/ holds the §27.E literature tables, not overlays
+OVERLAYS = sorted(p for p in (REPO / "devices" / "photonic").glob("*/*.yaml") if p.parent.name != "presets")
 
 
 def test_ac_01_1_examples_exist() -> None:

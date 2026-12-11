@@ -397,6 +397,10 @@ _E7_OVERRIDES: Mapping[str, Any] = {
     "qd_gen.fidelity": "L1",
     "qd_gen.phonon.alpha": {"value": 0.027, "unit": "ps^2"},  # [verify] 與 p1_small 相同 / as p1_small
     "qd_gen.phonon.omega_c": {"value": 2.2, "unit": "1/ps"},
+    # 與 p1_small 相同不濾聲子邊帶：B²(ε) 降低 M。p2 的 §5.2 光源濾掉邊帶，ε 只降低效率，而 fusion
+    # 條件化的 Grover 成功率對效率不敏感 / unfiltered sideband as on p1_small, so B²(ε) lowers M; p2's
+    # §5.2 source filters it, where ε only costs efficiency, to which fusion-conditioned success is blind
+    "qd_gen.psb_filter": False,
 }
 
 

@@ -37,7 +37,7 @@ def test_ac_11_7_latency_model_units() -> None:
 def test_ac_11_7_slower_decoder_raises_loss_and_logical_error() -> None:
     rd = near_threshold_device(delay_l1=True)
     model = device_qec_model(rd)
-    assert model.alpha_db_per_m == pytest.approx(3e-3, rel=1e-6)
+    assert model.alpha_db_per_m == pytest.approx(2e-3, rel=1e-6)  # §5.2：2 dB/km
     fast = memory_experiment(rd, 3, 3, 3000, resource="ring6_encoded22", model=model, seed=7)
     slow = memory_experiment(
         rd,

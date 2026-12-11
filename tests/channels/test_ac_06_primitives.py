@@ -260,6 +260,20 @@ def test_ac_06_6_ghz_fidelity_matches_c12() -> None:
     assert abs(_ghz_fidelity_for_chen() - c12.value) < c12.tolerance
 
 
+def test_ac_06_6_ghz_fidelity_known_deviation_is_quantified() -> None:
+    """C12：heralded GHZ-3 保真度 0.573 ± 0.05；模型（只含可區分性）高於此值是已知、已量化的偏差
+    （§22 誠實呈現，與 xfail 並存）/ the model's excess over C12 is a known, quantified deviation."""
+    c12 = LIT["Chen2024"].data["C12"]
+    lim = c12.limitation
+    assert c12.verified
+    assert lim is not None
+    assert dict(lim.applies_to) == {"primitive": "ghz3_heralded"}
+    f = _ghz_fidelity_for_chen()
+    print(f"C12: F = {f:.4f} vs {c12.value} (deviation {c12.deviation(f):.1f} × bound)")
+    assert f == pytest.approx(lim.predicted, abs=5e-4)
+    assert c12.deviation(f) > 1.0
+
+
 # ------------------------------------------------------------------------------------- AC-06.7
 def _direct_twirl_infidelity(instr, label_map: dict[str, str]) -> float:
     """獨立計算：分組 effect、對角化到 Bell 基底、對稱化錯誤，再算正規化 Choi 的 Uhlmann 保真度。

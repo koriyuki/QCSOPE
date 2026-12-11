@@ -90,9 +90,20 @@ components:
       wavelength: {value: 925.0, unit: nm}
       radiative_lifetime: {value: 0.15, unit: ns}
       beta_factor: 0.95
-      pure_dephasing_rate_0K: {value: 0.05, unit: 1/ns}
+      # M_ZPL = γ/(γ + 2γ*) = 0.975（§5.2，Tomm 2021 C1）/ M_ZPL = 0.975 (§5.2, Tomm 2021 C1)
+      pure_dephasing_rate_0K: {value: 0.0855, unit: 1/ns}
+      psb_filter: true                      # 腔濾除聲子邊帶（Tomm 2021）/ cavity filters the sideband
+      # g2 = c_re·t_p/τ + 2·漏光 = 0.014 + 0.007 = 0.021（§5.2，Tomm 2021 C2 報告漏光 0.3 %）/
+      # g2 = re-excitation + 2 × leakage = 0.021 (§5.2; Tomm 2021 report 0.3 % leakage)
+      laser_leakage_fraction: 0.0035
+      phonon:
+        model: super_ohmic
+        alpha: {value: 0.027, unit: ps^2}   # [verify] 與 p1_small 相同 / as p1_small
+        omega_c: {value: 2.2, unit: 1/ps}   # [verify]
       cavity_outcoupling_efficiency: 0.80
-      fiber_coupling_efficiency: 0.85
+      # β·κ·η_fiber·B²(ε = 1.5 K) = 0.95 × 0.80 × 0.8033 × 0.9336 = 0.57：§5.2 的光纖端效率（Tomm 2021 C3）/
+      # the §5.2 fiber-coupled efficiency (Tomm 2021, C3) at the nominal ε
+      fiber_coupling_efficiency: 0.8033
     runtime:
       excitation:
         scheme: resonant_pi_pulse
@@ -269,8 +280,8 @@ W("""  # ---- M-to-1 開關樹的 EO 開關原型（每級一個）/ EO switch p
     type: eo_switch
     fidelity: L1
     design:
-      insertion_loss: {value: 0.1, unit: dB}     # [verify]
-      extinction_ratio: {value: 30, unit: dB}    # [verify]
+      insertion_loss: {value: 0.3, unit: dB}     # §5.2 EO 開關 / EO switch [verify]
+      extinction_ratio: {value: 25, unit: dB}    # §5.2 [verify]
       switching_time: {value: 1, unit: ns}       # [verify]
       v_pi: {value: 2.0, unit: V}
     ports: {in0: {kind: optical_in}, in1: {kind: optical_in}, out0: {kind: optical_out}, out1: {kind: optical_out}, drive: {kind: electrical_in}}""")
@@ -280,8 +291,8 @@ for length in (1, 2, 5, 10, 20, 50, 100, 200, 500):
     fidelity: L1
     design:
       length: {{value: {length}, unit: m}}
-      loss: {{value: 3.0, unit: dB/km}}           # [verify] 925 nm 單模光纖 / single-mode fiber at 925 nm
-      group_index: 1.468
+      loss: {{value: 2.0, unit: dB/km}}           # §5.2 [verify] 925 nm 單模光纖 / single-mode fiber at 925 nm
+      group_index: 1.47
     ports: {{in: {{kind: optical_in}}, out: {{kind: optical_out}}}}""")
 
 # ---- feed-forward electronics
@@ -291,8 +302,8 @@ W("""  # ---- feed-forward 電子鏈（Prevedel et al. 2007 的量級）/ feed-f
     fidelity: L1
     design:
       resolution: {value: 1, unit: ps}
-      jitter_rms: {value: 10, unit: ps}
-      latency: {value: 20, unit: ns}             # [verify]
+      jitter_rms: {value: 5, unit: ps}           # §5.2
+      latency: {value: 10, unit: ns}             # §5.4 [verify]
       n_channels: 64
     ports: {out: {kind: electrical_out}}
   - id: fpga0
@@ -300,7 +311,7 @@ W("""  # ---- feed-forward 電子鏈（Prevedel et al. 2007 的量級）/ feed-f
     fidelity: L1
     design:
       clock_frequency: {value: 250, unit: MHz}
-      io_latency: {value: 30, unit: ns}          # [verify]
+      io_latency: {value: 8, unit: ns}           # §5.2 [verify]
   - id: dec0
     type: realtime_decoder
     fidelity: L1

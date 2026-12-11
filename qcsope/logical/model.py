@@ -53,6 +53,7 @@ from qcsope.engines.t3.pauli import PauliChannel
 from qcsope.frontend.ir import LogicalIR, LogicalOp
 from qcsope.hardware import RealizedDevice
 from qcsope.logical.lowering import lower_ir, op_cost
+from qcsope.physics.literature import literature_manifest_fields
 from qcsope.provenance.manifest import run_manifest
 from qcsope.provenance.trace import ApproximationStep, ProvenanceTrace
 from qcsope.provenance.vocabulary import check_effects
@@ -527,7 +528,7 @@ def _bundle(
         "seed": int(seed),
         "shots_requested": s.shots,
         "shots_completed": s.shots,
-        "warnings": [],
+        **literature_manifest_fields(device.device),
         "wall_time_s": wall_time_s,
         # 每個 shot 一層一個 pump 週期 / one pump period per layer per shot
         "simulated_machine_time_s": s.shots * lattice.rounds * layer_period_s,
@@ -582,7 +583,7 @@ def _block_bundle(
         "seed": int(seed),
         "shots_requested": shots,
         "shots_completed": shots,
-        "warnings": [],
+        **literature_manifest_fields(device.device),
         "wall_time_s": wall_time_s,
         "simulated_machine_time_s": shots * block.layers * layer_period_s,
     }

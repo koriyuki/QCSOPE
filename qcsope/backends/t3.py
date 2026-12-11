@@ -26,6 +26,7 @@ from qcsope.engines.t3.entry import t3_engine
 from qcsope.frontend import LogicalIR, QuantumCircuit
 from qcsope.hardware import RealizedDevice
 from qcsope.logical import LogicalErrorModel, build_logical_error_model, lower_ir, op_cost
+from qcsope.physics.literature import literature_manifest_fields
 from qcsope.provenance.manifest import run_manifest
 from qcsope.provenance.trace import ProvenanceTrace
 from qcsope.provenance.version import qcsope_version
@@ -104,7 +105,7 @@ def run_t3(
         "logical_error_model": model.to_json(),
         "derived_from": list(model.derived_from),
         "threshold_verdict": model.verdict,
-        "warnings": list(model.warnings()),
+        **literature_manifest_fields(rd.device, list(model.warnings())),
         "resources": res.to_json(),
         "lowered_ops": len(low.ops),
         "mean_logical_error_events": float(run.error_events.mean()) if shots else 0.0,

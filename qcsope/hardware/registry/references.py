@@ -42,19 +42,21 @@ BIBLIOGRAPHY: Mapping[str, Reference] = {
     "Ghosh1999": _r("Ghosh, Opt. Commun. 163, 95 (1999)", needs_verify=True),
     "Graffitti2018": _r("Graffitti et al., Optica 5, 514 (2018)", needs_verify=True),
     "Kiraz2004": _r("Kiraz, Atatüre & Imamoğlu, Phys. Rev. A 69, 032305 (2004)"),
-    "Korzh2020": _r("Korzh et al., Nat. Photon. 14, 250 (2020)", needs_verify=True),
-    "Liyanage2023": _r("Liyanage, Wu, Deters & Zhong, IEEE QCE (2023)", needs_verify=True),
+    "Korzh2020": _r("Korzh et al., Nat. Photon. 14, 250 (2020)"),  # data/literature/korzh2020.yaml
+    "Liyanage2023": _r("Liyanage, Wu, Deters & Zhong, IEEE QCE (2023)"),  # data/literature/liyanage2023.yaml
     "Luke2015": _r("Luke et al., Opt. Lett. 40, 4823 (2015)", needs_verify=True),
     "Kato2002": _r("Kato & Takaoka, Appl. Opt. 41, 5040 (2002)", needs_verify=True),
     "Malitson1965": _r("Malitson, J. Opt. Soc. Am. 55, 1205 (1965)"),
-    "Prevedel2007": _r("Prevedel et al., Nature 445, 65 (2007)", needs_verify=True),
-    "Reddy2020": _r("Reddy et al., Optica 7, 1649 (2020)", needs_verify=True),
+    # 2026-12-11 逐字核對 feed-forward 延遲（data/literature/prevedel2007.yaml）/ checked word for word
+    "Prevedel2007": _r("Prevedel et al., Nature 445, 65 (2007)"),
+    "Fowler2012": _r("Fowler, Mariantoni, Martinis & Cleland, Phys. Rev. A 86, 032324 (2012)"),
+    "Reddy2020": _r("Reddy et al., Optica 7, 1649 (2020)"),  # data/literature/reddy2020.yaml
     "Somaschi2016": _r("Somaschi et al., Nat. Photon. 10, 340 (2016)"),
     "Tomm2021": _r("Tomm et al., Nat. Nanotechnol. 16, 399 (2021)"),
     "WangC2018": _r("Wang (C.) et al., Nature 562, 101 (2018)", needs_verify=True),
     "WangH2017": _r("Wang (H.) et al., Nat. Photon. 11, 361 (2017)", needs_verify=True),
     "Zelmon1997": _r("Zelmon, Small & Jundt, J. Opt. Soc. Am. B 14, 3319 (1997)", needs_verify=True),
-    "Zhai2022": _r("Zhai et al., Nat. Nanotechnol. 17, 829 (2022)", needs_verify=True),
+    "Zhai2022": _r("Zhai et al., Nat. Nanotechnol. 17, 829 (2022)"),  # data/literature/zhai2022.yaml
     # --- 非 spec 條目（皆標為待核對）/ not in the spec (all marked needs_verify) ---
     "Keller2003": _r(
         "Keller, Recent developments in compact ultrafast lasers, Nature 424, 831 (2003)",
