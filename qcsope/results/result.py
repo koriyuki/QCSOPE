@@ -18,6 +18,7 @@ import numpy as np
 from qcsope.provenance.trace import ProvenanceTrace, summarize_traces
 from qcsope.results.decode import SHOT_CLASSES, DecodedShots
 from qcsope.results.events import EventBatch
+from qcsope.rng import make_generator
 
 if TYPE_CHECKING:
     from qcsope.compiler.fusion import HardwareResourceReport
@@ -495,7 +496,7 @@ class Result:
             return Estimate(float("nan"), float("nan"), float("nan"), float("nan"), 0, "bootstrap")
         p = np.array([counts[k] / n for k in keys])
         value = stat(dict(zip(keys, p, strict=True)))
-        rng = np.random.default_rng(0)  # 固定 seed：同一結果得同一區間 / fixed seed
+        rng = make_generator(0)  # 固定 seed：同一結果得同一區間 / fixed seed
         samples = rng.multinomial(n, p, size=_BOOTSTRAP) / n
         vals = np.array([stat(dict(zip(keys, row, strict=True))) for row in samples])
         lo, hi = np.quantile(vals, [0.025, 0.975])
@@ -568,7 +569,7 @@ class Result:
             else max(1, sum(self.counts.values()))
         )
         p = np.array([probs[k] for k in keys])
-        rng = np.random.default_rng(0)
+        rng = make_generator(0)
         out = []
         for row in rng.multinomial(n, p / p.sum(), size=100) / n:
             fake = Result(

@@ -30,4 +30,12 @@ KERNELS: dict[str, Callable[..., Any]] = {
     "frame_inject": _kernels.frame_inject,
     "uf_decode": _kernels.uf_decode,
     "lindblad_rhs": _kernels.lindblad_rhs,
+    "permanent_glynn_batch": lambda a, chunk=16384: _kernels.permanent_glynn_batch(a),
+    "permanent_ryser": lambda a: complex(_kernels.permanent_ryser(a)),
+    "sellmeier_n": _kernels.sellmeier_n,
+    "dilate_lossy": _kernels.dilate_lossy,
+    "fock_amplitudes": _kernels.fock_amplitudes,
+    "tableau_h": lambda xs, zs, r, q: _kernels.tableau_h(xs, zs, r, int(q)),
+    "tableau_s": lambda xs, zs, r, q: _kernels.tableau_s(xs, zs, r, int(q)),
+    "tableau_cz": lambda xs, zs, r, a, b: _kernels.tableau_cz(xs, zs, r, int(a), int(b)),
 }

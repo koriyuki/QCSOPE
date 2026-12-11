@@ -20,7 +20,7 @@ from __future__ import annotations
 
 import math
 import time
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from typing import Any
 
@@ -28,6 +28,8 @@ import numpy as np
 from numpy.typing import NDArray
 
 from qcsope.compiler.modules import ModuleInstruments
+from qcsope.engines.t1 import ExecutablePattern, FuseStep, PrepStep, T1Engine
+from qcsope.engines.t1.engine import KrausInstrument
 from qcsope.hardware import RealizedDevice
 from qcsope.physics.electronics import device_feedforward
 from qcsope.provenance.trace import ApproximationStep
@@ -52,6 +54,7 @@ from qcsope.qec.latency import (
 )
 from qcsope.qec.lattice import FBQCLattice, Resource, build_fbqc_lattice
 from qcsope.results.result import Estimate
+from qcsope.rng import make_generator
 
 __all__ = [
     "RING6_ERASURE_THRESHOLD",
@@ -470,6 +473,16 @@ def _flip_drift_groups(
     return replace(lem, joint=joint, groups=tuple(groups), trace=(*lem.trace, step), _marg={})
 
 
+def _const_fusion(instr: KrausInstrument) -> Callable[[str, Any], KrausInstrument]:
+    """固定 fusion instrument 的提供者 / provider returning one fixed fusion instrument."""
+    return lambda key, env: instr
+
+
+def _no_measurement(key: str, angle: float, env: Any, copy: int) -> KrausInstrument:
+    """直接取樣的模式沒有單光子量測 / the direct-sampling pattern has no single-photon measurements."""
+    raise AssertionError(f"unexpected measurement {key} in the direct fusion pattern")
+
+
 def direct_fusion_erasures(
     mods: ModuleInstruments,
     model: DeviceQECModel,
@@ -479,30 +492,62 @@ def direct_fusion_erasures(
     *,
     fusion_kind: str = "II_boosted",
     buffer_time_s: float = 0.0,
+    generator: str = "ghz3",
 ) -> NDArray[np.bool_]:
-    """直接抽樣（AC-11.9 的參考）：每個 shot 抽一個共享環境（含泵浦漂移的 OU 過程），在該環境下取得
-    fusion instrument（T1 tier，泵浦網格內插），再逐個 fusion 抽光子遺失與 instrument 結果。
-    Direct sampling (the AC-11.9 reference): one shared environment per shot (including the pump OU
-    process), the T1-tier fusion instrument in that environment, then photon loss and instrument
-    outcomes per fusion. 回傳 bool[shots, n_fusions, 2]（XX/ZZ 是否被抹除；失敗基底隨機化）/
-    returns whether XX/ZZ are erased (randomized failure basis)."""
+    """直接抽樣（AC-11.9 的參考，SPEC-QEC-010）：每個 shot 抽一個共享環境（含泵浦漂移的 OU 過程），
+    在該環境下取得 fusion instrument（泵浦網格內插），再由 :class:`~qcsope.engines.t1.T1Engine` 對每個
+    fusion 執行一條軌跡：兩個預告資源態（光子遺失為 ``PrepStep.loss``）、fusion instrument 作用在兩態
+    各一個 qubit 上；引擎回報成功、失敗（``fusion_failed``）、抹除（``fusion_erased``）或遺失
+    （``loss``）。同一 shot 內各 fusion 在給定環境下可交換，結果依計數隨機指派給 fusion。
+    Direct sampling (the AC-11.9 reference): one shared environment per shot, the fusion instrument in
+    that environment, then one :class:`T1Engine` trajectory per fusion (two heralded resource states
+    with photon loss as ``PrepStep.loss``, the fusion instrument on one qubit of each); the engine
+    reports success, failure, erasure or loss. Fusions of a shot are exchangeable given the
+    environment, so outcomes are assigned to fusions at random.
+
+    回傳 bool[shots, n_fusions, 2]（XX/ZZ 是否被抹除；失敗基底隨機化）/ returns whether XX/ZZ are
+    erased (randomized failure basis)."""
     env_model = mods.env_model
     eta_i, eta_d = model.eta_pair(buffer_time_s)
-    mixed = np.eye(4, dtype=np.complex128) / 4.0
+    # 假預告已計入 eta_pair（每光子 1/3），引擎內不重複計算 / false heralds are already in eta_pair
+    prep = replace(mods.preparation(generator), false_herald_fraction=0.0)
+    k = int(prep.n_qubits)
+    a, b = tuple(range(k)), tuple(range(k, 2 * k))
+    steps = (
+        PrepStep(a, generator, 1.0, (1.0 - eta_i, *([0.0] * (k - 1)))),
+        PrepStep(b, generator, 1.0, (1.0 - eta_d, *([0.0] * (k - 1)))),
+        FuseStep((a[0], b[0]), fusion_kind, ("fx", "fz")),
+    )
+    engine = T1Engine(max_live=2 * k, rng=rng)
     out = np.zeros((shots, n_fusions, 2), dtype=bool)
     for s in range(shots):
-        procs = {k: float(v[0]) for k, v in env_model.sample_processes(np.zeros(1), rng).items()}
+        procs = {kk: float(v[0]) for kk, v in env_model.sample_processes(np.zeros(1), rng).items()}
         env = env_model.sample(rng, processes=procs)
         instr = mods.fusion(fusion_kind, env)
-        p_s = sum(instr.probability(mm, mixed) for mm in instr.outcomes if mm.startswith("success"))
-        p_f = sum(instr.probability(mm, mixed) for mm in ("fail_z00", "fail_z11") if mm in instr.outcomes)
-        u = rng.random(n_fusions)
-        lost = (rng.random(n_fusions) > eta_i) | (rng.random(n_fusions) > eta_d)
-        cat = np.where(u < p_s, 0, np.where(u < p_s + p_f, 1, 2))
+        pattern = ExecutablePattern(
+            steps,
+            0,
+            lambda key, e: prep,
+            _const_fusion(instr),
+            _no_measurement,
+            name="direct_fusion",
+        )
+        res = engine.run_pattern(pattern, int(n_fusions))
+        ab = dict(res.aborts)
+        cats = np.concatenate(
+            [
+                np.zeros(res.accepted, dtype=np.int64),  # 成功 / success
+                np.full(ab.get("fusion_failed", 0), 1),  # 失敗（一個結果可用）/ failure
+                np.full(ab.get("fusion_erased", 0) + ab.get("loss", 0), 2),  # 全抹除 / both erased
+            ]
+        )
+        if len(cats) != n_fusions:
+            raise RuntimeError(f"T1 trajectories do not add up: {res.accepted} accepted, aborts {ab}")
+        cat = rng.permutation(cats)
         side = rng.random(n_fusions) < 0.5
-        both = lost | (cat == 2)
-        out[s, :, 0] = both | ((cat == 1) & side & ~lost)
-        out[s, :, 1] = both | ((cat == 1) & ~side & ~lost)
+        both = cat == 2
+        out[s, :, 0] = both | ((cat == 1) & side)
+        out[s, :, 1] = both | ((cat == 1) & ~side)
     return out
 
 
@@ -874,7 +919,7 @@ def memory_experiment(
         latency: 取代裝置的解碼器時序模型 / replaces the device's decoder timing model.
     """
     dec = decoder if decoder is not None else UnionFindDecoder()
-    rng = np.random.default_rng(seed)
+    rng = make_generator(int(seed))
     mdl = model if model is not None else device_qec_model(device, fusion_kind=fusion_kind)
     if latency is not None:
         mdl = mdl.with_latency(latency)
@@ -1018,7 +1063,7 @@ def crossing_threshold(
     v = cross(a, b)
     if not np.isfinite(v):
         return None
-    g = rng if rng is not None else np.random.default_rng(12345)
+    g = rng if rng is not None else make_generator(12345)
     boots = []
     for _ in range(n_boot):
         ra = g.binomial(n_small, np.clip(a, 0, 1)) / n_small
@@ -1049,7 +1094,7 @@ def erasure_only_threshold(
     ``graph_builder(size)`` 回傳 :class:`~qcsope.qec.graph.SyndromeGraph`；失敗 = 任一切面奇偶為 1。
     """
     dec = decoder if decoder is not None else UnionFindDecoder()
-    rng = np.random.default_rng(seed)
+    rng = make_generator(int(seed))
     curves: dict[int, list[Estimate]] = {}
     for s in sizes:
         g = graph_builder(s)

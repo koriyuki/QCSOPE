@@ -23,8 +23,11 @@ from functools import cache
 from pathlib import Path
 from typing import Literal
 
+import numpy as np
+
 from qcsope.errors import PhysicsError
 from qcsope.hardware.yamlio import safe_load
+from qcsope.kernels import kernel
 
 __all__ = [
     "AIR",
@@ -70,6 +73,17 @@ class DispersionAxis:
     def n_squared(self, lam_um: float) -> float:
         """n²(λ)，λ 以 µm 表示 / n²(λ) with λ in µm."""
         l2 = lam_um * lam_um
+        if self.form == "sellmeier" and self.b:
+            # Σ 項由 sellmeier_n kernel 計算（n_k² = 1 + Σ）/ the pole sum comes from the sellmeier_n kernel
+            nk = float(
+                kernel("sellmeier_n")(
+                    np.array([lam_um], dtype=np.float64),
+                    np.array(self.b, dtype=np.float64),
+                    np.array(self.c, dtype=np.float64),
+                )[0]
+            )
+            if math.isfinite(nk):
+                return nk * nk - 1.0 + self.a - self.d * l2
         acc = self.a - self.d * l2
         for b_i, c_i in zip(self.b, self.c, strict=True):
             acc += b_i * l2 / (l2 - c_i) if self.form == "sellmeier" else b_i / (l2 - c_i)

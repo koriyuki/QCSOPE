@@ -22,6 +22,7 @@ from qcsope.engines.t1 import ExecutablePattern, FuseStep, MeasStep, PrepStep, T
 from qcsope.hardware import RealizedDevice
 from qcsope.physics.env_model import EnvironmentModel
 from qcsope.results.decode import SHOT_CLASSES, DecodedShots
+from qcsope.rng import make_generator
 
 __all__ = ["executable_pattern", "run_t1", "t1_decoded"]
 
@@ -146,7 +147,7 @@ def run_t1(
     exe, _ = executable_pattern(
         prog, realized, mods, sample_env=sample_env, independence_assumption=independence_assumption
     )
-    eng = T1Engine(max_live=max_live, rng=np.random.default_rng(seed))
+    eng = T1Engine(max_live=max_live, rng=make_generator(int(seed)))
     return eng.run_pattern(
         exe,
         int(shots),

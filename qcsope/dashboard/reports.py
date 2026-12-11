@@ -18,6 +18,7 @@ import numpy as np
 from qcsope.hardware import RealizedDevice
 from qcsope.provenance.trace import ProvenanceTrace, summarize_traces
 from qcsope.results import Result
+from qcsope.rng import make_generator
 
 __all__ = [
     "calibration_report",
@@ -77,7 +78,7 @@ def qec_doc(
     model = device_qec_model(device)
     lattice = build_fbqc_lattice(d, rounds, resource)  # type: ignore[arg-type]
     lem = lattice_model(lattice, model)
-    rng = np.random.default_rng(seed)
+    rng = make_generator(int(seed))
     n_detail = shots if detail_shots is None else min(int(detail_shots), shots)
     ep, fp, _ed, _fd = lem.sample(n_detail, rng)
     graph = lattice.primal

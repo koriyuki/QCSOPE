@@ -40,7 +40,7 @@ from dataclasses import dataclass
 import numpy as np
 from numpy.typing import NDArray
 
-from qcsope.kernels import permanent_glynn_batch
+from qcsope.kernels import kernel
 
 __all__ = ["AmplitudeTerms", "amplitude_terms", "isometry_extension"]
 
@@ -119,7 +119,7 @@ def _group_terms(
         cols = [modes[k] for k in photons]
         sub = u[:, cols]  # (R, g)
         mats = sub[combos]  # (T, g, g)：列 = 輸出光子、欄 = 輸入光子 / rows = outputs, cols = photons
-        amps[:, i] = permanent_glynn_batch(mats) / np.sqrt(fact * _input_norm(cols))
+        amps[:, i] = kernel("permanent_glynn_batch")(mats) / np.sqrt(fact * _input_norm(cols))
     keep = np.max(np.abs(amps), axis=1) > _AMP_TOL
     return occ[keep], amps[keep]
 
@@ -222,8 +222,8 @@ def _coordinate_terms(u: ComplexArray, inputs: Sequence[Sequence[int]], c: Compl
         v = np.zeros((u.shape[1], n), dtype=np.complex128)
         v[list(modes), np.arange(n)] = 1.0
         vx = (v[:, None, :] * c[None, :, :]).reshape(-1, n)
-        norm = float(permanent_glynn_batch((vx.conj().T @ vx)[None])[0].real)
+        norm = float(kernel("permanent_glynn_batch")((vx.conj().T @ vx)[None])[0].real)
         w = ((u @ v)[:, None, :] * c[None, :, :]).reshape(ext, n)
-        amps[:, i] = permanent_glynn_batch(w[combos]) / np.sqrt(fact * norm)
+        amps[:, i] = kernel("permanent_glynn_batch")(w[combos]) / np.sqrt(fact * norm)
     keep = np.max(np.abs(amps), axis=1) > _AMP_TOL
     return AmplitudeTerms(occ[keep].reshape(-1, n_rows, k_eff), amps[keep])

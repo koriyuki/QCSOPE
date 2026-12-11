@@ -29,6 +29,7 @@ import numpy as np
 from numpy.typing import NDArray
 
 from qcsope.errors import SimulationError
+from qcsope.rng import make_generator
 
 __all__ = [
     "ExecutablePattern",
@@ -325,7 +326,7 @@ class T1Engine:
 
     def __init__(self, max_live: int = 24, rng: np.random.Generator | None = None) -> None:
         self.max_live = int(max_live)
-        self.rng = rng if rng is not None else np.random.default_rng(0)
+        self.rng = rng if rng is not None else make_generator(0)
         self.state = TrajectoryState()
         self.peak_live = 0
         self._purif: dict[int, tuple[NDArray[np.float64], ComplexArray]] = {}

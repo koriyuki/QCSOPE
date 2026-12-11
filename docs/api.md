@@ -318,10 +318,12 @@ Core numerical kernels: pure functions over fixed-dtype arrays (spec §8.6, §23
 | `frame_cz_layer(x: 'U64', z: 'U64', pairs: 'NDArray[np.int64]') -> 'None'` | function | 依序對每一對 (a, b) 傳遞 CZ：Z_a ^= X_b、Z_b ^= X_a / propagate CZ for each pair, in order. |
 | `frame_inject(x: 'U64', z: 'U64', e: 'U64', probs: 'NDArray[np.float64]', rand: 'U64') -> 'None'` | function | 每個 qubit、每個 shot 注入 Pauli 與 erasure；亂數由呼叫端給定（spec §8.6、§23.5 規則 5）。 |
 | `get_kernel(name: 'str', backend: 'Backend' = 'numpy') -> 'Kernel'` | function | 從預設註冊表取得 kernel（spec §23.5 規則 6）。 Fetch a kernel from the default registry (spec §23.5 rule 6). |
+| `kernel(name: 'str') -> 'Kernel'` | function | 引擎呼叫 kernel 的唯一入口：依 :func:`preferred_backend` 取實作（spec §8.6、§23.5 規則 6）。 The engines' single entry point to a kernel: the implementation of :func:`preferred_backend`. |
 | `lindblad_rhs(rho: 'C128', h: 'C128', ls: 'C128') -> 'C128'` | function | rho: c128[d, d]；h: c128[d, d]；ls: c128[k, d, d]（k 可為 0）/ k may be 0. |
 | `permanent_glynn(a: 'NDArray[np.complex128]') -> 'complex'` | function | Glynn 公式：perm(A) = 2^{1−n} Σ_δ (Π_k δ_k) Π_j Σ_i δ_i a_ij，δ_1 = +1，Gray code 走訪。 Glynn formula with δ_1 = +1 and Gray-code ordering. |
 | `permanent_glynn_batch(a: 'NDArray[np.complex128]', chunk: 'int' = 16384) -> 'NDArray[np.complex128]'` | function | 一批 n×n 矩陣的永久式（Glynn，δ 矩陣向量化）/ permanents of a batch of n×n matrices. |
 | `permanent_ryser(a: 'NDArray[np.complex128]') -> 'complex'` | function | Ryser 公式（參考實作，O(2^n n²)）/ Ryser formula (reference). |
+| `preferred_backend(name: 'str') -> 'Backend'` | function | 引擎使用的後端：有 C++ 實作就用 ``cpp``，否則 ``numpy``（spec §8.6、AC-16.1）。 |
 | `sellmeier_n(…)` | function | n(λ) = √(1 + Σ_i B_i λ² / (λ² − C_i))，λ 以 µm、C_i 以 µm² 表示 / λ in µm, C_i in µm². |
 | `sv_apply_1q(psi: 'C128', q: 'int', k: 'C128') -> 'C128'` | function | ψ' = (K)_q ψ，K 為任意 2×2（不必是么正）/ apply an arbitrary 2×2 operator on qubit q. |
 | `sv_apply_2q(psi: 'C128', q0: 'int', q1: 'int', k: 'C128') -> 'C128'` | function | ψ' = (K)_{q0 q1} ψ；K 的基底為 \|b_{q0} b_{q1}⟩（q0 為高位）/ K acts on \|b_q0 b_q1⟩ with q0 the high bit. |

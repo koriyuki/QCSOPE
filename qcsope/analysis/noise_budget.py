@@ -25,6 +25,7 @@ from qcsope.physics import component_params
 from qcsope.physics.env_model import EnvironmentModel
 from qcsope.results import Estimate, Result
 from qcsope.results.result import register_analysis
+from qcsope.rng import make_generator
 
 __all__ = [
     "DEFAULT_GROUPS",
@@ -324,7 +325,7 @@ def _evaluate(
     probs = res.probabilities(include_rejected=True)
     keys = sorted(probs)
     p = np.array([probs[k] for k in keys])
-    rng = np.random.default_rng(0)
+    rng = make_generator(0)
     boots = rng.multinomial(shots, p / p.sum(), size=200) / shots
     man = {"shots": shots, "bootstrap": True}
     vals = np.array(

@@ -30,6 +30,7 @@ from pathlib import Path
 from typing import Any, Literal
 
 import numpy as np
+from numpy.typing import NDArray
 
 from qcsope.analysis import process_fidelity, process_tomography
 from qcsope.backends import VirtualBackend
@@ -138,6 +139,29 @@ def _process_fidelity(exp: Experiment[VirtualBackend], qc: QuantumCircuit) -> fl
     return process_fidelity(res.choi, circuit_unitary(qc.to_ir()))
 
 
+def _process_and_unitary(
+    exp: Experiment[VirtualBackend], qc: QuantumCircuit
+) -> tuple[float, NDArray[np.complex128]]:
+    """程序保真度與最接近的么正（皆由 tomography 的 Choi 矩陣）。
+    Process fidelity and the nearest unitary, both from the tomography Choi matrix.
+
+    主 Kraus 算符（Choi 最大特徵向量，J[(i,a),(j,b)] = E(|i⟩⟨j|)[a,b] ⇒ K[a,i] = v[i·d + a]）經極分解
+    得最接近的么正 W。The dominant Kraus operator (top Choi eigenvector) is polar-decomposed into W.
+    """
+    res = process_tomography(exp.backend_for(), qc)
+    u = circuit_unitary(qc.to_ir())
+    d = u.shape[0]
+    w, v = np.linalg.eigh(0.5 * (res.choi + res.choi.conj().T))
+    k = (math.sqrt(max(float(w[-1]), 0.0)) * v[:, -1]).reshape(d, d).T
+    a, _, bh = np.linalg.svd(k)
+    return process_fidelity(res.choi, u), np.asarray(a @ bh, dtype=np.complex128)
+
+
+def _rotation_angle(v: NDArray[np.complex128]) -> float:
+    """么正 V（忽略全域相位）的旋轉角 2·arccos(|Tr V|/d) / rotation angle of V up to a global phase."""
+    return 2.0 * math.acos(min(1.0, abs(complex(np.trace(v))) / v.shape[0]))
+
+
 def _hom_bench_visibility(rd: RealizedDevice, shots: int, seed: int) -> tuple[float, float]:
     """校正台上兩個量子點的 HOM 可見度（T0 引擎經模擬實驗室量測）/ HOM visibility on the bench.
 
@@ -174,19 +198,30 @@ def _qd_properties(rd: RealizedDevice, cid: str) -> Any:
 
 # --------------------------------------------------------------------------------------- presets
 def e1_chip_temperature(offsets_k: Sequence[float] = (0.0, 0.5, 1.0, 2.0), seed: int = 0) -> PresetResult:
-    """E1：晶片溫度偏離 TEC 設定點（p1_small，MZI 為 L2 熱光模型）/ chip temperature off set-point."""
+    """E1：晶片溫度偏離 TEC 設定點（p1_small，MZI 為 L2 熱光模型）/ chip temperature off set-point.
+
+    ``equivalent_phase_error_rad`` 是 tomography 程序的最接近么正相對於設定點（ΔT = 0）的旋轉角，
+    不由保真度反推（SPEC-ENV-008）/ the rotation of the tomographed nearest unitary relative to the
+    set-point (ΔT = 0), not inverted from the fidelity.
+    """
     b = _backend("p1_small", seed=seed)
     t0 = float(EnvironmentModel.from_device(b.realized).nominal().scalar("chip_temperature", 293.15))
     qc = _h_circuit()
     fid: list[float] = []
+    phase: list[float] = []
     ch = []
     exp = Experiment(b)
+    exp.set_temperature(t0, "chip")
+    _, w_ref = _process_and_unitary(exp, qc)  # 設定點的程序 / the set-point process
     for d in offsets_k:
         exp.reset()
         exp.set_temperature(t0 + float(d), "chip")
-        fid.append(_process_fidelity(exp, qc))
+        f, w = _process_and_unitary(exp, qc)
+        fid.append(f)
+        # 溫度偏離造成的同調旋轉：相對於設定點的程序 / coherent rotation caused by the offset,
+        # relative to the set-point process (not inverted from the fidelity)
+        phase.append(_rotation_angle(w_ref.conj().T @ w))
         ch.append(_changes(exp))
-    phase = [2.0 * math.acos(math.sqrt(min(1.0, f))) for f in fid]
     z = (0.0,) * len(fid)
     return PresetResult(
         "E1",
@@ -260,34 +295,27 @@ def e3_absorption(alphas_db_cm: Sequence[float] = (0.0, 1.0, 2.0, 4.0), seed: in
 def e4_photon_bandwidth(
     bandwidths_thz: Sequence[float] = (0.1, 1.0, 3.0, 10.0), seed: int = 0, points: int = 61
 ) -> PresetResult:
-    """E4：SPDC 濾波頻寬 → 半波片後的偏振相干 |ρ_HV|（b1_polarization，對角輸入）。
-    E4: SPDC filter bandwidth → polarization coherence |ρ_HV| after the half-wave plate (diagonal input).
+    """E4：SPDC 濾波頻寬 → H 閘輸出的偏振相干 |ρ_HV|（b1_polarization，VirtualBackend + T0）。
+    E4: SPDC filter bandwidth → polarization coherence |ρ_HV| of the H-gate output (b1_polarization,
+    through the VirtualBackend and the T0 engine).
 
-    頻譜取高斯（FWHM = 濾波頻寬），每個頻率分量用材料色散推導的 Jones 矩陣（spec §7.8）。
-    Gaussian spectrum (FWHM = filter bandwidth); each component uses the dispersion-derived Jones matrix.
+    T0 在 ``points`` 個頻率格點上重新推導每個元件（波片延遲 Γ(λ) 的材料色散），光子帶 SPDC 的濾波頻譜
+    （``ExecutionSettings(spectral_bins=points)``，SPEC-ENV-008）；ρ 由精確態斷層掃描得到。
+    T0 re-derives every component on ``points`` frequencies (material dispersion of the retardance
+    Γ(λ)) and the photons carry the filtered SPDC spectrum; ρ comes from exact state tomography.
     """
-    from qcsope.physics.components.waveplate import HalfWavePlate, QuarterWavePlate, polarization_density
+    from qcsope.analysis.tomography import state_tomography
+    from qcsope.backends.executor import ExecutionSettings
 
     exp = Experiment(_backend("b1_polarization", seed=seed))
-    plate = "hwp0"
+    qc = _h_circuit()
+    settings = ExecutionSettings(spectral_bins=int(points))
     coh: list[float] = []
     ch = []
-    psi = np.array([1.0, 1.0], dtype=np.complex128) / math.sqrt(2.0)
     for bw in bandwidths_thz:
         exp.reset()
         exp.inject("spdc0", "photon_bandwidth", float(bw), "THz", mode="set")
-        rd = exp.realized()
-        fwhm = rd.resolve("spdc0.filter_bandwidth").value_si
-        nu0 = C_LIGHT / (2.0 * rd.resolve("spdc0.pump_wavelength").value_si)
-        sigma = fwhm / (2.0 * math.sqrt(2.0 * math.log(2.0)))
-        nu = nu0 + np.linspace(-4.0, 4.0, points) * sigma
-        w = np.exp(-0.5 * ((nu - nu0) / sigma) ** 2)
-        model = build_component(rd, plate)
-        params = dict(component_params(rd, plate))
-        params.pop("fast_axis_angle", None)  # 快軸沿 H：ρ_HV 只受延遲色散影響 / fast axis along H
-        env = EnvironmentModel.from_device(rd).nominal()
-        assert isinstance(model, HalfWavePlate | QuarterWavePlate)
-        rho = polarization_density(model, params, env, C_LIGHT / nu, w, psi)
+        rho = state_tomography(exp.backend_for(), qc, settings=settings).rho
         coh.append(float(abs(rho[0, 1])))
         ch.append(_changes(exp))
     return PresetResult(
@@ -372,6 +400,24 @@ _E7_OVERRIDES: Mapping[str, Any] = {
 }
 
 
+# E7 的 HOM 校正台：所有量子點帶 p1_small 的聲子參數，HOM 由 T0 引擎經模擬實驗室量測 /
+# the E7 HOM bench: every QD carries p1_small's phonon parameters; HOM is measured by T0 on the lab
+_E7_BENCH_QDS = ("qd_a", "qd_b", "qd_e", "qd_h1", "qd_h2")
+
+
+@cache
+def _e7_bench_device() -> Device:
+    over: dict[str, Any] = {}
+    for q in _E7_BENCH_QDS:
+        over[f"{q}.phonon.model"] = "super_ohmic"
+        over[f"{q}.phonon.alpha"] = {
+            "value": 0.027,
+            "unit": "ps^2",
+        }  # [verify] 與 p1_small 相同 / as p1_small
+        over[f"{q}.phonon.omega_c"] = {"value": 2.2, "unit": "1/ps"}
+    return load_device(device_path("p1_calibration_bench"), preset="literature_2026", overrides=over)
+
+
 @cache
 def _e7_grover_device() -> Device:
     p2 = device_path("p2_fbqc_small")
@@ -384,7 +430,8 @@ def _e7_grover_device() -> Device:
 def e7_cryo_epsilon(
     epsilons_k: Sequence[float] = (0.5, 5.0, 10.0, 20.0),
     *,
-    grover_shots: int = 0,
+    hom_shots: int = 20_000,
+    grover_shots: int = 2_000,
     seed: int = 1,
 ) -> PresetResult:
     """E7：低溫 ε → 不可分辨度 M、HOM 可見度（p1_small 的量子點，含聲子 B²(T)），以及（``grover_shots``
@@ -395,19 +442,27 @@ def e7_cryo_epsilon(
     from qcsope.compiler import CompileOptions
 
     exp = Experiment(_backend("p1_small", seed=0))
+    bench = Experiment(VirtualBackend(_e7_bench_device(), seed=0))
     m: list[float] = []
     hom: list[float] = []
+    hom_err: list[float] = []
     ch = []
     for eps in epsilons_k:
         exp.reset()
         exp.set_temperature(float(eps), "cryo_epsilon")
         p = _qd_properties(exp.realized(), "qd0")
         m.append(float(p.indistinguishability))
-        hom.append(float(p.indistinguishability - (1.0 + p.indistinguishability) * p.g2))
-        ch.append(_changes(exp))
+        # HOM 可見度：T0 引擎經模擬實驗室量測（不用 M − (1 + M) g² 公式）/ HOM visibility measured by
+        # the T0 engine on the simulated lab (not the M − (1 + M) g² formula)
+        bench.reset()
+        bench.set_temperature(float(eps), "cryo_epsilon")
+        v, e = _hom_bench_visibility(bench.realized(), hom_shots, seed)
+        hom.append(v)
+        hom_err.append(e)
+        ch.append(_changes(exp) + _changes(bench))
     metrics: dict[str, tuple[float, ...]] = {"indistinguishability_M": tuple(m), "hom_visibility": tuple(hom)}
     z = (0.0,) * len(m)
-    errors: dict[str, tuple[float, ...]] = {"indistinguishability_M": z, "hom_visibility": z}
+    errors: dict[str, tuple[float, ...]] = {"indistinguishability_M": z, "hom_visibility": tuple(hom_err)}
     expected: dict[str, Trend] = {"indistinguishability_M": "decreasing", "hom_visibility": "decreasing"}
     if grover_shots > 0:
         gexp = Experiment(VirtualBackend(_e7_grover_device(), seed=seed))
@@ -434,7 +489,7 @@ def e7_cryo_epsilon(
         metrics,
         errors,
         expected,
-        "p1_small" + (" + p2_fbqc_small" if grover_shots > 0 else ""),
+        "p1_small + p1_calibration_bench" + (" + p2_fbqc_small" if grover_shots > 0 else ""),
         tuple(ch),
     )
 

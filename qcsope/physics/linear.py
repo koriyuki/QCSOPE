@@ -18,7 +18,7 @@ import numpy as np
 from numpy.typing import NDArray
 
 from qcsope.errors import PhysicsError
-from qcsope.kernels.optics import dilate_lossy
+from qcsope.kernels import kernel
 
 __all__ = ["dilate", "max_singular_value", "survival_probabilities", "unitarity_error"]
 
@@ -54,8 +54,8 @@ def dilate(s: ComplexArray, tol: float = 1e-12) -> ComplexArray:
             f"mode-transfer matrix is not a contraction (σ_max = {smax:.6g} > 1); violates energy conservation",
         )
     # 數值核心在 kernel（SVD 建構，近乎么正的 S 也得到機器精度的么正 U）/ the numerical core is the
-    # dilate_lossy kernel (SVD-based, so a nearly unitary S still gives a unitary U)
-    out: ComplexArray = dilate_lossy(sq.astype(np.complex128))
+    # dilate_lossy kernel (C++ when installed; the NumPy reference is SVD-based, so a nearly unitary S still gives a unitary U)
+    out: ComplexArray = np.asarray(kernel("dilate_lossy")(sq.astype(np.complex128)), dtype=np.complex128)
     return out
 
 

@@ -18,6 +18,8 @@ __all__ = [
     "available_backends",
     "default_registry",
     "get_kernel",
+    "kernel",
+    "preferred_backend",
     "register_cpp_backend",
 ]
 
@@ -96,6 +98,38 @@ def get_kernel(name: str, backend: Backend = "numpy") -> Kernel:
     """從預設註冊表取得 kernel（spec §23.5 規則 6）。
     Fetch a kernel from the default registry (spec §23.5 rule 6)."""
     return default_registry.get(name, backend)
+
+
+def preferred_backend(name: str) -> Backend:
+    """引擎使用的後端：有 C++ 實作就用 ``cpp``，否則 ``numpy``（spec §8.6、AC-16.1）。
+
+    Backend the engines use for ``name``: ``cpp`` when the extension provides it, else ``numpy``.
+    ``QCSOPE_REQUIRE_CPP=1`` 時缺少 C++ 實作即報錯（CI 的 C++ 工作用來保證沒有靜默退回 NumPy）/
+    with ``QCSOPE_REQUIRE_CPP=1`` a missing C++ implementation is an error (the CI C++ job uses it so the
+    engines never fall back to NumPy silently). ``QCSOPE_DISABLE_CPP=1`` 時不會登錄 C++ / with
+    ``QCSOPE_DISABLE_CPP=1`` the C++ kernels are never registered.
+
+    Raises:
+        KernelNotFoundError: ``QCSOPE_REQUIRE_CPP=1`` 而 ``name`` 沒有 C++ 實作 / C++ required but missing.
+    """
+    import os
+
+    if name in default_registry.names("cpp"):
+        return "cpp"
+    if os.environ.get("QCSOPE_REQUIRE_CPP") == "1":
+        raise KernelNotFoundError(
+            f"QCSOPE_REQUIRE_CPP=1，但 kernel '{name}' 沒有 C++ 實作",
+            f"QCSOPE_REQUIRE_CPP=1 but kernel '{name}' has no C++ implementation",
+            "以 `pip install ./cpp` 安裝 qcsope-cpp，或取消 QCSOPE_REQUIRE_CPP",
+            "install qcsope-cpp with `pip install ./cpp`, or unset QCSOPE_REQUIRE_CPP",
+        )
+    return "numpy"
+
+
+def kernel(name: str) -> Kernel:
+    """引擎呼叫 kernel 的唯一入口：依 :func:`preferred_backend` 取實作（spec §8.6、§23.5 規則 6）。
+    The engines' single entry point to a kernel: the implementation of :func:`preferred_backend`."""
+    return default_registry.get(name, preferred_backend(name))
 
 
 def available_backends() -> tuple[Backend, ...]:

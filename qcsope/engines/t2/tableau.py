@@ -17,7 +17,7 @@ from dataclasses import dataclass
 
 import numpy as np
 
-from qcsope.kernels.tableau import tableau_cz, tableau_h, tableau_s
+from qcsope.kernels import kernel
 
 __all__ = ["PauliString", "Tableau"]
 
@@ -115,11 +115,11 @@ class Tableau:
     # -- gates -----------------------------------------------------------------------------
     def h(self, q: int) -> None:
         self._col(q)
-        tableau_h(self.x, self.z, self.r, q)
+        kernel("tableau_h")(self.x, self.z, self.r, q)
 
     def s(self, q: int) -> None:
         self._col(q)
-        tableau_s(self.x, self.z, self.r, q)
+        kernel("tableau_s")(self.x, self.z, self.r, q)
 
     def sdg(self, q: int) -> None:
         for _ in range(3):
@@ -148,7 +148,7 @@ class Tableau:
     def cz(self, a: int, b: int) -> None:
         self._col(a)
         self._col(b)
-        tableau_cz(self.x, self.z, self.r, a, b)
+        kernel("tableau_cz")(self.x, self.z, self.r, a, b)
 
     def apply(self, name: str, qubits: Sequence[int]) -> None:
         """依名稱套用 Clifford 閘（h、s、sdg、x、y、z、cx、cz）/ apply a Clifford gate by name."""
