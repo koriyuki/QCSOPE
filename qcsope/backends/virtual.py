@@ -48,7 +48,7 @@ from qcsope.backends.executor import (
     simulate_events,
     wavelength_of,
 )
-from qcsope.channels.extraction import Instrument, extract_measurement
+from qcsope.channels.extraction import CacheDir, Instrument, extract_measurement
 from qcsope.compiler import (
     CompiledProgram,
     CompileOptions,
@@ -131,7 +131,8 @@ class VirtualBackend(QuantumBackend):
             用 ``min(CPU 數, 批數)``；結果與 worker 數無關（spec §12.2）/ parallel workers for T0
             environment batches; results do not depend on the number of workers.
         cache_dir: 通道萃取的磁碟快取（T1 的 fusion／量測 instrument 與 ``extract_measurement``；
-            spec §9.3 步驟 5）；``None`` 不快取 / disk cache for channel extraction (None: no cache).
+            spec §9.3 步驟 5）；``None`` = 預設 ``~/.qcsope/cache/channels/``（或 ``$QCSOPE_CACHE_DIR``），
+            ``False`` 不快取 / disk cache for channel extraction (None: the default directory, False: off).
     """
 
     def __init__(
@@ -149,7 +150,7 @@ class VirtualBackend(QuantumBackend):
         qec: QECOptions | None = None,
         logical_error_model: Any = None,
         workers: int | Literal["auto"] = "auto",
-        cache_dir: str | Path | None = None,
+        cache_dir: CacheDir = None,
     ) -> None:
         if tier not in ("auto", "T0", "T1", "T3"):
             raise BackendError(
@@ -579,7 +580,7 @@ class VirtualBackend(QuantumBackend):
         program: Program,
         env: EnvironmentSample | None = None,
         overrides: Mapping[str, Mapping[str, float]] | None = None,
-        cache_dir: str | Path | None = None,
+        cache_dir: CacheDir = None,
     ) -> Instrument:
         """萃取程式的量測模組 instrument（dr_measure / pol_measure，spec §9.4）。
         Extract the instrument of the program's measurement module."""

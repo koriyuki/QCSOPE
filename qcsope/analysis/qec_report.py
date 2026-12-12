@@ -41,7 +41,7 @@ class GroupScan:
         p_logical: 每個 x 的 {d: p_L} / p_L per distance at each x.
         p_erase / p_flip: 每個 x 的平均邊錯誤率 / mean edge rates at each x.
         crossing: 閾值交點 x*（None = 掃描範圍內未達到）/ the crossing fraction (None = not reached).
-        reachable: x = 1 時是否低於閾值 / whether x = 1 is below threshold.
+        reachable: 掃描中是否有任一點低於閾值 / whether any scanned point is below threshold.
     """
 
     group: str
@@ -224,7 +224,9 @@ def qec_threshold_report(
         cross = crossing_threshold(
             xs, np.array([p[a].value for p in pls]), np.array([p[b].value for p in pls]), shots, shots
         )
-        reachable = _verdict(pls[-1], pes[-1], distances) == "below"
+        # 掃描中任一點低於閾值即可達（理想端點的 p_L 可能小到 shots 無法分辨兩個碼距）/ reachable if any
+        # scanned point is below threshold (at the ideal end p_L can be too small to resolve)
+        reachable = any(_verdict(pl, pe, distances) == "below" for pl, pe in zip(pls, pes, strict=True))
         if not reachable:
             cross = None
         scans.append(

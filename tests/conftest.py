@@ -14,6 +14,13 @@ import os
 for _var in ("OPENBLAS_NUM_THREADS", "OMP_NUM_THREADS", "MKL_NUM_THREADS"):
     os.environ.setdefault(_var, "1")
 
+import tempfile  # noqa: E402
+
+# 通道萃取的磁碟快取（預設 ~/.qcsope/cache/channels/）在測試中改到一個暫存目錄：不汙染家目錄，且每次
+# 測試執行從空快取開始（xdist worker 繼承同一目錄，寫入為原子改名）。/ the channel disk cache goes to a
+# temporary directory during tests (workers share it; writes are atomic renames).
+os.environ.setdefault("QCSOPE_CACHE_DIR", tempfile.mkdtemp(prefix="qcsope-channel-cache-"))
+
 from pathlib import Path  # noqa: E402
 
 import pytest  # noqa: E402

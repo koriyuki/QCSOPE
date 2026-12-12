@@ -20,10 +20,13 @@ from __future__ import annotations
 
 import hashlib
 import json
-from collections.abc import Mapping, Sequence
+import os
+import time
+import uuid
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal, TypeVar
 
 import numpy as np
 from numpy.typing import NDArray
@@ -66,6 +69,80 @@ _INPUTS: tuple[tuple[complex, complex], ...] = (
     (2**-0.5, 2**-0.5),
     (2**-0.5, 1j * 2**-0.5),
 )
+
+
+# ------------------------------------------------------------------------------------- disk cache
+#: 快取目錄參數：路徑、None（預設目錄）或 False（不快取）/ a path, None (default directory) or False (off).
+CacheDir = str | Path | None | Literal[False]
+
+_FINGERPRINT: list[str] = []  # 行程內只算一次 / computed once per process
+
+
+def code_fingerprint() -> str:
+    """qcsope 原始碼的 SHA-256：開發中未改版號的程式變更也會讓快取失效 / SHA-256 of the qcsope sources,
+    so code changes without a version bump also invalidate the cache."""
+    if not _FINGERPRINT:
+        root = Path(__file__).resolve().parents[1]
+        h = hashlib.sha256()
+        for f in sorted(root.rglob("*.py")):
+            h.update(str(f.relative_to(root)).encode())
+            h.update(f.read_bytes())
+        _FINGERPRINT.append(h.hexdigest())
+    return _FINGERPRINT[0]
+
+
+def channel_cache_dir(cache_dir: CacheDir = None) -> Path | None:
+    """萃取快取目錄（spec §9.3 步驟 5）：None → ``$QCSOPE_CACHE_DIR`` 或 ``~/.qcsope/cache/channels/``；
+    ``QCSOPE_CACHE_DIR`` 為空或 ``off`` 時不快取；False → 不快取。
+    Channel cache directory: None → ``$QCSOPE_CACHE_DIR`` or ``~/.qcsope/cache/channels/`` (an empty or
+    ``off`` value disables it); False → no caching."""
+    if cache_dir is False:
+        return None
+    if cache_dir is not None:
+        return Path(cache_dir)
+    env = os.environ.get("QCSOPE_CACHE_DIR")
+    if env is not None:
+        return None if env.strip().lower() in ("", "0", "off", "none", "false") else Path(env)
+    return Path.home() / ".qcsope" / "cache" / "channels"
+
+
+def cache_file_for(key: str, cache_dir: CacheDir) -> Path | None:
+    """鍵（``sha256:…``）對應的快取檔 / cache file of a key."""
+    d = channel_cache_dir(cache_dir)
+    return d / f"{key.split(':', 1)[-1]}.npz" if d is not None else None
+
+
+def atomic_savez(path: Path, **arrays: Any) -> None:
+    """寫到唯一的暫存檔再改名（多個行程同時寫同一鍵也安全）/ write to a unique temp file, then rename
+    (safe when several processes write the same key)."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(f"{path.stem}.{os.getpid()}.{uuid.uuid4().hex}.tmp.npz")
+    np.savez(tmp, **arrays)
+    try:
+        retry_sharing(lambda: tmp.replace(path))
+    except PermissionError:
+        # Windows：另一個行程正讀著同一鍵（內容相同），保留它的檔案 / Windows: another process holds the
+        # same key open (same content); keep its file
+        tmp.unlink(missing_ok=True)
+        if not path.exists():
+            raise
+
+
+_T = TypeVar("_T")
+
+
+def retry_sharing(fn: Callable[[], _T], attempts: int = 20, wait_s: float = 0.05) -> _T:
+    """Windows 的共用違規（另一個行程正在改名或讀取同一快取檔）會短暫拋 ``PermissionError``：重試。
+    Windows sharing violations (another process renaming or reading the same cache file) raise a
+    transient ``PermissionError``: retry."""
+    for k in range(attempts):
+        try:
+            return fn()
+        except PermissionError:
+            if k == attempts - 1:
+                raise
+            time.sleep(wait_s * (k + 1))
+    raise AssertionError("unreachable")
 
 
 @dataclass(frozen=True, slots=True)
@@ -229,7 +306,7 @@ def extract_measurement(
     overrides: Mapping[str, Mapping[str, float]] | None = None,
     seed: int = 0,
     engine: FockEngine | None = None,
-    cache_dir: str | Path | None = None,
+    cache_dir: CacheDir = None,
 ) -> Instrument:
     """萃取單光子量測 instrument（dr_measure / pol_measure）/ extract a single-photon measurement.
 
@@ -239,8 +316,9 @@ def extract_measurement(
         runtime: 控制設定 / control settings.
         windows: 偵測視窗（只用寬度計算暗計數；假設光子點擊全在視窗內）/ detection windows (only
             the widths are used, for dark counts; photon clicks are assumed inside).
-        cache_dir: 快取目錄（spec §9.3 步驟 5，鍵為輸入的 SHA-256）；None 不快取 / cache directory
-            keyed by the SHA-256 of all inputs; None disables caching.
+        cache_dir: 快取目錄（spec §9.3 步驟 5，鍵為輸入的 SHA-256）；None = 預設目錄
+            （:func:`channel_cache_dir`），False = 不快取 / cache directory keyed by the SHA-256 of all
+            inputs; None = the default directory, False = no caching.
     """
     key = sha256_of(
         {
@@ -257,11 +335,15 @@ def extract_measurement(
             "version": qcsope_version(),
             "seed": seed,
             "provenance_fields": 1,  # 快取含 provenance 欄位（SPEC-PROV-004）/ cache holds provenance
+            "code": code_fingerprint(),
         }
     )
-    cache_file = Path(cache_dir) / f"{key.split(':', 1)[-1]}.npz" if cache_dir is not None else None
+    cache_file = cache_file_for(key, cache_dir)
     if cache_file is not None and cache_file.exists():
-        return _load_cached(cache_file)
+        try:
+            return retry_sharing(lambda: _load_cached(cache_file))
+        except (OSError, ValueError, KeyError):
+            pass  # 損壞的快取檔：重算 / corrupt cache file: recompute
     eng = engine or FockEngine(2)
     nb = NetworkBuilder(rd, runtime, env, wavelength_m, overrides)
     starts = [PortMode(p, pol) for p, pol in rail_ports]
@@ -327,7 +409,7 @@ def extract_rotation(
     wavelength_m: float = 925e-9,
     overrides: Mapping[str, Mapping[str, float]] | None = None,
     seed: int = 0,
-    cache_dir: str | Path | None = None,
+    cache_dir: CacheDir = None,
 ) -> Instrument:
     """萃取 ``dr_rotate(θ, φ)``：靜態光路（例如 MZI）對 dual-rail qubit 的 instrument(1→1)（spec §9.4）。
     Extract ``dr_rotate(θ, φ)``: the instrument(1→1) of a static circuit (e.g. an MZI) on a dual-rail
@@ -364,11 +446,15 @@ def extract_rotation(
             "overrides": {k: dict(v) for k, v in sorted((overrides or {}).items())},
             "version": qcsope_version(),
             "seed": seed,
+            "code": code_fingerprint(),
         }
     )
-    cache_file = Path(cache_dir) / f"{key.split(':', 1)[-1]}.npz" if cache_dir is not None else None
+    cache_file = cache_file_for(key, cache_dir)
     if cache_file is not None and cache_file.exists():
-        return _load_rotation(cache_file)
+        try:
+            return retry_sharing(lambda: _load_rotation(cache_file))
+        except (OSError, ValueError, KeyError):
+            pass
     nb = NetworkBuilder(rd, runtime, env, wavelength_m, overrides)
     net = nb.network([PortMode(p, pol) for p, pol in rail_ports], None, open_outputs=out_ports)
     rows: list[int] = []
@@ -400,9 +486,7 @@ def extract_rotation(
     if cache_file is not None:
         path = cache_file
         path.parent.mkdir(parents=True, exist_ok=True)
-        tmp = path.with_suffix(".tmp.npz")
-        np.savez(tmp, k_ok=k_ok, meta=np.array(json.dumps(_meta(instr), sort_keys=True)))
-        tmp.replace(path)
+        atomic_savez(path, k_ok=k_ok, meta=np.array(json.dumps(_meta(instr), sort_keys=True)))
         return _load_rotation(path)
     return instr
 
@@ -547,9 +631,7 @@ def _save_cached(path: Path, effects: Mapping[str, ComplexArray], instr: Instrum
         f"effect_{m}": np.asarray(effects[m], dtype=np.complex128) for m in MEASUREMENT_OUTCOMES
     }
     arrays["meta"] = np.array(json.dumps(meta, sort_keys=True))
-    tmp = path.with_suffix(".tmp.npz")
-    np.savez(tmp, **arrays)
-    tmp.replace(path)
+    atomic_savez(path, **arrays)
 
 
 def _load_cached(path: Path) -> Instrument:

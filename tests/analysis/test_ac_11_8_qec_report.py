@@ -15,11 +15,14 @@ from qcsope.analysis import qec_threshold_report
 
 
 def test_ac_11_8_scan_finds_crossing() -> None:
-    """SNSPD 效率 0.98：(2,2) 編碼仍高於閾值；把偵測效率往理想值改善可跨過閾值（交點在 (0, 1)）。
-    With 98 % SNSPDs the encoded network is above threshold; improving detection crosses it."""
-    rd = p2_device("ideal", overrides={"bf_d*.fidelity": "L1", "bf_d*.system_efficiency": 0.98})
+    """SNSPD 效率 0.97：(2,2) 編碼仍高於閾值（邊 erasure 0.125）；把偵測效率往理想值改善可跨過閾值
+    （交點在 (0, 1)）。With 97 % SNSPDs the encoded network is above threshold; improving detection
+    crosses it. （Bell 對輔助的 boosted fusion 只有 4 個光子、編碼 fusion 保留區塊內關聯後，98 % 已低於
+    閾值 / with the 4-photon Bell-pair-boosted fusion and the block correlations kept, 98 % is already
+    below.)"""
+    rd = p2_device("ideal", overrides={"bf_d*.fidelity": "L1", "bf_d*.system_efficiency": 0.97})
     rep = qec_threshold_report(
-        rd, name="snspd98", groups=["detector_efficiency"], fractions=(0.0, 0.5, 1.0), shots=1200
+        rd, name="snspd97", groups=["detector_efficiency"], fractions=(0.0, 0.5, 1.0), shots=1200
     )
     assert rep.verdict == "above"
     assert not rep.below_threshold
