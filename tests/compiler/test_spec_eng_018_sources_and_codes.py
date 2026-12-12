@@ -12,7 +12,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from fbqc_helpers import bell, p2_cached
+from fbqc_helpers import bell, p2_cached, p2_device
 
 from qcsope.backends.real import run_source
 from qcsope.channels.primitives import P1_PRIMITIVES
@@ -87,3 +87,19 @@ def test_spec_eng_018_run_source() -> None:
     assert run_source({"lab": "SimulatedLab"}) == "simulation"
     assert run_source({"lab": "Lab-7 Swabian+Xilinx"}) == "hardware"
     assert run_source({"lab": "MockLab", "source": "hardware"}) == "hardware"
+
+
+def test_spec_eng_016_detector_shortage_is_e030() -> None:
+    """spec §10.5：偵測器不足也是 COMP-E030 / missing detectors are COMP-E030 too."""
+
+    def drop_detector(d: dict[str, Any]) -> None:
+        d["components"] = [c for c in d["components"] if c["id"] != "mz1_d1"]
+        d["connections"] = [c for c in d["connections"] if not str(c["to"]).startswith("mz1_d1.")]
+
+    rd = p2_device(edit=drop_detector)
+    inv = ModuleInstruments(rd.known()).inv
+    assert inv.detectors["measurement.mz"] == (2, 0)
+    with pytest.raises(CompileError) as exc:
+        compile_mbqc(bell(), rd, CompileOptions(multiplexing=4))
+    assert exc.value.code == "COMP-E030"
+    assert "detectors.measurement.mz" in exc.value.message_en

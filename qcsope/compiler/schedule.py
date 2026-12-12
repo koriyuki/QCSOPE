@@ -24,7 +24,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -139,8 +139,10 @@ def _peak_modules(
     fusion_t: Mapping[int, float],
     time_s: Mapping[int, float],
     slot_s: float,
+    per_module: Callable[[str], int] = lambda key: 0,
 ) -> dict[str, int]:
-    """每種模組每個時槽的同時使用數的最大值 / peak per-slot use of each module kind."""
+    """每種模組（與其探測器，``detectors.<模組>``）每個時槽的同時使用數的最大值 / peak per-slot use of
+    each module kind and of its detectors."""
     per: dict[tuple[str, int], int] = {}
 
     def add(key: str, t: float, n: int) -> None:
@@ -155,6 +157,12 @@ def _peak_modules(
         add(f"fusion.{f.kind}", fusion_t.get(f.id, 0.0), 1)
     for m in net.measurements:
         add(f"measurement.{m.module}", time_s.get(m.id, 0.0), 1)
+    # 探測器隨模組使用（每個時槽）/ detectors in use with their modules, per slot
+    det: dict[tuple[str, int], int] = {}
+    for (key, sl), n in per.items():
+        if key != "switch.switch":
+            det[(f"detectors.{key}", sl)] = n * per_module(key)
+    per.update(det)
     peak: dict[str, int] = {}
     for (key, _slot), n in per.items():
         peak[key] = max(peak.get(key, 0), n)
@@ -168,6 +176,8 @@ def _check_peak(peak: Mapping[str, int], inv: FBQCInventory) -> None:
     for key, n in peak.items():
         group, _, kind = key.partition(".")
         h = have.get(group, {}).get(kind, 0)
+        if group == "detectors" and n == 0:
+            continue
         if n > h:
             short.append(f"{key}: need {n} per slot, have {h}")
     if short:
@@ -353,7 +363,7 @@ def schedule_network(
                     m.c_terms,
                 )
             )
-    peak = _peak_modules(net, birth, fusion_t, time_s, slot_s)
+    peak = _peak_modules(net, birth, fusion_t, time_s, slot_s, inv.detectors_per_module)
     _check_peak(peak, inv)
     used: dict[str, int] = {}
     for (comp, _slot), n in slot_of.items():

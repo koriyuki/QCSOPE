@@ -20,6 +20,7 @@ import tempfile  # noqa: E402
 # 測試執行從空快取開始（xdist worker 繼承同一目錄，寫入為原子改名）。/ the channel disk cache goes to a
 # temporary directory during tests (workers share it; writes are atomic renames).
 os.environ.setdefault("QCSOPE_CACHE_DIR", tempfile.mkdtemp(prefix="qcsope-channel-cache-"))
+os.environ.setdefault("QCSOPE_RUNS_DIR", tempfile.mkdtemp(prefix="qcsope-runs-"))
 
 from pathlib import Path  # noqa: E402
 

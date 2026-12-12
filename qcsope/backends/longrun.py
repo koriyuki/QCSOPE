@@ -30,7 +30,7 @@ import json
 import math
 import os
 import time
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
@@ -40,16 +40,22 @@ from qcsope.engines.t1 import T1Engine, T1Result
 from qcsope.errors import BackendError
 from qcsope.frontend import LogicalIR, QuantumCircuit
 from qcsope.hardware import device_from_mapping
+from qcsope.hardware.overlays import Overlay
 from qcsope.results import Result
 from qcsope.rng import make_generator
 
 __all__ = [
     "JOB_SCHEMA",
     "PROGRESS_SCHEMA",
+    "RUN_CHUNK_SHOTS",
+    "job_document",
     "merge_t1_results",
     "read_progress",
     "resume",
+    "run_checkpointed",
+    "run_chunked",
     "run_resumable",
+    "runs_dir",
     "t1_from_json",
     "t1_to_json",
 ]
@@ -181,24 +187,34 @@ def _chunk_seed_rng(seed: int, c: int) -> Any:
 def _run_chunks(
     backend: Any,
     prog: MBQCProgram,
-    bundle: Path,
+    bundle: Path | None,
     job: Mapping[str, Any],
     progress: dict[str, Any],
     *,
     checkpoint_every_s: float,
     stop_after_chunks: int | None,
     t0: float,
+    make_bundle: Callable[[], Path] | None = None,
 ) -> Result | None:
+    """依序執行區塊；``bundle`` 為 None 時，第一次需要存檔才以 ``make_bundle()`` 建立（短的執行不寫檔）。
+    Run the chunks in order; with ``bundle=None`` the bundle is created by ``make_bundle()`` at the first
+    checkpoint (short runs write nothing)."""
     from qcsope.backends.fbqc import executable_pattern
 
     shots, chunk, seed, mode = int(job["shots"]), int(job["chunk_shots"]), int(job["seed"]), job["mode"]
     n_chunks = math.ceil(shots / chunk)
     parts = [t1_from_json(p) for p in progress["parts"]]
-    exe, _ = executable_pattern(prog, backend.realized)
+    exe, _ = executable_pattern(prog, backend.realized, backend.module_instruments())
     last_save = time.monotonic()
     ran = 0
+    where: list[Path] = [bundle] if bundle is not None else []
 
     def save(status: str) -> None:
+        if not where:
+            if make_bundle is None:
+                return
+            where.append(make_bundle())
+            _write_atomic(where[0] / "job.json", job)
         progress.update(
             status=status,
             chunks_done=len(parts),
@@ -206,7 +222,7 @@ def _run_chunks(
             shots_done=sum(p.shots for p in parts),
             updated=_now(),
         )
-        _write_atomic(bundle / "progress.json", progress)
+        _write_atomic(where[0] / "progress.json", progress)
 
     try:
         while len(parts) < n_chunks:
@@ -231,8 +247,11 @@ def _run_chunks(
     except KeyboardInterrupt:  # 存下已完成的區塊再離開 / keep finished chunks, then leave
         save("interrupted")
         raise
-    save("done")
+    if where:
+        save("done")
     res = backend.mbqc_result(prog, merge_t1_results(parts), seed, shots, mode, t0)
+    if where:
+        res.manifest["checkpoint_bundle"] = str(where[0])
     res.manifest.update(
         resumable=True,
         chunk_shots=chunk,
@@ -267,17 +286,11 @@ def run_resumable(
     Returns:
         完成時的 ``Result``；被停下時 None / the result, or None when stopped early.
     Raises:
-        BackendError: BACK-E003（shots 或區塊大小不合法、程式不是 MBQC、裝置帶 calibration）。
+        BackendError: BACK-E003（shots 或區塊大小不合法、程式不是 MBQC）。
     """
     if int(shots) <= 0 or int(chunk_shots) <= 0:
         raise BackendError(
             "BACK-E003", "shots 與 chunk_shots 必須為正", "shots and chunk_shots must be positive"
-        )
-    if backend._calibration:
-        raise BackendError(
-            "BACK-E003",
-            "可續跑的執行尚不支援 calibration overlay",
-            "resumable runs do not support calibration overlays yet",
         )
     opts = options or CompileOptions()
     prog = backend.compile(circuit, opts)
@@ -289,38 +302,10 @@ def run_resumable(
         )
     out = Path(bundle)
     out.mkdir(parents=True, exist_ok=True)
-    dev = backend.device
     run_seed = backend.seed if seed is None else int(seed)
-    job = {
-        "schema": JOB_SCHEMA,
-        "device_doc": dev._base_doc,
-        "device_base_dir": str(dev.path.parent) if dev.path is not None else None,
-        "preset": dev.preset,
-        "overrides": dict(dev.overrides),
-        "backend": {
-            "seed": backend.seed,
-            "fabrication": backend.fabrication,
-            "sampling": backend.sampling,
-            "env_batches": backend.env_batches,
-        },
-        "circuit": prog.logical_ir.to_json(),
-        "options": _options_json(opts),
-        "shots": int(shots),
-        "seed": run_seed,
-        "chunk_shots": int(chunk_shots),
-        "mode": backend.sampling_mode(prog, int(shots)),
-        "max_live": int(max_live),
-        "pir_sha256": hashlib.sha256(prog.physical_ir.dumps().encode("utf-8")).hexdigest(),
-        "created": _now(),
-    }
+    job = job_document(backend, prog, int(shots), run_seed, int(chunk_shots), int(max_live))
     _write_atomic(out / "job.json", job)
-    progress: dict[str, Any] = {
-        "schema": PROGRESS_SCHEMA,
-        "status": "running",
-        "chunks_total": math.ceil(int(shots) / int(chunk_shots)),
-        "chunks_done": 0,
-        "parts": [],
-    }
+    progress = _new_progress(job)
     _write_atomic(out / "progress.json", progress)
     every = backend.checkpoint_every_s if checkpoint_every_s is None else float(checkpoint_every_s)
     return _run_chunks(
@@ -333,6 +318,130 @@ def run_resumable(
         stop_after_chunks=stop_after_chunks,
         t0=time.perf_counter(),
     )
+
+
+def _overlay_json(ov: Overlay) -> dict[str, Any]:
+    return {
+        "layer": ov.layer,
+        "entries": dict(ov.entries),
+        "design_hash": ov.design_hash,
+        "applies_to_instance": ov.applies_to_instance,
+        "instance_id": ov.instance_id,
+        "lot": ov.lot,
+        "source": ov.source,
+        "extra": dict(ov.extra),
+    }
+
+
+def _overlay_from_json(doc: Mapping[str, Any]) -> Overlay:
+    return Overlay(**doc)
+
+
+def job_document(
+    backend: Any, prog: MBQCProgram, shots: int, seed: int, chunk_shots: int, max_live: int = 24
+) -> dict[str, Any]:
+    """``job.json``：重建工作所需的一切（含 calibration overlay）/ everything needed to rebuild the job
+    (calibration overlays included)."""
+    dev = backend.device
+    opts = prog.options if isinstance(prog.options, CompileOptions) else CompileOptions()
+    return {
+        "schema": JOB_SCHEMA,
+        "device_doc": dev._base_doc,
+        "device_base_dir": str(dev.path.parent) if dev.path is not None else None,
+        "preset": dev.preset,
+        "overrides": dict(dev.overrides),
+        "backend": {
+            "seed": backend.seed,
+            "fabrication": backend.fabrication,
+            "sampling": backend.sampling,
+            "env_batches": backend.env_batches,
+            # 模擬實體與控制模型的 calibration（SPEC-ENG-016）/ calibration of the simulated instance
+            # and of the control model
+            "calibration": [_overlay_json(ov) for ov in backend._calibration],
+            "model_calibration": [_overlay_json(ov) for ov in backend._model_calibration],
+        },
+        "circuit": prog.logical_ir.to_json(),
+        "options": _options_json(opts),
+        "shots": int(shots),
+        "seed": int(seed),
+        "chunk_shots": int(chunk_shots),
+        "mode": backend.sampling_mode(prog, int(shots)),
+        "max_live": int(max_live),
+        "pir_sha256": hashlib.sha256(prog.physical_ir.dumps().encode("utf-8")).hexdigest(),
+        "created": _now(),
+    }
+
+
+def _new_progress(job: Mapping[str, Any]) -> dict[str, Any]:
+    return {
+        "schema": PROGRESS_SCHEMA,
+        "status": "running",
+        "chunks_total": math.ceil(int(job["shots"]) / int(job["chunk_shots"])),
+        "chunks_done": 0,
+        "parts": [],
+    }
+
+
+def runs_dir() -> Path:
+    """``VirtualBackend.run()`` 的檢查點目錄：``$QCSOPE_RUNS_DIR``，未設定時 ``~/.qcsope/runs`` /
+    checkpoint directory of ``VirtualBackend.run()``."""
+    env = os.environ.get("QCSOPE_RUNS_DIR")
+    return Path(env) if env else Path.home() / ".qcsope" / "runs"
+
+
+#: ``VirtualBackend.run()`` 的區塊大小 / chunk size of ``VirtualBackend.run()``
+RUN_CHUNK_SHOTS = 64
+
+
+def run_chunked(exe: Any, shots: int, seed: int, mode: str, max_live: int = 24) -> T1Result:
+    """不存檔的區塊執行（與 :func:`run_checkpointed` 相同的串流；``ExecutionSettings`` 的執行用）。
+    Chunked execution without checkpoints (the streams of :func:`run_checkpointed`; used for runs with
+    ``ExecutionSettings``)."""
+    parts = []
+    for c in range(math.ceil(int(shots) / RUN_CHUNK_SHOTS)):
+        n = min(RUN_CHUNK_SHOTS, int(shots) - c * RUN_CHUNK_SHOTS)
+        eng = T1Engine(int(max_live), _chunk_seed_rng(int(seed), c))
+        parts.append(
+            eng.run_pattern(
+                exe, n, condition_on_heralds=mode == "fusions", condition_on_fusions=mode == "fusions"
+            )
+        )
+    return merge_t1_results(parts)
+
+
+def run_checkpointed(
+    backend: Any, prog: MBQCProgram, shots: int, seed: int, t0: float, max_live: int = 24
+) -> Result:
+    """``VirtualBackend.run()`` 的 T1 執行：與 :func:`run_resumable` 相同的區塊串流；執行超過
+    ``checkpoint_every_s`` 時才在 :func:`runs_dir` 建立 bundle 並每隔 ``checkpoint_every_s`` 存檔，
+    中斷後可 ``qcsope resume <bundle>``（spec §12.2）。
+    T1 execution of ``VirtualBackend.run()``: the chunk streams of :func:`run_resumable`; once the run
+    outlasts ``checkpoint_every_s`` a bundle is created under :func:`runs_dir` and written every
+    ``checkpoint_every_s``, so an interrupted run can be resumed (spec §12.2)."""
+    job = job_document(backend, prog, shots, seed, RUN_CHUNK_SHOTS, max_live)
+    key = hashlib.sha256(
+        json.dumps({k: v for k, v in job.items() if k != "created"}, sort_keys=True, default=str).encode()
+    ).hexdigest()[:16]
+
+    def make_bundle() -> Path:
+        stamp = _dt.datetime.now(_dt.UTC).strftime("%Y%m%dT%H%M%SZ")
+        out = runs_dir() / f"{stamp}-{prog.logical_ir.name or 'run'}-{key}"
+        out.mkdir(parents=True, exist_ok=True)
+        return out
+
+    res = _run_chunks(
+        backend,
+        prog,
+        None,
+        job,
+        _new_progress(job),
+        checkpoint_every_s=float(backend.checkpoint_every_s),
+        stop_after_chunks=None,
+        t0=t0,
+        make_bundle=make_bundle,
+    )
+    assert res is not None
+    return res
 
 
 def resume(
@@ -369,7 +478,9 @@ def resume(
         env_batches=int(b["env_batches"]),
         fabrication=b["fabrication"],
         sampling=b["sampling"],
+        calibration=[_overlay_from_json(o) for o in b.get("calibration", [])],
     )
+    backend._model_calibration = tuple(_overlay_from_json(o) for o in b.get("model_calibration", []))
     opts = CompileOptions(**job["options"])
     prog = backend.compile(LogicalIR.from_json(job["circuit"]), opts)
     sha = hashlib.sha256(prog.physical_ir.dumps().encode("utf-8")).hexdigest()

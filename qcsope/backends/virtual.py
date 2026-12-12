@@ -122,8 +122,10 @@ class VirtualBackend(QuantumBackend):
             （結果帶權重）；``"auto"``（預設）在預期接受 shot 數少於 50 時用 ``"fusions"`` / T1
             sampling: direct, importance sampling of heralds and fusion success (weighted results), or
             automatic (importance sampling when fewer than 50 accepted shots are expected).
-        checkpoint_every_s: 可續跑執行（:func:`~qcsope.backends.longrun.run_resumable`）的存檔間隔 /
-            checkpoint interval of resumable runs.
+        checkpoint_every_s: T1 執行的存檔間隔：``run()`` 超過此時間時在 ``$QCSOPE_RUNS_DIR``（預設
+            ``~/.qcsope/runs``）建立可 ``qcsope resume`` 的 bundle 並定期存檔；
+            :func:`~qcsope.backends.longrun.run_resumable` 也用它 / checkpoint interval of T1 runs:
+            once ``run()`` outlasts it, a resumable bundle is written under ``$QCSOPE_RUNS_DIR``.
         qec: ``tier="T3"`` 的 QEC 選項（預設 ``QECOptions()``，d = 3）/ QEC options of ``tier="T3"``.
         logical_error_model: 直接使用的 :class:`~qcsope.logical.LogicalErrorModel`（例如理想極限），
             不由裝置推導 / a logical error model to use instead of deriving one (e.g. the ideal limit).
@@ -393,13 +395,15 @@ class VirtualBackend(QuantumBackend):
         run_seed = self.seed if seed is None else int(seed)
         mode = self.sampling_mode(prog, shots)
         if settings is None:
-            res = self.run_t1(prog, shots, run_seed, condition_on_fusions=mode == "fusions")
-            return Job(self.mbqc_result(prog, res, run_seed, shots, mode, t0))
+            # 區塊串流；超過 checkpoint_every_s 時寫入可續跑的 bundle（spec §12.2，SPEC-ENG-016）/ chunk
+            # streams; a resumable bundle is written once the run outlasts checkpoint_every_s
+            from qcsope.backends.longrun import run_checkpointed
+
+            return Job(run_checkpointed(self, prog, shots, run_seed, t0))
         # ExecutionSettings 必須作用在 T1 上，不可靜默丟棄（SPEC-EXP-004）/ the settings must act on
         # T1, never be dropped silently (SPEC-EXP-004)
         from qcsope.backends.fbqc import executable_pattern
         from qcsope.compiler.modules import ModuleInstruments
-        from qcsope.engines.t1 import T1Engine
 
         unsupported = []
         if settings.fidelity:
@@ -420,13 +424,10 @@ class VirtualBackend(QuantumBackend):
             else self.module_instruments()
         )
         exe, _ = executable_pattern(prog, rd, mi, environment=settings.environment)
-        rng = make_generator(run_seed, (8,))
-        res = T1Engine(24, rng).run_pattern(
-            exe,
-            int(shots),
-            condition_on_heralds=mode == "fusions",
-            condition_on_fusions=mode == "fusions",
-        )
+        # 與不帶 settings 的 run() 相同的區塊串流 / the chunk streams of run() without settings
+        from qcsope.backends.longrun import run_chunked
+
+        res = run_chunked(exe, int(shots), run_seed, mode)
         out = self.mbqc_result(prog, res, run_seed, shots, mode, t0)
         man = dict(out.manifest)
         man["execution_settings"] = {

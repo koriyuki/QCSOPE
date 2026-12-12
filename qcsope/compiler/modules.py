@@ -21,7 +21,7 @@ Control synthesis always uses the control system's model (``known``); instrument
 from __future__ import annotations
 
 import math
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from typing import Any
 
@@ -39,6 +39,7 @@ from qcsope.channels.primitives import (
     instrument_interpolation_error,
     preparation_interpolation_error,
 )
+from qcsope.compiler.layout import _DETECTOR_TYPES as DETECTOR_TYPES
 from qcsope.compiler.layout import _SOURCE_TYPES
 from qcsope.compiler.synthesis import synthesize_eo_pm, synthesize_mzi
 from qcsope.errors import CompileError, PhysicsError
@@ -90,15 +91,27 @@ class FBQCInventory:
     delay_lines: tuple[DelayLine, ...]
     feedforward: Mapping[str, tuple[str, str]]
     generator_config: Mapping[str, Mapping[str, Any]] = field(default_factory=dict)
+    #: 每種模組（``generators.<kind>`` 等）：每份需要的探測器數，與探測器齊全的可用份數 / per module
+    #: kind: detectors each copy needs, and the copies whose prototype has all of them.
+    detectors: Mapping[str, tuple[int, int]] = field(default_factory=dict)
 
     def counts(self) -> dict[str, dict[str, int]]:
-        """資源檢查用的數量表 / counts for :func:`~qcsope.compiler.fusion.check_resources`."""
-        return {
+        """資源檢查用的數量表 / counts for :func:`~qcsope.compiler.fusion.check_resources`.
+
+        ``detectors.<模組>`` = 可用份數 × 每份的探測器數；缺探測器的原型不能量測，其副本不計 /
+        usable copies × detectors per copy; copies of a prototype missing a detector cannot read out."""
+        out = {
             "generators": {k: n for k, (_, n) in self.generators.items()},
             "fusion": {k: n for k, (_, n) in self.fusion.items()},
             "measurement": {k: n for k, (_, n) in self.measurement.items()},
             "switch": {"switch": self.switch[1] if self.switch else 0},
         }
+        out["detectors"] = {key: need * usable for key, (need, usable) in self.detectors.items()}
+        return out
+
+    def detectors_per_module(self, key: str) -> int:
+        """一份 ``key`` 模組需要的探測器數 / detectors one copy of module ``key`` needs."""
+        return self.detectors[key][0] if key in self.detectors else 0
 
 
 def inventory(rd: RealizedDevice) -> FBQCInventory:
@@ -154,7 +167,43 @@ def inventory(rd: RealizedDevice) -> FBQCInventory:
         tuple(sorted(lines, key=lambda x: x.length_m)),
         ff,
         gen_cfg,
+        _detector_inventory(rd, gens, fus, meas),
     )
+
+
+def _primitive_detectors(prim: str) -> tuple[str, ...]:
+    """基元的讀數探測器，含 boosted fusion 輔助態產生器的預告探測器 / the primitive's detectors, plus the
+    herald detectors of a boosted fusion's ancilla generator."""
+    ref = P1_PRIMITIVES[prim]
+    extra = P1_PRIMITIVES[ref.ancilla_state].detectors if ref.ancilla_state in P1_PRIMITIVES else ()
+    return (*ref.detectors, *extra)
+
+
+def _detector_inventory(
+    rd: RealizedDevice,
+    gens: Mapping[str, tuple[str, int]],
+    fus: Mapping[str, tuple[str, int]],
+    meas: Mapping[str, tuple[tuple[str, ...], int]],
+) -> dict[str, tuple[int, int]]:
+    """每種模組：每份需要的探測器數與探測器齊全的可用份數（COMP-E030，spec §10.5）。
+    Per module kind: detectors per copy and the usable copies with complete detectors (COMP-E030)."""
+    comps = rd.device.components
+
+    def complete(ids: Sequence[str]) -> bool:
+        return all(c in comps and comps[c].type in DETECTOR_TYPES for c in ids)
+
+    out: dict[str, tuple[int, int]] = {}
+    for group, table in (("generators", gens), ("fusion", fus)):
+        for kind, (prim, n) in table.items():
+            if prim in P1_PRIMITIVES:  # plugin 產生器自行管理探測器 / plugins manage their own
+                dets = _primitive_detectors(prim)
+                out[f"{group}.{kind}"] = (len(dets), n if complete(dets) else 0)
+    for kind, (protos, n) in meas.items():
+        # 副本依序輪流使用所有原型，任一原型缺探測器即無法排程 / copies cycle through every prototype,
+        # so one prototype with a missing detector makes the kind unusable
+        ok = all(complete((f"{p}_d0", f"{p}_d1")) for p in protos)
+        out[f"measurement.{kind}"] = (2, n if ok else 0)
+    return out
 
 
 def _opt(rd: RealizedDevice, path: str, default: float = 0.0) -> float:
@@ -246,11 +295,11 @@ class ModuleInstruments:
                     found.add(str(src))
                 else:
                     found.update(c for c, comp in comps.items() if comp.type in _SOURCE_TYPES)
-            else:
-                found.add(P1_PRIMITIVES[prim].source)
+            elif P1_PRIMITIVES[prim].source is not None:
+                found.add(str(P1_PRIMITIVES[prim].source))
         for prim, _ in self.inv.fusion.values():
             ref = P1_PRIMITIVES[prim]
-            if ref.ancillas:
+            if ref.ancillas and ref.source is not None:
                 found.add(ref.source)
         missing = sorted(c for c in found if c not in comps)
         if missing:

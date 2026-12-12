@@ -1,0 +1,118 @@
+"""頂層 ``compile()``（spec §10.1）：依 ``CompileOptions`` 與裝置選擇路線，回傳保留所有中間 IR 的程式。
+
+Top-level ``compile()`` (spec §10.1): picks the route from ``CompileOptions`` and the device and returns
+a program that keeps every intermediate IR for inspection.
+
+路線 / routes:
+
+* 單 qubit 電路（``route`` 不是 ``mbqc``）：直接路線 P1–P6（:func:`compile_circuit`）。
+  Single-qubit circuits (unless ``route="mbqc"``): the direct route.
+* 多 qubit 電路：``entangling_route="fbqc"`` → FBQC（:func:`compile_mbqc`；裝置沒有 fbqc 區塊但有
+  ``gate_model`` 時同 ``VirtualBackend`` 走 postselected CZ）；``"postselected_cz"`` →
+  :func:`compile_postselected`；``"auto"`` → 裝置上可行的路線都編譯，取已知模型預測的 shot 成功率最高者
+  （相同時取 FBQC）。
+  Multi-qubit circuits: FBQC, post-selected CZ, or ``"auto"``: every route the device offers is
+  compiled and the one with the highest predicted shot success (known model) wins (FBQC on ties).
+"""
+
+from __future__ import annotations
+
+from collections.abc import Mapping
+
+from qcsope.compiler.compile import CompiledProgram, CompileOptions, compile_circuit
+from qcsope.compiler.linear_optics import PostselectedProgram, compile_postselected
+from qcsope.compiler.mbqc import MBQCProgram, compile_mbqc
+from qcsope.errors import CompileError
+from qcsope.frontend import LogicalIR, QuantumCircuit
+from qcsope.hardware import RealizedDevice
+
+__all__ = ["AnyProgram", "compile", "predicted_success"]
+
+AnyProgram = CompiledProgram | MBQCProgram | PostselectedProgram
+
+#: 多 qubit 閘 / multi-qubit gates
+_MULTI = frozenset({"cx", "cz", "ccx", "ccz", "swap", "cswap"})
+
+
+def _is_multi(ir: LogicalIR) -> bool:
+    return ir.n_qubits > 1 or any(op.name in _MULTI for op in ir.ops)
+
+
+def predicted_success(prog: AnyProgram) -> float:
+    """已知模型預測的 shot 成功率 / shot success predicted by the known model.
+
+    FBQC：排程後的成功率；postselected CZ：各 CZ 層預測符合機率（對基底態平均）的乘積；直接路線：1。
+    FBQC: the scheduled success; post-selected CZ: product over CZ layers of the predicted coincidence
+    probability averaged over basis states; direct route: 1.
+    """
+    if isinstance(prog, MBQCProgram):
+        return float(prog.predicted_shot_success)
+    if isinstance(prog, PostselectedProgram):
+        out = 1.0
+        for layer in prog.layers:
+            if layer.kind == "cz" and layer.predicted_success:
+                out *= sum(layer.predicted_success) / len(layer.predicted_success)
+        return out
+    return 1.0
+
+
+def compile(
+    circuit: QuantumCircuit | LogicalIR,
+    device: RealizedDevice,
+    options: CompileOptions | None = None,
+) -> AnyProgram:
+    """編譯電路（只用 ``device`` 的已知模型）/ compile a circuit with the device's known model.
+
+    Raises:
+        CompileError: COMP-E010（非光量子架構請用該架構的後端）、COMP-E020（沒有可行路線）及各路線的錯誤 /
+            non-photonic architecture, no feasible route, and each route's own errors.
+    """
+    opts = options or CompileOptions()
+    raw_dev = device.device.raw.get("device") or {}
+    arch = str(raw_dev.get("architecture", "photonic"))
+    if arch != "photonic":
+        raise CompileError(
+            "COMP-E010",
+            f"{arch} 架構由其 plugin 的路徑產生器編譯",
+            f"the {arch} architecture is compiled by its plug-in path generator",
+            "使用 VirtualBackend(device).compile(circuit)",
+            "use VirtualBackend(device).compile(circuit)",
+        )
+    known = device.known()
+    ir = circuit.to_ir() if isinstance(circuit, QuantumCircuit) else circuit
+    has_fbqc = isinstance(known.device.raw.get("fbqc"), Mapping)
+    has_gate_model = isinstance(known.device.raw.get("gate_model"), Mapping)
+    if opts.entangling_route == "postselected_cz":
+        return compile_postselected(ir, known, opts)
+    if opts.route == "direct" or (opts.route == "auto" and not _is_multi(ir)):
+        return compile_circuit(ir, known, opts)
+    if opts.route == "mbqc":
+        return compile_mbqc(ir, known, opts)
+    if opts.entangling_route == "fbqc":
+        # 與 VirtualBackend.compile 一致：沒有 fbqc 區塊但有 gate_model 的晶片走 postselected CZ /
+        # as VirtualBackend.compile: chips with a gate_model block and no fbqc block use post-selected CZ
+        if not has_fbqc and has_gate_model:
+            return compile_postselected(ir, known, opts)
+        return compile_mbqc(ir, known, opts)
+    # entangling_route == "auto"：比較裝置上可行的路線 / compare the routes the device offers
+    candidates: list[AnyProgram] = []
+    errors: list[CompileError] = []
+    for available, build in (
+        (has_fbqc, compile_mbqc),
+        (has_gate_model, compile_postselected),
+    ):
+        if not available:
+            continue
+        try:
+            candidates.append(build(ir, known, opts))
+        except CompileError as e:
+            errors.append(e)
+    if not candidates:
+        if errors:
+            raise errors[0]
+        raise CompileError(
+            "COMP-E020",
+            "裝置既沒有 fbqc 也沒有 gate_model 區塊，多 qubit 電路沒有可行路線",
+            "the device has neither an fbqc nor a gate_model block, so multi-qubit circuits have no route",
+        )
+    return max(candidates, key=lambda p: (predicted_success(p), isinstance(p, MBQCProgram)))

@@ -144,10 +144,12 @@ Compiler (spec §10): circuit → Physical IR. Single-qubit circuits take the di
 | `PhysicalIR(…)` | class | Physical IR 程式 / a Physical IR program. |
 | `PostselectedProgram(…)` | class | 編譯後的 postselected CZ 程式 / a compiled post-selected CZ program. |
 | `QECOptions(…)` | class | 有 QEC 執行（T3）的選項（spec §10.1、§15；CP12）/ options for runs with QEC (T3). |
+| `compile(…)` | function | 編譯電路（只用 ``device`` 的已知模型）/ compile a circuit with the device's known model. |
 | `compile_circuit(…)` | function | 編譯單 qubit 電路（依序執行 :data:`DIRECT_PASSES`）/ compile a single-qubit circuit. |
 | `compile_mbqc(…)` | function | 以 FBQC 路線編譯 / compile via the FBQC route. |
 | `compile_measurement(…)` | function | 量測基元 dr_measure / pol_measure(θ, φ)：bit 0 對應輸入態 \|ψ(θ, φ)⟩（spec §9.4）。 Measurement primitive: bit 0 corresponds to the input state \|ψ(θ, φ)⟩. |
 | `compile_postselected(…)` | function | 編譯到 postselected CZ 晶片（只用控制系統的已知模型）/ compile onto the post-selected CZ chip. |
+| `predicted_success(prog: 'AnyProgram') -> 'float'` | function | 已知模型預測的 shot 成功率 / shot success predicted by the known model. |
 | `run_passes(…)` | function | 依序執行 ``passes`` / run ``passes`` in order. |
 | `validate_pir_against_device(pir: 'PhysicalIR', device: 'Device') -> 'None'` | function | 檢查每個 target 存在、每個值在致動器範圍內、device hash 相符。 Check that every target exists, every value is within actuator range and the device hash matches. |
 
@@ -156,6 +158,7 @@ Compiler (spec §10): circuit → Physical IR. Single-qubit circuits take the di
 - `qcsope.compiler.angles` — 單 qubit 旋轉的角度代數（四元數），供 P2 分解使用（spec §10.3）。
 - `qcsope.compiler.compile` — 編譯管線（spec §10.1）的 CP3 版本：單 qubit 電路 → Physical IR。
 - `qcsope.compiler.dialects` — PIR 方言與架構專屬路徑產生器（spec §5.5、§10.6、§11；CP15）。
+- `qcsope.compiler.entry` — 頂層 ``compile()``（spec §10.1）：依 ``CompileOptions`` 與裝置選擇路線，回傳保留所有中間 IR 的程式。
 - `qcsope.compiler.fusion` — P4：fusion 網路——以 GHZ-3 資源態與 type-II fusion 建構 MBQC 圖態（spec §10.5）。
 - `qcsope.compiler.layout` — 找出裝置上單一 qubit 的物理實作（P4.5 的 CP3 子集）。
 - `qcsope.compiler.linear_optics` — 閘模型線性光學路線：Ralph postselected CZ（spec §10.1 ``entangling_route = "postselected_cz"``，CP14）。
