@@ -42,7 +42,8 @@ def test_spec_eng_015_boosted_fusion_uses_a_bell_pair_ancilla() -> None:
     assert prim.n_photons == 4  # 2 個輸入 + Bell 對的 2 個光子 / two inputs + the pair's two photons
     assert len(prim.detectors) == 8
     evl = P1_PRIMITIVES["fusion_II_boosted_evl"]
-    assert evl.ancilla_state is None and evl.n_photons == 6
+    assert evl.ancilla_state is None
+    assert evl.n_photons == 6
 
 
 @pytest.mark.parametrize("name", ["fusion_II_boosted", "fusion_II_boosted_evl"])

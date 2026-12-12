@@ -19,8 +19,11 @@ instrument:
    錯誤（GHZ 基底 twirl）→ 結果翻轉（XOR 合成）/ a photon lost before the fusion erases both outcomes;
    resource-state Pauli errors flip outcomes (XOR composition).
 
-(2,2) Shor 編碼 fusion（附錄 B2）由 4 個物理 fusion 的精確列舉得到 / the (2,2)-Shor encoded fusion is
-an exact enumeration over its 4 physical fusions (:func:`encoded22`).
+(2,2) Shor 編碼 fusion（附錄 B2，spec §9.4 ``encoded_fusion_22``）由 4 個物理 fusion instrument 在編碼
+邏輯 Bell 態上直接組合（:func:`encoded_fusion_22`，T1 密度矩陣分支）；只有古典聯合分佈時退回 4 個物理
+結果的列舉（:func:`encoded22`）/ the (2,2)-Shor encoded fusion composes the 4 physical fusion
+instruments on encoded logical Bell states (density-matrix branching); with only a classical joint
+it falls back to the enumeration over the 4 physical outcomes.
 
 相關錯誤（§7.16）以 :class:`CorrelatedErrorGroup` 表示，抽樣時按群組進行；邊際 ``p_erase``/``p_flip``
 只用於解碼器權重 / correlated errors are sampled per group; the marginals only weight the decoder.
@@ -49,9 +52,11 @@ __all__ = [
     "OK",
     "CorrelatedErrorGroup",
     "EdgeErrorModel",
+    "EncodedFusion22",
     "FusionOutcomeModel",
     "LatticeErrorModel",
     "encoded22",
+    "encoded_fusion_22",
     "fusion_outcome_model",
     "ghz_qubit_pauli_rates",
     "lattice_error_model",
@@ -76,6 +81,10 @@ class FusionOutcomeModel:
     joint: NDArray[np.float64]
     name: str = "fusion"
     trace: tuple[ApproximationStep, ...] = ()
+    # 推導此分佈的物理 fusion instrument（編碼 fusion 以它直接組合）/ the physical fusion instrument
+    # this joint was derived from (the encoded fusion is composed from it)
+    instrument: Instrument | None = field(default=None, compare=False, repr=False)
+    randomize_failure_basis: bool = True
 
     def __post_init__(self) -> None:
         j = np.asarray(self.joint, dtype=np.float64)
@@ -194,7 +203,13 @@ def fusion_outcome_model(
             ),
         ),
     )
-    return FusionOutcomeModel(j, name=getattr(instr, "name", "") or "fusion", trace=steps)
+    return FusionOutcomeModel(
+        j,
+        name=getattr(instr, "name", "") or "fusion",
+        trace=steps,
+        instrument=instr,
+        randomize_failure_basis=randomize_failure_basis,
+    )
 
 
 def ghz_qubit_pauli_rates(prep: PreparationInstrument) -> tuple[float, float, float]:
@@ -291,6 +306,164 @@ def encoded22(phys: FusionOutcomeModel) -> FusionOutcomeModel:
         justification="exact enumeration over the 4 physical fusions (Bartolucci 2023 App. B2)",
     )
     return FusionOutcomeModel(out / out.sum(), name=f"encoded22({phys.name})", trace=(*phys.trace, step))
+
+
+# ------------------------------------------------------------------------- encoded fusion from T1
+_S2 = 1.0 / np.sqrt(2.0)
+_H2 = np.kron(np.array([[1.0, 1.0], [1.0, -1.0]]) * _S2, np.array([[1.0, 1.0], [1.0, -1.0]]) * _S2)
+_PAULI = (
+    np.eye(2, dtype=np.complex128),
+    np.array([[0, 1], [1, 0]], dtype=np.complex128),
+    np.array([[0, -1j], [1j, 0]], dtype=np.complex128),
+    np.diag([1.0, -1.0]).astype(np.complex128),
+)
+
+
+def _record_of(label: str) -> tuple[int, int]:
+    """物理 fusion outcome → (XX 值或 ERASE, ZZ 值或 ERASE) / physical outcome → classical record."""
+    if label.startswith("success_xx"):
+        return int(label[10]), int(label[-1])
+    if label.startswith("fail_z") and len(label) == 8 and label[-2:].isdigit():
+        return ERASE, int(label[-2]) ^ int(label[-1])  # fail_zab：量到 Z_a、Z_b / measured Z_a, Z_b
+    if label in ("fail_zz0", "fail_zz1"):
+        return ERASE, int(label[-1])
+    return ERASE, ERASE  # erased、invalid、無法解讀的 fail / erased, invalid, uninterpretable fail
+
+
+def _record_effects(instr: Instrument, randomize: bool) -> NDArray[np.complex128]:
+    """每個古典記錄（3·x + z）的 effect E_r = Σ K†K（4×4）；隨機失敗基底時一半以 H⊗H 旋轉並交換
+    XX/ZZ 角色 / per-record effects; with a randomized failure basis half the fusions run in the
+    H⊗H-rotated basis with the XX/ZZ roles swapped."""
+    eff = np.zeros((9, 4, 4), dtype=np.complex128)
+    w = 0.5 if randomize else 1.0
+    for label, ks in instr.outcomes.items():
+        e = sum((k.conj().T @ k for k in ks), np.zeros((4, 4), dtype=np.complex128))
+        x, z = _record_of(label)
+        eff[3 * x + z] += w * e
+        if randomize:
+            eff[3 * z + x] += w * (_H2 @ e @ _H2)  # H⊗H 旋轉後 XX ↔ ZZ / roles swap after H⊗H
+    return eff
+
+
+def _encoded_basis() -> NDArray[np.complex128]:
+    """(2,2) Shor 碼的 |0̄⟩、|1̄⟩（區塊 (1,2)、(3,4)；Z̄ = Z1Z3、X̄ = X1X2）/ the code words."""
+    v = np.zeros((2, 16), dtype=np.complex128)
+    v[0, [0b0000, 0b1111]] = _S2
+    v[1, [0b0011, 0b1100]] = _S2
+    return v
+
+
+@dataclass(frozen=True, slots=True)
+class EncodedFusion22:
+    """編碼 fusion 的無損耗記錄分佈 P0[輸入, r1, r2, r3, r4]（r = 3·XX + ZZ）/ loss-free record
+    distribution per logical Bell input; photon loss is applied classically afterwards (a lost
+    photon's fusion records (ERASE, ERASE) and its qubits are traced out, i.e. its records are
+    marginalised, which is exact)."""
+
+    p0: NDArray[np.float64]  # [4, 9, 9, 9, 9]
+    name: str
+
+    def joint(self, eta_pair: tuple[float, float] = (1.0, 1.0)) -> NDArray[np.float64]:
+        """編碼 fusion 的 (X̄X̄, Z̄Z̄) 聯合分佈（OK/FLIP/ERASE；對四個邏輯 Bell 輸入平均）/ joint
+        distribution of the encoded (X̄X̄, Z̄Z̄) outcomes, averaged over the logical Bell inputs."""
+        keep = float(eta_pair[0]) * float(eta_pair[1])
+        p = self.p0
+        for ax in range(1, 5):
+            lost = p.sum(axis=ax, keepdims=True)
+            pad = np.zeros_like(p)
+            idx = [slice(None)] * 5
+            idx[ax] = slice(8, 9)  # 記錄 (ERASE, ERASE) = 3·2 + 2 / record (ERASE, ERASE)
+            pad[tuple(idx)] = lost
+            p = keep * p + (1.0 - keep) * pad
+        combos = np.array(list(itertools.product(range(9), repeat=4)), dtype=np.int64)
+        xx, zz = combos // 3, combos % 3
+        x_l = _merge(_pair(xx[:, 0], xx[:, 1]), _pair(xx[:, 2], xx[:, 3]))
+        b1, b2 = _merge(zz[:, 0], zz[:, 1]), _merge(zz[:, 2], zz[:, 3])
+        z_l = np.where((b1 == ERASE) | (b2 == ERASE), ERASE, (b1 ^ b2) & 1)
+        out = np.zeros((3, 3))
+        for i, (bx, bz) in enumerate(itertools.product((0, 1), repeat=2)):
+            w = p[i].reshape(-1)
+            sx = np.where(x_l == ERASE, ERASE, x_l ^ bx)
+            sz = np.where(z_l == ERASE, ERASE, z_l ^ bz)
+            np.add.at(out, (sx, sz), 0.25 * w)
+        return out / out.sum()
+
+
+def _pair(a: NDArray[np.int64], b: NDArray[np.int64]) -> NDArray[np.int64]:
+    ok = (a != ERASE) & (b != ERASE)
+    return np.where(ok, (a ^ b) & 1, ERASE)
+
+
+def _merge(u: NDArray[np.int64], v: NDArray[np.int64]) -> NDArray[np.int64]:
+    """兩個等價的估計：一致取值、不一致 erasure、缺一取另一個 / combine two redundant estimates."""
+    both = (u != ERASE) & (v != ERASE)
+    out = np.where(u != ERASE, u, v)
+    return np.where(both & (u != v), ERASE, out)
+
+
+def encoded_fusion_22(
+    instr: Instrument,
+    prep_pauli: tuple[float, float, float] = (0.0, 0.0, 0.0),
+    *,
+    randomize_failure_basis: bool = True,
+) -> EncodedFusion22:
+    """以物理 fusion instrument 組合 (2,2) Shor 編碼 fusion（spec §9.4 ``encoded_fusion_22``）。
+
+    兩個編碼 qubit（各 4 個光子）在四個邏輯 Bell 態之一；每個光子先經資源態製備的 Pauli 通道
+    （``prep_pauli``），再由 4 個物理 fusion（第 i 個作用在兩個編碼 qubit 的第 i 個光子）依序作用。
+    以密度矩陣對每個 fusion 的古典記錄分支（同記錄的 outcome 合併），得到記錄的精確聯合分佈；
+    保留 instrument 的相干誤差與 fusion 之間的關聯（不先 twirl）。
+    Compose the (2,2)-Shor encoded fusion from the physical fusion instrument: the two encoded qubits
+    start in one of the four logical Bell states, each photon passes the preparation Pauli channel, and
+    the 4 physical fusions act in turn; density-matrix branching over each fusion's classical record
+    gives the exact joint record distribution, keeping the instrument's coherent errors and the
+    correlations between fusions (no twirl first).
+    """
+    eff = _record_effects(instr, randomize_failure_basis)
+    code = _encoded_basis()
+    p_ch = (1.0 - sum(prep_pauli), *prep_pauli)
+    p0 = np.zeros((4, 9, 9, 9, 9))
+    for i, (bx, bz) in enumerate(itertools.product((0, 1), repeat=2)):
+        # |Φ̄(bx, bz)⟩ = (|0̄, bz⟩ + (−1)^bx |1̄, 1 ⊕ bz⟩)/√2（XX = (−1)^bx、ZZ = (−1)^bz）
+        psi = _S2 * (np.kron(code[0], code[bz]) + (-1) ** bx * np.kron(code[1], code[1 ^ bz]))
+        rho = np.outer(psi, psi.conj()).reshape((2,) * 16)
+        for q in range(8):
+            if p_ch[0] < 1.0:
+                acc = np.zeros_like(rho)
+                for w, pm in zip(p_ch, _PAULI, strict=True):
+                    if w > 0:
+                        t = np.tensordot(pm, rho, axes=(1, q))
+                        t = np.moveaxis(t, 0, q)
+                        t = np.tensordot(t, pm.conj().T, axes=(8 + q, 0))
+                        acc += w * np.moveaxis(t, -1, 8 + q)
+                rho = acc
+        # 軸順序：a1..a4、b1..b4（ket），再 bra；fusion k 作用在 (a_k, b_k) / fusion k on (a_k, b_k)
+        states: dict[tuple[int, ...], NDArray[np.complex128]] = {(): rho}
+        for _k in range(4):
+            nxt: dict[tuple[int, ...], NDArray[np.complex128]] = {}
+            for rec, st in states.items():
+                n = st.ndim // 2
+                a, b = 0, n // 2  # 剩下的 a 光子在前、b 光子在後；每次取第一個 / first remaining a and b
+                # 把 (a, b) ket 與 bra 軸移到最前 / move the fused ket and bra axes to the front
+                order = [a, b, n + a, n + b] + [x for x in range(2 * n) if x not in (a, b, n + a, n + b)]
+                t = np.transpose(st, order)
+                t = t.reshape(4, 4, *t.shape[4:])
+                for r in range(9):
+                    e = eff[r]
+                    if not np.any(e):
+                        continue
+                    post = np.einsum("ji,ij...->...", e, t)
+                    pr = (
+                        float(np.real(np.trace(post.reshape(2 ** (n - 2), -1))))
+                        if n > 2
+                        else float(post.real)
+                    )
+                    if pr > 1e-15:
+                        nxt[(*rec, r)] = post
+            states = nxt
+        for rec, val in states.items():
+            p0[(i, *rec)] = max(float(np.real(val)), 0.0)
+    return EncodedFusion22(p0, f"encoded_fusion_22({getattr(instr, 'name', '') or 'fusion'})")
 
 
 # ------------------------------------------------------------------------------- edge-level models
@@ -600,7 +773,34 @@ def lattice_error_model(
     uniq, inv = np.unique(etas, axis=0, return_inverse=True)
     joints = []
     steps = list(fusion.trace)
+    composed = (
+        encoded_fusion_22(
+            fusion.instrument, prep_pauli, randomize_failure_basis=fusion.randomize_failure_basis
+        )
+        if lattice.resource == "ring6_encoded22" and fusion.instrument is not None
+        else None
+    )
+    if composed is not None:
+        # 編碼 fusion 直接由物理 instrument 組合，不經 twirl：取代物理層的 twirl 步驟 / composed from
+        # the physical instrument without a twirl, replacing the physical-level twirl step
+        steps = [
+            ApproximationStep(
+                "T1",
+                "T2",
+                "encoded_fusion_22",
+                ("coherent_error_components",),
+                justification=(
+                    "4 physical fusion instruments composed exactly on (2,2)-Shor-encoded logical Bell states "
+                    "(density-matrix branching, randomized failure basis); the encoded (XX, ZZ) record is then "
+                    "reduced to OK/FLIP/ERASE"
+                ),
+            )
+        ]
     for k, row in enumerate(uniq):
+        if composed is not None:
+            enc_j = composed.joint((float(row[0]), float(row[1])))
+            joints.append(0.5 * (enc_j + enc_j.T) if symmetrize else enc_j)
+            continue
         phys = fusion.with_photon_loss(tuple(float(x) for x in row)).with_flips(_xor_conv(q, q))
         if symmetrize:
             phys = phys.symmetrized()

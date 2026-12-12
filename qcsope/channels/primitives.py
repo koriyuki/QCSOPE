@@ -51,7 +51,15 @@ from typing import Any, Literal
 import numpy as np
 from numpy.typing import NDArray
 
-from qcsope.channels.extraction import Instrument, Provenance, _provenance_json
+from qcsope.channels.extraction import (
+    CacheDir,
+    Instrument,
+    Provenance,
+    _provenance_json,
+    atomic_savez,
+    cache_file_for,
+    code_fingerprint,
+)
 from qcsope.engines.t0.amplitudes import AmplitudeTerms, amplitude_terms, isometry_extension
 from qcsope.engines.t0.fock import FockEngine, internal_coordinates
 from qcsope.engines.t0.network import NetworkBuilder, PortMode
@@ -301,9 +309,14 @@ class PreparationInstrument:
             "provenance": _provenance_json(self.provenance),
             "effects": list(self.effects_included),
             "approximations": [a.to_json() for a in self.approximations],
+            "params": [
+                [q.path, q.value_si, q.uncertainty_si, q.source_layer, q.source_ref] for q in self.params
+            ],
             "name": self.name,
         }
-        np.savez(p, rho=np.asarray(self.state_given_herald), meta=np.array(json.dumps(meta, sort_keys=True)))
+        atomic_savez(
+            p, rho=np.asarray(self.state_given_herald), meta=np.array(json.dumps(meta, sort_keys=True))
+        )
         return p
 
     def preparation_hash(self) -> str:
@@ -991,6 +1004,7 @@ def _cache_key(kind: str, rd: RealizedDevice, prim: PrimitiveRef, **kw: Any) -> 
             "fidelity": dict(rd.device.fidelity_levels()),
             "primitive": prim.name,
             "version": qcsope_version(),
+            "code": code_fingerprint(),
             **{k: norm(v) for k, v in kw.items()},
         }
     )
@@ -1026,7 +1040,7 @@ def extract_instrument(
     input_gram: ComplexArray | None = None,
     window_s: float = 1e-9,
     seed: int = 0,
-    cache_dir: str | Path | None = None,
+    cache_dir: CacheDir = None,
     engine: FockEngine | None = None,
     tomography: Literal["exact", "sampled"] = "exact",
     shots: int | None = None,
@@ -1040,7 +1054,9 @@ def extract_instrument(
             輔助光子 / per-photon purity x; order: input-qubit photons, then ancillas.
         input_gram: 輸入光子內部態的 Gram 矩陣（左上角）/ Gram matrix of the input photons.
         window_s: 暗計數視窗 / dark-count window.
-        cache_dir: 快取目錄（鍵 = 全部輸入的 SHA-256）/ cache directory.
+        cache_dir: 快取目錄（鍵 = 全部輸入的 SHA-256）；None = 預設 ``~/.qcsope/cache/channels/``
+            （:func:`~qcsope.channels.extraction.channel_cache_dir`），False = 不快取 / cache
+            directory; None = the default, False = off.
         engine: T0 引擎；給定時套用其 ``max_photons``／``max_modes``（SIM-E001）與 ``w_min``
             （低於它的雜質分支被截斷並回報）/ T0 engine; its photon/mode caps and ``w_min`` apply.
         tomography: ``"exact"`` 直接由 T0 機率得到 Choi；``"sampled"`` 模擬有限次數的層析實驗
@@ -1065,9 +1081,12 @@ def extract_instrument(
         window_s=window_s, seed=seed, tomography=tomography, shots=shots if tomography == "sampled" else None,
         engine=None if engine is None else [engine.max_photons, engine.max_modes, engine.w_min],
     )  # fmt: skip
-    cache_file = Path(cache_dir) / f"{key.split(':', 1)[-1]}.npz" if cache_dir is not None else None
+    cache_file = cache_file_for(key, cache_dir)
     if cache_file is not None and cache_file.exists():
-        return _load_instrument(cache_file)
+        try:
+            return _load_instrument(cache_file)
+        except (OSError, ValueError, KeyError):
+            pass  # 損壞的快取檔：重算 / corrupt cache file: recompute
     table = _l0_table(rd, prim, control, wavelength_m)
     sim = _simulate(
         rd, prim, _runtime(rd, control), env, wavelength_m, overrides, None,
@@ -1187,6 +1206,8 @@ def extract_preparation(
     seed: int = 0,
     photon_g2: float | None = None,
     transmission: float = 1.0,
+    engine: FockEngine | None = None,
+    cache_dir: CacheDir = None,
 ) -> PreparationInstrument:
     """萃取預告態製備（spec §9.3）/ extract a heralded state preparation.
 
@@ -1200,15 +1221,30 @@ def extract_preparation(
             transmission from the dot to the detectors (uniform, commutes with the network).
         branch_min_weight: 低於此權重的雜質分支被截斷並回報 / impurity branches below this weight
             are truncated and reported.
+        engine: T0 引擎：套用 ``max_photons``／``max_modes``（SIM-E001）與 ``w_min`` / T0 engine limits.
+        cache_dir: 快取目錄（同 :func:`extract_instrument`）/ cache directory (as for instruments).
     """
     prim = P1_PRIMITIVES[generator] if isinstance(generator, str) else generator
     if prim.kind != "preparation":
         raise ValueError(f"{prim.name} is not a preparation / 不是製備基元")
+    key = _cache_key(
+        "preparation", rd, prim, control=dict(control or {}), env=env, wavelength_m=wavelength_m,
+        overrides={k: dict(v) for k, v in (overrides or {}).items()}, photon_purity=photon_purity,
+        window_s=window_s, branch_min_weight=branch_min_weight, seed=seed, photon_g2=photon_g2,
+        transmission=transmission,
+        engine=None if engine is None else [engine.max_photons, engine.max_modes, engine.w_min],
+    )  # fmt: skip
+    cache_file = cache_file_for(key, cache_dir)
+    if cache_file is not None and cache_file.exists():
+        try:
+            return _load_preparation(cache_file)
+        except (OSError, ValueError, KeyError):
+            pass  # 損壞的快取檔：重算 / corrupt cache file: recompute
     table = _l0_table(rd, prim, control, wavelength_m)
     purity = [photon_purity] * prim.n_photons if photon_purity is not None else None
     sim = _simulate(
         rd, prim, _runtime(rd, control), env, wavelength_m, overrides, None,
-        purity, None, window_s, False, branch_min_weight,
+        purity, None, window_s, False, branch_min_weight, engine,
         photon_g2=photon_g2, transmission=transmission,
     )  # fmt: skip
     n = len(prim.qubits_out)
@@ -1217,7 +1253,7 @@ def extract_preparation(
         rd.hash(), sim.network_components, {k: float(v) for k, v in (control or {}).items()},
         sim.fidelity, sim.model_versions, qcsope_version(), seed,
     )  # fmt: skip
-    return PreparationInstrument(
+    prep = PreparationInstrument(
         n,
         p_herald,
         state,
@@ -1230,6 +1266,10 @@ def extract_preparation(
         _approximations(sim),
         prim.name,
     )
+    if cache_file is not None:
+        prep.save_npz(cache_file)
+        return _load_preparation(cache_file)  # 與快取命中位元相同 / bit-identical to a cache hit
+    return prep
 
 
 # ------------------------------------------------------------------------------------- twirling
@@ -1468,6 +1508,18 @@ def preparation_interpolation_error(
     )
 
 
+def instrument_interpolation_error(
+    fam: InstrumentFamily, direct: Instrument, env: EnvironmentSample
+) -> float:
+    """內插與直接萃取（同一環境）的 Choi 最大差 / max Choi difference between the interpolation and a
+    direct extraction in the same environment."""
+    interp = fam.at(env)
+    return max(
+        (float(np.max(np.abs(direct.choi(m) - interp.choi(m)))) for m in direct.outcomes),
+        default=0.0,
+    )
+
+
 def extract_instrument_family(
     rd: RealizedDevice,
     primitive: PrimitiveRef | str,
@@ -1507,9 +1559,7 @@ def extract_instrument_family(
             vals = dict(zip(names, others, strict=True))
             e = env_at(vals)
             direct = extractor(rd, primitive, control, env=e, **kwargs)
-            interp = fam.at(e)
-            for m in direct.outcomes:
-                err = max(err, float(np.max(np.abs(direct.choi(m) - interp.choi(m)))))
+            err = max(err, instrument_interpolation_error(fam, direct, e))
     return InstrumentFamily(axes, tuple(grid), err, base_env)
 
 
@@ -1714,9 +1764,7 @@ def _save_instrument(path: Path, instr: Instrument) -> None:
         "name": instr.name,
     }
     arrays["meta"] = np.array(json.dumps(meta, sort_keys=True))
-    tmp = path.with_suffix(".tmp.npz")
-    np.savez(tmp, **arrays)
-    tmp.replace(path)
+    atomic_savez(path, **arrays)
 
 
 def _load_instrument(path: Path) -> Instrument:
@@ -1750,6 +1798,38 @@ def _load_instrument(path: Path) -> Instrument:
         meta["probabilities"],
         tuple(meta["effects"]),
         tuple(ResolvedParam(p[0], p[1], p[2], p[3], p[4]) for p in meta["params"]),
+        steps,
+        meta["name"],
+    )
+
+
+def _load_preparation(path: Path) -> PreparationInstrument:
+    with np.load(path, allow_pickle=False) as z:
+        meta = json.loads(str(z["meta"]))
+        rho = np.asarray(z["rho"], dtype=np.complex128)
+    if meta.get("kind") != "preparation":
+        raise ValueError(f"{path} is not a preparation / 不是製備快取")
+    pv = meta["provenance"]
+    prov = Provenance(
+        pv["device_hash"], tuple(pv["component_ids"]), pv["control"], pv["fidelity_levels"],
+        pv["model_versions"], pv["qcsope_version"], int(pv["seed"]),
+    )  # fmt: skip
+    steps = tuple(
+        ApproximationStep(
+            a["from_tier"], a["to_tier"], a["method"], tuple(a["discarded"]), a["error_bound"], a["justification"]
+        )
+        for a in meta["approximations"]
+    )  # fmt: skip
+    return PreparationInstrument(
+        int(meta["n_qubits"]),
+        float(meta["herald_prob"]),
+        rho,
+        float(meta["false_herald_fraction"]),
+        prov,
+        tuple(tuple(int(x) for x in r) for r in meta["herald_patterns"]),
+        float(meta["truncated_weight"]),
+        tuple(meta["effects"]),
+        tuple(ResolvedParam(q[0], q[1], q[2], q[3], q[4]) for q in meta.get("params", [])),
         steps,
         meta["name"],
     )

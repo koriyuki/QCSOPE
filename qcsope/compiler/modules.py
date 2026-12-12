@@ -23,12 +23,11 @@ from __future__ import annotations
 import math
 from collections.abc import Mapping
 from dataclasses import dataclass, field, replace
-from pathlib import Path
 from typing import Any
 
 import numpy as np
 
-from qcsope.channels.extraction import Instrument, extract_measurement
+from qcsope.channels.extraction import CacheDir, Instrument, extract_measurement
 from qcsope.channels.generators import resource_state
 from qcsope.channels.primitives import (
     P1_PRIMITIVES,
@@ -37,6 +36,7 @@ from qcsope.channels.primitives import (
     PreparationInstrument,
     extract_instrument,
     extract_preparation,
+    instrument_interpolation_error,
     preparation_interpolation_error,
 )
 from qcsope.compiler.synthesis import synthesize_eo_pm, synthesize_mzi
@@ -189,8 +189,8 @@ class ModuleInstruments:
         env_points: 晶片溫度內插網格點數（±4σ）/ chip-temperature interpolation grid points (±4σ).
         overrides: 元件 → 參數 → SI 值，作用在萃取上（noise budget 的理想化）/ per-component SI
             parameter overrides applied to every extraction (noise-budget idealization).
-        cache_dir: fusion 與量測 instrument 的磁碟快取目錄（spec §9.3 步驟 5；``None`` 不快取）/ disk
-            cache of the fusion and measurement instruments (None: no cache).
+        cache_dir: 萃取的磁碟快取目錄（spec §9.3 步驟 5；``None`` = 預設目錄，``False`` 不快取）/ disk
+            cache of the extractions (None: the default directory, False: off).
     """
 
     def __init__(
@@ -200,7 +200,7 @@ class ModuleInstruments:
         wavelength_m: float = 925e-9,
         env_points: int = 5,
         overrides: Mapping[str, Mapping[str, float]] | None = None,
-        cache_dir: str | Path | None = None,
+        cache_dir: CacheDir = None,
     ) -> None:
         self.rd = rd
         self.cache_dir = cache_dir
@@ -374,18 +374,26 @@ class ModuleInstruments:
             # 泵浦響應（π 脈衝面積 ∝ √f）在 f = 1 附近強烈非線性：用 2·env_points − 1 點 / the pump
             # response is strongly nonlinear around f = 1, so the grid is twice as fine
             axis = np.linspace(max(1e-3, 1.0 - 4 * sd), 1.0 + 4 * sd, 2 * self.env_points - 1)
-            grid = tuple(
-                extract_instrument(
+
+            def at(f: float) -> Instrument:
+                return extract_instrument(
                     self.rd,
                     P1_PRIMITIVES[prim],
-                    env=self.pump_env(float(f)),
+                    env=self.pump_env(f),
                     wavelength_m=self.wavelength_m,
                     overrides=self.overrides or None,
                     cache_dir=self.cache_dir,
                 )
-                for f in axis
+
+            ffam = InstrumentFamily(
+                {"pump_power_factor": axis}, tuple(at(float(f)) for f in axis), 0.0, self._env_nominal
             )
-            self._fam[key] = InstrumentFamily({"pump_power_factor": axis}, grid, 0.0, self._env_nominal)
+            # 內插誤差：中央區間中點的直接萃取（§9.6）/ interpolation error from a direct extraction at the
+            # central interval's midpoint
+            k = len(axis) // 2
+            mid = 0.5 * float(axis[k] + axis[k + 1])
+            err = instrument_interpolation_error(ffam, at(mid), self.pump_env(mid))
+            self._fam[key] = replace(ffam, interpolation_error=err)
         fam: InstrumentFamily = self._fam[key]
         return fam
 
@@ -505,12 +513,20 @@ class ModuleInstruments:
             t0 = float(self._env_nominal.scalar("chip_temperature", 298.15))
             sd = self.env_model.std("chip_temperature") or 1e-3
             axis = np.linspace(t0 - 4 * sd, t0 + 4 * sd, self.env_points)
-            grid = []
-            for t in axis:
+
+            def temp_env(t: float) -> EnvironmentSample:
                 vals = {k: float(np.ravel(v)[0]) for k, v in self._env_nominal.values.items()}
                 vals["chip_temperature"] = float(t)
-                grid.append(self._extract(kind, copy, a, EnvironmentSample.of(vals)))
-            self._fam[key] = InstrumentFamily({"chip_temperature": axis}, tuple(grid), 0.0, self._env_nominal)
+                return EnvironmentSample.of(vals)
+
+            grid = tuple(self._extract(kind, copy, a, temp_env(float(t))) for t in axis)
+            tf = InstrumentFamily({"chip_temperature": axis}, grid, 0.0, self._env_nominal)
+            k = len(axis) // 2
+            mid = 0.5 * float(axis[max(k - 1, 0)] + axis[k]) if len(axis) > 1 else float(axis[0])
+            err = instrument_interpolation_error(
+                tf, self._extract(kind, copy, a, temp_env(mid)), temp_env(mid)
+            )
+            self._fam[key] = replace(tf, interpolation_error=err)
         tfam: InstrumentFamily = self._fam[key]
         return tfam.at(env)
 
