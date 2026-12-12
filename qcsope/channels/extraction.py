@@ -21,11 +21,12 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import time
 import uuid
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Literal
+from typing import Any, Literal, TypeVar
 
 import numpy as np
 from numpy.typing import NDArray
@@ -117,7 +118,31 @@ def atomic_savez(path: Path, **arrays: Any) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_name(f"{path.stem}.{os.getpid()}.{uuid.uuid4().hex}.tmp.npz")
     np.savez(tmp, **arrays)
-    tmp.replace(path)
+    try:
+        retry_sharing(lambda: tmp.replace(path))
+    except PermissionError:
+        # Windows：另一個行程正讀著同一鍵（內容相同），保留它的檔案 / Windows: another process holds the
+        # same key open (same content); keep its file
+        tmp.unlink(missing_ok=True)
+        if not path.exists():
+            raise
+
+
+_T = TypeVar("_T")
+
+
+def retry_sharing(fn: Callable[[], _T], attempts: int = 20, wait_s: float = 0.05) -> _T:
+    """Windows 的共用違規（另一個行程正在改名或讀取同一快取檔）會短暫拋 ``PermissionError``：重試。
+    Windows sharing violations (another process renaming or reading the same cache file) raise a
+    transient ``PermissionError``: retry."""
+    for k in range(attempts):
+        try:
+            return fn()
+        except PermissionError:
+            if k == attempts - 1:
+                raise
+            time.sleep(wait_s * (k + 1))
+    raise AssertionError("unreachable")
 
 
 @dataclass(frozen=True, slots=True)
@@ -316,7 +341,7 @@ def extract_measurement(
     cache_file = cache_file_for(key, cache_dir)
     if cache_file is not None and cache_file.exists():
         try:
-            return _load_cached(cache_file)
+            return retry_sharing(lambda: _load_cached(cache_file))
         except (OSError, ValueError, KeyError):
             pass  # 損壞的快取檔：重算 / corrupt cache file: recompute
     eng = engine or FockEngine(2)
@@ -427,7 +452,7 @@ def extract_rotation(
     cache_file = cache_file_for(key, cache_dir)
     if cache_file is not None and cache_file.exists():
         try:
-            return _load_rotation(cache_file)
+            return retry_sharing(lambda: _load_rotation(cache_file))
         except (OSError, ValueError, KeyError):
             pass
     nb = NetworkBuilder(rd, runtime, env, wavelength_m, overrides)

@@ -59,6 +59,7 @@ from qcsope.channels.extraction import (
     atomic_savez,
     cache_file_for,
     code_fingerprint,
+    retry_sharing,
 )
 from qcsope.engines.t0.amplitudes import AmplitudeTerms, amplitude_terms, isometry_extension
 from qcsope.engines.t0.fock import FockEngine, internal_coordinates
@@ -1084,7 +1085,7 @@ def extract_instrument(
     cache_file = cache_file_for(key, cache_dir)
     if cache_file is not None and cache_file.exists():
         try:
-            return _load_instrument(cache_file)
+            return retry_sharing(lambda: _load_instrument(cache_file))
         except (OSError, ValueError, KeyError):
             pass  # 損壞的快取檔：重算 / corrupt cache file: recompute
     table = _l0_table(rd, prim, control, wavelength_m)
@@ -1165,7 +1166,9 @@ def extract_instrument(
     )
     if cache_file is not None:
         _save_instrument(cache_file, instr)
-        return _load_instrument(cache_file)  # 與快取命中位元相同 / bit-identical to a cache hit
+        return retry_sharing(
+            lambda: _load_instrument(cache_file)
+        )  # 與快取命中位元相同 / bit-identical to a cache hit
     return instr
 
 
@@ -1237,7 +1240,7 @@ def extract_preparation(
     cache_file = cache_file_for(key, cache_dir)
     if cache_file is not None and cache_file.exists():
         try:
-            return _load_preparation(cache_file)
+            return retry_sharing(lambda: _load_preparation(cache_file))
         except (OSError, ValueError, KeyError):
             pass  # 損壞的快取檔：重算 / corrupt cache file: recompute
     table = _l0_table(rd, prim, control, wavelength_m)
@@ -1268,7 +1271,9 @@ def extract_preparation(
     )
     if cache_file is not None:
         prep.save_npz(cache_file)
-        return _load_preparation(cache_file)  # 與快取命中位元相同 / bit-identical to a cache hit
+        return retry_sharing(
+            lambda: _load_preparation(cache_file)
+        )  # 與快取命中位元相同 / bit-identical to a cache hit
     return prep
 
 
