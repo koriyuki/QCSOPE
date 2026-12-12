@@ -78,10 +78,11 @@ def test_edr_conditioned_shor_never_claims_unconditional_success() -> None:
 def test_edr_t3_shor_compile_then_run() -> None:
     """T3：compile() 後 run() 不崩潰，且是實際抽樣（無條件）/ compile then run works on T3 and the
     samples are real (unconditioned)."""
-    rep = shor_factor(t3_backend("below", "none"), 15, 7, max_runs=5, shots_per_run=50, variant="iterative")
+    # 400 shot：理想值 1/2，σ ≈ 0.025，(0.3, 0.6] 在 4σ 以外才會失敗 / ideal 1/2, σ ≈ 0.025
+    rep = shor_factor(t3_backend("below", "none"), 15, 7, max_runs=5, shots_per_run=400, variant="iterative")
     assert not rep.conditioned
     assert rep.accepted_fraction == pytest.approx(1.0)
-    assert rep.success  # 低於閾值時 5×50 shot 內必然分解 / below threshold 250 shots must factor
+    assert rep.success  # 低於閾值時必然分解 / below threshold it must factor
     assert rep.factors == (3, 5)
     assert rep.p_success_given_accepted is not None
     assert 0.3 < rep.p_success_given_accepted <= 0.6

@@ -192,7 +192,10 @@ def grice(prefix, note):
     return first
 
 
-grice("bf", "fusion_II_boosted：Bell 對輔助（Grice 型），PNR 探測，成功 3/4 / Bell-pair-boosted fusion, success 3/4")
+grice(
+    "bf",
+    "fusion_II_boosted：Bell 對輔助（Grice 型），PNR 探測，成功 3/4 / Bell-pair-boosted fusion, success 3/4",
+)
 
 
 # ---- boosted BSM with a single ancilla state (Bayerbach et al. 2023, Grice 2011)

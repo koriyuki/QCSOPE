@@ -242,7 +242,10 @@ def grice(prefix, note):
     return first
 
 
-grice("bf", "fusion_II_boosted：Bell 對輔助（Grice 型），PNR 探測，成功 3/4 / Bell-pair-boosted fusion, success 3/4")
+grice(
+    "bf",
+    "fusion_II_boosted：Bell 對輔助（Grice 型），PNR 探測，成功 3/4 / Bell-pair-boosted fusion, success 3/4",
+)
 
 
 def generator(prefix, n, note):
@@ -265,7 +268,9 @@ def generator(prefix, n, note):
 
 generator("gz", 3, "ghz3_heralded：6 光子、3 個 1-primate、3 次 fusion，成功 1/32 / heralded GHZ-3, p = 1/32")
 generator(
-    "gb", 2, "bell_pair_heralded：boosted fusion 的輔助 Bell 對（成功 1/8）/ ancilla Bell pair for boosted fusion"
+    "gb",
+    2,
+    "bell_pair_heralded：boosted fusion 的輔助 Bell 對（成功 1/8）/ ancilla Bell pair for boosted fusion",
 )
 generator("gh", 3, "ghz3h_heralded：同 GHZ-3，第 0 個輸出 qubit 的兩軌再經 50:50 耦合器（Hadamard 型）")
 dc("gh_h", "gh_h：qubit 0 的 (rail 0, rail 1) = (gh_s1.out0, gh_s2.out0) → 50:50 / Hadamard-type coupler")
