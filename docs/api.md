@@ -43,15 +43,19 @@ User circuit front end, ``QuantumCircuit``, and the Logical IR (spec §10.2, §1
 
 | 名稱 / name | 種類 / kind | 摘要 / summary |
 |---|---|---|
+| `ClassicalCondition(clbit: 'int', value: 'int' = 1) -> None` | class | 古典條件（spec §10.2）：只有 clbit 等於 ``value`` 時才執行操作 / classical condition: the op runs only when the clbit equals ``value``. |
 | `LogicalIR(…)` | class | 邏輯電路 / logical circuit. |
 | `LogicalOp(…)` | class | 一個邏輯操作 / one logical operation. |
 | `QASMUnsupported(…)` | exception | OpenQASM 3 子集以外的語法（spec §19.2；錯誤碼 CIRC-E002）。 OpenQASM 3 syntax outside the supported subset (spec §19.2; code CIRC-E002). |
 | `QuantumCircuit(n_qubits: 'int', n_clbits: 'int \| None' = None, name: 'str' = 'circuit') -> 'None'` | class | 量子電路 / quantum circuit. |
 | `from_qasm3(text: 'str', name: 'str' = 'qasm') -> 'QuantumCircuit'` | function | 把 OpenQASM 3 子集轉成 :class:`QuantumCircuit`（spec §19.2）。 Convert an OpenQASM 3 subset to a :class:`QuantumCircuit` (spec §19.2). |
+| `has_conditions(ir: 'LogicalIR') -> 'bool'` | function |  |
+| `lower_conditions(ir: 'LogicalIR') -> 'LogicalIR'` | function | 把帶 ``condition`` 的操作降為無條件閘 + ``rz_if`` / lower conditioned ops to unconditional gates plus ``rz_if``. |
 
 子模組 / submodules:
 
 - `qcsope.frontend.circuit` — ``QuantumCircuit``：Qiskit 風格的流暢 API，不依賴 Qiskit（spec §19.1）。
+- `qcsope.frontend.conditions` — 古典條件的降階（spec §10.2 ``ClassicalCondition``）：帶條件的單 qubit 閘 → 無條件的 H、S、S† 與 ``rz_if``（feed-forward 相位），只用角度，不用矩陣。
 - `qcsope.frontend.ir` — Logical IR（spec §10.2）：電路的邏輯操作序列，只含閘名、qubit 與角度。
 - `qcsope.frontend.qasm3` — OpenQASM 3 子集讀取器 ``from_qasm3``（spec §19.2，選配）。
 
@@ -144,10 +148,12 @@ Compiler (spec §10): circuit → Physical IR. Single-qubit circuits take the di
 | `PhysicalIR(…)` | class | Physical IR 程式 / a Physical IR program. |
 | `PostselectedProgram(…)` | class | 編譯後的 postselected CZ 程式 / a compiled post-selected CZ program. |
 | `QECOptions(…)` | class | 有 QEC 執行（T3）的選項（spec §10.1、§15；CP12）/ options for runs with QEC (T3). |
+| `compile(…)` | function | 編譯電路（只用 ``device`` 的已知模型）/ compile a circuit with the device's known model. |
 | `compile_circuit(…)` | function | 編譯單 qubit 電路（依序執行 :data:`DIRECT_PASSES`）/ compile a single-qubit circuit. |
 | `compile_mbqc(…)` | function | 以 FBQC 路線編譯 / compile via the FBQC route. |
 | `compile_measurement(…)` | function | 量測基元 dr_measure / pol_measure(θ, φ)：bit 0 對應輸入態 \|ψ(θ, φ)⟩（spec §9.4）。 Measurement primitive: bit 0 corresponds to the input state \|ψ(θ, φ)⟩. |
 | `compile_postselected(…)` | function | 編譯到 postselected CZ 晶片（只用控制系統的已知模型）/ compile onto the post-selected CZ chip. |
+| `predicted_success(prog: 'AnyProgram') -> 'float'` | function | 已知模型預測的 shot 成功率 / shot success predicted by the known model. |
 | `run_passes(…)` | function | 依序執行 ``passes`` / run ``passes`` in order. |
 | `validate_pir_against_device(pir: 'PhysicalIR', device: 'Device') -> 'None'` | function | 檢查每個 target 存在、每個值在致動器範圍內、device hash 相符。 Check that every target exists, every value is within actuator range and the device hash matches. |
 
@@ -156,6 +162,7 @@ Compiler (spec §10): circuit → Physical IR. Single-qubit circuits take the di
 - `qcsope.compiler.angles` — 單 qubit 旋轉的角度代數（四元數），供 P2 分解使用（spec §10.3）。
 - `qcsope.compiler.compile` — 編譯管線（spec §10.1）的 CP3 版本：單 qubit 電路 → Physical IR。
 - `qcsope.compiler.dialects` — PIR 方言與架構專屬路徑產生器（spec §5.5、§10.6、§11；CP15）。
+- `qcsope.compiler.entry` — 頂層 ``compile()``（spec §10.1）：依 ``CompileOptions`` 與裝置選擇路線，回傳保留所有中間 IR 的程式。
 - `qcsope.compiler.fusion` — P4：fusion 網路——以 GHZ-3 資源態與 type-II fusion 建構 MBQC 圖態（spec §10.5）。
 - `qcsope.compiler.layout` — 找出裝置上單一 qubit 的物理實作（P4.5 的 CP3 子集）。
 - `qcsope.compiler.linear_optics` — 閘模型線性光學路線：Ralph postselected CZ（spec §10.1 ``entangling_route = "postselected_cz"``，CP14）。

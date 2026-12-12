@@ -11,6 +11,7 @@ import math
 import numpy as np
 from numpy.typing import NDArray
 
+from qcsope.frontend.conditions import has_conditions, lower_conditions
 from qcsope.frontend.ir import LogicalIR
 from qcsope.gatedefs import gate_matrix
 
@@ -73,6 +74,8 @@ def _embed(op: ComplexMatrix, qubits: tuple[int, ...], n: int) -> ComplexMatrix:
 
 def circuit_unitary(ir: LogicalIR) -> ComplexMatrix:
     """量測與 barrier 之外所有閘的乘積（qubit 0 為最高位）/ product of all gates (qubit 0 = MSB)."""
+    if has_conditions(ir):
+        raise ValueError("conditioned ops have no single unitary / 含古典條件的電路沒有單一么正矩陣")
     n = ir.n_qubits
     u = np.eye(2**n, dtype=np.complex128)
     for op in ir.ops:
@@ -156,6 +159,7 @@ def ideal_distribution(ir: LogicalIR) -> dict[str, float]:
 
     含 ``rz_if`` 或量測後仍有操作的電路以分支模擬 / circuits with ``rz_if`` or operations after a
     measurement are simulated branch by branch."""
+    ir = lower_conditions(ir)
     measured: set[int] = set()
     for op in ir.ops:
         if op.name == "rz_if" or any(q in measured for q in op.qubits if op.name != "barrier"):

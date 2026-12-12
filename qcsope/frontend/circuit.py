@@ -11,10 +11,12 @@
 from __future__ import annotations
 
 import math
+from collections.abc import Iterator
+from contextlib import contextmanager
 from typing import Any
 
 from qcsope.errors import CircuitError
-from qcsope.frontend.ir import GATE_ARITY, LogicalIR, LogicalOp
+from qcsope.frontend.ir import GATE_ARITY, ClassicalCondition, LogicalIR, LogicalOp
 
 __all__ = ["QuantumCircuit"]
 
@@ -35,14 +37,23 @@ class QuantumCircuit:
         self.n_clbits = int(n_qubits if n_clbits is None else n_clbits)
         self.name = name
         self._ops: list[LogicalOp] = []
+        self._condition: ClassicalCondition | None = None
         #: 中繼資料，隨 ``to_ir()`` 帶入 LogicalIR / metadata carried into the LogicalIR.
         self.metadata: dict[str, Any] = {}
 
     # -- generic -------------------------------------------------------------------------------
     def append(
-        self, name: str, qubits: tuple[int, ...], params: tuple[float, ...] = (), clbits: tuple[int, ...] = ()
+        self,
+        name: str,
+        qubits: tuple[int, ...],
+        params: tuple[float, ...] = (),
+        clbits: tuple[int, ...] = (),
+        condition: ClassicalCondition | None = None,
     ) -> QuantumCircuit:
         """加入一個操作 / append one operation.
+
+        ``condition`` 未給時，使用 :meth:`if_bit` 區塊的條件 / without ``condition`` the enclosing
+        :meth:`if_bit` block's condition applies.
 
         Raises:
             CircuitError: CIRC-E001 索引超出範圍、CIRC-E002 參數數目或數值錯誤。
@@ -71,10 +82,38 @@ class QuantumCircuit:
         for p in params:
             if not math.isfinite(p):
                 raise CircuitError("CIRC-E002", "角度必須是有限實數", "angles must be finite reals")
+        cond = condition if condition is not None else self._condition
+        if cond is not None and not (0 <= cond.clbit < self.n_clbits and cond.value in (0, 1)):
+            raise CircuitError(
+                "CIRC-E002",
+                "古典條件需要有效的 clbit 與值 0/1",
+                "a classical condition needs a valid clbit and a value of 0 or 1",
+            )
         self._ops.append(
-            LogicalOp(name, tuple(int(q) for q in qubits), tuple(float(p) for p in params), tuple(clbits))
+            LogicalOp(
+                name, tuple(int(q) for q in qubits), tuple(float(p) for p in params), tuple(clbits), cond
+            )
         )
         return self
+
+    @contextmanager
+    def if_bit(self, clbit: int, value: int = 1) -> Iterator[QuantumCircuit]:
+        """古典條件區塊（spec §10.2 ``ClassicalCondition``）：區塊內加入的操作只在 clbit == value 時執行。
+        A classically conditioned block: ops appended inside run only when the clbit equals ``value``.
+
+        例 / example::
+
+            qc.measure(0, 0)
+            with qc.if_bit(0):
+                qc.x(1)
+        """
+        if self._condition is not None:
+            raise CircuitError("CIRC-E002", "if_bit 區塊不可巢狀", "if_bit blocks cannot be nested")
+        self._condition = ClassicalCondition(int(clbit), int(value))
+        try:
+            yield self
+        finally:
+            self._condition = None
 
     # -- gates (Qiskit names) --------------------------------------------------------------------
     def h(self, q: int) -> QuantumCircuit:
@@ -207,7 +246,7 @@ class QuantumCircuit:
             if op.name == "barrier":
                 qc.barrier(*op.qubits)
             else:
-                qc.append(op.name, op.qubits, op.params, op.clbits)
+                qc.append(op.name, op.qubits, op.params, op.clbits, op.condition)
         qc.metadata = dict(ir.metadata)
         return qc
 

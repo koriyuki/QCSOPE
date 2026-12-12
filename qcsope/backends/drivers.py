@@ -24,6 +24,7 @@ Extensions beyond spec §12.3 (marked [ext]): ``EODriver``, ``SourceTuningDriver
 
 from __future__ import annotations
 
+import time
 from abc import ABC, abstractmethod
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
@@ -163,13 +164,18 @@ class TimingController(ABC):
     @abstractmethod
     def synchronize(self) -> None: ...
 
-    @abstractmethod
+    # -- 擴充（非 spec §12.3 介面的一部分，有預設實作）/ extensions with defaults (not part of the
+    # §12.3 abstract interface, so a driver implementing only the four spec methods is complete) -------
     def wait(self, seconds: float) -> None:
-        """[ext] 讓時間經過（不觸發）/ let time pass without triggering."""
+        """[ext] 讓時間經過（不觸發）；預設為牆鐘等待 / let time pass without triggering (default:
+        wall-clock sleep, as on real hardware)."""
+        if seconds > 0:
+            time.sleep(float(seconds))
 
-    @abstractmethod
     def identify(self) -> Mapping[str, str]:
-        """[ext] 儀器身分；MockLab 回報 ``twin_level = "V3-mock"`` / identity (MockLab: V3-mock)."""
+        """[ext] 儀器身分；MockLab 回報 ``twin_level = "V3-mock"``；預設為類別名稱 / identity
+        (MockLab: V3-mock; default: the class name)."""
+        return {"lab": type(self).__name__}
 
 
 @dataclass(frozen=True, slots=True)

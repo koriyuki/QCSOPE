@@ -15,6 +15,7 @@ from qcsope.compiler.compile import (
     compile_circuit,
     compile_measurement,
 )
+from qcsope.compiler.entry import compile, predicted_success
 from qcsope.compiler.linear_optics import PostselectedProgram, compile_postselected
 from qcsope.compiler.mbqc import MBQCProgram, compile_mbqc
 from qcsope.compiler.passes import CompileContext, CompilerPass, run_passes
@@ -30,10 +31,12 @@ __all__ = [
     "PhysicalIR",
     "PostselectedProgram",
     "QECOptions",
+    "compile",
     "compile_circuit",
     "compile_mbqc",
     "compile_measurement",
     "compile_postselected",
+    "predicted_success",
     "run_passes",
     "validate_pir_against_device",
 ]

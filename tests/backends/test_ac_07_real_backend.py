@@ -148,6 +148,7 @@ def test_ac_07_5_manifest_twin_level(device: Any) -> None:
     assert res.manifest["twin_level"] == "V3-mock"
     assert res.manifest["lab"]["lab"] == "MockLab"
     assert res.manifest["tier"] == "lab"
+    assert res.manifest["source"] == "mocklab"  # SPEC-ENG-018
     assert rb.capabilities.tiers == ("V3-mock",)
     assert res.events is not None
     assert len(res.events.shot) > 0

@@ -557,6 +557,10 @@ def check_resources(net: FusionNetwork, inventory: Mapping[str, Mapping[str, int
                 short.append(
                     f"{group}.{kind}: need {n}, have {have.get(kind, 0)} (short {n - have.get(kind, 0)})"
                 )
+    # 探測器（spec §10.5：產生器、fusion 模組或偵測器不足皆為 COMP-E030）/ detectors
+    if "detectors" in inventory and r.detectors > sum(inventory["detectors"].values()):
+        have_d = sum(inventory["detectors"].values())
+        short.append(f"detectors: need {r.detectors}, have {have_d} (short {r.detectors - have_d})")
     if short:
         raise CompileError(
             "COMP-E030",

@@ -22,6 +22,7 @@ import numpy as np
 from numpy.typing import NDArray
 
 from qcsope.engines.t3.entry import NoiseFn, register_t3_engine
+from qcsope.frontend.conditions import lower_conditions
 from qcsope.frontend.ir import LogicalIR, LogicalOp
 from qcsope.gatedefs import gate_matrix
 
@@ -107,6 +108,7 @@ class T3Engine:
             ValueError: qubit 太多、未知操作，或 ``rz_if`` 讀取尚未量測的 clbit / too many qubits, an
                 unknown op, or ``rz_if`` on an unmeasured clbit.
         """
+        ir = lower_conditions(ir)
         n = ir.n_qubits
         if n > self.max_qubits:
             raise ValueError(f"T3 supports ≤ {self.max_qubits} logical qubits / T3 最多 {self.max_qubits} 個")
