@@ -55,9 +55,12 @@ MeasModule = Literal["mx_static", "mx_eo", "mz"]
 #: 資源態種類 → QHDL 基元 / resource-state kind → QHDL primitive.
 GENERATOR_PRIMITIVE = {"ghz3": "ghz3_heralded", "ghz3h": "ghz3h_heralded"}
 FUSION_PRIMITIVE = {"II": "fusion_II", "II_boosted": "fusion_II_boosted"}
-#: 每個基元的光子數與探測器數 / photons and detectors per primitive.
+#: 每個基元的光子數與探測器數 / photons and detectors per primitive. boosted fusion 的輔助 Bell 對來自
+#: ``bell_pair_heralded``（每次嘗試 4 個光子、4 個預告探測器）+ fusion 本身的 8 個探測器 / the boosted
+#: fusion's ancilla Bell pair comes from ``bell_pair_heralded`` (4 photons and 4 herald detectors per
+#: attempt) plus the fusion's own 8 detectors.
 PHOTONS = {"ghz3_heralded": 6, "ghz3h_heralded": 6, "fusion_II": 0, "fusion_II_boosted": 4}
-DETECTORS = {"ghz3_heralded": 6, "ghz3h_heralded": 6, "fusion_II": 4, "fusion_II_boosted": 8}
+DETECTORS = {"ghz3_heralded": 6, "ghz3h_heralded": 6, "fusion_II": 4, "fusion_II_boosted": 12}
 
 
 @dataclass(frozen=True, slots=True)

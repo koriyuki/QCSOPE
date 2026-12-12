@@ -84,48 +84,48 @@ components:
     fidelity: L1
     design: *snspd_thr
     ports: {in: {kind: optical_in}, out: {kind: electrical_out}}
-  # ---- fusion_II_boosted：A–C、B–D 50:50，再各與 Υ1 = (|20⟩+|02⟩)/√2 輔助混合；PNR 探測 / boosted
-  - id: bf_ac
+  # ---- fusion_II_boosted_evl：A–C、B–D 50:50，再各與 Υ1 = (|20⟩+|02⟩)/√2 輔助混合；PNR 探測 / boosted
+  - id: be_ac
     type: directional_coupler
     fidelity: L1
     design: {gap: {value: 300, unit: nm}, length: {value: 27.78, unit: um}, waveguide: {ref: wg_sin_925}, excess_loss: {value: 0.02, unit: dB}}
     ports: {in0: {kind: optical_in}, in1: {kind: optical_in}, out0: {kind: optical_out}, out1: {kind: optical_out}}
-  - id: bf_bd
+  - id: be_bd
     type: directional_coupler
     fidelity: L1
     design: {gap: {value: 300, unit: nm}, length: {value: 27.78, unit: um}, waveguide: {ref: wg_sin_925}, excess_loss: {value: 0.02, unit: dB}}
     ports: {in0: {kind: optical_in}, in1: {kind: optical_in}, out0: {kind: optical_out}, out1: {kind: optical_out}}
-  - id: bf_u1
+  - id: be_u1
     type: directional_coupler
     fidelity: L1
     design: {gap: {value: 300, unit: nm}, length: {value: 27.78, unit: um}, waveguide: {ref: wg_sin_925}, excess_loss: {value: 0.02, unit: dB}}
     ports: {in0: {kind: optical_in}, in1: {kind: optical_in}, out0: {kind: optical_out}, out1: {kind: optical_out}}
-  - id: bf_u2
+  - id: be_u2
     type: directional_coupler
     fidelity: L1
     design: {gap: {value: 300, unit: nm}, length: {value: 27.78, unit: um}, waveguide: {ref: wg_sin_925}, excess_loss: {value: 0.02, unit: dB}}
     ports: {in0: {kind: optical_in}, in1: {kind: optical_in}, out0: {kind: optical_out}, out1: {kind: optical_out}}
-  - id: bf_m1
+  - id: be_m1
     type: directional_coupler
     fidelity: L1
     design: {gap: {value: 300, unit: nm}, length: {value: 27.78, unit: um}, waveguide: {ref: wg_sin_925}, excess_loss: {value: 0.02, unit: dB}}
     ports: {in0: {kind: optical_in}, in1: {kind: optical_in}, out0: {kind: optical_out}, out1: {kind: optical_out}}
-  - id: bf_m2
+  - id: be_m2
     type: directional_coupler
     fidelity: L1
     design: {gap: {value: 300, unit: nm}, length: {value: 27.78, unit: um}, waveguide: {ref: wg_sin_925}, excess_loss: {value: 0.02, unit: dB}}
     ports: {in0: {kind: optical_in}, in1: {kind: optical_in}, out0: {kind: optical_out}, out1: {kind: optical_out}}
-  - id: bf_m3
+  - id: be_m3
     type: directional_coupler
     fidelity: L1
     design: {gap: {value: 300, unit: nm}, length: {value: 27.78, unit: um}, waveguide: {ref: wg_sin_925}, excess_loss: {value: 0.02, unit: dB}}
     ports: {in0: {kind: optical_in}, in1: {kind: optical_in}, out0: {kind: optical_out}, out1: {kind: optical_out}}
-  - id: bf_m4
+  - id: be_m4
     type: directional_coupler
     fidelity: L1
     design: {gap: {value: 300, unit: nm}, length: {value: 27.78, unit: um}, waveguide: {ref: wg_sin_925}, excess_loss: {value: 0.02, unit: dB}}
     ports: {in0: {kind: optical_in}, in1: {kind: optical_in}, out0: {kind: optical_out}, out1: {kind: optical_out}}
-  - id: bf_d10
+  - id: be_d10
     type: snspd
     fidelity: L1
     design: &snspd_pnr4
@@ -135,6 +135,162 @@ components:
       timing_jitter_fwhm: {value: 15, unit: ps}
       pnr: true
       pnr_levels: 4
+    ports: {in: {kind: optical_in}, out: {kind: electrical_out}}
+  - id: be_d11
+    type: snspd
+    fidelity: L1
+    design: *snspd_pnr4
+    ports: {in: {kind: optical_in}, out: {kind: electrical_out}}
+  - id: be_d20
+    type: snspd
+    fidelity: L1
+    design: *snspd_pnr4
+    ports: {in: {kind: optical_in}, out: {kind: electrical_out}}
+  - id: be_d21
+    type: snspd
+    fidelity: L1
+    design: *snspd_pnr4
+    ports: {in: {kind: optical_in}, out: {kind: electrical_out}}
+  - id: be_d30
+    type: snspd
+    fidelity: L1
+    design: *snspd_pnr4
+    ports: {in: {kind: optical_in}, out: {kind: electrical_out}}
+  - id: be_d31
+    type: snspd
+    fidelity: L1
+    design: *snspd_pnr4
+    ports: {in: {kind: optical_in}, out: {kind: electrical_out}}
+  - id: be_d40
+    type: snspd
+    fidelity: L1
+    design: *snspd_pnr4
+    ports: {in: {kind: optical_in}, out: {kind: electrical_out}}
+  - id: be_d41
+    type: snspd
+    fidelity: L1
+    design: *snspd_pnr4
+    ports: {in: {kind: optical_in}, out: {kind: electrical_out}}
+  # ---- fusion_II_boosted：Bell 對輔助（Grice 型），PNR 探測，成功 3/4 / Bell-pair-boosted fusion, success 3/4
+  - id: bf_ps0
+    type: thermo_optic_phase_shifter
+    fidelity: L1
+    design: {length: {value: 200, unit: um}, thermal_resistance: {value: 1.2e4, unit: K/W}, time_constant: {value: 10, unit: us}, material: Si3N4}
+    runtime:
+      target_phase: {value: 4.712388980385, unit: rad}
+    ports: {in: {kind: optical_in}, out: {kind: optical_out}, heater: {kind: electrical_in}}
+  - id: bf_c0
+    type: directional_coupler
+    fidelity: L1
+    design: {gap: {value: 300, unit: nm}, length: {value: 27.78, unit: um}, waveguide: {ref: wg_sin_925}, excess_loss: {value: 0.02, unit: dB}}
+    ports: {in0: {kind: optical_in}, in1: {kind: optical_in}, out0: {kind: optical_out}, out1: {kind: optical_out}}
+  - id: bf_ps1
+    type: thermo_optic_phase_shifter
+    fidelity: L1
+    design: {length: {value: 200, unit: um}, thermal_resistance: {value: 1.2e4, unit: K/W}, time_constant: {value: 10, unit: us}, material: Si3N4}
+    runtime:
+      target_phase: {value: 4.712388980385, unit: rad}
+    ports: {in: {kind: optical_in}, out: {kind: optical_out}, heater: {kind: electrical_in}}
+  - id: bf_c1
+    type: directional_coupler
+    fidelity: L1
+    design: {gap: {value: 300, unit: nm}, length: {value: 27.78, unit: um}, waveguide: {ref: wg_sin_925}, excess_loss: {value: 0.02, unit: dB}}
+    ports: {in0: {kind: optical_in}, in1: {kind: optical_in}, out0: {kind: optical_out}, out1: {kind: optical_out}}
+  - id: bf_c2
+    type: directional_coupler
+    fidelity: L1
+    design: {gap: {value: 300, unit: nm}, length: {value: 27.78, unit: um}, waveguide: {ref: wg_sin_925}, excess_loss: {value: 0.02, unit: dB}}
+    ports: {in0: {kind: optical_in}, in1: {kind: optical_in}, out0: {kind: optical_out}, out1: {kind: optical_out}}
+  - id: bf_ps2
+    type: thermo_optic_phase_shifter
+    fidelity: L1
+    design: {length: {value: 200, unit: um}, thermal_resistance: {value: 1.2e4, unit: K/W}, time_constant: {value: 10, unit: us}, material: Si3N4}
+    runtime:
+      target_phase: {value: 4.712388980385, unit: rad}
+    ports: {in: {kind: optical_in}, out: {kind: optical_out}, heater: {kind: electrical_in}}
+  - id: bf_ps3
+    type: thermo_optic_phase_shifter
+    fidelity: L1
+    design: {length: {value: 200, unit: um}, thermal_resistance: {value: 1.2e4, unit: K/W}, time_constant: {value: 10, unit: us}, material: Si3N4}
+    runtime:
+      target_phase: {value: 4.712388980385, unit: rad}
+    ports: {in: {kind: optical_in}, out: {kind: optical_out}, heater: {kind: electrical_in}}
+  - id: bf_c3
+    type: directional_coupler
+    fidelity: L1
+    design: {gap: {value: 300, unit: nm}, length: {value: 27.78, unit: um}, waveguide: {ref: wg_sin_925}, excess_loss: {value: 0.02, unit: dB}}
+    ports: {in0: {kind: optical_in}, in1: {kind: optical_in}, out0: {kind: optical_out}, out1: {kind: optical_out}}
+  - id: bf_ps4
+    type: thermo_optic_phase_shifter
+    fidelity: L1
+    design: {length: {value: 200, unit: um}, thermal_resistance: {value: 1.2e4, unit: K/W}, time_constant: {value: 10, unit: us}, material: Si3N4}
+    runtime:
+      target_phase: {value: 3.141592653590, unit: rad}
+    ports: {in: {kind: optical_in}, out: {kind: optical_out}, heater: {kind: electrical_in}}
+  - id: bf_c4
+    type: directional_coupler
+    fidelity: L1
+    design: {gap: {value: 300, unit: nm}, length: {value: 27.78, unit: um}, waveguide: {ref: wg_sin_925}, excess_loss: {value: 0.02, unit: dB}}
+    ports: {in0: {kind: optical_in}, in1: {kind: optical_in}, out0: {kind: optical_out}, out1: {kind: optical_out}}
+  - id: bf_ps5
+    type: thermo_optic_phase_shifter
+    fidelity: L1
+    design: {length: {value: 200, unit: um}, thermal_resistance: {value: 1.2e4, unit: K/W}, time_constant: {value: 10, unit: us}, material: Si3N4}
+    runtime:
+      target_phase: {value: 1.570796326795, unit: rad}
+    ports: {in: {kind: optical_in}, out: {kind: optical_out}, heater: {kind: electrical_in}}
+  - id: bf_c5
+    type: directional_coupler
+    fidelity: L1
+    design: {gap: {value: 300, unit: nm}, length: {value: 27.78, unit: um}, waveguide: {ref: wg_sin_925}, excess_loss: {value: 0.02, unit: dB}}
+    ports: {in0: {kind: optical_in}, in1: {kind: optical_in}, out0: {kind: optical_out}, out1: {kind: optical_out}}
+  - id: bf_ps6
+    type: thermo_optic_phase_shifter
+    fidelity: L1
+    design: {length: {value: 200, unit: um}, thermal_resistance: {value: 1.2e4, unit: K/W}, time_constant: {value: 10, unit: us}, material: Si3N4}
+    runtime:
+      target_phase: {value: 4.712388980385, unit: rad}
+    ports: {in: {kind: optical_in}, out: {kind: optical_out}, heater: {kind: electrical_in}}
+  - id: bf_ps7
+    type: thermo_optic_phase_shifter
+    fidelity: L1
+    design: {length: {value: 200, unit: um}, thermal_resistance: {value: 1.2e4, unit: K/W}, time_constant: {value: 10, unit: us}, material: Si3N4}
+    runtime:
+      target_phase: {value: 3.141592653590, unit: rad}
+    ports: {in: {kind: optical_in}, out: {kind: optical_out}, heater: {kind: electrical_in}}
+  - id: bf_c6
+    type: directional_coupler
+    fidelity: L1
+    design: {gap: {value: 300, unit: nm}, length: {value: 27.78, unit: um}, waveguide: {ref: wg_sin_925}, excess_loss: {value: 0.02, unit: dB}}
+    ports: {in0: {kind: optical_in}, in1: {kind: optical_in}, out0: {kind: optical_out}, out1: {kind: optical_out}}
+  - id: bf_ps8
+    type: thermo_optic_phase_shifter
+    fidelity: L1
+    design: {length: {value: 200, unit: um}, thermal_resistance: {value: 1.2e4, unit: K/W}, time_constant: {value: 10, unit: us}, material: Si3N4}
+    runtime:
+      target_phase: {value: 1.570796326795, unit: rad}
+    ports: {in: {kind: optical_in}, out: {kind: optical_out}, heater: {kind: electrical_in}}
+  - id: bf_c7
+    type: directional_coupler
+    fidelity: L1
+    design: {gap: {value: 300, unit: nm}, length: {value: 27.78, unit: um}, waveguide: {ref: wg_sin_925}, excess_loss: {value: 0.02, unit: dB}}
+    ports: {in0: {kind: optical_in}, in1: {kind: optical_in}, out0: {kind: optical_out}, out1: {kind: optical_out}}
+  - id: bf_ps9
+    type: thermo_optic_phase_shifter
+    fidelity: L1
+    design: {length: {value: 200, unit: um}, thermal_resistance: {value: 1.2e4, unit: K/W}, time_constant: {value: 10, unit: us}, material: Si3N4}
+    runtime:
+      target_phase: {value: 4.712388980385, unit: rad}
+    ports: {in: {kind: optical_in}, out: {kind: optical_out}, heater: {kind: electrical_in}}
+  - id: bf_c8
+    type: directional_coupler
+    fidelity: L1
+    design: {gap: {value: 300, unit: nm}, length: {value: 27.78, unit: um}, waveguide: {ref: wg_sin_925}, excess_loss: {value: 0.02, unit: dB}}
+    ports: {in0: {kind: optical_in}, in1: {kind: optical_in}, out0: {kind: optical_out}, out1: {kind: optical_out}}
+  - id: bf_d10
+    type: snspd
+    fidelity: L1
+    design: *snspd_pnr4
     ports: {in: {kind: optical_in}, out: {kind: electrical_out}}
   - id: bf_d11
     type: snspd
@@ -463,22 +619,50 @@ connections:
   - {from: fz_bs1.out1, to: fz_d1b.in}
   - {from: fz_bs2.out0, to: fz_d2a.in}
   - {from: fz_bs2.out1, to: fz_d2b.in}
-  - {from: bf_ac.out0, to: bf_m1.in0}
-  - {from: bf_u1.out0, to: bf_m1.in1}
-  - {from: bf_bd.out0, to: bf_m2.in0}
-  - {from: bf_u1.out1, to: bf_m2.in1}
-  - {from: bf_ac.out1, to: bf_m3.in0}
-  - {from: bf_u2.out0, to: bf_m3.in1}
-  - {from: bf_bd.out1, to: bf_m4.in0}
-  - {from: bf_u2.out1, to: bf_m4.in1}
-  - {from: bf_m1.out0, to: bf_d10.in}
-  - {from: bf_m1.out1, to: bf_d11.in}
-  - {from: bf_m2.out0, to: bf_d20.in}
-  - {from: bf_m2.out1, to: bf_d21.in}
-  - {from: bf_m3.out0, to: bf_d30.in}
-  - {from: bf_m3.out1, to: bf_d31.in}
-  - {from: bf_m4.out0, to: bf_d40.in}
-  - {from: bf_m4.out1, to: bf_d41.in}
+  - {from: be_ac.out0, to: be_m1.in0}
+  - {from: be_u1.out0, to: be_m1.in1}
+  - {from: be_bd.out0, to: be_m2.in0}
+  - {from: be_u1.out1, to: be_m2.in1}
+  - {from: be_ac.out1, to: be_m3.in0}
+  - {from: be_u2.out0, to: be_m3.in1}
+  - {from: be_bd.out1, to: be_m4.in0}
+  - {from: be_u2.out1, to: be_m4.in1}
+  - {from: be_m1.out0, to: be_d10.in}
+  - {from: be_m1.out1, to: be_d11.in}
+  - {from: be_m2.out0, to: be_d20.in}
+  - {from: be_m2.out1, to: be_d21.in}
+  - {from: be_m3.out0, to: be_d30.in}
+  - {from: be_m3.out1, to: be_d31.in}
+  - {from: be_m4.out0, to: be_d40.in}
+  - {from: be_m4.out1, to: be_d41.in}
+  - {from: bf_ps0.out, to: bf_c0.in1}
+  - {from: bf_ps1.out, to: bf_c1.in1}
+  - {from: bf_c1.out1, to: bf_ps2.in}
+  - {from: bf_c2.out0, to: bf_ps3.in}
+  - {from: bf_ps2.out, to: bf_c3.in0}
+  - {from: bf_ps3.out, to: bf_c3.in1}
+  - {from: bf_ps4.out, to: bf_c4.in1}
+  - {from: bf_c4.out0, to: bf_ps5.in}
+  - {from: bf_c0.out0, to: bf_c5.in0}
+  - {from: bf_ps5.out, to: bf_c5.in1}
+  - {from: bf_c0.out1, to: bf_ps6.in}
+  - {from: bf_c4.out1, to: bf_ps7.in}
+  - {from: bf_ps6.out, to: bf_c6.in0}
+  - {from: bf_ps7.out, to: bf_c6.in1}
+  - {from: bf_c5.out1, to: bf_ps8.in}
+  - {from: bf_c5.out0, to: bf_c7.in0}
+  - {from: bf_ps8.out, to: bf_c7.in1}
+  - {from: bf_c2.out1, to: bf_ps9.in}
+  - {from: bf_c1.out0, to: bf_c8.in0}
+  - {from: bf_ps9.out, to: bf_c8.in1}
+  - {from: bf_c7.out0, to: bf_d10.in}
+  - {from: bf_c8.out0, to: bf_d11.in}
+  - {from: bf_c6.out0, to: bf_d20.in}
+  - {from: bf_c3.out0, to: bf_d21.in}
+  - {from: bf_c7.out1, to: bf_d30.in}
+  - {from: bf_c3.out1, to: bf_d31.in}
+  - {from: bf_c6.out1, to: bf_d40.in}
+  - {from: bf_c8.out1, to: bf_d41.in}
   - {from: bb_ac.out1, to: bb_m1.in0}
   - {from: bb_u.out0, to: bb_m1.in1}
   - {from: bb_bd.out1, to: bb_m2.in0}

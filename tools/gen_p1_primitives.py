@@ -114,29 +114,85 @@ c("fz_bs2.out0", "fz_d2a.in")
 c("fz_bs2.out1", "fz_d2b.in")
 
 # ---- boosted fusion (Ewert & van Loock 2014)
-W("  # ---- fusion_II_boosted：A–C、B–D 50:50，再各與 Υ1 = (|20⟩+|02⟩)/√2 輔助混合；PNR 探測 / boosted")
-for n in ("bf_ac", "bf_bd", "bf_u1", "bf_u2", "bf_m1", "bf_m2", "bf_m3", "bf_m4"):
+W("  # ---- fusion_II_boosted_evl：A–C、B–D 50:50，再各與 Υ1 = (|20⟩+|02⟩)/√2 輔助混合；PNR 探測 / boosted")
+for n in ("be_ac", "be_bd", "be_u1", "be_u2", "be_m1", "be_m2", "be_m3", "be_m4"):
     dc(n)
-# A' = bf_ac.out0, C' = bf_ac.out1, B' = bf_bd.out0, D' = bf_bd.out1
-# pair [A', B'] with Υ1 from bf_u1 (modes 3,4); pair [C', D'] with bf_u2
-c("bf_ac.out0", "bf_m1.in0")
-c("bf_u1.out0", "bf_m1.in1")
-c("bf_bd.out0", "bf_m2.in0")
-c("bf_u1.out1", "bf_m2.in1")
-c("bf_ac.out1", "bf_m3.in0")
-c("bf_u2.out0", "bf_m3.in1")
-c("bf_bd.out1", "bf_m4.in0")
-c("bf_u2.out1", "bf_m4.in1")
-first = True
+# A' = be_ac.out0, C' = be_ac.out1, B' = be_bd.out0, D' = be_bd.out1
+# pair [A', B'] with Υ1 from be_u1 (modes 3,4); pair [C', D'] with be_u2
+c("be_ac.out0", "be_m1.in0")
+c("be_u1.out0", "be_m1.in1")
+c("be_bd.out0", "be_m2.in0")
+c("be_u1.out1", "be_m2.in1")
+c("be_ac.out1", "be_m3.in0")
+c("be_u2.out0", "be_m3.in1")
+c("be_bd.out1", "be_m4.in0")
+c("be_u2.out1", "be_m4.in1")
 for k in range(1, 5):
     for o in (0, 1):
-        cid = f"bf_d{k}{o}"
-        if first:
-            det_anchor(cid, True, 4)
-            first = False
+        cid = f"be_d{k}{o}"
+        det_anchor(cid, True, 4) if (k, o) == (1, 0) else det(cid, True, 4)
+        c(f"be_m{k}.out{o}", f"{cid}.in")
+
+
+# ---- boosted fusion with a Bell-pair ancilla (Grice 2011 type; spec §9.4)
+# 8 個模式：qubit a = (0, 1)、qubit b = (2, 3)、輔助 Bell 對 (|00⟩+|11⟩)/√2 的兩個 qubit = (4, 5)、(6, 7)。
+# 光路由 50:50 耦合器 [[1, i], [i, 1]]/√2 與 π/2 倍數的靜態相移組成（數值搜尋得到，成功 3/4，見
+# tests/channels/test_spec_eng_015_boosted_grice.py）。/ modes: qubit a = (0, 1), qubit b = (2, 3), the
+# ancilla Bell pair's qubits = (4, 5), (6, 7); 50:50 couplers and static π/2-multiple phases (found by a
+# numerical search; success 3/4).
+GRICE_OPS = (
+    ("ps", 2, 3), ("dc", 0, 2), ("ps", 3, 3), ("dc", 1, 3), ("dc", 5, 7), ("ps", 3, 3), ("ps", 5, 3),
+    ("dc", 3, 5), ("ps", 6, 2), ("dc", 4, 6), ("ps", 4, 1), ("dc", 0, 4), ("ps", 2, 3), ("ps", 6, 2),
+    ("dc", 2, 6), ("ps", 4, 1), ("dc", 0, 4), ("ps", 7, 3), ("dc", 1, 7),
+)  # fmt: skip
+
+
+def static_ps(cid, quarter_turns):
+    W(f"""  - id: {cid}
+    type: thermo_optic_phase_shifter
+    fidelity: L1
+    design: {{length: {{value: 200, unit: um}}, thermal_resistance: {{value: 1.2e4, unit: K/W}}, time_constant: {{value: 10, unit: us}}, material: Si3N4}}
+    runtime:
+      target_phase: {{value: {quarter_turns * math.pi / 2:.12f}, unit: rad}}
+    ports: {{in: {{kind: optical_in}}, out: {{kind: optical_out}}, heater: {{kind: electrical_in}}}}""")
+
+
+def grice(prefix, note):
+    """回傳每個模式的輸入埠 / returns the input port of each mode."""
+    W(f"  # ---- {note}")
+    wire = [None] * 8
+    first = [None] * 8
+    nc = nps = 0
+    for op in GRICE_OPS:
+        if op[0] == "dc":
+            _, i, j = op
+            cid = f"{prefix}_c{nc}"
+            nc += 1
+            dc(cid)
+            for m, port in ((i, "0"), (j, "1")):
+                if wire[m] is None:
+                    first[m] = f"{cid}.in{port}"
+                else:
+                    c(wire[m], f"{cid}.in{port}")
+                wire[m] = f"{cid}.out{port}"
         else:
-            det(cid, True, 4)
-        c(f"bf_m{k}.out{o}", f"{cid}.in")
+            _, m, q = op
+            cid = f"{prefix}_ps{nps}"
+            nps += 1
+            static_ps(cid, q)
+            if wire[m] is None:
+                first[m] = f"{cid}.in"
+            else:
+                c(wire[m], f"{cid}.in")
+            wire[m] = f"{cid}.out"
+    for m in range(8):
+        cid = f"{prefix}_d{m // 2 + 1}{m % 2}"
+        det(cid, True, 4)
+        c(wire[m], f"{cid}.in")
+    return first
+
+
+grice("bf", "fusion_II_boosted：Bell 對輔助（Grice 型），PNR 探測，成功 3/4 / Bell-pair-boosted fusion, success 3/4")
 
 
 # ---- boosted BSM with a single ancilla state (Bayerbach et al. 2023, Grice 2011)

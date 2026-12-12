@@ -6,9 +6,12 @@ ideal gates.
 基元 / primitives (:data:`P1_PRIMITIVES`, device ``devices/photonic/p1_primitives.qhdl.yaml``):
 
 * ``fusion_II`` — type-II fusion（Browne & Rudolph 2005），Instrument(2→0)，成功 1/2。
-* ``fusion_II_boosted`` — Ewert & van Loock 2014：每對模式加一個 Υ1 = (|20⟩+|02⟩)/√2 輔助
-  （由兩個單光子經 HOM 產生），PNR 探測，成功 3/4。spec 表列 Grice 的 Bell 對輔助；這裡改用不需
-  預告的無糾纏輔助，成功率相同。/ unentangled ancillae instead of Grice's Bell pair, same 3/4.
+* ``fusion_II_boosted`` — Bell 對輔助（spec §9.4，Grice 2011 型）：輔助 Bell 對 (|00⟩+|11⟩)/√2 是
+  ``bell_pair_heralded`` 的預告後態（同一裝置與環境萃取），8 模式光路由 50:50 耦合器與靜態 π/2
+  相移組成，PNR 探測，成功 3/4。/ Bell-pair ancilla (the heralded state of ``bell_pair_heralded``),
+  8-mode network of 50:50 couplers and static π/2 phases, PNR detection, success 3/4.
+* ``fusion_II_boosted_evl`` — Ewert & van Loock 2014：每對模式加一個 Υ1 = (|20⟩+|02⟩)/√2 輔助
+  （由兩個單光子經 HOM 產生），PNR 探測，成功 3/4 / two unentangled Υ1 ancillae, also 3/4.
 * ``bell_pair_heralded`` / ``ghz3_heralded`` — 2n 個單光子的 GHZ-n 產生器（Bartolucci et al.
   2021 Fig. 10、Varnava et al. 2008）：n 個 1-primate 以 n 次「光子減除」fusion 串成環，
   成功 1/2^{2n−1}（Bell 1/8、GHZ-3 1/32）。PreparationInstrument。
@@ -49,7 +52,7 @@ import numpy as np
 from numpy.typing import NDArray
 
 from qcsope.channels.extraction import Instrument, Provenance, _provenance_json
-from qcsope.engines.t0.amplitudes import amplitude_terms, isometry_extension
+from qcsope.engines.t0.amplitudes import AmplitudeTerms, amplitude_terms, isometry_extension
 from qcsope.engines.t0.fock import FockEngine, internal_coordinates
 from qcsope.engines.t0.network import NetworkBuilder, PortMode
 from qcsope.errors import SimulationError
@@ -108,6 +111,10 @@ class PrimitiveRef:
         target: ``target`` 規則的目標態名稱（``ghz``）/ target-state name.
         source: 提供輔助光子的光源元件（效率、不可區分性）/ source component of the ancilla photons.
         components: 基元的元件（provenance）/ the primitive's components.
+        ancilla_state: 給定時，``ancillas`` 是一個 dual-rail 糾纏輔助態的模式（每 2 個埠一個 qubit），
+            由這個預告產生器（同一裝置、同一環境）萃取的預告後態注入 / when given, ``ancillas`` are
+            the modes of a dual-rail entangled ancilla (two ports per qubit) injected with the
+            heralded state extracted from this generator (same device and environment).
     """
 
     name: str
@@ -120,10 +127,15 @@ class PrimitiveRef:
     target: str | None = None
     source: str | None = None
     components: tuple[str, ...] = ()
+    ancilla_state: str | None = None
+
+    @property
+    def n_ancilla_photons(self) -> int:
+        return len(self.ancillas) // 2 if self.ancilla_state is not None else len(self.ancillas)
 
     @property
     def n_photons(self) -> int:
-        return len(self.qubits_in) + len(self.ancillas)
+        return len(self.qubits_in) + self.n_ancilla_photons
 
 
 def _generator(prefix: str, n: int, name: str) -> PrimitiveRef:
@@ -160,25 +172,46 @@ P1_PRIMITIVES: dict[str, PrimitiveRef] = {
         "bell",
         components=("fz_bs1", "fz_bs2", "fz_d1a", "fz_d1b", "fz_d2a", "fz_d2b"),
     ),
+    # Bell 對輔助的 boosted fusion（spec §9.4：+ Bell 對輔助，3/4；Grice 2011 型）。輔助 Bell 對由
+    # ``bell_pair_heralded`` 預告產生（多工後經開關送入），以其預告後的態注入 / Bell-pair-boosted fusion
+    # (spec §9.4); the ancilla Bell pair is the heralded state of ``bell_pair_heralded``
     "fusion_II_boosted": PrimitiveRef(
         "fusion_II_boosted",
         "instrument",
-        (("bf_ac.in0", "bf_bd.in0"), ("bf_ac.in1", "bf_bd.in1")),
-        ("bf_u1.in0", "bf_u1.in1", "bf_u2.in0", "bf_u2.in1"),
+        (("bf_c0.in0", "bf_c1.in0"), ("bf_ps0.in", "bf_ps1.in")),
+        ("bf_c4.in0", "bf_c2.in0", "bf_ps4.in", "bf_c2.in1"),
         tuple(f"bf_d{k}{o}" for k in range(1, 5) for o in (0, 1)),
         (),
         "bell",
         source="qd_gen",
         components=(
-            "bf_ac",
-            "bf_bd",
-            "bf_u1",
-            "bf_u2",
-            "bf_m1",
-            "bf_m2",
-            "bf_m3",
-            "bf_m4",
+            *(f"bf_c{k}" for k in range(9)),
+            *(f"bf_ps{k}" for k in range(10)),
             *(f"bf_d{k}{o}" for k in range(1, 5) for o in (0, 1)),
+        ),
+        ancilla_state="bell_pair_heralded",
+    ),
+    # Ewert & van Loock 2014：兩個 Υ1 = (|20⟩+|02⟩)/√2 單光子輔助（4 顆），同樣 3/4 / two Υ1 ancillae of
+    # single photons (four photons), also 3/4
+    "fusion_II_boosted_evl": PrimitiveRef(
+        "fusion_II_boosted_evl",
+        "instrument",
+        (("be_ac.in0", "be_bd.in0"), ("be_ac.in1", "be_bd.in1")),
+        ("be_u1.in0", "be_u1.in1", "be_u2.in0", "be_u2.in1"),
+        tuple(f"be_d{k}{o}" for k in range(1, 5) for o in (0, 1)),
+        (),
+        "bell",
+        source="qd_gen",
+        components=(
+            "be_ac",
+            "be_bd",
+            "be_u1",
+            "be_u2",
+            "be_m1",
+            "be_m2",
+            "be_m3",
+            "be_m4",
+            *(f"be_d{k}{o}" for k in range(1, 5) for o in (0, 1)),
         ),
     ),
     # 單一 Υ1 的 boosted BSM（Bayerbach et al. 2023；兩顆輔助光子，成功 0.625）/ boosted BSM with one Υ1
@@ -408,6 +441,9 @@ class _Simulation:
     model_versions: dict[str, str]
     effects: tuple[str, ...]
     multiphoton_bound: float
+    # 額外丟棄的資訊（§27.H），例如糾纏輔助態以預告後的約化態注入 / extra discarded information, e.g.
+    # an entangled ancilla injected as its heralded reduced state
+    extra_discarded: tuple[str, ...] = ()
 
     def readouts(self, dk: tuple[int, ...]) -> dict[tuple[int, ...], float]:
         return _readout_distribution(self.rmats, dk, 1e-16)
@@ -484,9 +520,10 @@ def _simulate(
         p1 = sum(p for occ, p in em.distribution.items() if sum(occ) >= 1)
         multi = sum(p for occ, p in em.distribution.items() if sum(occ) >= 2)
         m_src = float(em.internal.get("indistinguishability", em.internal.get("purity", 1.0)))
-        for a in range(len(prim.ancillas)):
-            col = 2 * nq_in + a
-            s[:, col] *= math.sqrt(max(min(p1, 1.0), 0.0))
+        for a in range(prim.n_ancilla_photons):
+            if prim.ancilla_state is None:
+                # 單光子輔助：光源效率 = 輸入欄 √η / single-photon ancilla: source efficiency on its column
+                s[:, 2 * nq_in + a] *= math.sqrt(max(min(p1, 1.0), 0.0))
             purity[nq_in + a] = min(purity[nq_in + a], math.sqrt(max(min(m_src, 1.0), 0.0)))
         src_params = list(nb.params(prim.source).values())
     if transmission < 1.0:
@@ -499,6 +536,18 @@ def _simulate(
     # (the re-excitation photon, distinguishable from every photon) with relative weight r = g2/2
     # (P2/P1 = g2 P1/2 with P1 ≈ 1 at the dot); at most ``max_doubled`` sources doubled at once.
     doubled: list[tuple[tuple[int, ...], float]] = [((), 1.0)]
+    if prim.ancilla_state is not None and (photon_g2 or input_gram is not None):
+        raise ValueError(
+            "糾纏輔助態不支援 photon_g2／input_gram / an entangled ancilla does not support photon_g2 or input_gram"
+        )
+    anc = (
+        _ancilla_branches(
+            rd, prim.ancilla_state, runtime, env, wavelength_m, overrides, fidelity, window_s, ideal_photons,
+            branch_min_weight,
+        )
+        if prim.ancilla_state is not None
+        else None
+    )  # fmt: skip
     if photon_g2 is not None and photon_g2 > 0.0 and prim.ancillas:
         r = 0.5 * float(photon_g2)
         for k in range(1, max_doubled + 1):
@@ -516,7 +565,7 @@ def _simulate(
         b = _bits(i, nq_in)
         inputs.append(
             tuple(2 * q + b[q] for q in range(nq_in))
-            + tuple(2 * nq_in + a for a in range(len(prim.ancillas)))
+            + (() if anc is not None else tuple(2 * nq_in + a for a in range(len(prim.ancillas))))
         )
 
     # 探測器讀數模型 / detector read-out models
@@ -561,13 +610,18 @@ def _simulate(
             coords = internal_coordinates(g)
             _check_modes(engine, s, coords.shape[0])
             terms = amplitude_terms(u, inputs, coords=coords)
+        elif anc is not None:
+            labels = [k + 1 if k in private else 0 for k in range(n_ph)]
+            _check_modes(engine, s, len(set(labels)))
+            _accumulate_ancilla(anc, u, inputs, labels, nq_in, w, n_det, n_outm, nq_out, dim, patterns)
+            continue
         else:
             labels = [k + 1 if k in private else 0 for k in range(n_ph)]
             _check_modes(engine, s, len(set(labels)))
             terms = amplitude_terms(u, inputs, labels, merge_rows=env_rows, protect_rows=out_rows)
         _accumulate(terms, w, n_det, n_outm, nq_out, len(inputs), dim, patterns)
 
-    comps = tuple(sorted(set(prim.components) | set(nb._actions)))
+    comps = tuple(sorted(set(prim.components) | set(nb._actions) | (set(anc.components) if anc else set())))
     params: list[ResolvedParam] = list(src_params)
     for c in comps:
         params.extend(nb.params(c).values())
@@ -578,6 +632,7 @@ def _simulate(
         | ({"source_inefficiency", "multiphoton_emission"} if src_params else set())
         | ({"multiphoton_emission"} if len(doubled) > 1 else set())
         | ({"source_inefficiency"} if transmission < 1.0 else set())
+        | (set(anc.effects) if anc else set())
     )
     return _Simulation(
         len(inputs),
@@ -590,8 +645,96 @@ def _simulate(
         {c: nb.model(c).fidelity for c in comps},
         {c: type(nb.model(c)).__name__ for c in comps},
         tuple(effects),
-        multi * len(prim.ancillas),
+        anc.false_herald if anc is not None else multi * len(prim.ancillas),
+        ("inter_primitive_mode_entanglement",) if anc is not None else (),
     )
+
+
+@dataclass(frozen=True, slots=True)
+class _Ancilla:
+    """糾纏輔助態：預告後態的特徵分解與假預告比例 / entangled ancilla: eigen-decomposition of the heralded
+    state and its false-herald fraction."""
+
+    n_qubits: int
+    branches: tuple[tuple[float, ComplexArray], ...]  # (λ_k, |v_k⟩)，Σ λ_k = 1 − false_herald
+    false_herald: float
+    components: tuple[str, ...]
+    effects: tuple[str, ...]
+
+
+def _ancilla_branches(
+    rd: RealizedDevice,
+    generator: str,
+    runtime: RuntimeState | None,
+    env: EnvironmentSample,
+    wavelength_m: float,
+    overrides: Mapping[str, Mapping[str, float]] | None,
+    fidelity: Mapping[str, str] | None,
+    window_s: float,
+    ideal_photons: bool,
+    branch_min_weight: float,
+) -> _Ancilla:
+    """在同一裝置與環境下萃取產生器的預告後態 / the generator's heralded state, same device and environment.
+
+    假預告（預告成功但輔助態不在 codespace）以「沒有輔助光子」近似，權重計入近似誤差上界。
+    A false herald (heralded but the ancilla is outside the codespace) is approximated by an absent
+    ancilla; its weight enters the approximation bound.
+    """
+    gen = P1_PRIMITIVES[generator]
+    table = _decode_table(
+        _simulate(
+            rd, gen, runtime, NOMINAL_ENVIRONMENT, wavelength_m, None,
+            dict.fromkeys(_all_components(rd), "L0"), None, None, 1e-9, True, 0.0,
+        ),
+        gen,
+    )  # fmt: skip
+    sim = _simulate(
+        rd, gen, runtime, env, wavelength_m, overrides, fidelity, None, None, window_s, ideal_photons,
+        branch_min_weight,
+    )  # fmt: skip
+    rho, p_herald, p_code, _ = _heralded_state(sim, table, gen)
+    f_false = 1.0 - p_code / p_herald if p_herald > 0 else 1.0
+    w, v = np.linalg.eigh(0.5 * (rho + rho.conj().T))
+    branches = tuple(
+        (float(lam) * (1.0 - f_false), np.asarray(v[:, k], dtype=np.complex128))
+        for k, lam in enumerate(w)
+        if lam > 1e-12
+    )
+    return _Ancilla(len(gen.qubits_out), branches, f_false, sim.network_components, sim.effects)
+
+
+def _accumulate_ancilla(
+    anc: _Ancilla,
+    u: ComplexArray,
+    inputs: Sequence[tuple[int, ...]],
+    labels: Sequence[int],
+    nq_in: int,
+    weight: float,
+    n_det: int,
+    n_outm: int,
+    nq_out: int,
+    dim: int,
+    patterns: dict[tuple[int, ...], tuple[ComplexArray, ComplexArray]],
+) -> None:
+    """輔助態的每個特徵分支：輸入 = Σ_t v_t |i, t⟩（振幅對輸入線性，故先對每個基底 t 求振幅再疊加）。
+    Each eigen-branch of the ancilla: input Σ_t v_t |i, t⟩ (amplitudes are linear in the input, so
+    each basis term t is propagated and the amplitudes are superposed); merging rows is not used
+    because the superposition must stay coherent."""
+    n_a = anc.n_qubits
+    n_t = 2**n_a
+    base = 2 * nq_in
+    anc_modes = [tuple(base + 2 * q + _bits(t, n_a)[q] for q in range(n_a)) for t in range(n_t)]
+    for lam, vec in anc.branches:
+        ins = [(*x, *anc_modes[t]) for x in inputs for t in range(n_t)]
+        terms = amplitude_terms(u, ins, labels)
+        amps = terms.amplitudes.reshape(-1, len(inputs), n_t) @ vec
+        _accumulate(
+            AmplitudeTerms(terms.occupations, np.asarray(amps, dtype=np.complex128)),
+            weight * lam, n_det, n_outm, nq_out, len(inputs), dim, patterns,
+        )  # fmt: skip
+    if anc.false_herald > 0.0:
+        terms = amplitude_terms(u, inputs, list(labels)[: len(inputs[0])])
+        _accumulate(terms, weight * anc.false_herald, n_det, n_outm, nq_out, len(inputs), dim, patterns)
 
 
 def _check_modes(engine: FockEngine | None, s: ComplexArray, k_eff: int) -> None:
@@ -865,7 +1008,7 @@ def _approximations(
             "T0",
             "T1",
             "instrument_extraction_sampled_tomography" if sampled else "instrument_extraction",
-            ("internal_spectral_modes", "fine_grained_timing_correlations"),
+            ("internal_spectral_modes", "fine_grained_timing_correlations", *sim.extra_discarded),
             bound,
         ),
     )
@@ -1007,6 +1150,29 @@ def extract_instrument(
     return instr
 
 
+def _heralded_state(
+    sim: _Simulation, table: _DecodeTable, prim: PrimitiveRef
+) -> tuple[ComplexArray, float, float, list[tuple[int, ...]]]:
+    """預告後態（套用局部修正）、預告機率、codespace 內機率、預告樣式 / heralded state (corrected),
+    herald probability, in-codespace probability and herald patterns."""
+    d = 2 ** len(prim.qubits_out)
+    rho = np.zeros((d, d), dtype=np.complex128)
+    p_herald = 0.0
+    p_code = 0.0
+    patterns = []
+    heralded = sim.grouped(lambda r: r if _label_of(table, r, prim) == "herald" else None)
+    for r, (choi, eff) in heralded.items():
+        patterns.append(r)
+        c = table.corrections[r]
+        rho_r = choi.reshape(d, d)  # n_in = 1：J = Σ K K†（d × d）/ single input
+        rho += c @ rho_r @ c.conj().T
+        tr = float(np.trace(rho_r).real)
+        p_code += tr
+        p_herald += tr + float(np.trace(eff).real)
+    state: ComplexArray = np.asarray(rho / p_code if p_code > 0 else rho, dtype=np.complex128)
+    return state, p_herald, p_code, patterns
+
+
 def extract_preparation(
     rd: RealizedDevice,
     generator: PrimitiveRef | str,
@@ -1046,21 +1212,7 @@ def extract_preparation(
         photon_g2=photon_g2, transmission=transmission,
     )  # fmt: skip
     n = len(prim.qubits_out)
-    d = 2**n
-    rho = np.zeros((d, d), dtype=np.complex128)
-    p_herald = 0.0
-    p_code = 0.0
-    patterns = []
-    heralded = sim.grouped(lambda r: r if _label_of(table, r, prim) == "herald" else None)
-    for r, (choi, eff) in heralded.items():
-        patterns.append(r)
-        c = table.corrections[r]
-        rho_r = choi.reshape(d, d)  # n_in = 1：J = Σ K K†（d × d）/ single input
-        rho += c @ rho_r @ c.conj().T
-        tr = float(np.trace(rho_r).real)
-        p_code += tr
-        p_herald += tr + float(np.trace(eff).real)
-    state: ComplexArray = np.asarray(rho / p_code if p_code > 0 else rho, dtype=np.complex128)
+    state, p_herald, p_code, patterns = _heralded_state(sim, table, prim)
     prov = Provenance(
         rd.hash(), sim.network_components, {k: float(v) for k, v in (control or {}).items()},
         sim.fidelity, sim.model_versions, qcsope_version(), seed,
