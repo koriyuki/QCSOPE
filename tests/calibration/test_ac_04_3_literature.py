@@ -3,15 +3,11 @@
 AC-04.3: literature calibration C1–C4, C6 (and C7), data in ``data/literature/``.
 
 每筆數據的 DOI 已經 Crossref 核對、數值已對照 arXiv 原文（見 YAML 的 ``source``）。模型條件分為
-論文報告值（``from_paper``）與等效擬合值（``fitted``）。L2 共振高斯 π 脈衝模型無法重現 Tomm 2021
-與 Somaschi 2016 的激發方式（失諧＋腔濾波脈衝、交叉偏振激發），因此 L2 的 g2 預測高於量測值；
-這些以 ``xfail(strict=True)`` 標示，待補上對應物理後移除；偏差同時記錄在 YAML 的 ``model_limitation``
-（預測值、原因），由測試鎖定並寫進 run manifest。
-Every datum's DOI was checked with Crossref and its value against the arXiv text. The L2 resonant
-Gaussian π-pulse model cannot reproduce the papers' excitation schemes, so its g2 prediction is
-higher than measured; those cases stay ``xfail(strict=True)`` until the physics is added, and the
-deviations are recorded under ``model_limitation`` (prediction, reason), pinned by tests and reported
-in the run manifest.
+論文報告值（``from_paper``）與等效擬合值（``fitted``）。L2 以論文的激發方式重現 g2：Tomm 2021 為
+失諧＋腔濾波脈衝（YAML ``model.l2``，無擬合），Somaschi 2016 為交叉偏振共振激發的 V 系統。
+Every datum's DOI was checked with Crossref and its value against the arXiv text. L2 reproduces g2
+with the papers' own excitation schemes: the detuned cavity-filtered pulse of Tomm 2021 (YAML
+``model.l2``, no fit) and the cross-polarized V system of Somaschi 2016.
 """
 
 from __future__ import annotations
@@ -122,42 +118,72 @@ def test_ac_04_3_c4_somaschi_indistinguishability_and_g2() -> None:
     assert abs(qd.g2(p) - dg.value) <= dg.bound()
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="模型限制：L2 只有共振高斯 π 脈衝，不含失諧＋腔濾波激發 / L2 lacks the detuned cavity-filtered scheme",
-)
-def test_ac_04_3_c2_g2_l2_resonant_pulse_limitation() -> None:
-    d = LIT["Tomm2021"].data["C2"]
-    g2 = _qd("L2").g2(_qd_params("Tomm2021", fitted=False))
-    assert abs(g2 - d.value) <= d.bound()
+_L2_DIMS = {
+    "radiative_lifetime": "time",
+    "orthogonal_polarization_lifetime": "time",
+    "excitation.pulse_fwhm": "time",
+    "excitation.pulse_area": "angle",
+    "dipole_angle": "angle",
+    "temperature": "temperature",
+    "eid_coefficient": "s/K",
+    "pure_dephasing_rate_0K": "rate",
+}
 
 
-@pytest.mark.xfail(
-    strict=True, reason="模型限制：L2 不含交叉偏振激發（p_X = 0.23）/ L2 lacks cross-polarised excitation"
-)
-def test_ac_04_3_c4_g2_l2_resonant_pulse_limitation() -> None:
-    dg = LIT["Somaschi2016"].data["C4_g2"]
-    g2 = _qd("L2").g2(_qd_params("Somaschi2016", fitted=False))
-    assert abs(g2 - dg.value) <= dg.bound()
+def _l2_case(paper: str) -> tuple[QuantumDotSource, dict[str, ResolvedParam]]:
+    """論文的 L2 重現條件（激發方案 + 參數）/ the paper's L2 conditions (scheme and parameters)."""
+    l2 = LIT[paper].l2
+    raw = {**dict(l2["from_paper"]), **dict(l2.get("fitted") or {})}
+    kw = {k: _si(v, _L2_DIMS.get(k, "frequency")) for k, v in raw.items()}
+    params = {k: ResolvedParam(k, float(v), None, "design", "lit") for k, v in kw.items()}  # type: ignore[arg-type]
+    qd = QuantumDotSource("qd", "L2", {"phonon.model": "none", "excitation.scheme": str(l2["scheme"])})
+    return qd, params
 
 
-@pytest.mark.parametrize(("paper", "key"), [("Tomm2021", "C2"), ("Somaschi2016", "C4_g2")])
-def test_ac_04_3_l2_g2_known_deviation_is_quantified(paper: str, key: str) -> None:
-    """C2 / C4：L2 的 g2 與文獻不符是已知、已量化的模型偏差（§22 誠實呈現，與 xfail 並存）。
-    The L2 g2 mismatch is a known, quantified model deviation (§22 honest reporting next to the xfail):
-    the recorded prediction is pinned to the model's current output, so a physics change must update
-    the record, and the deviation is real and in the explained direction (L2 overestimates g2)."""
+def test_ac_04_3_c2_g2_l2_cavity_filtered_detuned() -> None:
+    """C2（與 C1）：失諧腔濾波激發的 L2 主方程式，只用論文參數、無擬合，於第一個 Rabi 峰預測 g2 與 M。
+    C2 (and C1): the L2 detuned cavity-filtered master equation, paper parameters only and no fit,
+    predicts g2 and M at the first Rabi peak."""
+    d, d_m = LIT["Tomm2021"].data["C2"], LIT["Tomm2021"].data["C1"]
+    qd, p = _l2_case("Tomm2021")
+    props = qd.properties(p)
+    print(f"C2 L2: g2 = {props.g2:.4f} (QD {qd.intrinsic_g2(p):.4f}), M = {props.indistinguishability:.4f}")
+    assert abs(props.g2 - d.value) <= d.bound()
+    assert abs(props.indistinguishability - d_m.value) <= d_m.bound()
+    # 工作點在第一個 Rabi 峰：面積稍大或稍小時發射都較少 / the working point is the first Rabi maximum
+    assert props.excitation_probability > 0.85
+    for f in (0.8, 1.25):
+        env = EnvironmentSample.of({"qd.pump_power_factor": f})
+        assert qd.properties(p, env).excitation_probability < props.excitation_probability
+
+
+def test_ac_04_3_c4_l2_cross_polarized_resonant() -> None:
+    """C4：交叉偏振 V 系統（精細結構分裂 15 µeV）預測 g2 與 M；H 偏振壽命擬合 p_X = 0.23。
+    C4: the cross-polarized V system predicts g2 and M; the H lifetime is fitted to p_X = 0.23."""
+    dg, dm = LIT["Somaschi2016"].data["C4_g2"], LIT["Somaschi2016"].data["C4_M"]
+    qd, p = _l2_case("Somaschi2016")
+    props = qd.properties(p)
+    print(
+        f"C4 L2: g2 = {props.g2:.5f}, M = {props.indistinguishability:.4f}, p_X = {props.excitation_probability:.4f}"
+    )
+    assert props.excitation_probability == pytest.approx(0.23, abs=1e-3)
+    assert abs(props.g2 - dg.value) <= dg.bound()
+    assert abs(props.indistinguishability - dm.value) <= dm.bound()
+
+
+@pytest.mark.parametrize("paper", ["Tomm2021", "Somaschi2016"])
+def test_ac_04_3_l2_scheme_is_what_lowers_g2(paper: str) -> None:
+    """同一個量子點改用共振 π 脈衝（二能階）時 g2 超出文獻容差：低 g2 來自激發方案，不是參數。
+    The same dot under a resonant π pulse (two-level) misses the literature g2: the low g2 comes from
+    the excitation scheme, not from the parameters."""
+    key = "C2" if paper == "Tomm2021" else "C4_g2"
     d = LIT[paper].data[key]
-    lim = d.limitation
-    assert d.verified
-    assert lim is not None
-    assert dict(lim.applies_to) == {"component_type": "qd_single_photon_source", "fidelity": "L2"}
-    assert lim.reason_zh
-    assert lim.reason_en
-    g2 = _qd("L2").g2(_qd_params(paper, fitted=False))
-    print(f"{key}: L2 g2 = {g2:.4f} vs {d.value} (deviation {d.deviation(g2):.1f} × bound)")
-    assert g2 == pytest.approx(lim.predicted, abs=5e-5)
-    assert d.deviation(g2) > 1.0
+    qd, p = _l2_case(paper)
+    p.pop("excitation.pulse_area", None)
+    resonant = QuantumDotSource("qd", "L2", {"phonon.model": "none"}).g2(p)
+    assert d.limitation is None
+    assert d.deviation(resonant) > 1.0
+    assert qd.g2(p) < resonant
 
 
 def test_ac_04_3_c6_snspd_system_efficiency() -> None:

@@ -22,11 +22,12 @@ data:
     model_limitation:
       applies_to: {primitive: ghz3_heralded}
       predicted: 0.9022
-      reason_zh: "模型只含光子可區分性（理想光路）；論文的母體 P = 0.758 來自可程式晶片的么正誤差與多光子雜訊，模型未含，故高估保真度"
-      reason_en: "the model has photon distinguishability on an ideal circuit only; the paper's population P = 0.758 reflects chip unitary errors and multi-photon noise, so the model overestimates the fidelity"
+      reason_zh: "釘住的預測只含光子可區分性（理想光路）。多光子雜訊（g2 = 0.026、每光子傳輸 0.25 = 光源 0.658 × 頻率轉換 0.5 × 解多工 0.77 的上限）可由 extract_preparation(photon_g2=, transmission=) 加入，只把 F 降到 0.832；其餘差距來自可程式晶片的么正誤差（論文只以 Fig. 3c/d 圖示、無數值）與電路差異（論文用 Gubarev 2020 的 1/54 電路，本基元為 Varnava 的 1/32），模型無法以論文數據重現"
+      reason_en: "the pinned prediction has photon distinguishability on an ideal circuit only. Multi-photon noise (g2 = 0.026, per-photon transmission 0.25, the upper bound source 0.658 × conversion 0.5 × demultiplexing 0.77), available via extract_preparation(photon_g2=, transmission=), lowers F only to 0.832; the rest comes from chip unitary errors (shown only graphically in Fig. 3c/d, no numbers) and the circuit difference (the paper uses Gubarev 2020's 1/54 circuit, this primitive is Varnava's 1/32), which the paper's data cannot reproduce"
 model:
   from_paper:
-    g2: 0.028
+    g2: 0.028                     # 轉換前 / before frequency conversion
+    g2_1550nm: 0.026              # 轉換後（Fig. 3a）/ after conversion (Fig. 3a)
     hom_visibility_photon1_vs_others: [0.883, 0.86, 0.86, 0.88, 0.87]
     single_photon_purity: 0.974
   fitted: {}

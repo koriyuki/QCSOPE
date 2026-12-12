@@ -181,6 +181,30 @@ P1_PRIMITIVES: dict[str, PrimitiveRef] = {
             *(f"bf_d{k}{o}" for k in range(1, 5) for o in (0, 1)),
         ),
     ),
+    # 單一 Υ1 的 boosted BSM（Bayerbach et al. 2023；兩顆輔助光子，成功 0.625）/ boosted BSM with one Υ1
+    "fusion_II_boosted1": PrimitiveRef(
+        "fusion_II_boosted1",
+        "instrument",
+        (("bb_ac.in0", "bb_bd.in0"), ("bb_ac.in1", "bb_bd.in1")),
+        ("bb_u.in0", "bb_u.in1"),
+        ("bb_d00", "bb_d01", "bb_d10", "bb_d11", "bb_d20", "bb_d21"),
+        (),
+        "bell",
+        source="qd_gen",
+        components=(
+            "bb_ac",
+            "bb_bd",
+            "bb_u",
+            "bb_m1",
+            "bb_m2",
+            "bb_d00",
+            "bb_d01",
+            "bb_d10",
+            "bb_d11",
+            "bb_d20",
+            "bb_d21",
+        ),
+    ),
     "bell_pair_heralded": _generator("gb", 2, "bell_pair_heralded"),
     "ghz3_heralded": _generator("gz", 3, "ghz3_heralded"),
     # GHZ-3 後在第 0 個輸出 qubit 的兩軌加 50:50 耦合器（Hadamard 型；FBQC 的「星形」葉）/ GHZ-3 with a
@@ -423,6 +447,9 @@ def _simulate(
     ideal_photons: bool,
     branch_min_weight: float,
     engine: FockEngine | None = None,
+    photon_g2: float | None = None,
+    transmission: float = 1.0,
+    max_doubled: int = 2,
 ) -> _Simulation:
     nb = NetworkBuilder(rd, runtime, env, wavelength_m, overrides, fidelity)
     nq_in, nq_out = len(prim.qubits_in), len(prim.qubits_out)
@@ -462,6 +489,22 @@ def _simulate(
             s[:, col] *= math.sqrt(max(min(p1, 1.0), 0.0))
             purity[nq_in + a] = min(purity[nq_in + a], math.sqrt(max(min(m_src, 1.0), 0.0)))
         src_params = list(nb.params(prim.source).values())
+    if transmission < 1.0:
+        # 均勻傳輸率與線性光路對易：等同在每個輸入前加損耗 / uniform transmission commutes with the
+        # linear network: the same as a loss before every input
+        s = s * math.sqrt(max(transmission, 0.0))
+    # 多光子分支（spec §7.10 g2）：輔助光子 a 的光源在同一脈衝多發一個光子（再激發光子，與所有光子
+    # 可區分），相對權重 r = g2/2（量子點層級 p1 ≈ 1 時 P2/P1 = g2 P1/2）；最多 ``max_doubled`` 個光源
+    # 同時加倍。/ multi-photon branches: ancilla a's source emits one extra photon in the same pulse
+    # (the re-excitation photon, distinguishable from every photon) with relative weight r = g2/2
+    # (P2/P1 = g2 P1/2 with P1 ≈ 1 at the dot); at most ``max_doubled`` sources doubled at once.
+    doubled: list[tuple[tuple[int, ...], float]] = [((), 1.0)]
+    if photon_g2 is not None and photon_g2 > 0.0 and prim.ancillas:
+        r = 0.5 * float(photon_g2)
+        for k in range(1, max_doubled + 1):
+            for sub in itertools.combinations(range(len(prim.ancillas)), k):
+                doubled.append((sub, r**k))
+    n_ph_max = n_ph + max(len(sub) for sub, _ in doubled)
     u, n_env = isometry_extension(s)
     n_det, n_outm = len(det_keys), len(out_ports)
     env_rows = tuple(range(n_det + n_outm, n_det + n_outm + n_env))
@@ -480,22 +523,35 @@ def _simulate(
     resp = [nb.action(d) for d in prim.detectors]
     if not all(isinstance(r, DetectorPOVM) for r in resp):
         raise TypeError("primitive detectors must be detectors / 基元探測器必須是探測器")
-    rmats = [_readout_matrix(r, n_ph, window_s) for r in resp if isinstance(r, DetectorPOVM)]
+    rmats = [_readout_matrix(r, n_ph_max, window_s) for r in resp if isinstance(r, DetectorPOVM)]
 
     d_out = 2**nq_out
     dim = d_out * len(inputs)
     patterns: dict[tuple[int, ...], tuple[ComplexArray, ComplexArray]] = {}
     impure = [k for k in range(n_ph) if purity[k] < 1.0 - 1e-15]
     truncated = 0.0
-    for mask in itertools.product((False, True), repeat=len(impure)):
+    branches = [
+        (sub, wd, mask)
+        for sub, wd in doubled
+        for mask in itertools.product((False, True), repeat=len(impure))
+    ]
+    for sub, w_doubled, mask in branches:
         private = {k for k, priv in zip(impure, mask, strict=True) if priv}
-        w = math.prod((1.0 - purity[k]) if k in private else purity[k] for k in impure)
+        w = w_doubled * math.prod((1.0 - purity[k]) if k in private else purity[k] for k in impure)
         if w <= 0.0:
             continue
         if w < branch_min_weight:
             truncated += w
             continue
-        if input_gram is not None:
+        if sub:
+            if input_gram is not None:
+                raise ValueError("photon_g2 needs labels, not input_gram / photon_g2 不能與 input_gram 併用")
+            ins = [(*x, *(2 * nq_in + a for a in sub)) for x in inputs]
+            labels = [k + 1 if k in private else 0 for k in range(n_ph)]
+            labels += [n_ph + 1 + i for i in range(len(sub))]  # 再激發光子：各自正交 / orthogonal
+            _check_modes(engine, s, len(set(labels)))
+            terms = amplitude_terms(u, ins, labels, merge_rows=env_rows, protect_rows=out_rows)
+        elif input_gram is not None:
             g = np.ones((n_ph, n_ph), dtype=np.complex128)
             g[: input_gram.shape[0], : input_gram.shape[1]] = input_gram
             for k in private:
@@ -520,6 +576,8 @@ def _simulate(
     effects = sorted(
         set(check_effects(e for c in comps for e in nb.model(c).effects_included()))
         | ({"source_inefficiency", "multiphoton_emission"} if src_params else set())
+        | ({"multiphoton_emission"} if len(doubled) > 1 else set())
+        | ({"source_inefficiency"} if transmission < 1.0 else set())
     )
     return _Simulation(
         len(inputs),
@@ -961,11 +1019,19 @@ def extract_preparation(
     window_s: float = 1e-9,
     branch_min_weight: float = 1e-3,
     seed: int = 0,
+    photon_g2: float | None = None,
+    transmission: float = 1.0,
 ) -> PreparationInstrument:
     """萃取預告態製備（spec §9.3）/ extract a heralded state preparation.
 
     Args:
         photon_purity: 覆寫每個光子的純度 x（預設由光源的不可區分性 √M）/ override purity x.
+        photon_g2: 每個光源的 g2(0)：加入「某光源多發一個可區分光子」的分支（權重 g2/2，最多兩個光源
+            同時）；與損耗並存時，多出的光子可補上遺失的光子而通過預告 / each source's g2(0): adds
+            branches where a source emits one extra, distinguishable photon (weight g2/2, up to two
+            sources at once); with loss the extra photon can replace a lost one and pass the herald.
+        transmission: 每個光子從量子點到探測器的總傳輸率（均勻，與光路對易）/ total per-photon
+            transmission from the dot to the detectors (uniform, commutes with the network).
         branch_min_weight: 低於此權重的雜質分支被截斷並回報 / impurity branches below this weight
             are truncated and reported.
     """
@@ -977,6 +1043,7 @@ def extract_preparation(
     sim = _simulate(
         rd, prim, _runtime(rd, control), env, wavelength_m, overrides, None,
         purity, None, window_s, False, branch_min_weight,
+        photon_g2=photon_g2, transmission=transmission,
     )  # fmt: skip
     n = len(prim.qubits_out)
     d = 2**n

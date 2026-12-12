@@ -156,14 +156,14 @@ def test_spec_env_010_manifest_fields_keep_existing_warnings(prefix: tuple[str, 
 
 
 def test_spec_env_010_known_deviations_follow_the_model_levels() -> None:
-    """§22 已知偏差只在裝置用到該模型層級時出現：QD 在 L2 → C2、C4；GHZ-3 heralded 原語 → C12。
-    Known §22 deviations appear only when the device uses the affected model level."""
+    """§22 已知偏差只在裝置用到該模型層級時出現：GHZ-3 heralded 原語 → C12。QD L2 已有論文的激發
+    方案（C2、C4 重現，見 AC-04.3），不再有已知偏差。
+    Known §22 deviations appear only when the device uses the affected model level; the QD L2 model now
+    has the papers' excitation schemes (C2 and C4 reproduced, see AC-04.3), so it has none."""
     p1 = ROOT / "devices" / "photonic" / "p1_small.qhdl.yaml"
     assert known_deviations(load_device(p1, preset="literature_2026")) == []
     l2 = known_deviations(load_device(p1, preset="literature_2026", overrides={"qd0.fidelity": "L2"}))
-    assert sorted(d["key"] for d in l2) == ["C2", "C4_g2"]
-    for d in l2:
-        assert d["predicted"] > d["literature"]  # L2 高估 g2 / L2 overestimates g2
+    assert l2 == []
     p2 = known_deviations(load_device(P2, preset="literature_2026"))
     assert [d["key"] for d in p2] == ["C12"]
     f = literature_manifest_fields(load_device(P2, preset="literature_2026"))

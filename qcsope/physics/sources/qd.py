@@ -47,10 +47,17 @@ from qcsope.errors import PhysicsError
 from qcsope.hardware.registry import ValidityDomain
 from qcsope.physics.base import C_LIGHT, ParamMap, PhysicalComponent, SourceEmission
 from qcsope.physics.environment import EnvironmentSample
-from qcsope.physics.sources.qd_master import QDMasterResult, solve_pulsed_two_level
+from qcsope.physics.sources.qd_master import (
+    QDMasterResult,
+    first_rabi_peak,
+    solve_cavity_filtered_pulse,
+    solve_cross_polarized_v,
+    solve_pulsed_two_level,
+)
 
 __all__ = [
     "DEFAULT_CRYO_TEMPERATURE_K",
+    "DEFAULT_DIPOLE_ANGLE",
     "DEFAULT_PULSE_FWHM_S",
     "DEFAULT_REEXCITATION",
     "QDPhotonProperties",
@@ -67,6 +74,8 @@ DEFAULT_PULSE_FWHM_S = 5e-12  # spec §5.2 泵浦脈寬 / pump pulse width
 # c_re from the L2 master equation: g2 / (t_p/τ) ≈ 0.40–0.44 for Gaussian π pulses, t_p/τ ≤ 0.1
 DEFAULT_REEXCITATION = 0.42
 DEFAULT_CRYO_TEMPERATURE_K = 1.5  # 未指定 ε 時 / when no ε is given (spec §5.2 default)
+# 交叉偏振激發：雷射偏振與激子偶極軸約成 45°（Somaschi 2016）/ laser at ~45° to the dipole axes
+DEFAULT_DIPOLE_ANGLE = math.pi / 4.0
 
 
 def phonon_zpl_fraction(alpha_s2: float, omega_c: float, temperature_k: float) -> float:
@@ -102,6 +111,66 @@ def lorentzian_overlap_average(gamma: float, std_delta_omega: float) -> float:
 @lru_cache(maxsize=256)
 def _l2(tau: float, dephasing: float, area: float, fwhm: float) -> QDMasterResult:
     return solve_pulsed_two_level(tau, dephasing, area, fwhm)
+
+
+_CavityKey = tuple[float, float, float, float, float, float, float, float, float, float]
+
+
+@lru_cache(maxsize=64)
+def _cavity_peak(key: _CavityKey) -> float:
+    """失諧腔濾波激發的工作點：第一個 Rabi 峰的驅動面積 / working point of the detuned scheme."""
+    g, kappa, gamma, d_l, d_f, k_f, fwhm, eid, temp, deph = key
+    return first_rabi_peak(
+        lambda a: (
+            solve_cavity_filtered_pulse(
+                coupling_g=g,
+                cavity_kappa=kappa,
+                nonresonant_gamma=gamma,
+                laser_detuning=d_l,
+                filter_detuning=d_f,
+                filter_kappa=k_f,
+                pulse_area=a,
+                pulse_fwhm_s=fwhm,
+                eid_coefficient_s_per_k=eid,
+                temperature_k=temp,
+                pure_dephasing_rate=deph,
+                correlations=False,
+            ).emission_probability
+        )
+    )
+
+
+@lru_cache(maxsize=256)
+def _l2_cavity(key: _CavityKey, area: float) -> QDMasterResult:
+    g, kappa, gamma, d_l, d_f, k_f, fwhm, eid, temp, deph = key
+    return solve_cavity_filtered_pulse(
+        coupling_g=g,
+        cavity_kappa=kappa,
+        nonresonant_gamma=gamma,
+        laser_detuning=d_l,
+        filter_detuning=d_f,
+        filter_kappa=k_f,
+        pulse_area=area,
+        pulse_fwhm_s=fwhm,
+        eid_coefficient_s_per_k=eid,
+        temperature_k=temp,
+        pure_dephasing_rate=deph,
+    )
+
+
+@lru_cache(maxsize=256)
+def _l2_cross(
+    tau_drive: float, tau_detect: float, fss: float, angle: float, area: float, fwhm: float, deph: float
+) -> QDMasterResult:
+    return solve_cross_polarized_v(
+        drive_lifetime_s=tau_drive,
+        detect_lifetime_s=tau_detect,
+        fine_structure_splitting=fss,
+        dipole_angle=angle,
+        pulse_area=area,
+        pulse_fwhm_s=fwhm,
+        pure_dephasing_rate=deph,
+    )
 
 
 @dataclass(frozen=True, slots=True)
@@ -175,13 +244,18 @@ class QuantumDotSource(PhysicalComponent):
         ),
         "L2": ValidityDomain(
             ranges={"radiative_lifetime": (30e-12, 2e-9), "excitation.pulse_fwhm": (0.1e-12, 50e-12)},
-            assumptions_zh=("共振高斯脈衝的二能階系統", "Markov 純去相位", "無雙激子"),
+            assumptions_zh=(
+                "高斯脈衝激發：共振二能階、交叉偏振 V 系統（精細結構分裂）或腔中二能階的失諧腔濾波脈衝",
+                "Markov 純去相位；失諧方案另含激發誘導去相位 A T Ω²",
+                "無雙激子",
+            ),
             assumptions_en=(
-                "two-level system under a resonant Gaussian pulse",
-                "Markovian pure dephasing",
+                "Gaussian-pulse excitation: resonant two-level system, cross-polarized V system (fine-structure"
+                " splitting), or a detuned cavity-filtered pulse on a two-level system in a cavity",
+                "Markovian pure dephasing; the detuned scheme adds excitation-induced dephasing A T Ω²",
                 "no biexciton",
             ),
-            references=("Kiraz2004", "Fischer2016"),
+            references=("Kiraz2004", "Fischer2016", "Tomm2021", "Somaschi2016"),
         ),
     }
     failure_modes_: ClassVar[tuple[str, ...]] = (
@@ -238,6 +312,57 @@ class QuantumDotSource(PhysicalComponent):
             return None if f == 1.0 else math.pi * math.sqrt(max(f, 0.0))
         return area * math.sqrt(max(f, 0.0))
 
+    def scheme(self) -> str:
+        """激發方案（runtime ``excitation.scheme``）/ excitation scheme."""
+        return self.settings.get("excitation.scheme", "resonant_pi_pulse")
+
+    def _l2_solve(
+        self, params: ParamMap, env: EnvironmentSample, delay_s: float | None, t_p: float
+    ) -> QDMasterResult:
+        """依激發方案解 L2 主方程式 / solve the L2 master equation for the excitation scheme.
+
+        * ``cross_polarized_resonant``：V 系統，``emission_probability`` = 偵測偏振的 p_X。
+        * ``cavity_filtered_detuned``：腔中二能階；未給 ``excitation.pulse_area`` 時取第一個 Rabi 峰
+          （論文的工作點），泵浦漂移 f 使面積乘 √f。
+        * 其他：共振二能階 / otherwise the resonant two-level system.
+        """
+        tau = self._get(params, "radiative_lifetime")
+        temp = self.temperature(params, env)
+        g_sd = self.spectral_diffusion_rate(params, 1.0 / tau, delay_s)
+        deph = self.pure_dephasing(params, temp) + g_sd
+        area = self._area(params, env)
+        scheme = self.scheme()
+        two_pi = 2.0 * math.pi
+        if scheme == "cross_polarized_resonant":
+            angle = self._opt(params, "dipole_angle")
+            return _l2_cross(
+                tau,
+                self._get(params, "orthogonal_polarization_lifetime"),
+                two_pi * self._get(params, "fine_structure_splitting"),
+                DEFAULT_DIPOLE_ANGLE if angle is None else angle,
+                math.pi if area is None else area,
+                t_p,
+                deph,
+            )
+        if scheme == "cavity_filtered_detuned":
+            key: _CavityKey = (
+                two_pi * self._get(params, "cavity.coupling_g"),
+                two_pi * self._get(params, "cavity.linewidth"),
+                two_pi * (self._opt(params, "cavity.nonresonant_linewidth") or 0.0),
+                two_pi * self._get(params, "excitation.laser_detuning"),
+                two_pi * self._get(params, "excitation.filter_detuning"),
+                two_pi * self._get(params, "excitation.filter_linewidth"),
+                t_p,
+                self._opt(params, "eid_coefficient") or 0.0,
+                temp,
+                deph,
+            )
+            if self._opt(params, "excitation.pulse_area") is None:
+                f = env.scalar(f"{self.id}.pump_power_factor", 1.0)
+                area = _cavity_peak(key) * math.sqrt(max(f, 0.0))
+            return _l2_cavity(key, area)
+        return _l2(tau, deph, math.pi if area is None else area, t_p)
+
     def _chain(self, params: ParamMap) -> float:
         eta = 1.0
         for name in (
@@ -274,7 +399,7 @@ class QuantumDotSource(PhysicalComponent):
         leak = self._opt(params, "laser_leakage_fraction") or 0.0
         g2_qd = self.intrinsic_g2(params, env, delay_s=delay_s)
         if self.fidelity == "L2":
-            res = _l2(tau, g_star + g_sd, math.pi if area is None else area, t_p)
+            res = self._l2_solve(params, env, delay_s, t_p)
             p_exc = min(res.emission_probability, 1.0)
             m_zpl = res.indistinguishability
         else:
@@ -301,8 +426,8 @@ class QuantumDotSource(PhysicalComponent):
         """量子點本身的 g2(0)（不含雷射洩漏）/ the QD's own g2(0), without laser leakage.
 
         * L1：g2 = c_re · t_p / τ（再激發係數 c_re）/ re-excitation coefficient model.
-        * L2：脈衝激發二能階主方程式的 g2（依脈寬 t_p、脈衝面積、去相位）/ the pulsed two-level
-          master-equation g2, which depends on the pulse width, area and dephasing.
+        * L2：脈衝激發主方程式的 g2（依激發方案、脈寬 t_p、脈衝面積、去相位）/ the pulsed
+          master-equation g2, which depends on the excitation scheme, pulse width, area and dephasing.
 
         Args:
             pulse_fwhm_s: 以此脈寬取代 ``excitation.pulse_fwhm``（供實驗注入反解）/ evaluate at this
@@ -317,11 +442,7 @@ class QuantumDotSource(PhysicalComponent):
         if t_p is None:
             t_p = self._opt(params, "excitation.pulse_fwhm") or DEFAULT_PULSE_FWHM_S
         if self.fidelity == "L2":
-            temp = self.temperature(params, env)
-            g_star = self.pure_dephasing(params, temp)
-            g_sd = self.spectral_diffusion_rate(params, 1.0 / tau, delay_s)
-            area = self._area(params, env)
-            return float(_l2(tau, g_star + g_sd, math.pi if area is None else area, t_p).g2)
+            return float(self._l2_solve(params, env, delay_s, t_p).g2)
         c_re = self._opt(params, "reexcitation_coefficient")
         c_re = DEFAULT_REEXCITATION if c_re is None else c_re
         return c_re * t_p / tau

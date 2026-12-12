@@ -24,11 +24,6 @@ data:
     verified: true
     verified_by: Claude (arXiv abstract and full text)
     verified_on: 2026-11-28
-    model_limitation:
-      applies_to: {component_type: qd_single_photon_source, fidelity: L2}
-      predicted: 0.0395
-      reason_zh: "L2 不含交叉偏振共振激發（p_X = 0.23）；共振高斯 π 脈衝的再激發使 L2 高估 g2"
-      reason_en: "L2 lacks cross-polarised resonant excitation (p_X = 0.23); re-excitation under a resonant Gaussian π pulse makes L2 overestimate g2"
 model:
   from_paper:
     radiative_lifetime: {value: 150, unit: ps}       # "radiative lifetime down to 150 ps"
@@ -36,3 +31,20 @@ model:
   fitted:
     pure_dephasing_rate_0K: {value: 0.0147, unit: 1/ns}
     reexcitation_coefficient: 0.028
+  # L2 交叉偏振共振激發的 V 系統（QD3）/ L2 V system under cross-polarised resonant excitation
+  l2:
+    scheme: cross_polarized_resonant
+    from_paper:
+      # 被驅動（V）偏振：τ = τ_bulk/(F_P + 1)，τ_bulk ≈ 1.3 ns、QD3 的 F_P = 9.8（正文以 F_P = 7.6 ↔ 150 ps
+      # 定義同一關係）/ driven (V) polarization: τ = τ_bulk/(F_P + 1) with τ_bulk ≈ 1.3 ns and F_P = 9.8
+      radiative_lifetime: {value: 120.4, unit: ps}
+      fine_structure_splitting: {value: 3.627, unit: GHz}  # 15 µeV / h, main text
+      dipole_angle: {value: 45, unit: deg}                 # "roughly oriented 45°", main text
+      excitation.pulse_fwhm: {value: 15, unit: ps}
+      excitation.pulse_area: {value: 3.1416, unit: rad}    # π pulse
+    fitted:
+      # 偵測（H）偏振的壽命：使 π 脈衝下 p_X = 0.23（正文）。與 90 µeV 腔偏振分裂、Q ≈ 12000 估得的
+      # ≈ 350 ps 同量級 / detected (H) polarization lifetime fitted to p_X = 0.23 at π (main text); same order
+      # as ≈ 350 ps estimated from the 90 µeV cavity polarization splitting at Q ≈ 12000
+      orthogonal_polarization_lifetime: {value: 412.6, unit: ps}
+      pure_dephasing_rate_0K: {value: 0.0147, unit: 1/ns}  # 與 L1 擬合相同 / as the L1 fit
