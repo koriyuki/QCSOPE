@@ -43,7 +43,7 @@ def test_t1_instrument_matches_direct_kraus_action() -> None:
         n = len(targets)
         instr = _instr(rng, n, 2 * 2**n)
         eng = T1Engine(8, np.random.default_rng(trial))
-        eng.state = TrajectoryState(psi.copy(), labels, frozenset())
+        eng.state = TrajectoryState(psi.reshape(-1).copy(), labels, frozenset())
         out = eng.apply_instrument(targets, instr)
         axes = [labels.index(q) for q in targets]
         mat = np.moveaxis(psi, axes, list(range(n))).reshape(2**n, -1)
@@ -74,7 +74,7 @@ def test_t1_instrument_outcome_frequencies_follow_born_rule() -> None:
     n = 4000
     counts: dict[str, int] = {}
     for _ in range(n):
-        eng.state = TrajectoryState(psi.copy(), (0, 1, 2), frozenset())
+        eng.state = TrajectoryState(psi.reshape(-1).copy(), (0, 1, 2), frozenset())
         lab = eng.apply_instrument((1,), instr).label
         counts[lab] = counts.get(lab, 0) + 1
     for m, p in born.items():

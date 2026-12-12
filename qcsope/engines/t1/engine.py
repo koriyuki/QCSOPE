@@ -94,18 +94,31 @@ class TrajectoryState:
     every operation produces a new state.
 
     Attributes:
-        psi: 以活著的 qubit 為軸的張量（每軸維度 2）/ tensor over live qubits (dimension 2 each).
-        labels: 每個軸的全域 qubit id / global qubit id of each axis.
+        psi: complex128[2**n_live]；``labels[0]`` 為最高位元 / ``labels[0]`` is the most significant bit.
+        labels: 每個位元的全域 qubit id / global qubit id of each bit.
         erased: 被標為 erasure 的 qubit / qubits flagged erased.
+        frame: 到目前為止的古典 X/Z 副產物記錄 / the classical X/Z byproduct record so far.
     """
 
-    psi: ComplexArray = field(default_factory=lambda: np.ones((), dtype=np.complex128))
+    psi: ComplexArray = field(default_factory=lambda: np.ones(1, dtype=np.complex128))
     labels: tuple[int, ...] = ()
     erased: frozenset[int] = frozenset()
+    frame: PauliFrame = field(default_factory=PauliFrame)
+
+    def __post_init__(self) -> None:
+        if self.psi.ndim != 1 or self.psi.shape[0] != 2 ** len(self.labels):
+            raise ValueError(
+                f"psi 必須是 complex128[2**{len(self.labels)}] / psi must be complex128[2**n_live], "
+                f"got shape {self.psi.shape}"
+            )
 
     @property
     def n_live(self) -> int:
         return len(self.labels)
+
+    def tensor(self) -> ComplexArray:
+        """以活著的 qubit 為軸的檢視（每軸維度 2）/ view with one axis of dimension 2 per live qubit."""
+        return self.psi.reshape((2,) * len(self.labels))
 
 
 # ------------------------------------------------------------------------------------- program
@@ -115,14 +128,19 @@ class PrepStep:
 
     Attributes:
         key: 製備 instrument 的鍵 / key of the preparation instrument.
-        success_prob: 多工後的有效預告機率 1 − (1 − p_h)^M / multiplexed herald probability.
+        success_prob: 多工後的有效預告機率 1 − (1 − p_h)^M（名義環境）/ multiplexed herald
+            probability in the nominal environment.
         loss: 每個輸出 qubit 的額外 erasure 機率（開關樹、延遲線）/ extra erasure per output qubit.
+        multiplexing: M；> 0 時每條軌跡以該軌跡環境下製備的 p_h 重算 1 − (1 − p_h)^M（§7.16、§9.6），
+            0 時一律用 ``success_prob`` / when > 0 each trajectory recomputes 1 − (1 − p_h)^M from the
+            preparation in its own environment; 0 always uses ``success_prob``.
     """
 
     qubits: tuple[int, ...]
     key: str
     success_prob: float
     loss: tuple[float, ...]
+    multiplexing: int = 0
 
 
 @dataclass(frozen=True, slots=True)
@@ -314,6 +332,9 @@ class _Abort(Exception):  # noqa: N818
         self.reason = reason
 
 
+_LAZY_ENV = object()  # 軌跡開始時再抽環境 / draw the environment when the trajectory starts
+
+
 # ------------------------------------------------------------------------------------- engine
 class T1Engine:
     """T1 軌跡引擎 / T1 trajectory engine.
@@ -329,7 +350,10 @@ class T1Engine:
         self.rng = rng if rng is not None else make_generator(0)
         self.state = TrajectoryState()
         self.peak_live = 0
-        self._purif: dict[int, tuple[NDArray[np.float64], ComplexArray]] = {}
+        # 鍵為 id(prep)，但值保留 prep 本身並在命中時比對身分：快取持有強參照，id 不會被回收重用 /
+        # keyed by id(prep), but the entry keeps prep itself and hits are identity-checked: the cache
+        # holds a strong reference, so the id cannot be recycled while cached
+        self._purif: dict[int, tuple[Preparation, NDArray[np.float64], ComplexArray]] = {}
         self._stack: dict[int, tuple[Any, list[str], ComplexArray]] = {}
 
     # -- state management ------------------------------------------------------------------------
@@ -339,15 +363,18 @@ class T1Engine:
     def _purification(self, prep: Preparation) -> tuple[NDArray[np.float64], ComplexArray]:
         key = id(prep)
         hit = self._purif.get(key)
-        if hit is None:
-            rho = np.asarray(prep.state_given_herald, dtype=np.complex128)
-            w, v = np.linalg.eigh(0.5 * (rho + rho.conj().T))
-            w = np.clip(w.real, 0.0, None)
-            keep = w > 1e-14
-            w, v = w[keep], v[:, keep]
-            hit = (w / w.sum(), v)
-            self._purif[key] = hit
-        return hit
+        if hit is not None and hit[0] is prep:
+            return hit[1], hit[2]
+        rho = np.asarray(prep.state_given_herald, dtype=np.complex128)
+        w, v = np.linalg.eigh(0.5 * (rho + rho.conj().T))
+        w = np.clip(w.real, 0.0, None)
+        keep = w > 1e-14
+        w, v = w[keep], v[:, keep]
+        w = w / w.sum()
+        if len(self._purif) > 4096:
+            self._purif.clear()
+        self._purif[key] = (prep, w, v)
+        return w, v
 
     def _add(self, qubits: Sequence[int], vec: ComplexArray) -> None:
         st = self.state
@@ -360,9 +387,12 @@ class T1Engine:
                 "raise max_live (memory ∝ 2^n) or change the measurement order",
             )
         self.state = TrajectoryState(
-            np.multiply.outer(st.psi, vec.reshape((2,) * len(qubits))),
+            np.asarray(
+                np.kron(st.psi, np.asarray(vec, dtype=np.complex128).reshape(-1)), dtype=np.complex128
+            ),
             (*st.labels, *(int(q) for q in qubits)),
             st.erased,
+            st.frame,
         )
         self.peak_live = max(self.peak_live, self.state.n_live)
 
@@ -389,29 +419,36 @@ class T1Engine:
         kr = np.asarray(k, dtype=np.complex128)
         d_out = kr.shape[0]
         kt = kr.reshape((d_out,) + (2,) * n)
-        out = np.tensordot(kt, st.psi, axes=(list(range(1, n + 1)), axes))
+        out = np.tensordot(kt, st.tensor(), axes=(list(range(1, n + 1)), axes))
         return np.asarray(out, dtype=np.complex128)
 
     def _stacked(self, instr: KrausInstrument, n: int) -> tuple[list[str], ComplexArray]:
-        """把所有 Kraus 列向量堆成一個矩陣（快取）/ stack every Kraus row into one matrix (cached)."""
+        """把所有 Kraus 算符堆成 (R, d_out, 2^n)（快取）。d_out = 1 為破壞性；d_out = 2^m（m ≤ n）為
+        非破壞性（例如 1→1、2→2），輸出 qubit 沿用前 m 個輸入的 id。
+        Stack every Kraus operator into (R, d_out, 2^n) (cached). d_out = 1 is destructive;
+        d_out = 2^m (m ≤ n) is non-destructive (e.g. 1→1, 2→2) and the outputs keep the ids of the
+        first m inputs."""
         hit = self._stack.get(id(instr))
         if hit is not None and hit[0] is instr:
             return hit[1], hit[2]
         labels: list[str] = []
-        rows: list[ComplexArray] = []
+        mats: list[ComplexArray] = []
+        d_out: int | None = None
         for label, ks in instr.outcomes.items():
             for k in ks:
                 kr = np.asarray(k, dtype=np.complex128)
-                if kr.shape[0] != 1:
-                    # 不是 CP／TNI／TP 違規（SIM-E004），而是 T1 不支援的 instrument 形狀 /
-                    # not a CP/TNI/TP violation (SIM-E004) but an instrument shape T1 does not support
+                kr = kr.reshape(kr.shape[0], -1)
+                m = round(math.log2(kr.shape[0]))
+                if kr.shape[1] != 2**n or 2**m != kr.shape[0] or m > n or d_out not in (None, kr.shape[0]):
                     raise ValueError(
-                        "T1 只支援破壞性 instrument（輸出 0 個 qubit）/ "
-                        "T1 supports destructive instruments only (zero output qubits)"
+                        f"Kraus 形狀 {kr.shape} 不符 {n} 個輸入 qubit（需 (2^m, 2^n)、m ≤ n、各結果一致）/ "
+                        f"Kraus shape {kr.shape} does not fit {n} input qubits (need (2^m, 2^n), m ≤ n, "
+                        "the same for every outcome)"
                     )
+                d_out = kr.shape[0]
                 labels.append(label)
-                rows.append(kr.reshape(2**n))
-        stack = np.array(rows, dtype=np.complex128)
+                mats.append(kr)
+        stack = np.array(mats, dtype=np.complex128)
         if len(self._stack) > 4096:
             self._stack.clear()
         self._stack[id(instr)] = (instr, labels, stack)
@@ -424,7 +461,13 @@ class T1Engine:
         allow: Callable[[str], bool] | None = None,
         credit: Callable[[str], bool] | None = None,
     ) -> Outcome:
-        """依 Kraus 機率抽樣並作用（輸出 qubit 數為 0：破壞性）/ sample and apply a destructive instrument.
+        """依 Kraus 機率抽樣並作用 / sample and apply an instrument.
+
+        破壞性 instrument（Kraus (1, 2^n)）移除輸入 qubit；非破壞性（Kraus (2^m, 2^n)）把結果態放回
+        前 m 個 qubit id（排在活著的 qubit 最後）。erasure 結果的輸出 qubit 標為 erased。
+        A destructive instrument (Kraus (1, 2^n)) removes its inputs; a non-destructive one
+        (Kraus (2^m, 2^n)) puts the post-measurement state back on the first m qubit ids (appended
+        after the other live qubits). Output qubits of an erasure outcome are flagged erased.
 
         ``allow`` 給定時只在允許的結果中抽樣，``Outcome.weight`` 為允許結果的總機率（重要性抽樣，
         對任何輸入態都無偏）。``credit`` 給定時權重改為 ``credit`` 結果的總機率（反事實：把
@@ -442,13 +485,11 @@ class T1Engine:
         labels, kstack = self._stacked(instr, len(qubits))
         axes = [st.labels.index(int(q)) for q in qubits]
         n = len(qubits)
-        rest_shape = tuple(d for i, d in enumerate(st.psi.shape) if i not in axes)
-        mat = np.moveaxis(st.psi, axes, list(range(n))).reshape(2**n, -1)
-        # 先以約化密度矩陣求各 Kraus 機率，只對抽中的那一列作用（R × 4^n，而非 R × 2^n × rest）/
-        # outcome probabilities from the reduced density matrix; only the sampled row is applied
-        # (R · 4^n work instead of R · 2^n · rest)
+        mat = np.moveaxis(st.tensor(), axes, list(range(n))).reshape(2**n, -1)
+        # 先以約化密度矩陣求各 Kraus 機率，只對抽中的那一個作用（R × d_out × 4^n，而非作用在整個態）/
+        # outcome probabilities from the reduced density matrix; only the sampled operator is applied
         rho = mat @ mat.conj().T
-        probs = np.maximum(np.einsum("ij,ij->i", kstack @ rho, kstack.conj()).real, 0.0)
+        probs = np.maximum(np.einsum("rij,jk,rik->r", kstack, rho, kstack.conj()).real, 0.0)
         total = float(probs.sum())
         weight = 1.0
         mask = probs > 0.0
@@ -470,14 +511,19 @@ class T1Engine:
         label = labels[idx]
         p = float(probs[idx])
         prob = float(sum(ps[j] for j in range(len(ps)) if labels[j] == label)) / total
-        row = kstack[idx] @ mat
-        p = float(np.vdot(row, row).real)
-        self.state = TrajectoryState(
-            row.reshape(rest_shape) / math.sqrt(p),
-            tuple(lab for i, lab in enumerate(st.labels) if i not in axes),
-            st.erased,
-        )
+        post = kstack[idx] @ mat  # (d_out, rest)
+        p = float(np.vdot(post, post).real)
+        d_out = post.shape[0]
+        n_out = round(math.log2(d_out))
+        outs = tuple(int(q) for q in qubits[:n_out])
+        rest_labels = tuple(lab for i, lab in enumerate(st.labels) if i not in axes)
         erased = label in instr.erasure_outcomes or label == "invalid"
+        self.state = TrajectoryState(
+            np.asarray(np.ascontiguousarray(post.T).reshape(-1) / math.sqrt(p), dtype=np.complex128),
+            (*rest_labels, *outs),
+            st.erased | frozenset(outs) if erased else st.erased,
+            st.frame,
+        )
         return Outcome(label, tuple(instr.classical_bits.get(label, ())), prob, erased, weight)
 
     def _drop(self, q: int) -> None:
@@ -486,12 +532,16 @@ class T1Engine:
         if q not in st.labels:
             return
         i = st.labels.index(q)
-        p1 = float(np.sum(np.abs(np.take(st.psi, 1, axis=i)) ** 2))
+        t = st.tensor()
+        p1 = float(np.sum(np.abs(np.take(t, 1, axis=i)) ** 2))
         b = int(self.rng.random() < p1)
-        sl = np.take(st.psi, b, axis=i)
+        sl = np.ascontiguousarray(np.take(t, b, axis=i)).reshape(-1)
         nrm = math.sqrt(p1 if b else 1.0 - p1)
         self.state = TrajectoryState(
-            sl / nrm if nrm > 0 else sl, st.labels[:i] + st.labels[i + 1 :], st.erased
+            np.asarray(sl / nrm if nrm > 0 else sl, dtype=np.complex128),
+            st.labels[:i] + st.labels[i + 1 :],
+            st.erased,
+            st.frame,
         )
 
     def measure(self, qubit: int, instr: KrausInstrument, frame_adjusted_setting: float) -> Outcome:
@@ -542,41 +592,90 @@ class T1Engine:
                 "ideal_fusion 需要 condition_on_fusions=True / ideal_fusion requires condition_on_fusions=True"
             )
         if condition_on_fusions and not condition_on_heralds:
-            raise SimulationError(
-                "SIM-E005",
-                "condition_on_fusions 需要 condition_on_heralds=True",
-                "condition_on_fusions requires condition_on_heralds=True",
+            # 參數誤用，不是模擬失敗（§27.B 沒有對應錯誤碼）/ argument misuse, not a simulation failure
+            raise ValueError(
+                "condition_on_fusions 需要 condition_on_heralds=True / "
+                "condition_on_fusions requires condition_on_heralds=True"
             )
-        events: list[tuple[str, float]] = []
-        for s in pattern.steps:
-            if isinstance(s, PrepStep):
-                prep = pattern.preparation(s.key, None)
-                events.append(("herald", s.success_prob))
-                events.append(("false_herald", 1.0 - float(prep.false_herald_fraction)))
-                events.extend(("loss", 1.0 - p) for p in s.loss if p > 0.0)
+        # 每條軌跡的環境先抽好：與態無關的事件（預告、假預告）也在該環境下計算（§7.16、§9.6）/
+        # one environment per trajectory, drawn first, so the state-independent events (heralds,
+        # false heralds) are evaluated in that trajectory's environment too
+        prep_steps = [st for st in pattern.steps if isinstance(st, PrepStep)]
+        env_dependent = pattern.sample_env is not None and any(st.multiplexing > 0 for st in prep_steps)
+        # 預告與環境無關時，環境在軌跡開始時才抽（只為存活的軌跡，與先前的亂數序列相同）/ when the
+        # heralds do not depend on the environment it is drawn at the start of each surviving trajectory
+        envs: list[Any] = (
+            [pattern.sample_env(self.rng) for _ in range(shots)]
+            if env_dependent and pattern.sample_env is not None
+            else [_LAZY_ENV if pattern.sample_env is not None else None] * int(shots)
+        )
+
+        def events_for(env: Any) -> list[tuple[str, float]]:
+            ev: list[tuple[str, float]] = []
+            for st in prep_steps:
+                prep = pattern.preparation(st.key, env)
+                p_h = st.success_prob
+                if st.multiplexing > 0 and env is not None:
+                    p_h = 1.0 - (1.0 - float(prep.herald_prob)) ** st.multiplexing
+                ev.append(("herald", p_h))
+                ev.append(("false_herald", 1.0 - float(prep.false_herald_fraction)))
+                ev.extend(("loss", 1.0 - p) for p in st.loss if p > 0.0)
+            return ev
+
+        nominal = events_for(None)
         aborts: dict[str, int] = {}
         presurvival = 1.0
         log_pre = 0.0
+        # 條件化時每條軌跡的存活機率 s_i 以「稀疏化」（以 s_i / max s 接受）或權重 ln(s_i / max s) 帶入，
+        # presurvival = max s，使被接受比例仍等於 E[s] × 條件接受比例 / under conditioning the per-
+        # trajectory survival s_i enters by thinning (accept with s_i / max s) or as the weight
+        # ln(s_i / max s), with presurvival = max s, so the accepted fraction stays E[s] × conditional
+        log_thin: list[float] = [0.0] * int(shots)
         if condition_on_heralds:
-            for _r, p in events:
-                presurvival *= p
-                log_pre += math.log(p) if p > 0 else -math.inf
-            n_sim = int(shots)
+            if env_dependent:
+                logs = []
+                for env in envs:
+                    ls = sum(math.log(p) if p > 0 else -math.inf for _r, p in events_for(env))
+                    logs.append(ls)
+                top = max(logs, default=0.0)
+                log_pre = top
+                presurvival = math.exp(top)
+                log_thin = [ls - top for ls in logs]
+                if not condition_on_fusions:
+                    keep = [self.rng.random() < math.exp(lt) for lt in log_thin]
+                    n_thin = int(len(keep) - sum(keep))
+                    if n_thin:
+                        aborts["herald_environment"] = n_thin
+                    envs = [e for e, k in zip(envs, keep, strict=True) if k]
+                    log_thin = [0.0] * len(envs)
+            else:
+                for _r, p in nominal:
+                    presurvival *= p
+                    log_pre += math.log(p) if p > 0 else -math.inf
         else:
             survive = np.ones(shots, dtype=bool)
-            for reason, p in events:
-                ok = self.rng.random(shots) < p
-                n_fail = int(np.sum(survive & ~ok))
-                if n_fail:
-                    aborts[reason] = aborts.get(reason, 0) + n_fail
-                survive &= ok
-            n_sim = int(np.sum(survive))
+            if env_dependent:
+                for i, env in enumerate(envs):
+                    for reason, p in events_for(env):
+                        if self.rng.random() >= p:
+                            aborts[reason] = aborts.get(reason, 0) + 1
+                            survive[i] = False
+                            break
+            else:
+                for reason, p in nominal:
+                    ok = self.rng.random(shots) < p
+                    n_fail = int(np.sum(survive & ~ok))
+                    if n_fail:
+                        aborts[reason] = aborts.get(reason, 0) + n_fail
+                    survive &= ok
+            envs = [e for e, k in zip(envs, survive, strict=True) if k]
+            log_thin = [0.0] * len(envs)
         counts: dict[str, int] = {}
         log_ws: list[tuple[str, float]] = []
         records: list[dict[str, Any]] = []
-        for _ in range(n_sim):
+        for env, lt in zip(envs, log_thin, strict=True):
             try:
-                bits, rec = self._trajectory(pattern, record, condition_on_fusions, ideal_fusion)
+                bits, rec = self._trajectory(pattern, record, condition_on_fusions, ideal_fusion, env, lt)
             except _Abort as a:
                 aborts[a.reason] = aborts.get(a.reason, 0) + 1
                 continue
@@ -606,10 +705,17 @@ class T1Engine:
         )  # fmt: skip
 
     def _trajectory(
-        self, pattern: ExecutablePattern, record: bool, conditioned: bool = False, ideal_fusion: bool = False
+        self,
+        pattern: ExecutablePattern,
+        record: bool,
+        conditioned: bool = False,
+        ideal_fusion: bool = False,
+        env: Any = None,
+        log_weight0: float = 0.0,
     ) -> tuple[list[int], dict[str, Any]]:
         self.reset()
-        env = pattern.sample_env(self.rng) if pattern.sample_env is not None else None
+        if env is _LAZY_ENV:
+            env = pattern.sample_env(self.rng) if pattern.sample_env is not None else None
 
         def env_for() -> Any:
             if pattern.independence_assumption and pattern.sample_env is not None:
@@ -636,7 +742,10 @@ class T1Engine:
             resolved[name] = v
             return v
 
-        log_weight = 0.0
+        log_weight = log_weight0
+
+        def note_frame() -> None:
+            self.state = replace(self.state, frame=PauliFrame(dict(raw)))
 
         bits = [0] * pattern.n_clbits
         known: set[int] = set()
@@ -663,6 +772,7 @@ class T1Engine:
                 if not out.label.startswith("success"):
                     raise _Abort("fusion_failed")
                 raw[s.signals[0]], raw[s.signals[1]] = out.bits[0], out.bits[1]
+                note_frame()
             else:
                 if s.basis == "Z":
                     angle = 0.0
@@ -682,6 +792,7 @@ class T1Engine:
                 if out.erased:
                     raise _Abort("measurement_erased")
                 raw[s.signal] = out.bits[0]
+                note_frame()
                 if record:
                     rec["measurements"][s.signal] = (s.module, s.copy, angle, instr)
                 if s.clbit is not None:
@@ -691,7 +802,7 @@ class T1Engine:
                     bits[s.clbit] = b
                     known.add(s.clbit)
         if record:
-            rec["frame"] = PauliFrame(dict(raw))
+            rec["frame"] = self.state.frame
         rec["log_weight"] = log_weight
         rec["weight"] = math.exp(log_weight)
         return bits, rec

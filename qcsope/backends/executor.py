@@ -38,10 +38,9 @@ from qcsope.engines.t0.network import NetworkBuilder, PortMode
 from qcsope.engines.t0.wavepacket import ExponentialWavepacket, overlap
 from qcsope.errors import BackendError
 from qcsope.hardware import RealizedDevice, RuntimeState
-from qcsope.hardware.thermal import crosstalk_environment
 from qcsope.physics.base import C_LIGHT, DetectorPOVM, SourceEmission
 from qcsope.physics.detectors.dynamics import apply_memory
-from qcsope.physics.env_model import EnvironmentModel
+from qcsope.physics.env_model import EnvironmentModel, with_crosstalk
 from qcsope.physics.environment import EnvironmentSample
 from qcsope.results.decode import SHOT_CLASSES, classify_clicks
 from qcsope.results.events import CAUSE_AFTERPULSE, CAUSE_DARK, CAUSE_MULTI, CAUSE_PHOTON, EventBatch
@@ -133,26 +132,6 @@ def pir_runtime(rd: RealizedDevice, pir: PhysicalIR) -> RuntimeState:
                 rt.set(f"{ins.target}.voltage_previous", before, t)
             rt.set(path, float(ins.value), t)
     return rt
-
-
-def with_crosstalk(rd: RealizedDevice, runtime: RuntimeState, env: EnvironmentSample) -> EnvironmentSample:
-    """把熱串擾溫升（``thermal`` 區塊 × 加熱功率）加入環境樣本 / add crosstalk temperature rises.
-
-    已有的 ``crosstalk_delta_T`` 鍵（例如測試直接給定）會與計算值相加。
-    Existing ``crosstalk_delta_T`` keys (e.g. given directly by a test) are added to.
-    """
-    links = rd.crosstalk_links()
-    if not links:
-        return env
-    powers = {
-        ln.heater: runtime.get(f"{ln.heater}.power") if runtime.has(f"{ln.heater}.power") else 0.0
-        for ln in links
-    }
-    vals = dict(env.values)
-    for key, dt in crosstalk_environment(links, powers).items():
-        base = vals.get(key)
-        vals[key] = (base + dt) if base is not None else np.array([dt])
-    return EnvironmentSample(vals, env.seed_key)
 
 
 def wavelength_of(pir: PhysicalIR) -> float:

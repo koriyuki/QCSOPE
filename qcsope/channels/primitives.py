@@ -1190,26 +1190,7 @@ class InstrumentFamily:
         return hit
 
     def _weights(self, env: EnvironmentSample) -> list[tuple[int, float]]:
-        names = list(self.axes)
-        shape = [len(self.axes[n]) for n in names]
-        per_axis: list[list[tuple[int, float]]] = []
-        for name in names:
-            xs = self.axes[name]
-            x = float(env.scalar(name, float(self.base_env.scalar(name, float(xs[0])))))
-            x = min(max(x, float(xs[0])), float(xs[-1]))
-            k = int(np.clip(np.searchsorted(xs, x, side="right") - 1, 0, len(xs) - 2)) if len(xs) > 1 else 0
-            if len(xs) == 1:
-                per_axis.append([(0, 1.0)])
-                continue
-            t = (x - float(xs[k])) / (float(xs[k + 1]) - float(xs[k]))
-            per_axis.append([(k, 1.0 - t), (k + 1, t)])
-        out = []
-        for combo in itertools.product(*per_axis):
-            idx = int(np.ravel_multi_index([c[0] for c in combo], shape)) if shape else 0
-            w = math.prod(c[1] for c in combo)
-            if w > 0:
-                out.append((idx, w))
-        return out
+        return _grid_weights(self.axes, self.base_env, env)
 
     def at(self, env: EnvironmentSample, t_s: float = 0.0) -> Instrument:
         """多線性內插（Choi 的凸組合），重新檢查 CP-TNI／TP / multilinear interpolation."""
@@ -1242,6 +1223,97 @@ class InstrumentFamily:
                 f"the interpolated instrument violates CP-TNI/TP (TP error {out.tp_error():.3g})",
             )
         return out
+
+
+def _grid_weights(
+    axes: Mapping[str, NDArray[np.float64]], base_env: EnvironmentSample, env: EnvironmentSample
+) -> list[tuple[int, float]]:
+    """多線性內插權重（網格索引為 C 順序展平）/ multilinear weights over a C-order flattened grid."""
+    names = list(axes)
+    shape = [len(axes[n]) for n in names]
+    per_axis: list[list[tuple[int, float]]] = []
+    for name in names:
+        xs = axes[name]
+        x = float(env.scalar(name, float(base_env.scalar(name, float(xs[0])))))
+        x = min(max(x, float(xs[0])), float(xs[-1]))
+        k = int(np.clip(np.searchsorted(xs, x, side="right") - 1, 0, len(xs) - 2)) if len(xs) > 1 else 0
+        if len(xs) == 1:
+            per_axis.append([(0, 1.0)])
+            continue
+        t = (x - float(xs[k])) / (float(xs[k + 1]) - float(xs[k]))
+        per_axis.append([(k, 1.0 - t), (k + 1, t)])
+    out = []
+    for combo in itertools.product(*per_axis):
+        idx = int(np.ravel_multi_index([c[0] for c in combo], shape)) if shape else 0
+        w = math.prod(c[1] for c in combo)
+        if w > 0:
+            out.append((idx, w))
+    return out
+
+
+@dataclass(frozen=True, slots=True)
+class PreparationFamily:
+    """環境條件化的預告製備（spec §9.6）：網格上的製備以聯合量內插 / environment-conditioned heralded
+    preparation, interpolated in the joint quantities.
+
+    內插的是 P(預告)、P(預告且在 codespace) 與未正規化的 P(預告, codespace)·ρ——這是網格點的凸組合，
+    所以內插後 ρ 仍是密度矩陣、機率仍在 [0, 1]。
+    Interpolated are P(herald), P(herald and codespace) and the unnormalized P(herald, codespace)·ρ —
+    convex combinations of grid points, so ρ stays a density matrix and probabilities stay in [0, 1].
+
+    Attributes:
+        axes: 環境鍵 → 網格點（遞增）/ environment key → grid (increasing).
+        grid: 網格上的製備（C 順序展平）/ preparations on the grid (flattened, C order).
+        interpolation_error: 中點直接萃取與內插的最大差（ρ 元素與預告機率）/ max difference between a
+            direct extraction at a midpoint and the interpolation (ρ entries and herald probability).
+    """
+
+    axes: Mapping[str, NDArray[np.float64]]
+    grid: tuple[PreparationInstrument, ...]
+    interpolation_error: float
+    base_env: EnvironmentSample = NOMINAL_ENVIRONMENT
+
+    def at(self, env: EnvironmentSample) -> PreparationInstrument:
+        """多線性內插 / multilinear interpolation."""
+        ws = _grid_weights(self.axes, self.base_env, env)
+        ref = self.grid[0]
+        p_h = 0.0
+        p_code = 0.0
+        joint = np.zeros_like(ref.state_given_herald)
+        for i, w in ws:
+            g = self.grid[i]
+            pc = g.herald_prob * (1.0 - g.false_herald_fraction)
+            p_h += w * g.herald_prob
+            p_code += w * pc
+            joint = joint + (w * pc) * g.state_given_herald
+        rho = joint / p_code if p_code > 0 else ref.state_given_herald
+        steps = (
+            *ref.approximations,
+            ApproximationStep(
+                "T1", "T1", "interpolation", ("environment_fast_fluctuations_averaged",), self.interpolation_error
+            ),
+        )  # fmt: skip
+        return replace(
+            ref,
+            herald_prob=p_h,
+            state_given_herald=np.asarray(rho, dtype=np.complex128),
+            false_herald_fraction=1.0 - p_code / p_h if p_h > 0 else 0.0,
+            approximations=steps,
+        )
+
+
+def preparation_interpolation_error(
+    fam: PreparationFamily, direct: PreparationInstrument, env: EnvironmentSample
+) -> float:
+    """內插與直接萃取（同一環境）之差 / difference between the interpolation and a direct extraction."""
+    got = fam.at(env)
+    return float(
+        max(
+            np.abs(got.state_given_herald - direct.state_given_herald).max(),
+            abs(got.herald_prob - direct.herald_prob),
+            abs(got.false_herald_fraction - direct.false_herald_fraction),
+        )
+    )
 
 
 def extract_instrument_family(

@@ -69,7 +69,9 @@ def executable_pattern(
             r = net.resource_states[i]
             p_h = mi.preparation(r.kind).herald_prob
             loss = tuple(1.0 - eta_sw * (1.0 - delay_loss.get(q, 0.0)) for q in r.qubits)
-            steps.append(PrepStep(r.qubits, r.kind, 1.0 - (1.0 - p_h) ** r.multiplexing, loss))
+            steps.append(
+                PrepStep(r.qubits, r.kind, 1.0 - (1.0 - p_h) ** r.multiplexing, loss, r.multiplexing)
+            )
         elif kind == "fuse":
             f = net.fusions[i]
             steps.append(FuseStep(f.qubits, f.kind, (f"f{f.id}x", f"f{f.id}z")))

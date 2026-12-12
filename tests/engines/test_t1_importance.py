@@ -22,7 +22,6 @@ import pytest
 from numpy.typing import NDArray
 
 from qcsope.engines.t1 import ExecutablePattern, FuseStep, MeasStep, PrepStep, T1Engine
-from qcsope.errors import SimulationError
 
 C = NDArray[np.complex128]
 
@@ -116,8 +115,8 @@ def test_importance_sampling_unbiased(seed: int) -> None:
 
 def test_condition_on_fusions_requires_heralds() -> None:
     rho, fusion, meas = _setup(91)
-    with pytest.raises(SimulationError) as exc:
+    # 參數誤用：ValueError（§27.B 沒有 SIM-E005）/ argument misuse: ValueError (§27.B has no SIM-E005)
+    with pytest.raises(ValueError, match="condition_on_heralds"):
         T1Engine(rng=np.random.default_rng(0)).run_pattern(
             _pattern(rho, fusion, meas), 10, condition_on_heralds=False, condition_on_fusions=True
         )
-    assert exc.value.code == "SIM-E005"

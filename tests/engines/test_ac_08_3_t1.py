@@ -8,9 +8,11 @@ AC-08.3: the T1 qubit trajectory engine (spec §8.3).
 2. Erasure 傳遞：假預告的 qubit 被標記，後續 instrument 回報 erasure，pattern 中止為 erasure 類。
    Erasure propagates: falsely heralded qubits are flagged, later instruments report erasure, and the
    pattern aborts with an erasure reason.
-3. 超過 max_live → SIM-E003（不會悄悄截斷）；非破壞性 instrument → ValueError（不是 CP／TP 違規）。
-   Exceeding max_live raises SIM-E003 (never silently truncating); a non-destructive instrument
-   raises ValueError (it is not a CP/TP violation).
+3. 超過 max_live → SIM-E003（不會悄悄截斷）。
+   Exceeding max_live raises SIM-E003 (never silently truncating).
+4. 非破壞性 instrument（1→1、2→2）與密度矩陣一致；狀態為 1 維 psi 並帶 Pauli frame（SPEC-ENG-014）。
+   Non-destructive instruments (1→1, 2→2) agree with the density matrix; the state is a 1-D psi
+   carrying a Pauli frame.
 
 此目錄在 QCSOPE_FORBID_IDEAL=1 下執行：測試只用自己寫的隨機 Kraus 算子，不用理想閘。
 This directory runs under QCSOPE_FORBID_IDEAL=1: the test only uses its own random Kraus operators.
@@ -197,10 +199,84 @@ def test_ac_08_3_max_live_raises_sim_e003() -> None:
     assert eng.state.n_live == 3
 
 
-def test_ac_08_3_non_destructive_instrument_is_rejected() -> None:
-    """非破壞性 instrument 不是 CP／TP 違規，所以不是 SIM-E004（SPEC-ENG-009）/ not a SIM-E004 case."""
+def _random_channel_instrument(rng: np.random.Generator, n: int, n_out: int) -> Instr:
+    """隨機非破壞性 instrument：K_i 為 2^n × 2^n，Σ K_i†K_i = I（每個結果兩個 Kraus）/ random
+    non-destructive instrument with 2^n × 2^n Kraus operators."""
+    d = 2**n
+    a = rng.normal(size=(2 * n_out * d, d)) + 1j * rng.normal(size=(2 * n_out * d, d))
+    q, _ = np.linalg.qr(a)
+    ks = [q[i * d : (i + 1) * d, :].astype(np.complex128) for i in range(2 * n_out)]
+    return Instr({f"o{j}": (ks[2 * j], ks[2 * j + 1]) for j in range(n_out)})
+
+
+@pytest.mark.parametrize("n", [1, 2])
+def test_ac_08_3_non_destructive_instrument_matches_density_matrix(n: int) -> None:
+    """非破壞性 instrument（1→1、2→2，SPEC-ENG-014）：結果機率與條件態（含旁觀 qubit）的軌跡平均等於
+    密度矩陣計算（3σ）；輸出 qubit 保持活著，沿用原 id。
+    Non-destructive instruments (1→1, 2→2): outcome probabilities and conditional states (with a
+    spectator qubit) averaged over trajectories equal the density-matrix result (3σ); output qubits
+    stay live under their ids."""
+    rng = np.random.default_rng(80 + n)
+    d = 2 ** (n + 1)
+    rho = _random_rho(rng, d, 3)  # qubit 0..n-1 被量測，最後一個為旁觀者 / last qubit is a spectator
+    instr = _random_channel_instrument(rng, n, 2)
+    eye = np.eye(2, dtype=np.complex128)
+    exact_p: dict[str, float] = {}
+    exact_rho: dict[str, C] = {}
+    for lab, ks in instr.outcomes.items():
+        r = sum(np.kron(k, eye) @ rho @ np.kron(k, eye).conj().T for k in ks)
+        exact_p[lab] = float(np.trace(r).real)
+        exact_rho[lab] = r / exact_p[lab]
+    shots = 4000
+    counts = dict.fromkeys(instr.outcomes, 0)
+    acc = {lab: np.zeros((d, d), dtype=np.complex128) for lab in instr.outcomes}
+    eng = T1Engine(rng=np.random.default_rng(7))
+    qubits = tuple(range(n + 1))
+    for _ in range(shots):
+        eng.reset()
+        eng.prepare(qubits, Prep(1.0, 0.0, rho))
+        out = eng.apply_instrument(tuple(range(n)), instr)
+        st = eng.state
+        assert st.psi.ndim == 1
+        assert st.psi.shape == (2**st.n_live,)
+        assert sorted(st.labels) == list(qubits)
+        perm = [st.labels.index(q) for q in qubits]
+        v = np.transpose(st.tensor(), perm).reshape(-1)
+        counts[out.label] += 1
+        acc[out.label] += np.outer(v, v.conj())
+    for lab in instr.outcomes:
+        p = exact_p[lab]
+        assert abs(counts[lab] / shots - p) < 3 * math.sqrt(p * (1 - p) / shots) + 1e-9
+        avg = acc[lab] / counts[lab]
+        assert np.abs(avg - exact_rho[lab]).max() < 4 / math.sqrt(counts[lab])
+
+
+def test_ac_08_3_non_destructive_erasure_flags_outputs_and_bad_shapes_raise() -> None:
+    """非破壞性 erasure 結果把輸出 qubit 標為 erased；形狀不合的 Kraus 為 ValueError（不是 SIM-E004）。
+    A non-destructive erasure outcome flags its outputs; Kraus of the wrong shape raise ValueError."""
     eng = T1Engine(rng=np.random.default_rng(0))
     eng.prepare((0,), Prep(1.0, 0.0, np.eye(2, dtype=np.complex128) / 2))
-    keep = Instr({"id": (np.eye(2, dtype=np.complex128),)})
-    with pytest.raises(ValueError, match="destructive"):
-        eng.apply_instrument((0,), keep)
+    lost = Instr({"lost": (np.eye(2, dtype=np.complex128),)}, erasure_outcomes=frozenset({"lost"}))
+    out = eng.apply_instrument((0,), lost)
+    assert out.erased
+    assert 0 in eng.state.erased
+    assert eng.state.labels == (0,)
+    eng.reset()
+    eng.prepare((0,), Prep(1.0, 0.0, np.eye(2, dtype=np.complex128) / 2))
+    bad = Instr({"x": (np.ones((3, 2), dtype=np.complex128),)})
+    with pytest.raises(ValueError, match="Kraus"):
+        eng.apply_instrument((0,), bad)
+
+
+def test_ac_08_3_purification_cache_checks_identity() -> None:
+    """純化快取以 id 為鍵但比對物件身分：同一 id 的不同製備不會拿到舊的分解（SPEC-ENG-014）。
+    The purification cache is keyed by id but identity-checked: a different preparation under the
+    same id never gets the stale decomposition."""
+    eng = T1Engine(rng=np.random.default_rng(0))
+    zero = Prep(1.0, 0.0, np.diag([1.0, 0.0]).astype(np.complex128))
+    one = Prep(1.0, 0.0, np.diag([0.0, 1.0]).astype(np.complex128))
+    w, v = eng._purification(zero)
+    # 模擬 id 被回收：把 zero 的分解放在 one 的 id 下 / simulate a recycled id
+    eng._purif[id(one)] = (zero, w, v)
+    eng.prepare((0,), one)
+    assert abs(eng.state.psi[1]) == pytest.approx(1.0)

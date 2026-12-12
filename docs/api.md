@@ -281,6 +281,7 @@ Channel extraction: physics -> noise instruments (spec §9). CP3: single-photon 
 | `Instrument(…)` | class | 量子 instrument：outcome → Kraus 算符（spec §9.2）/ quantum instrument: outcome → Kraus ops. |
 | `InstrumentFamily(…)` | class | 環境條件化的 instrument（spec §9.6）/ environment-conditioned instrument. |
 | `PauliErasureModel(…)` | class | T2 近似：Pauli ⊕ erasure（spec §9.2）/ T2 approximation of an instrument. |
+| `PreparationFamily(…)` | class | 環境條件化的預告製備（spec §9.6）：網格上的製備以聯合量內插 / environment-conditioned heralded preparation, interpolated in the joint quantities. |
 | `PreparationInstrument(…)` | class | 預告態製備（spec §9.2）/ heralded state preparation. |
 | `PrimitiveRef(…)` | class | 一個基元在裝置上的位置與語意 / where a primitive sits on the device and what it means. |
 | `Provenance(…)` | class | 萃取來源（spec §9.2）/ extraction provenance. |
