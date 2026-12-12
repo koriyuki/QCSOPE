@@ -45,6 +45,7 @@ from qcsope.hardware.environment import (
     environment_assumptions,
     temperature_drifts,
 )
+from qcsope.hardware.thermal import crosstalk_environment
 from qcsope.physics.base import T_REF_K, EnvironmentAction, ParamMap, PhysicalComponent
 from qcsope.physics.environment import (
     NOMINAL_ENVIRONMENT,
@@ -57,7 +58,7 @@ from qcsope.physics.environment import (
 from qcsope.physics.models import build_component
 from qcsope.units import parse_quantity
 
-__all__ = ["DEFAULT_CORRELATION_TIME_S", "EnvironmentModel", "EnvironmentStream"]
+__all__ = ["DEFAULT_CORRELATION_TIME_S", "EnvironmentModel", "EnvironmentStream", "with_crosstalk"]
 
 
 def _q(node: Any, dim: str) -> float | None:
@@ -367,3 +368,24 @@ class EnvironmentStream:
             self._state = [p.advance(x, self.period_s, rng) for p, x in zip(procs, self._state, strict=True)]
         now = {p.name: p.value(x) for p, x in zip(procs, self._state, strict=True)}
         return self.model.sample(rng, runtime, now)
+
+
+def with_crosstalk(rd: RealizedDevice, runtime: RuntimeState, env: EnvironmentSample) -> EnvironmentSample:
+    """把熱串擾溫升（``thermal`` 區塊 × 加熱功率）加入環境樣本（spec §7.4、§7.16）/ add the thermal-
+    crosstalk temperature rises (``thermal`` block × heater powers) to an environment sample.
+
+    已有的 ``crosstalk_delta_T`` 鍵（例如測試直接給定）會與計算值相加。
+    Existing ``crosstalk_delta_T`` keys (e.g. given directly by a test) are added to.
+    """
+    links = rd.crosstalk_links()
+    if not links:
+        return env
+    powers = {
+        ln.heater: runtime.get(f"{ln.heater}.power") if runtime.has(f"{ln.heater}.power") else 0.0
+        for ln in links
+    }
+    vals = dict(env.values)
+    for key, dt in crosstalk_environment(links, powers).items():
+        base = vals.get(key)
+        vals[key] = (base + dt) if base is not None else np.array([dt])
+    return EnvironmentSample(vals, env.seed_key)

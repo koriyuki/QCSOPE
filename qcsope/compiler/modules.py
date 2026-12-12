@@ -33,9 +33,11 @@ from qcsope.channels.generators import resource_state
 from qcsope.channels.primitives import (
     P1_PRIMITIVES,
     InstrumentFamily,
+    PreparationFamily,
     PreparationInstrument,
     extract_instrument,
     extract_preparation,
+    preparation_interpolation_error,
 )
 from qcsope.compiler.synthesis import synthesize_eo_pm, synthesize_mzi
 from qcsope.errors import CompileError, PhysicsError
@@ -43,7 +45,7 @@ from qcsope.hardware import RealizedDevice
 from qcsope.physics import NOMINAL_ENVIRONMENT, EnvironmentSample, build_component, component_params
 from qcsope.physics.base import ModeTransfer
 from qcsope.physics.electronics import FeedForwardTiming, device_feedforward
-from qcsope.physics.env_model import EnvironmentModel
+from qcsope.physics.env_model import EnvironmentModel, with_crosstalk
 
 __all__ = ["FBQCInventory", "ModuleInstruments", "inventory"]
 
@@ -213,7 +215,7 @@ class ModuleInstruments:
         self._prep: dict[str, PreparationInstrument] = {}
         self._fus: dict[str, Instrument] = {}
         self._meas: dict[tuple[str, int, float], Instrument] = {}
-        self._fam: dict[tuple[Any, ...], InstrumentFamily] = {}
+        self._fam: dict[tuple[Any, ...], Any] = {}  # InstrumentFamily | PreparationFamily
         self._ctrl: dict[tuple[str, int, float], dict[str, float]] = {}
         self._xsyn: dict[str, Any] = {}
         self._ff: dict[str, FeedForwardTiming] = {}
@@ -228,9 +230,48 @@ class ModuleInstruments:
 
     # -- preparations and fusions --------------------------------------------------------------------
     def preparation(self, kind: str, env: Any = None) -> PreparationInstrument:
-        """資源態製備（裝置的名義環境，含低溫 ε；產生器不含熱光元件）/ resource-state preparation in the
-        device's nominal environment (including the cryo ε)."""
-        del env
+        """資源態製備。裝置有泵浦漂移（§7.16 共享過程 ``pump_power_factor``）且給定環境樣本時，以泵浦
+        功率網格內插（§9.6，:class:`PreparationFamily`）；否則為名義環境（含低溫 ε）。
+        Resource-state preparation; with a pump-drift shared process and an environment sample it is
+        interpolated on a pump-power grid (§9.6), otherwise the nominal environment (with the cryo ε)."""
+        if env is not None and not self.inv.generators[kind][0].startswith("plugin:"):
+            fam = self.preparation_family(kind)
+            if fam is not None:
+                return fam.at(env)
+        return self._nominal_preparation(kind)
+
+    def preparation_family(self, kind: str) -> PreparationFamily | None:
+        """泵浦功率網格（±4σ）上的製備 family；內插誤差以中央區間中點的直接萃取估計 / pump-grid family
+        of a preparation; the interpolation error is estimated by a direct extraction at the midpoint
+        of the central interval."""
+        sd = self.pump_drift_std()
+        if sd <= 0:
+            return None
+        key = ("prep_family", kind, 0, 0.0)
+        if key not in self._fam:
+            prim = self.inv.generators[kind][0]
+
+            def at(f: float) -> PreparationInstrument:
+                return extract_preparation(
+                    self.rd,
+                    P1_PRIMITIVES[prim],
+                    env=self.pump_env(f),
+                    wavelength_m=self.wavelength_m,
+                    overrides=self.overrides or None,
+                )
+
+            axis = np.linspace(max(1e-3, 1.0 - 4 * sd), 1.0 + 4 * sd, 2 * self.env_points - 1)
+            fam = PreparationFamily(
+                {"pump_power_factor": axis}, tuple(at(float(f)) for f in axis), 0.0, self._env_nominal
+            )
+            k = len(axis) // 2
+            mid = 0.5 * float(axis[k] + axis[k + 1])
+            err = preparation_interpolation_error(fam, at(mid), self.pump_env(mid))
+            self._fam[key] = replace(fam, interpolation_error=err)
+        out: PreparationFamily = self._fam[key]
+        return out
+
+    def _nominal_preparation(self, kind: str) -> PreparationInstrument:
         if kind not in self._prep and self.inv.generators[kind][0].startswith("plugin:"):
             name = self.inv.generators[kind][0].split(":", 1)[1]
             cfg = self.inv.generator_config.get(kind, {})
@@ -345,7 +386,8 @@ class ModuleInstruments:
                 for f in axis
             )
             self._fam[key] = InstrumentFamily({"pump_power_factor": axis}, grid, 0.0, self._env_nominal)
-        return self._fam[key]
+        fam: InstrumentFamily = self._fam[key]
+        return fam
 
     # -- measurement modules --------------------------------------------------------------------------
     def _ports(
@@ -429,6 +471,8 @@ class ModuleInstruments:
         rt = self.rd.device.runtime_state()
         for k, v in self.controls(kind, angle, copy).items():
             rt.set(k, v, 0.0)
+        # 熱串擾（§7.4、§7.16）：此模組加熱器造成的鄰近溫升 / thermal crosstalk from this module's heaters
+        env = with_crosstalk(self.rd, rt, env)
         return extract_measurement(
             self.rd,
             ports,
@@ -467,7 +511,8 @@ class ModuleInstruments:
                 vals["chip_temperature"] = float(t)
                 grid.append(self._extract(kind, copy, a, EnvironmentSample.of(vals)))
             self._fam[key] = InstrumentFamily({"chip_temperature": axis}, tuple(grid), 0.0, self._env_nominal)
-        return self._fam[key].at(env)
+        tfam: InstrumentFamily = self._fam[key]
+        return tfam.at(env)
 
     # -- passive transmissions and latencies ----------------------------------------------------------
     def switch_transmission(self) -> float:

@@ -81,12 +81,15 @@ def parse_crosstalk(block: Any, source_layer: str, components: Sequence[str]) ->
                 "each crosstalk entry needs heater, target and r_th",
             )
         for key in ("heater", "target"):
+            # <元件>.<相移器>（MZI 內的相移器）或獨立相移器的 <元件> / <component>.<shifter> (a shifter
+            # inside an MZI) or the <component> id of a standalone phase shifter
             cid = str(it[key]).split(".", 1)[0]
-            if cid not in components or "." not in str(it[key]):
+            if cid not in components:
                 raise QHDLError(
                     "QHDL-E012",
-                    f"thermal.crosstalk 的 {key} '{it[key]}' 不是 <元件>.<相移器>",
-                    f"thermal.crosstalk {key} '{it[key]}' is not <component>.<shifter>",
+                    f"thermal.crosstalk 的 {key} '{it[key]}' 不是 <元件>.<相移器> 或獨立相移器 <元件>",
+                    f"thermal.crosstalk {key} '{it[key]}' is not <component>.<shifter> or a standalone "
+                    "shifter <component>",
                 )
         r = it["r_th"]
         unc = (
