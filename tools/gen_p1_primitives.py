@@ -139,6 +139,25 @@ for k in range(1, 5):
         c(f"bf_m{k}.out{o}", f"{cid}.in")
 
 
+# ---- boosted BSM with a single ancilla state (Bayerbach et al. 2023, Grice 2011)
+W("  # ---- fusion_II_boosted1：A–C、B–D 50:50，只有第二臂與一個 Υ1 混合（兩顆輔助光子，1 − 3/8 = 0.625）/")
+W("  # boosted BSM with one Υ1 on the second arm only (two ancilla photons, success 0.625; Bayerbach 2023)")
+for n in ("bb_ac", "bb_bd", "bb_u", "bb_m1", "bb_m2"):
+    dc(n)
+c("bb_ac.out1", "bb_m1.in0")
+c("bb_u.out0", "bb_m1.in1")
+c("bb_bd.out1", "bb_m2.in0")
+c("bb_u.out1", "bb_m2.in1")
+det("bb_d00", True, 4)
+det("bb_d01", True, 4)
+c("bb_ac.out0", "bb_d00.in")
+c("bb_bd.out0", "bb_d01.in")
+for k in (1, 2):
+    for o in (0, 1):
+        det(f"bb_d{k}{o}", True, 4)
+        c(f"bb_m{k}.out{o}", f"bb_d{k}{o}.in")
+
+
 # ---- GHZ-n generators from 2n photons
 def generator(prefix, n, note):
     W(f"  # ---- {note}")

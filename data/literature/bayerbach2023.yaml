@@ -1,0 +1,40 @@
+# Bayerbach, D'Aurelio, van Loock & Barz, "Bell-state measurement exceeding 50% success probability
+# with linear optics", Sci. Adv. 9, eadf4080 (2023); arXiv:2208.02271（核對於 2026-12-12 / checked
+# 2026-12-12）。以兩顆輔助光子 |Aux⟩ = (e0†² + e1†²)/2 |vac⟩ 提升 BSM（理論 0.625）/ BSM boosted with
+# two ancillary photons (theory 0.625).
+paper: Bayerbach2023
+doi: 10.1126/sciadv.adf4080
+arxiv: "2208.02271"
+data:
+  - key: C10
+    quantity: boosted_bsm_success_probability
+    value: 0.579
+    uncertainty: 0.014
+    tolerance: 0.03
+    conditions:
+      scheme: "BS on the Bell pair, one output arm mixed with |Aux⟩ on a second BS; 6 polarization modes, pseudo-PNR (1×8 splitters, 48 SNSPDs)"
+      theory: 0.625
+      corrections: "higher-order SPDC emission subtracted; counts corrected for the probabilistic photon-number detection"
+    source: "abstract and Results ('(57.9 ± 1.4)%'); Conclusions (p_c = 57.9 %)"
+    verified: true
+    verified_by: Claude (arXiv 2208.02271 full text; DOI via §27.F)
+    verified_on: 2026-12-12
+  - key: C10_standard
+    quantity: standard_bsm_success_probability
+    value: 0.481
+    uncertainty: 0.012
+    tolerance: 0.03
+    conditions: {scheme: "same apparatus with the ancillary source off", theory: 0.5}
+    source: "Results ('(48.1 ± 1.2)%') and Fig. 3 caption (p_c = 0.481)"
+    verified: true
+    verified_by: Claude (arXiv 2208.02271 full text)
+    verified_on: 2026-12-12
+model:
+  from_paper:
+    # Bell 態關聯可見度（H/V 與 +/− 基底）/ Bell-state correlation visibilities (H/V and +/− bases)
+    bell_visibility_zz: 0.975
+    bell_visibility_xx: 0.954
+    # 輔助態在 H/V 基底的可見度 = 兩顆輔助光子的 HOM 重疊 M / visibility of |Aux⟩ in H/V = the
+    # HOM overlap M of the two ancilla photons
+    ancilla_visibility: 0.9899
+  fitted: {}

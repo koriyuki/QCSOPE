@@ -24,7 +24,7 @@ from typing import Any
 from qcsope.errors import PhysicsError, QHDLError
 from qcsope.hardware import RealizedDevice, ResolvedParam, RuntimeState
 from qcsope.hardware.model import FieldValue, TemplateDecl
-from qcsope.hardware.registry import load_plugins
+from qcsope.hardware.registry import Layer, load_plugins
 from qcsope.hardware.registry.plugins import ComponentPlugin, plugin_objects
 from qcsope.physics.base import PhysicalComponent
 from qcsope.physics.components.demux import ActiveDemux
@@ -112,11 +112,15 @@ def component_settings(rd: RealizedDevice, component_id: str) -> dict[str, str]:
     comp = rd.device.components[component_id]
     out: dict[str, str] = {}
     design = comp.layer("design")
-    for fv in design.values():
-        if fv.kind in ("enum", "string") and fv.text is not None:
-            out[fv.param] = fv.text
-        elif fv.kind == "bool" and fv.flag is not None:  # 布林值存成 "true"/"false" / booleans as text
-            out[fv.param] = "true" if fv.flag else "false"
+    # runtime 層的非數值設定（如 excitation.scheme）也是模型設定 / runtime non-numeric values
+    # (e.g. excitation.scheme) are model settings too
+    layers: tuple[Layer, ...] = ("design", "runtime")
+    for layer in layers:
+        for fv in comp.layer(layer).values():
+            if fv.kind in ("enum", "string") and fv.text is not None:
+                out[fv.param] = fv.text
+            elif fv.kind == "bool" and fv.flag is not None:  # 布林值存成 "true"/"false" / booleans as text
+                out[fv.param] = "true" if fv.flag else "false"
     for head, _, tmpl in _walk_templates(rd, design, "", 1):
         for tv in tmpl.values.values():
             if tv.kind in ("enum", "string") and tv.text is not None:

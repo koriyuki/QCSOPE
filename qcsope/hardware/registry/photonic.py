@@ -223,6 +223,20 @@ _SPECS: list[ComponentSpec] = [
             "reexcitation_coefficient": num(phys=(0.0, 10.0)),
             # 量子侷限 Stark 效應的線性化係數（Δν = k V）[verify] / linearised QCSE coefficient
             "stark_tuning_coefficient": q("Hz/V"),
+            # L2 腔–量子點 Jaynes–Cummings 參數（cavity_filtered_detuned；皆為 /2π 的頻率）/
+            # L2 cavity–QD parameters for cavity_filtered_detuned (all as frequencies, i.e. /2π)
+            "cavity.coupling_g": q("frequency", phys=NON_NEG, typ=(0.0, 50e9)),
+            "cavity.linewidth": q("frequency", phys=POS, typ=(1e9, 500e9)),
+            "cavity.nonresonant_linewidth": q("frequency", phys=NON_NEG, typ=(0.0, 5e9)),
+            # 激發誘導去相位 γ_EID = A T Ω(t)²（Tomm 2021 Suppl. VIII）/ excitation-induced dephasing
+            "eid_coefficient": q("s/K", phys=NON_NEG, typ=(0.0, 1e-12)),
+            # 中性激子精細結構分裂 δ/h 與偶極軸相對腔軸的角度（cross_polarized_resonant）/
+            # neutral-exciton fine-structure splitting δ/h and the dipole-axis angle to the cavity axes
+            "fine_structure_splitting": q("frequency", phys=NON_NEG, typ=(0.0, 50e9)),
+            "dipole_angle": q("angle"),
+            # 偵測（未被驅動）偏振的輻射壽命；radiative_lifetime 為被驅動偏振 /
+            # radiative lifetime of the detected (undriven) polarization; radiative_lifetime is the driven one
+            "orthogonal_polarization_lifetime": q("time", phys=POS, typ=(30e-12, 2e-9)),
         },
         fabrication={
             "wavelength_deviation": dev("length", "wavelength"),
@@ -238,9 +252,21 @@ _SPECS: list[ComponentSpec] = [
             "stark_tuning_coefficient": q("Hz/V"),
         },
         runtime={
-            "excitation.scheme": enum("resonant_pi_pulse", "phonon_assisted", "two_photon", "above_band"),
+            "excitation.scheme": enum(
+                "resonant_pi_pulse",
+                "phonon_assisted",
+                "two_photon",
+                "above_band",
+                "cross_polarized_resonant",
+                "cavity_filtered_detuned",
+            ),
             "excitation.pulse_area": q("angle", phys=NON_NEG),
             "excitation.pulse_fwhm": q("time", phys=POS),
+            # cavity_filtered_detuned：雷射與濾波腔模相對量子點的失諧、濾波腔模線寬（/2π）/
+            # laser and filtering-mode detunings from the QD and the filtering-mode linewidth (/2π)
+            "excitation.laser_detuning": q("frequency"),
+            "excitation.filter_detuning": q("frequency"),
+            "excitation.filter_linewidth": q("frequency", phys=POS),
             "stark_tuning": q("frequency"),
             # 調諧電壓（Δν = k V，k 取校正或設計值）/ tuning voltage (Δν = k V)
             "stark_voltage": q("voltage"),

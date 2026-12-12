@@ -24,12 +24,6 @@ data:
     verified: true
     verified_by: Claude (arXiv full text)
     verified_on: 2026-11-28
-    # 已知模型偏差（§22 誠實量化，取代 xfail）/ known model deviation (honest §22 quantification)
-    model_limitation:
-      applies_to: {component_type: qd_single_photon_source, fidelity: L2}
-      predicted: 0.0377
-      reason_zh: "L2 只有共振高斯 π 脈衝；論文用失諧脈衝＋腔偏振濾波，抑制再激發，故 L2 高估 g2"
-      reason_en: "L2 has only a resonant Gaussian π pulse; the paper's detuned, cavity-filtered pulse suppresses re-excitation, so L2 overestimates g2"
   - key: C3
     quantity: fiber_coupled_efficiency
     value: 0.57
@@ -54,3 +48,23 @@ model:
     pure_dephasing_rate_0K: {value: 0.2699, unit: 1/ns}
     # 等效再激發係數（論文的失諧＋腔濾波激發，不是共振高斯 π 脈衝）/ effective re-excitation coefficient
     reexcitation_coefficient: 0.1370
+  # L2 失諧腔濾波激發（Suppl. VIII, Eq. 5 與 Supplementary Fig. 7）/ L2 detuned cavity-filtered excitation
+  l2:
+    scheme: cavity_filtered_detuned
+    from_paper:
+      radiative_lifetime: {value: 47.5, unit: ps}         # p. 4, on resonance
+      cavity.coupling_g: {value: 4.3, unit: GHz}          # g/2π, main text
+      cavity.linewidth: {value: 25, unit: GHz}            # κ/2π, Suppl. VIII
+      cavity.nonresonant_linewidth: {value: 0.30, unit: GHz}  # γ/2π, main text
+      excitation.laser_detuning: {value: 32, unit: GHz}   # Δ_L/2π, Suppl. VIII
+      excitation.filter_detuning: {value: -50, unit: GHz} # V-polarised excitation mode, Suppl. VIII
+      excitation.filter_linewidth: {value: 25, unit: GHz}
+      excitation.pulse_fwhm: {value: 5.2, unit: ps}       # t_p (intensity FWHM)
+      eid_coefficient: {value: 32, unit: fs/K}            # A, Suppl. VIII
+      temperature: {value: 4.2, unit: K}                  # Suppl. (cryostat at 4.2 K)
+      laser_leakage_fraction: 0.003
+    # 工作點 = 第一個 Rabi 峰（論文）；無擬合參數 / working point = first Rabi peak (as the paper); no fit.
+    # 註：論文自己的模型（不含 γ）在第一個 Rabi 峰給 96.3 % 發射；本模型（同樣 γ = 0）給 0.90，
+    # 差異記錄於 PR，不影響 g2（C2）/ note: the paper's own model (γ omitted) gives 96.3 % emission at
+    # the first Rabi peak; ours gives 0.90 with γ = 0 too. Recorded in the PR; it does not enter C2.
+    fitted: {}

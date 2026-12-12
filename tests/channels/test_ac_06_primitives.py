@@ -249,9 +249,10 @@ def test_ac_06_6_ghz_fidelity_prediction_is_bounded() -> None:
 @pytest.mark.xfail(
     strict=True,
     reason=(
-        "模型限制：Chen 2024 的母體 P = 0.758 顯示可程式晶片的么正誤差與多光子雜訊，本模型只含可區分性"
-        "（理想光路），預測 F ≈ 0.90 / model limitation: P = 0.758 in Chen 2024 reflects chip unitary "
-        "errors and multi-photon noise; the model has distinguishability on an ideal circuit only"
+        "模型限制：可區分性預測 F ≈ 0.90，加上多光子雜訊（g2、損耗）只到 0.83；其餘來自論文未給數值的晶片"
+        "么正誤差與不同的 GHZ 電路（Gubarev 1/54 vs Varnava 1/32）/ model limitation: distinguishability "
+        "gives F ≈ 0.90 and multi-photon noise (g2, loss) only brings it to 0.83; the rest is chip unitary "
+        "error the paper gives no numbers for, and a different GHZ circuit (Gubarev 1/54 vs Varnava 1/32)"
     ),
 )
 def test_ac_06_6_ghz_fidelity_matches_c12() -> None:
@@ -395,3 +396,26 @@ def test_ac_06_9_instrument_family_interpolation() -> None:
     # 溫度確實改變 instrument（慢變環境未被平均掉）/ the temperature really matters
     lo = fam.at(EnvironmentSample.of({"chip_temperature": 296.0}))
     assert abs(_p(lo, "success", _mixed(4)) - _p(at, "success", _mixed(4))) > 1e-3
+
+
+def test_ac_06_6_multiphoton_noise_needs_loss_to_pass_the_herald() -> None:
+    """多光子雜訊（spec §7.10 g2）：無損時多出的光子必定落在 codespace 外，態不變；有損時多出的光子
+    可補上遺失的光子而通過預告，保真度下降，損耗越大越嚴重。
+    Multi-photon noise: without loss the extra photon always leaves the codespace and the state is
+    unchanged; with loss it can replace a lost photon and pass the herald, lowering the fidelity more
+    as the loss grows."""
+    rd = _rd("ideal")
+    target = bell_state(0, 0)
+
+    def fid(g2: float | None, eta: float) -> float:
+        p = extract_preparation(
+            rd, "bell_pair_heralded", photon_g2=g2, transmission=eta, branch_min_weight=1e-6
+        )
+        assert "multiphoton_emission" in p.effects_included
+        return p.fidelity(target)
+
+    assert fid(None, 0.25) == pytest.approx(1.0, abs=1e-12)
+    assert fid(0.05, 1.0) == pytest.approx(1.0, abs=1e-12)
+    f25, f05 = fid(0.05, 0.25), fid(0.05, 0.05)
+    print(f"Bell pair, g2 = 0.05: F = {f25:.4f} (η 0.25), {f05:.4f} (η 0.05)")
+    assert f05 < f25 < 0.95

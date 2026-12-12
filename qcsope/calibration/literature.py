@@ -79,6 +79,9 @@ class LiteraturePaper:
     data: Mapping[str, LiteratureDatum]
     from_paper: Mapping[str, Any] = field(default_factory=dict)
     fitted: Mapping[str, Any] = field(default_factory=dict)
+    # L2 重現條件：``scheme``（激發方案）、``from_paper``、``fitted``，鍵為 QHDL 參數名 /
+    # L2 reproduction conditions: ``scheme``, ``from_paper`` and ``fitted``, keyed by QHDL parameter
+    l2: Mapping[str, Any] = field(default_factory=dict)
 
 
 def _limitation(raw: Mapping[str, Any] | None) -> ModelLimitation | None:
@@ -117,6 +120,11 @@ def load_literature(directory: Path | None = None) -> dict[str, LiteraturePaper]
             )
         model = doc.get("model") or {}
         out[name] = LiteraturePaper(
-            name, doi, data, dict(model.get("from_paper") or {}), dict(model.get("fitted") or {})
+            name,
+            doi,
+            data,
+            dict(model.get("from_paper") or {}),
+            dict(model.get("fitted") or {}),
+            dict(model.get("l2") or {}),
         )
     return out
