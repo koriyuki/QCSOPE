@@ -386,7 +386,8 @@ class EncodedFusion22:
             sx = np.where(x_l == ERASE, ERASE, x_l ^ bx)
             sz = np.where(z_l == ERASE, ERASE, z_l ^ bz)
             np.add.at(out, (sx, sz), 0.25 * w)
-        return out / out.sum()
+        total = float(out.sum())
+        return np.asarray(out / total, dtype=np.float64)
 
 
 def _pair(a: NDArray[np.int64], b: NDArray[np.int64]) -> NDArray[np.int64]:
