@@ -107,12 +107,13 @@ def gate_model_layout(rd: RealizedDevice) -> GateModelLayout:
     """讀取並檢查 ``gate_model`` 區塊 / read and check the ``gate_model`` block.
 
     Raises:
-        CompileError: COMP-E060（沒有區塊或格式錯誤）/ missing or malformed block.
+        CompileError: COMP-E020（沒有區塊或格式錯誤，無可行物理路徑）/ missing or malformed
+            block (no feasible physical path).
     """
     raw = rd.device.raw.get("gate_model")
     if not isinstance(raw, Mapping):
         raise CompileError(
-            "COMP-E060",
+            "COMP-E020",
             "裝置沒有 gate_model 區塊，無法走 postselected CZ 路線",
             "the device has no gate_model block, so the post-selected CZ route is unavailable",
             "使用 devices/photonic/p1_postselected_cz.qhdl.yaml",
@@ -132,13 +133,13 @@ def gate_model_layout(rd: RealizedDevice) -> GateModelLayout:
     ]
     if missing:
         raise CompileError(
-            "COMP-E060",
+            "COMP-E020",
             f"gate_model 參照不存在的元件：{', '.join(sorted(set(missing)))}",
             f"gate_model refers to missing components: {', '.join(sorted(set(missing)))}",
         )
     if not layers or layers[0][0] != "rotation" or layers[-1][0] != "rotation":
         raise CompileError(
-            "COMP-E060",
+            "COMP-E020",
             "gate_model 的第一層與最後一層必須是旋轉層",
             "the first and last gate_model layers must be rotation layers",
         )
@@ -243,7 +244,7 @@ def _transfer(
     act = build_component(known, cid).derive_dynamics(params, env, lam)
     if not isinstance(act, ModeTransfer):
         raise CompileError(
-            "COMP-E060", f"{cid} 不是被動光學元件", f"{cid} is not a passive optical component"
+            "COMP-E020", f"{cid} 不是被動光學元件", f"{cid} is not a passive optical component"
         )
     return np.asarray(act.matrix, dtype=np.complex128)
 
@@ -435,8 +436,8 @@ def compile_postselected(
     """編譯到 postselected CZ 晶片（只用控制系統的已知模型）/ compile onto the post-selected CZ chip.
 
     Raises:
-        CompileError: COMP-E060（裝置不支援）、COMP-E061（CZ 太多或 qubit 不符）、COMP-E001／COMP-E020
-            （降階）/ unsupported device, too many CZs or qubits, lowering.
+        CompileError: COMP-E020（裝置不支援或 CZ 位置不符）、COMP-E030（CZ 層或 qubit 不足）、
+            COMP-E001（降階）/ unsupported device or CZ placement, too few CZ layers or qubits, lowering.
     """
     known = device.known()
     lay = gate_model_layout(known)
@@ -444,14 +445,14 @@ def compile_postselected(
     n = ir.n_qubits
     if n > lay.n_qubits:
         raise CompileError(
-            "COMP-E061",
+            "COMP-E030",
             f"電路有 {n} 個 qubit，晶片只有 {lay.n_qubits} 個",
             f"the circuit has {n} qubits, the chip has {lay.n_qubits}",
         )
     cz_cells = [cells[0] for k, cells in lay.layers if k == "cz"]
     if len(czs) > len(cz_cells):
         raise CompileError(
-            "COMP-E061",
+            "COMP-E030",
             f"電路需要 {len(czs)} 個 CZ，晶片只有 {len(cz_cells)} 個 CZ 層",
             f"the circuit needs {len(czs)} CZs, the chip has {len(cz_cells)} CZ layers",
             "簡化電路或使用 FBQC 路線",
@@ -460,7 +461,7 @@ def compile_postselected(
     for (a, b), cell in zip(czs, cz_cells, strict=False):
         if (a, b) != (int(cell["control"]), int(cell["target"])):
             raise CompileError(
-                "COMP-E061",
+                "COMP-E020",
                 f"CZ({a},{b}) 不在晶片的 CZ 格 ({cell['control']},{cell['target']})",
                 f"CZ({a},{b}) does not match the chip's CZ cell ({cell['control']},{cell['target']})",
             )

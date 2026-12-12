@@ -48,7 +48,22 @@ from qcsope.results import B1_LABEL_EN, B1_LABEL_ZH, Result
 from qcsope.results.decode import DecodedShots, decode_events
 from qcsope.results.result import RunOrigin
 
-__all__ = ["RealBackend"]
+__all__ = ["RealBackend", "run_source"]
+
+#: 模擬的實驗室 → manifest ``source`` / simulated labs and their manifest ``source`` (spec §21.1)
+_SIMULATED_LABS = {"MockLab": "mocklab", "SimulatedLab": "simulation"}
+
+
+def run_source(identity: Mapping[str, Any]) -> str:
+    """結果的來源標記（§21.1 ``source``）/ the result's provenance source.
+
+    驅動可在 ``identify()`` 直接回報 ``source``；否則 MockLab → ``"mocklab"``、SimulatedLab →
+    ``"simulation"``，其餘（真實儀器驅動）→ ``"hardware"`` / a driver may report ``source`` itself;
+    otherwise MockLab is ``"mocklab"``, SimulatedLab ``"simulation"`` and any other driver ``"hardware"``.
+    """
+    if "source" in identity:
+        return str(identity["source"])
+    return _SIMULATED_LABS.get(str(identity.get("lab", "")), "hardware")
 
 
 class RealBackend(QuantumBackend):
@@ -248,7 +263,7 @@ class RealBackend(QuantumBackend):
             "twin_level": ident.get("twin_level", "real"),
             "lab": ident,
             "device_platform": self.platform,
-            "source": "lab",
+            "source": run_source(ident),
             "platform_label": f"{B1_LABEL_ZH} / {B1_LABEL_EN}" if self.platform == "B1" else None,
             "seed": seed,
             "shots": int(shots),

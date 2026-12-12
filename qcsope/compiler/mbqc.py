@@ -329,7 +329,7 @@ def _pir(
     referred to by prototype id; per-measurement angles are in the metadata."""
     slot = sched.slot_s
     settings: dict[tuple[str, str], float] = {}
-    instr: list[Instruction] = [Instruction(0, 0.0, "trigger_source", "qd_gen")]
+    instr: list[Instruction] = [Instruction(0, 0.0, "trigger_source", s) for s in mods.photon_sources()]
     meas_meta = []
     rule_of = {r.measurement: r for r in sched.ff_rules}
 

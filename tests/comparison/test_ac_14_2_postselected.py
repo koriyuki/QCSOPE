@@ -104,13 +104,13 @@ def test_ac_14_2_errors() -> None:
     qc.cz(1, 2)
     with pytest.raises(QCSOPEError) as ei:
         compile_postselected(qc, be.model.known())
-    assert ei.value.code == "COMP-E061"
+    assert ei.value.code == "COMP-E030"
     qc2 = QuantumCircuit(2, 2)
     for _ in range(3):
         qc2.cz(0, 1)
     with pytest.raises(QCSOPEError) as ei:
         compile_postselected(qc2, be.model.known())
-    assert ei.value.code == "COMP-E061"
+    assert ei.value.code == "COMP-E030"
     assert CZ_BAR_FRACTION == pytest.approx(1 / 3)  # noqa: SIM300
 
 

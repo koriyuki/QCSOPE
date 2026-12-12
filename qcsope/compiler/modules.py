@@ -39,6 +39,7 @@ from qcsope.channels.primitives import (
     instrument_interpolation_error,
     preparation_interpolation_error,
 )
+from qcsope.compiler.layout import _SOURCE_TYPES
 from qcsope.compiler.synthesis import synthesize_eo_pm, synthesize_mzi
 from qcsope.errors import CompileError, PhysicsError
 from qcsope.hardware import RealizedDevice
@@ -227,6 +228,38 @@ class ModuleInstruments:
 
     def n_prototypes(self, kind: str) -> int:
         return len(self.inv.measurement[kind][0]) if kind in self.inv.measurement else 0
+
+    def photon_sources(self) -> tuple[str, ...]:
+        """模組實際使用的光源元件（PIR ``trigger_source`` 目標，spec §11）/ the photon-source components the
+        modules actually use (the PIR ``trigger_source`` targets).
+
+        原語的 ``source`` 與附屬光子的 ``ancilla_source``；plugin 產生器讀 ``config.source``，沒有時取裝置上
+        所有光源元件 / primitive ``source`` and ancilla sources; plugin generators read ``config.source``,
+        falling back to every source component of the device.
+        """
+        found: set[str] = set()
+        comps = self.rd.device.components
+        for kind, (prim, _) in self.inv.generators.items():
+            if prim.startswith("plugin:"):
+                src = self.inv.generator_config.get(kind, {}).get("source")
+                if src is not None:
+                    found.add(str(src))
+                else:
+                    found.update(c for c, comp in comps.items() if comp.type in _SOURCE_TYPES)
+            else:
+                found.add(P1_PRIMITIVES[prim].source)
+        for prim, _ in self.inv.fusion.values():
+            ref = P1_PRIMITIVES[prim]
+            if ref.ancillas:
+                found.add(ref.source)
+        missing = sorted(c for c in found if c not in comps)
+        if missing:
+            raise CompileError(
+                "COMP-E020",
+                f"FBQC 模組參照不存在的光源：{', '.join(missing)}",
+                f"the FBQC modules refer to missing photon sources: {', '.join(missing)}",
+            )
+        return tuple(sorted(found))
 
     # -- preparations and fusions --------------------------------------------------------------------
     def preparation(self, kind: str, env: Any = None) -> PreparationInstrument:
