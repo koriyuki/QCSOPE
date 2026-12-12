@@ -22,6 +22,7 @@ import math
 from collections.abc import Iterable
 from dataclasses import dataclass
 
+from qcsope.frontend.conditions import lower_conditions
 from qcsope.frontend.ir import LogicalIR, LogicalOp
 
 __all__ = ["OpCost", "lower_ir", "op_cost", "synthesis_t_count"]
@@ -145,8 +146,10 @@ def lower_ir(ir: LogicalIR) -> tuple[LogicalIR, tuple[int, ...]]:
     """
     ops: list[LogicalOp] = []
     origin: list[int] = []
-    for i, op in enumerate(ir.ops):
-        low = _lower(op)
+    for i, op0 in enumerate(ir.ops):
+        # 古典條件先降為 rz_if / classical conditions become rz_if first
+        parts = lower_conditions(LogicalIR(ir.n_qubits, ir.n_clbits, (op0,))).ops if op0.condition else (op0,)
+        low = [x for op in parts for x in _lower(op)]
         ops.extend(low)
         origin.extend([i] * len(low))
     meta = {**dict(ir.metadata), "lowered_to": "clifford+t"}

@@ -43,7 +43,7 @@ from qcsope.compiler.pir import Instruction, LogicalBit, PhysicalIR, StaticSetti
 from qcsope.compiler.synthesis import _param
 from qcsope.engines.t0.network import NetworkBuilder, PortMode
 from qcsope.errors import CompileError
-from qcsope.frontend import LogicalIR, QuantumCircuit
+from qcsope.frontend import LogicalIR, QuantumCircuit, lower_conditions
 from qcsope.hardware import RealizedDevice
 from qcsope.physics import build_component, component_params
 from qcsope.physics.base import DetectorPOVM, ModeTransfer, SourceEmission
@@ -183,7 +183,7 @@ def lower_gate_model(
         CompileError: COMP-E001（未知閘）、COMP-E020（量測後還有操作、reset、古典控制）/ unknown gate;
             operations after measurement, reset or classical control.
     """
-    ir = circuit.to_ir() if isinstance(circuit, QuantumCircuit) else circuit
+    ir = lower_conditions(circuit.to_ir() if isinstance(circuit, QuantumCircuit) else circuit)
     n = ir.n_qubits
     pending = [Rotation() for _ in range(n)]
     segments: list[tuple[Rotation, ...]] = []

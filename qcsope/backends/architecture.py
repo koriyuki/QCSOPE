@@ -27,7 +27,7 @@ from qcsope.channels.extractors import ProgramOutcome, channel_extractor
 from qcsope.compiler.dialects import ArchitectureProgram, path_generator, pir_dialect
 from qcsope.compiler.provenance import STATIC_PLUGIN_ENV, op_traces
 from qcsope.errors import BackendError, SimulationError
-from qcsope.frontend import LogicalIR, QuantumCircuit
+from qcsope.frontend import LogicalIR, QuantumCircuit, lower_conditions
 from qcsope.hardware import RealizedDevice
 from qcsope.physics.env_model import EnvironmentModel
 from qcsope.physics.environment import EnvironmentSample
@@ -53,7 +53,7 @@ def compile_architecture(
     circuit: QuantumCircuit | LogicalIR, known: RealizedDevice, options: Any = None
 ) -> ArchitectureProgram:
     """以架構的路徑產生器編譯並驗證 PIR / compile with the architecture's path generator, validate the PIR."""
-    ir = circuit.to_ir() if isinstance(circuit, QuantumCircuit) else circuit
+    ir = lower_conditions(circuit.to_ir() if isinstance(circuit, QuantumCircuit) else circuit)
     arch = architecture_of(known)
     prog = path_generator(arch)(ir, known, options)
     if not isinstance(prog, ArchitectureProgram):

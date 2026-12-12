@@ -43,15 +43,19 @@ User circuit front end, ``QuantumCircuit``, and the Logical IR (spec §10.2, §1
 
 | 名稱 / name | 種類 / kind | 摘要 / summary |
 |---|---|---|
+| `ClassicalCondition(clbit: 'int', value: 'int' = 1) -> None` | class | 古典條件（spec §10.2）：只有 clbit 等於 ``value`` 時才執行操作 / classical condition: the op runs only when the clbit equals ``value``. |
 | `LogicalIR(…)` | class | 邏輯電路 / logical circuit. |
 | `LogicalOp(…)` | class | 一個邏輯操作 / one logical operation. |
 | `QASMUnsupported(…)` | exception | OpenQASM 3 子集以外的語法（spec §19.2；錯誤碼 CIRC-E002）。 OpenQASM 3 syntax outside the supported subset (spec §19.2; code CIRC-E002). |
 | `QuantumCircuit(n_qubits: 'int', n_clbits: 'int \| None' = None, name: 'str' = 'circuit') -> 'None'` | class | 量子電路 / quantum circuit. |
 | `from_qasm3(text: 'str', name: 'str' = 'qasm') -> 'QuantumCircuit'` | function | 把 OpenQASM 3 子集轉成 :class:`QuantumCircuit`（spec §19.2）。 Convert an OpenQASM 3 subset to a :class:`QuantumCircuit` (spec §19.2). |
+| `has_conditions(ir: 'LogicalIR') -> 'bool'` | function |  |
+| `lower_conditions(ir: 'LogicalIR') -> 'LogicalIR'` | function | 把帶 ``condition`` 的操作降為無條件閘 + ``rz_if`` / lower conditioned ops to unconditional gates plus ``rz_if``. |
 
 子模組 / submodules:
 
 - `qcsope.frontend.circuit` — ``QuantumCircuit``：Qiskit 風格的流暢 API，不依賴 Qiskit（spec §19.1）。
+- `qcsope.frontend.conditions` — 古典條件的降階（spec §10.2 ``ClassicalCondition``）：帶條件的單 qubit 閘 → 無條件的 H、S、S† 與 ``rz_if``（feed-forward 相位），只用角度，不用矩陣。
 - `qcsope.frontend.ir` — Logical IR（spec §10.2）：電路的邏輯操作序列，只含閘名、qubit 與角度。
 - `qcsope.frontend.qasm3` — OpenQASM 3 子集讀取器 ``from_qasm3``（spec §19.2，選配）。
 

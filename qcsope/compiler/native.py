@@ -34,7 +34,7 @@ import yaml
 
 from qcsope.compiler.angles import Rotation, rotation_of
 from qcsope.errors import CompileError
-from qcsope.frontend import LogicalIR, QuantumCircuit
+from qcsope.frontend import LogicalIR, QuantumCircuit, lower_conditions
 from qcsope.frontend.ir import LogicalOp
 
 __all__ = [
@@ -290,7 +290,8 @@ def rotation_to_j(r: Rotation) -> list[float]:
 
 # ------------------------------------------------------------------------------------- P2
 def _frontend(circuit: QuantumCircuit | LogicalIR) -> LogicalIR:
-    return circuit.to_ir() if isinstance(circuit, QuantumCircuit) else circuit
+    # 古典條件降為 rz_if（feed-forward 相位）/ classical conditions become rz_if (feed-forward phases)
+    return lower_conditions(circuit.to_ir() if isinstance(circuit, QuantumCircuit) else circuit)
 
 
 #: 預設的節點度上限（CZ 數）/ default cap on CZs per pattern node

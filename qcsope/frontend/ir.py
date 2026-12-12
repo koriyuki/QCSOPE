@@ -11,7 +11,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass, field
 from typing import Any, Literal
 
-__all__ = ["GATE_ARITY", "LogicalIR", "LogicalOp", "OpName"]
+__all__ = ["GATE_ARITY", "ClassicalCondition", "LogicalIR", "LogicalOp", "OpName"]
 
 OpName = Literal[
     "h", "x", "y", "z", "s", "sdg", "t", "tdg", "rx", "ry", "rz", "u",
@@ -31,6 +31,18 @@ GATE_ARITY: dict[str, tuple[int, int]] = {
 
 
 @dataclass(frozen=True, slots=True)
+class ClassicalCondition:
+    """古典條件（spec §10.2）：只有 clbit 等於 ``value`` 時才執行操作 / classical condition: the op runs
+    only when the clbit equals ``value``."""
+
+    clbit: int
+    value: int = 1
+
+    def to_json(self) -> dict[str, int]:
+        return {"clbit": self.clbit, "value": self.value}
+
+
+@dataclass(frozen=True, slots=True)
 class LogicalOp:
     """一個邏輯操作 / one logical operation."""
 
@@ -38,15 +50,19 @@ class LogicalOp:
     qubits: tuple[int, ...]
     params: tuple[float, ...] = ()
     clbits: tuple[int, ...] = ()
+    condition: ClassicalCondition | None = None
 
     def to_json(self) -> dict[str, Any]:
         """JSON 表示 / JSON form."""
-        return {
+        out: dict[str, Any] = {
             "name": self.name,
             "qubits": list(self.qubits),
             "params": list(self.params),
             "clbits": list(self.clbits),
         }
+        if self.condition is not None:
+            out["condition"] = self.condition.to_json()
+        return out
 
 
 @dataclass(frozen=True, slots=True)
@@ -80,6 +96,9 @@ class LogicalIR:
                 tuple(int(q) for q in o["qubits"]),
                 tuple(float(x) for x in o.get("params", ())),
                 tuple(int(c) for c in o.get("clbits", ())),
+                ClassicalCondition(int(o["condition"]["clbit"]), int(o["condition"].get("value", 1)))
+                if o.get("condition")
+                else None,
             )
             for o in doc["ops"]
         )
