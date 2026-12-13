@@ -279,6 +279,7 @@ def build_fusion_network(
     merge_kind: FusionKind = "II",
     node_module: Mapping[int, MeasModule] | None = None,
     node_merge_kind: Mapping[int, FusionKind] | None = None,
+    retries: Mapping[int, int] | None = None,
 ) -> FusionNetwork:
     """P4：圖樣 → fusion 網路 / pattern → fusion network.
 
@@ -289,6 +290,10 @@ def build_fusion_network(
         node_merge_kind: 每個節點的合併 fusion 種類（覆寫 merge_kind）/ merge kind per node.
         node_module: 每個 XY 量測節點的模組（預設：需要 feed-forward 者 ``mx_eo``，其餘
             ``mx_static``）/ module per XY-measured node.
+        retries: 每個節點組裝（其片段的製備與合併 fusion）的重試次數（§10.5「每個 fusion 位置以多工
+            重試」）；只有新鮮片段之間的合併可以重試，連到其他節點的邊 fusion 為 1 / retries of each
+            node assembly (its pieces and merge fusions); only merges between fresh pieces can be
+            retried, edge fusions keep 1.
     """
     if multiplexing < 1:
         raise CompileError("COMP-E030", "多工度 M 必須 ≥ 1", "multiplexing M must be ≥ 1")
@@ -311,11 +316,14 @@ def build_fusion_network(
     g_leaf: dict[tuple[int, int], int] = {}
     build_steps: dict[int, list[tuple[str, int]]] = {}
 
+    node_retries = dict(retries or {})
+
     def fuse(
         a: int, b: int, kind: FusionKind, rot: Literal["XX_ZZ", "XZ_ZX"], purpose: Any, nodes: tuple[int, ...]
     ) -> int:
         fid = len(fusions)
-        fusions.append(FusionSlot(fid, (a, b), kind, rot, 1, FUSION_PRIMITIVE[kind], purpose, nodes))
+        r = max(1, int(node_retries.get(nodes[0], 1))) if purpose == "merge" else 1
+        fusions.append(FusionSlot(fid, (a, b), kind, rot, r, FUSION_PRIMITIVE[kind], purpose, nodes))
         tab.measure(Pauli.of([(a, "Z"), (b, "Z")]), f"f{fid}z")
         tab.measure(Pauli.of([(a, "X"), (b, "X")]), f"f{fid}x")
         return fid

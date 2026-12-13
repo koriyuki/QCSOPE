@@ -32,6 +32,7 @@ from qcsope.errors import SimulationError
 from qcsope.rng import make_generator
 
 __all__ = [
+    "AssemblyStep",
     "ExecutablePattern",
     "FuseStep",
     "MeasStep",
@@ -153,6 +154,29 @@ class FuseStep:
 
 
 @dataclass(frozen=True, slots=True)
+class AssemblyStep:
+    """以重試多工的節點組裝（spec §10.5 ``FusionSlot.retries``）：新鮮片段的製備與其間的合併 fusion 為一個
+    單位；預告失敗、被 fusion 的光子遺失（預告的 erasure）或任一 fusion 失敗時，丟棄這些片段、以新的片段
+    重來，最多 ``retries`` 次，全失敗才中止。
+    A node assembly retried by multiplexing: the preparation of fresh pieces and the merge fusions
+    between them form one unit; on a failed herald, a lost fused photon (a heralded erasure) or any
+    failed fusion the pieces are discarded and fresh ones tried, up to ``retries`` times; the shot aborts
+    only when all fail.
+
+    片段中未被 fusion 的光子遺失不會被預告，仍是 shot 層級的事件；假預告亦同 / losses of the pieces'
+    un-fused photons are not heralded and stay shot-level events, as do false heralds.
+    """
+
+    preps: tuple[PrepStep, ...]
+    fusions: tuple[FuseStep, ...]
+    retries: int
+
+    @property
+    def fused_qubits(self) -> frozenset[int]:
+        return frozenset(q for f in self.fusions for q in f.qubits)
+
+
+@dataclass(frozen=True, slots=True)
 class MeasStep:
     """單光子量測 / single-photon measurement.
 
@@ -196,7 +220,7 @@ class ExecutablePattern:
             draws its own environment (i.i.d. approximation, must be declared).
     """
 
-    steps: tuple[PrepStep | FuseStep | MeasStep, ...]
+    steps: tuple[PrepStep | FuseStep | MeasStep | AssemblyStep, ...]
     n_clbits: int
     preparation: PrepProvider
     fusion: FusionProvider
@@ -601,7 +625,10 @@ class T1Engine:
         # one environment per trajectory, drawn first, so the state-independent events (heralds,
         # false heralds) are evaluated in that trajectory's environment too
         prep_steps = [st for st in pattern.steps if isinstance(st, PrepStep)]
-        env_dependent = pattern.sample_env is not None and any(st.multiplexing > 0 for st in prep_steps)
+        assemblies = [st for st in pattern.steps if isinstance(st, AssemblyStep)]
+        env_dependent = pattern.sample_env is not None and any(
+            st.multiplexing > 0 for st in (*prep_steps, *(p for a in assemblies for p in a.preps))
+        )
         # 預告與環境無關時，環境在軌跡開始時才抽（只為存活的軌跡，與先前的亂數序列相同）/ when the
         # heralds do not depend on the environment it is drawn at the start of each surviving trajectory
         envs: list[Any] = (
@@ -620,6 +647,18 @@ class T1Engine:
                 ev.append(("herald", p_h))
                 ev.append(("false_herald", 1.0 - float(prep.false_herald_fraction)))
                 ev.extend(("loss", 1.0 - p) for p in st.loss if p > 0.0)
+            # 組裝內：預告與被 fusion 光子的遺失在軌跡中隨重試抽樣 / inside assemblies the heralds and the
+            # fused photons' losses are drawn in the trajectory, with the retries
+            for a in assemblies:
+                fused = a.fused_qubits
+                for st in a.preps:
+                    prep = pattern.preparation(st.key, env)
+                    ev.append(("false_herald", 1.0 - float(prep.false_herald_fraction)))
+                    ev.extend(
+                        ("loss", 1.0 - p)
+                        for q, p in zip(st.qubits, st.loss, strict=True)
+                        if p > 0.0 and q not in fused
+                    )
             return ev
 
         nominal = events_for(None)
@@ -750,6 +789,67 @@ class T1Engine:
         bits = [0] * pattern.n_clbits
         known: set[int] = set()
         rec: dict[str, Any] = {"env": env, "measurements": {}}
+
+        def assemble(a: AssemblyStep) -> float:
+            """執行一個組裝；回傳加到 ln w 的量 / run one assembly; returns its ln-weight term."""
+            fused = a.fused_qubits
+            preps = [(st, pattern.preparation(st.key, env_for())) for st in a.preps]
+            q_pre = 1.0  # 預告 × 被 fusion 光子存活 / heralds × fused photons surviving
+            for st, prep in preps:
+                p_h = st.success_prob
+                if st.multiplexing > 0 and env is not None:
+                    p_h = 1.0 - (1.0 - float(prep.herald_prob)) ** st.multiplexing
+                q_pre *= p_h
+                for q, loss in zip(st.qubits, st.loss, strict=True):
+                    if q in fused:
+                        q_pre *= 1.0 - loss
+
+            def make_pieces() -> None:
+                for st, prep in preps:
+                    w, v = self._purification(prep)
+                    k = int(self.rng.choice(len(w), p=w)) if len(w) > 1 else 0
+                    self._add(st.qubits, v[:, k])
+
+            def discard() -> None:
+                for st, _prep in preps:
+                    for q in st.qubits:
+                        self._drop(q)
+                cur = self.state
+                self.state = replace(cur, erased=cur.erased - {q for st, _ in preps for q in st.qubits})
+
+            if conditioned:
+                # 以成功為條件：任一次嘗試成功後的態都相同（片段新鮮），權重 = 1 − (1 − q)^R /
+                # conditioned on success: the state is the same whichever attempt succeeds (fresh pieces);
+                # the weight is 1 − (1 − q)^R
+                make_pieces()
+                w_f = 1.0
+                for f in a.fusions:
+                    fi = pattern.fusion(f.key, env_for())
+                    out = self.apply_instrument(
+                        f.qubits, fi, _fusion_success(fi), _not_erased(fi) if ideal_fusion else None
+                    )
+                    w_f *= out.weight
+                    raw[f.signals[0]], raw[f.signals[1]] = out.bits[0], out.bits[1]
+                note_frame()
+                return _log(assembly_probability(q_pre * w_f, a.retries))
+            for _attempt in range(max(1, a.retries)):
+                if self.rng.random() >= q_pre:
+                    continue  # 預告失敗或被 fusion 的光子遺失（預告的）/ heralded failure
+                make_pieces()
+                ok = True
+                for f in a.fusions:
+                    fi = pattern.fusion(f.key, env_for())
+                    out = self.apply_instrument(f.qubits, fi, None, _not_erased(fi) if ideal_fusion else None)
+                    if out.erased or not out.label.startswith("success"):
+                        ok = False
+                        break
+                    raw[f.signals[0]], raw[f.signals[1]] = out.bits[0], out.bits[1]
+                if ok:
+                    note_frame()
+                    return 0.0
+                discard()
+            raise _Abort("fusion_failed")
+
         for s in pattern.steps:
             if isinstance(s, PrepStep):
                 prep = pattern.preparation(s.key, env_for())
@@ -758,6 +858,8 @@ class T1Engine:
                 w, v = self._purification(prep)
                 k = int(self.rng.choice(len(w), p=w)) if len(w) > 1 else 0
                 self._add(s.qubits, v[:, k])
+            elif isinstance(s, AssemblyStep):
+                log_weight += assemble(s)
             elif isinstance(s, FuseStep):
                 fi = pattern.fusion(s.key, env_for())
                 out = self.apply_instrument(
@@ -806,6 +908,15 @@ class T1Engine:
         rec["log_weight"] = log_weight
         rec["weight"] = math.exp(log_weight)
         return bits, rec
+
+
+def assembly_probability(q: float, retries: int) -> float:
+    """R 次獨立嘗試至少一次成功 / at least one success in R independent attempts."""
+    if q >= 1.0:
+        return 1.0
+    if q <= 0.0:
+        return 0.0
+    return float(-math.expm1(max(1, retries) * math.log1p(-q)))
 
 
 def _log(w: float) -> float:
