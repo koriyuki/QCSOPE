@@ -120,12 +120,14 @@ def test_ac_08_7_auto_multiplexing_meets_target(make: Any, target: float) -> Non
 
 # ------------------------------------------------------------------------------------- AC-08.8
 def _h_circuit() -> QuantumCircuit:
-    """H 在 CZ 之後（不會與製備的 J(0) 抵銷）/ an H after a CZ (does not cancel the preparation J(0))."""
+    """H 在兩個 CZ 之間：不會與製備的 J(0) 抵銷，也不會併入量測（MX）/ an H between two CZs: it
+    neither cancels the preparation J(0) nor folds into the measurement (MX)."""
     qc = QuantumCircuit(2, 2, name="h_after_cz")
     qc.h(0)
     qc.h(1)
     qc.cz(0, 1)
     qc.h(1)
+    qc.cz(0, 1)
     qc.measure(0, 0)
     qc.measure(1, 1)
     return qc
