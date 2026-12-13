@@ -367,12 +367,13 @@ def _pir(
             )
         meas_meta.append(
             {"id": ms.id, "signal": ms.signal, "module": ms.module, "copy": copies[ms.id], "angle": ms.angle,
-             "basis": ms.basis, "delay_line": sched.delay_line.get(ms.id)}
+             "basis": ms.basis, "delay_line": sched.delay_line.get(ms.id), "clbit": ms.clbit,
+             "x_signals": list(ms.x_signals), "z_signals": list(ms.z_signals), "z_const": ms.z_const}
         )  # fmt: skip
     lbits = []
     for ms in net.measurements:
         if ms.role == "output" and ms.clbit is not None:
-            prefix = mods.module_prefix("mz", copies[ms.id])
+            prefix = mods.module_prefix(ms.module, copies[ms.id])
             # 邏輯位元 = 原始位元 ⊕ X frame（spec §11、§13.2）/ logical bit = raw ⊕ X frame
             frame = (("x", tuple(ms.x_signals)), ("z", tuple(ms.z_signals)))
             lbits.append(LogicalBit(ms.clbit, "dual_rail", (f"{prefix}_d0", f"{prefix}_d1"), frame))

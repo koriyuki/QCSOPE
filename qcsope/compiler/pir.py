@@ -267,9 +267,20 @@ class PhysicalIR:
         dropping the frame.
 
         Raises:
-            BackendError: BACK-E003，PIR 有非空的 X frame / the PIR has a non-empty X frame.
+            BackendError: BACK-E003，PIR 有非空的 X frame，或 X 基底讀出有 Z frame / the PIR has a
+                non-empty X frame, or an X-basis readout with a Z frame.
         """
-        framed = [b.clbit for b in self.logical_bits if b.frame_x]
+        flagged = {b.clbit for b in self.logical_bits if b.frame_x}
+        # X 基底讀出（MX）的位元被 Z frame 與常數翻轉（metadata 的量測紀錄）/ X-basis readouts (MX)
+        # are flipped by their Z frame and constant (the measurement records in the metadata)
+        for m in json.loads(str(self.metadata.get("measurements") or "[]")):
+            if (
+                m.get("clbit") is not None
+                and m.get("basis") != "Z"
+                and (m.get("z_signals") or m.get("z_const"))
+            ):
+                flagged.add(int(m["clbit"]))
+        framed = sorted(flagged)
         if framed:
             raise BackendError(
                 "BACK-E003",

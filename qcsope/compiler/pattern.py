@@ -10,6 +10,7 @@ P3: MBQC measurement patterns (Danos–Kashefi–Panangaden measurement calculus
         frame of j: x_j = {i}, z_j = x            (H 把 X 換成 Z / H turns the X byproduct into Z)
     CZ(a, b): toggle edge (cur_a, cur_b); z_a ⊕= x_b, z_b ⊕= x_a   (CZ X_a CZ = X_a Z_b)
     MZ on wire w: output node measured in Z; bit = raw ⊕ (⊕x)
+    MX on wire w: output node measured in X; bit = raw ⊕ (⊕z)      (MX = J(0)·MZ, one node fewer)
 
 Z 依賴只翻轉結果（古典重新標記，不需 feed-forward）；X 依賴在 α ∉ {0, π} 時才需要 feed-forward。
 Z-dependencies only flip outcomes (classical relabelling, no feed-forward); X-dependencies need
@@ -46,8 +47,8 @@ class PatternNode:
     """圖樣節點（spec §10.4）/ pattern node.
 
     Attributes:
-        plane: 量測平面（P3 只產生 XY；輸出節點以 Z 量測時為 ``"Z"``）/ measurement plane; ``"Z"``
-            for output nodes measured in Z.
+        plane: 量測平面（P3 只產生 XY；輸出節點以 Z／X 量測時為 ``"Z"``／``"X"``）/ measurement
+            plane; ``"Z"`` or ``"X"`` for output nodes measured in Z or X.
         angle: XY 平面的基底角（rad）/ base angle in the XY plane.
         x_deps, z_deps: signal 依賴（節點 id）/ signal dependencies (node ids).
         clbit: 輸出節點的古典位元 / classical bit of an output node.
@@ -55,7 +56,7 @@ class PatternNode:
     """
 
     id: int
-    plane: Literal["XY", "YZ", "XZ", "Z"]
+    plane: Literal["XY", "YZ", "XZ", "Z", "X"]
     angle: float
     x_deps: frozenset[int]
     z_deps: frozenset[int]
@@ -165,7 +166,7 @@ class MeasurementPattern:
                 out.append(
                     f'<rect class="node" x="{x - 11:.1f}" y="{y - 11:.1f}" width="22" height="22" fill="{fill}" stroke="#2b6cb0"/>'
                 )
-                label = "Z"
+                label: str = n.plane if n.plane in ("Z", "X") else "out"
             else:
                 out.append(
                     f'<circle class="node" cx="{x:.1f}" cy="{y:.1f}" r="11" fill="{fill}" stroke="#2b6cb0"/>'
@@ -223,6 +224,7 @@ def build_pattern(native: NativeLogicalIR) -> MeasurementPattern:
     edge_source: dict[tuple[int, int], int] = {}
     order: list[int] = []
     clbits: dict[int, int] = {}
+    x_meas: set[int] = set()
     for w in range(n):
         nodes[w] = {"wire": w, "input": True, "source": -1}
         cur.append(w)
@@ -253,10 +255,12 @@ def build_pattern(native: NativeLogicalIR) -> MeasurementPattern:
             edges.symmetric_difference_update({e})
             edge_source[e] = op.source
             fz[a], fz[b] = _toggle(fz[a], fx[b]), _toggle(fz[b], fx[a])
-        else:  # MZ
+        else:  # MZ / MX
             (w,) = op.qubits
             assert op.clbit is not None
             clbits[w] = op.clbit
+            if op.kind == "MX":
+                x_meas.add(w)
     outputs = {w: cur[w] for w in range(n)}
     out_ids = set(outputs.values())
     built: dict[int, PatternNode] = {}
@@ -265,7 +269,7 @@ def build_pattern(native: NativeLogicalIR) -> MeasurementPattern:
         w = int(d["wire"])
         built[nid] = PatternNode(
             nid,
-            ("Z" if w in clbits else "XY") if is_out else "XY",
+            (("X" if w in x_meas else "Z") if w in clbits else "XY") if is_out else "XY",
             0.0 if is_out else float(d["angle"]),
             fx[w] if is_out else d["x"],
             fz[w] if is_out else d["z"],

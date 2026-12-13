@@ -24,13 +24,17 @@ ComplexMatrix = NDArray[np.complex128]
 _S2 = 2**-0.5
 
 
+_H = np.array([[1, 1], [1, -1]], dtype=np.complex128) * _S2
+
+
 def j_matrix(alpha: float) -> ComplexMatrix:
     """J(α) = H·diag(1, e^{iα})."""
     return np.array([[1, np.exp(1j * alpha)], [1, -np.exp(1j * alpha)]], dtype=np.complex128) * _S2
 
 
 def native_unitary(nir: NativeLogicalIR) -> ComplexMatrix:
-    """原生指令（不含 MZ）的么正矩陣，qubit 0 為最高位 / unitary of the native ops (MZ ignored)."""
+    """原生指令的么正矩陣，qubit 0 為最高位；MZ 不作用，MX = H·MZ 作用 H / unitary of the native ops
+    (MZ ignored; MX = H·MZ contributes its H)."""
     n = nir.n_qubits
     u = np.eye(2**n, dtype=np.complex128)
     cz = np.diag([1, 1, 1, -1]).astype(np.complex128)
@@ -39,6 +43,8 @@ def native_unitary(nir: NativeLogicalIR) -> ComplexMatrix:
             u = _embed(j_matrix(op.angle), op.qubits, n) @ u
         elif op.kind == "CZ":
             u = _embed(cz, op.qubits, n) @ u
+        elif op.kind == "MX":
+            u = _embed(_H, op.qubits, n) @ u
     return u
 
 
@@ -140,6 +146,10 @@ def _run(
             st.apply(q, z_)
         if sum(signals[d] for d in fx) & 1:
             st.apply(q, x_)
+        if p.nodes[q].plane == "X":
+            # X 量測 = H 後量 Z：與 native_unitary 的 MX 約定相同 / X measurement = H then Z, as MX
+            # in native_unitary
+            st.apply(q, _H)
     return st.vector(outs)
 
 

@@ -174,6 +174,11 @@ def slot_of(device: Any) -> float:
     return 1.0 / float(device.device.f_rep_hz or 80e6)
 
 
+def _output_module(node: Any) -> str:
+    """輸出節點的量測模組：Z → ``mz``，X（MX）→ ``mx_static`` / measurement module of an output."""
+    return "mx_static" if node.plane == "X" else "mz"
+
+
 def _pieces_by_node(rs: Sequence[tuple[int, str]]) -> dict[int, list[str]]:
     out: dict[int, list[str]] = {}
     for v, kind in rs:
@@ -217,7 +222,7 @@ def op_parts(p: MeasurementPattern, owner: Mapping[tuple[int, int], int]) -> lis
     """把圖樣節點、資源態與 fusion 歸屬到邏輯操作（-1 = 初始化）/ attribute pattern pieces to ops."""
     assert p.native is not None
     lir = p.native.logical_ir
-    mz_op = {op.qubits[0]: op.source for op in p.native.ops if op.kind == "MZ"}
+    mz_op = {op.qubits[0]: op.source for op in p.native.ops if op.kind in ("MZ", "MX")}
     out_owner = {p.outputs[w]: mz_op[w] for w in mz_op}
     s_count = {v: 0 for v in p.nodes}
     for _e, s in owner.items():
@@ -231,7 +236,7 @@ def op_parts(p: MeasurementPattern, owner: Mapping[tuple[int, int], int]) -> lis
     for i in idx:
         vs = [v for v in sorted(p.nodes) if owner_op(v) == i]
         nodes = tuple(v for v in vs if not p.nodes[v].is_output)
-        outs = tuple(v for v in vs if p.nodes[v].is_output and p.nodes[v].plane == "Z")
+        outs = tuple(v for v in vs if p.nodes[v].is_output and p.nodes[v].plane in ("Z", "X"))
         rs: list[tuple[int, str]] = []
         merges = excess = 0
         for v in vs:
@@ -435,8 +440,8 @@ class InstrumentCostModel(CostModel):
                     no_line = no_line or not math.isfinite(length)
                     delay_m += length if math.isfinite(length) else 0.0
                     s_loss *= eta
-        for _v in op.outputs:
-            p_er, err = self._meas(ctx, "mz", 0.0)
+        for v in op.outputs:
+            p_er, err = self._meas(ctx, _output_module(ctx.pattern.nodes[v]), 0.0)
             s_loss *= 1.0 - p_er
             s_fid *= 1.0 - err
         boosted = ch.fusion == "II_boosted" and op.n_fusions > 0
@@ -461,8 +466,9 @@ class InstrumentCostModel(CostModel):
             res[f"measurement.{mod}"] = res.get(f"measurement.{mod}", 0) + 1
         if op.excess:
             res["measurement.mx_static"] = res.get("measurement.mx_static", 0) + op.excess
-        if op.outputs:
-            res["measurement.mz"] = len(op.outputs)
+        for v in op.outputs:
+            key = f"measurement.{_output_module(ctx.pattern.nodes[v])}"
+            res[key] = res.get(key, 0) + 1
         slot = 1.0 / float(ctx.device.device.f_rep_hz or 80e6)
         duration = (math.ceil(latency / slot) + 1) * slot if latency > 0 else slot
         log_s = math.log(s_fail) + math.log(s_loss) if s_fail > 0 and s_loss > 0 else -math.inf
