@@ -140,6 +140,7 @@ Compiler (spec §10): circuit → Physical IR. Single-qubit circuits take the di
 | 名稱 / name | 種類 / kind | 摘要 / summary |
 |---|---|---|
 | `COMPILER_VERSION` | constant | `str` |
+| `CliffordTProgram(…)` | class | P2 的 Clifford+T 輸出 / P2's Clifford+T output. |
 | `CompileContext(…)` | class | 編譯上下文（spec §10.1）/ compile context. |
 | `CompileOptions(…)` | class | 編譯選項（spec §10.1 的子集）/ compile options (subset of spec §10.1). |
 | `CompiledProgram(…)` | class | 保留所有中間表示供檢視 / holds every intermediate representation for inspection. |
@@ -153,6 +154,7 @@ Compiler (spec §10): circuit → Physical IR. Single-qubit circuits take the di
 | `compile_mbqc(…)` | function | 以 FBQC 路線編譯 / compile via the FBQC route. |
 | `compile_measurement(…)` | function | 量測基元 dr_measure / pol_measure(θ, φ)：bit 0 對應輸入態 \|ψ(θ, φ)⟩（spec §9.4）。 Measurement primitive: bit 0 corresponds to the input state \|ψ(θ, φ)⟩. |
 | `compile_postselected(…)` | function | 編譯到 postselected CZ 晶片（只用控制系統的已知模型）/ compile onto the post-selected CZ chip. |
+| `decompose_clifford_t(circuit: 'QuantumCircuit \| LogicalIR', epsilon: 'float' = 0.001) -> 'CliffordTProgram'` | function | P2：分解為 Clifford+T / decompose to Clifford+T (spec §10.1). |
 | `predicted_success(prog: 'AnyProgram') -> 'float'` | function | 已知模型預測的 shot 成功率 / shot success predicted by the known model. |
 | `run_passes(…)` | function | 依序執行 ``passes`` / run ``passes`` in order. |
 | `validate_pir_against_device(pir: 'PhysicalIR', device: 'Device') -> 'None'` | function | 檢查每個 target 存在、每個值在致動器範圍內、device hash 相符。 Check that every target exists, every value is within actuator range and the device hash matches. |
@@ -160,6 +162,7 @@ Compiler (spec §10): circuit → Physical IR. Single-qubit circuits take the di
 子模組 / submodules:
 
 - `qcsope.compiler.angles` — 單 qubit 旋轉的角度代數（四元數），供 P2 分解使用（spec §10.3）。
+- `qcsope.compiler.clifford_t` — P2 的 Clifford+T 目標（spec §10.1「{J(α), CZ, Z-measure, X-measure} 或 {Clifford + T}」）。
 - `qcsope.compiler.compile` — 編譯管線（spec §10.1）的 CP3 版本：單 qubit 電路 → Physical IR。
 - `qcsope.compiler.dialects` — PIR 方言與架構專屬路徑產生器（spec §5.5、§10.6、§11；CP15）。
 - `qcsope.compiler.entry` — 頂層 ``compile()``（spec §10.1）：依 ``CompileOptions`` 與裝置選擇路線，回傳保留所有中間 IR 的程式。
