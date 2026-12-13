@@ -60,7 +60,13 @@ def test_edr_conditioned_shor_never_claims_unconditional_success() -> None:
     assert rep.p_success_given_accepted is not None
     assert 0.0 < rep.p_success_given_accepted <= 1.0
     assert rep.log10_accepted_fraction is not None
-    assert rep.log10_accepted_fraction < -20
+    # 接受率極小（與成本模型預估一致，含 fusion 重試）/ tiny acceptance, matching the cost model
+    prog = p2_backend("ideal", seed=3).compile(
+        shor_circuit(15, 7, "compiled"), CompileOptions(multiplexing=64)
+    )
+    pred = prog.cost.log_success / math.log(10.0)
+    assert pred < -10
+    assert rep.log10_accepted_fraction == pytest.approx(pred, abs=0.5)
     assert rep.log10_p_success_per_shot is not None
     # 每 shot 成功率 = 接受率 × P(成功 | 接受) / per-shot success = acceptance × P(success | accepted)
     assert math.isclose(
@@ -69,7 +75,7 @@ def test_edr_conditioned_shor_never_claims_unconditional_success() -> None:
         rel_tol=1e-12,
     )
     assert rep.p_success_per_shot is not None
-    assert rep.p_success_per_shot < 1e-20
+    assert rep.p_success_per_shot < 1e-10  # 與上面的預估一致 / consistent with the prediction above
     doc = rep.to_json()
     assert doc["success"] is False
     assert doc["conditional_success"] is True

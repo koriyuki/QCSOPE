@@ -345,6 +345,19 @@ class InstrumentCostModel(CostModel):
             return 1.0
         return float(ctx.mods.buffer_transmission((retries - 1) * slot_of(ctx.device)))
 
+    def assembly_q(self, ctx: PathSearchContext, kinds: Sequence[str], fusion: str) -> float:
+        """一次組裝嘗試的成功機率：預告 × 合併成功 × 被合併光子通過開關。被合併光子的遺失在 fusion
+        時被預告，所以在重試之內 / success probability of one assembly attempt: heralds × merge
+        successes × switch transmission of the merged photons (their loss is heralded at the fusion,
+        so it is retried)."""
+        m = max(1, int(ctx.multiplexing))
+        k = len(kinds)
+        stages = math.ceil(math.log2(m)) if m > 1 else 0
+        eta_sw = ctx.mods.switch_transmission() if stages else 1.0
+        p_s = self._fusion(ctx, fusion)[0]
+        herald = math.prod(1.0 - (1.0 - self._prep(ctx, kind)[0]) ** m for kind in kinds)
+        return float(herald * p_s ** (k - 1) * eta_sw ** (2 * (k - 1) * stages))
+
     def node_retries(self, ctx: PathSearchContext, node: int, kinds: Sequence[str], fusion: str) -> int:
         """節點組裝的重試次數：在 1..M 中使 成功率 × 緩衝透射^(存活光子) 最大 / retries of a node assembly:
         the R in 1..M maximizing success × buffer transmission^(surviving photons)."""
@@ -356,9 +369,7 @@ class InstrumentCostModel(CostModel):
         key = ("retries", tuple(sorted(kinds)), fusion, m)
         if key in self._q:
             return int(self._q[key])
-        p_s = self._fusion(ctx, fusion)[0]
-        herald = math.prod(1.0 - (1.0 - self._prep(ctx, kind)[0]) ** m for kind in kinds)
-        q = herald * p_s ** (k - 1)
+        q = self.assembly_q(ctx, kinds, fusion)
         best, best_val = 1, -1.0
         for r in range(1, m + 1):
             val = assembly_success(q, r) * self.retry_buffer(ctx, r) ** (k + 2)
@@ -388,17 +399,17 @@ class InstrumentCostModel(CostModel):
         s_fail = s_loss = s_fid = 1.0
         p_s, _p_e, f_ok = self._fusion(ctx, ch.fusion)
         for v, kinds in _pieces_by_node(op.rs).items():
-            herald = 1.0
             for kind in kinds:
-                p_h, f, fid = self._prep(ctx, kind)
-                herald *= 1.0 - (1.0 - p_h) ** m
-                s_loss *= (1.0 - f) * eta_sw ** (3 * stages)
+                _p_h, f, fid = self._prep(ctx, kind)
+                s_loss *= 1.0 - f
                 s_fid *= fid
-            # 節點組裝（片段 + 合併）以重試多工（§10.5）/ node assembly retried by multiplexing
+            # 節點組裝（片段 + 合併）以重試多工（§10.5）；被合併光子的開關損耗在重試之內，其餘 k + 2 個
+            # 存活光子的開關與緩衝損耗在外 / node assembly retried by multiplexing; the merged photons'
+            # switch loss is inside the retry, the k + 2 surviving photons' switch and buffer loss outside
             k = len(kinds)
             r = self.node_retries(ctx, v, kinds, ch.fusion)
-            s_fail *= assembly_success(herald * p_s ** (k - 1), r)
-            s_loss *= self.retry_buffer(ctx, r) ** (k + 2)
+            s_fail *= assembly_success(self.assembly_q(ctx, kinds, ch.fusion), r)
+            s_loss *= (eta_sw**stages * self.retry_buffer(ctx, r)) ** (k + 2)
         s_fail *= p_s ** len(op.edges)
         s_fid *= f_ok**op.n_fusions
         pe_x, _ = self._meas(ctx, "mx_static", 0.0)
