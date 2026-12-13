@@ -17,6 +17,7 @@ from dataclasses import dataclass, field, replace
 from typing import Any
 
 from qcsope.compiler.compile import COMPILER_VERSION, CompileOptions
+from qcsope.compiler.control import ControlProgram, synthesize_controls
 from qcsope.compiler.fusion import (
     FusionNetwork,
     MeasurementSlot,
@@ -65,6 +66,8 @@ class MBQCProgram:
     #: 編譯時使用的控制系統模型（:meth:`trace` 用）/ the control model the program was compiled
     #: against (used by :meth:`trace`).
     model: RealizedDevice | None = field(default=None, repr=False, compare=False)
+    #: P5 的控制合成結果（spec §10.7）/ P5 control synthesis (spec §10.7).
+    control_program: ControlProgram | None = None
 
     def trace(self, op_index: int) -> ProvenanceTrace:
         """第 ``op_index`` 個邏輯操作的 provenance trace（spec §9.5；參數取自編譯模型）。
@@ -98,6 +101,7 @@ class MBQCProgram:
             "delay_lines": dict(self.schedule.lines_used),
             **self.network.summary(),
             "program_cost": self.plan.program_cost.as_dict(),
+            "control_max_residual": self.control_program.max_residual if self.control_program else None,
         }
 
 
@@ -238,6 +242,9 @@ def compile_mbqc(
         pattern, multiplexing=m, fusion_kind=fusion_kind, merge_kind="II", node_module=node_module,
         node_merge_kind=merge, retries=retries,
     )  # fmt: skip
+    # -- P5 --------------------------------------------------------------------------------------
+    copies = _assign_copies(net)
+    control = synthesize_controls(net, mods, copies)
     # 模組在時槽間重複使用：資源檢查在排程後依每個時槽的同時使用數進行（P6，COMP-E030）/ modules are
     # reused from slot to slot: resources are checked per slot after scheduling (P6, COMP-E030)
     # -- P6 --------------------------------------------------------------------------------------
@@ -295,10 +302,9 @@ def compile_mbqc(
             f"after scheduling the predicted success {cost.success_probability:.4g} < "
             f"{opts.min_success_probability:.4g}",
         )
-    copies = _assign_copies(net)
-    pir = _pir(known, ir, net, sched, mods, copies, m, cost.success_probability)
+    pir = _pir(known, ir, net, sched, mods, copies, m, cost.success_probability, control)
     return MBQCProgram(
-        ir, native, pattern, plan, net, sched, pir, opts, m, ("COMP-I080: fbqc route",), device
+        ir, native, pattern, plan, net, sched, pir, opts, m, ("COMP-I080: fbqc route",), device, control
     )
 
 
@@ -332,6 +338,7 @@ def _pir(
     copies: Mapping[int, int],
     m: int,
     success: float,
+    control: ControlProgram,
 ) -> PhysicalIR:
     """最小的 FBQC Physical IR：模組原型的靜態設定、觸發、偵測視窗、EO 設定與 feed-forward 規則。
     Minimal FBQC Physical IR: prototype static settings, triggers, windows, EO settings and FF rules.
@@ -343,10 +350,15 @@ def _pir(
     meas_meta = []
     rule_of = {r.measurement: r for r in sched.ff_rules}
 
+    entry_of = {e.measurement: e for e in control.entries}
+
     def add_mzi(ms: MeasurementSlot) -> str:
         prefix = mods.module_prefix(ms.module, copies[ms.id])
-        if ms.module in ("mx_static", "mx_eo"):
-            for k, v in mods.controls(ms.module, 0.0, copies[ms.id]).items():
+        entry = entry_of.get(ms.id)
+        if entry is not None:
+            # P5 的控制量：MZI 固定在 X 基底（靜態設定）；逐次量測的相位在 metadata / P5 controls: the
+            # MZI is fixed to the X basis (static); per-measurement phases are in the metadata
+            for k, v in entry.controls:
                 c, f = k.split(".", 1)
                 if c.endswith("_mzi"):
                     settings[(c, f)] = v

@@ -164,6 +164,7 @@ Compiler (spec §10): circuit → Physical IR. Single-qubit circuits take the di
 - `qcsope.compiler.angles` — 單 qubit 旋轉的角度代數（四元數），供 P2 分解使用（spec §10.3）。
 - `qcsope.compiler.clifford_t` — P2 的 Clifford+T 目標（spec §10.1「{J(α), CZ, Z-measure, X-measure} 或 {Clifford + T}」）。
 - `qcsope.compiler.compile` — 編譯管線（spec §10.1）的 CP3 版本：單 qubit 電路 → Physical IR。
+- `qcsope.compiler.control` — P5 控制合成的輸出 ``ControlProgram``（spec §4.2、§10.1、§10.7）。
 - `qcsope.compiler.dialects` — PIR 方言與架構專屬路徑產生器（spec §5.5、§10.6、§11；CP15）。
 - `qcsope.compiler.entry` — 頂層 ``compile()``（spec §10.1）：依 ``CompileOptions`` 與裝置選擇路線，回傳保留所有中間 IR 的程式。
 - `qcsope.compiler.fusion` — P4：fusion 網路——以 GHZ-3 資源態與 type-II fusion 建構 MBQC 圖態（spec §10.5）。
