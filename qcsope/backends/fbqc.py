@@ -18,7 +18,15 @@ import numpy as np
 
 from qcsope.compiler.mbqc import MBQCProgram, _assign_copies
 from qcsope.compiler.modules import ModuleInstruments
-from qcsope.engines.t1 import ExecutablePattern, FuseStep, MeasStep, PrepStep, T1Engine, T1Result
+from qcsope.engines.t1 import (
+    AssemblyStep,
+    ExecutablePattern,
+    FuseStep,
+    MeasStep,
+    PrepStep,
+    T1Engine,
+    T1Result,
+)
 from qcsope.hardware import RealizedDevice
 from qcsope.physics.env_model import EnvironmentModel
 from qcsope.results.decode import SHOT_CLASSES, DecodedShots
@@ -62,20 +70,50 @@ def executable_pattern(
         # fusion 前等待夥伴的延遲（可串接）/ delay while waiting for a fusion partner (may chain)
         t = math.prod(mi.delay_transmission(c) for c in chain)
         delay_loss[q] = 1.0 - (1.0 - delay_loss.get(q, 0.0)) * t
+    # 節點組裝的重試（§10.5）：存活光子在最壞情況下緩衝 R − 1 個時槽 / node-assembly retries: the
+    # surviving photons are buffered for up to R − 1 slots (worst case, fixed schedule)
+    node_r = {f.nodes[0]: f.retries for f in net.fusions if f.purpose == "merge" and f.retries > 1}
+    merged = {q for f in net.fusions if f.purpose == "merge" and f.nodes[0] in node_r for q in f.qubits}
+    for r in net.resource_states:
+        if r.node in node_r:
+            t_buf = mi.buffer_transmission((node_r[r.node] - 1) * sched.slot_s)
+            for q in r.qubits:
+                if q not in merged:
+                    delay_loss[q] = 1.0 - (1.0 - delay_loss.get(q, 0.0)) * t_buf
     copies = _assign_copies(net)
-    steps: list[PrepStep | FuseStep | MeasStep] = []
+    steps: list[PrepStep | FuseStep | MeasStep | AssemblyStep] = []
+    group: tuple[int, list[PrepStep], list[FuseStep]] | None = None
+
+    def close() -> None:
+        nonlocal group
+        if group is not None:
+            steps.append(AssemblyStep(tuple(group[1]), tuple(group[2]), node_r[group[0]]))
+            group = None
+
     for kind, i in net.steps:
         if kind == "prep":
             r = net.resource_states[i]
             p_h = mi.preparation(r.kind).herald_prob
             loss = tuple(1.0 - eta_sw * (1.0 - delay_loss.get(q, 0.0)) for q in r.qubits)
-            steps.append(
-                PrepStep(r.qubits, r.kind, 1.0 - (1.0 - p_h) ** r.multiplexing, loss, r.multiplexing)
-            )
+            st = PrepStep(r.qubits, r.kind, 1.0 - (1.0 - p_h) ** r.multiplexing, loss, r.multiplexing)
+            if r.node in node_r:
+                if group is None or group[0] != r.node or group[2]:
+                    close()
+                    group = (r.node, [], [])
+                group[1].append(st)
+                continue
+            close()
+            steps.append(st)
         elif kind == "fuse":
             f = net.fusions[i]
-            steps.append(FuseStep(f.qubits, f.kind, (f"f{f.id}x", f"f{f.id}z")))
+            fs = FuseStep(f.qubits, f.kind, (f"f{f.id}x", f"f{f.id}z"))
+            if group is not None and f.purpose == "merge" and f.nodes[0] == group[0]:
+                group[2].append(fs)
+                continue
+            close()
+            steps.append(fs)
         else:
+            close()
             ms = net.measurements[i]
             steps.append(
                 MeasStep(
@@ -92,6 +130,7 @@ def executable_pattern(
                     ms.c_terms,
                 )
             )
+    close()
     env_model = EnvironmentModel.from_device(realized)
     sampler = None
     if environment is not None:

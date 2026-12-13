@@ -623,6 +623,22 @@ class ModuleInstruments:
     def delay_transmission(self, component: str) -> float:
         return _transmission(self.rd, component, self.wavelength_m, overrides=self.overrides.get(component))
 
+    def buffer_transmission(self, duration_s: float) -> float:
+        """在最短的延遲線型式中等待 ``duration_s`` 的功率透射（重試的緩衝，spec §10.5）；以該線的損耗
+        依長度比例換算 / power transmission of waiting ``duration_s`` in the shortest delay-line type (the
+        retry buffer), scaled by length from that line's loss. 沒有延遲線時為 0（不能緩衝）/ 0 without
+        delay lines (no buffering possible)."""
+        if duration_s <= 0.0:
+            return 1.0
+        if not self.inv.delay_lines:
+            return 0.0
+        line = self.inv.delay_lines[0]
+        key = f"buffer:{line.component}"
+        if key not in self._xsyn:
+            self._xsyn[key] = self.delay_transmission(line.component)
+        t = float(self._xsyn[key])
+        return float(t ** (duration_s / line.delay_s)) if line.delay_s > 0 else 1.0
+
     def ff_latency(self, route: str, actuator: str = "eo") -> float:
         """feed-forward 延遲 = 讀出 + 時間標記 + 控制器 + DAC + 致動器建立時間 / feed-forward latency.
 

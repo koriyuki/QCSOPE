@@ -4,6 +4,7 @@ T1 qubit trajectory engine (spec §8.3, CP8). Physical tier: must not import ide
 """
 
 from qcsope.engines.t1.engine import (
+    AssemblyStep,
     ExecutablePattern,
     FuseStep,
     MeasStep,
@@ -16,6 +17,7 @@ from qcsope.engines.t1.engine import (
 )
 
 __all__ = [
+    "AssemblyStep",
     "ExecutablePattern",
     "FuseStep",
     "MeasStep",

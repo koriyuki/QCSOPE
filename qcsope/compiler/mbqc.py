@@ -224,9 +224,19 @@ def compile_mbqc(
         if ch is not None and not n.is_output:
             node_module[v] = ch.ff_module if needs_feedforward(n) else ch.static_module
     merge = {v: choice[node_op[v]].fusion for v in pattern.nodes if node_op.get(v) in choice}
+    # 節點組裝的重試次數（與成本模型相同的選擇，§10.5）/ node-assembly retries (the cost model's choice)
+    pieces: dict[int, list[str]] = {}
+    for op in parts:
+        for v, kind in op.rs:
+            pieces.setdefault(v, []).append(kind)
+    retries = {
+        v: model.node_retries(ctx, v, kinds, merge.get(v, "II"))
+        for v, kinds in pieces.items()
+        if len(kinds) > 1
+    }
     net = build_fusion_network(
         pattern, multiplexing=m, fusion_kind=fusion_kind, merge_kind="II", node_module=node_module,
-        node_merge_kind=merge,
+        node_merge_kind=merge, retries=retries,
     )  # fmt: skip
     # 模組在時槽間重複使用：資源檢查在排程後依每個時槽的同時使用數進行（P6，COMP-E030）/ modules are
     # reused from slot to slot: resources are checked per slot after scheduling (P6, COMP-E030)

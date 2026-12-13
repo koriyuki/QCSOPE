@@ -200,7 +200,16 @@ def test_ac_10_3_shor_factor_reports_conditioning() -> None:
     assert rep.compiled_with_known_answer
     assert rep.conditioned  # 重要性抽樣，必須標示 / importance sampled, must be labelled
     assert rep.p_success_per_shot is not None
-    assert 0 < rep.p_success_per_shot < 1e-20  # 接受率 × P(成功 | 接受) / acceptance × P(success | acc.)
+    # 接受率 × P(成功 | 接受)，接受率與成本模型預估一致且極小（含 fusion 重試，§10.5）/ acceptance ×
+    # P(success | acc.); the acceptance matches the cost model and is tiny (fusion retries included)
+    pred = _program("ideal", "compiled").cost.log_success / math.log(10.0)
+    assert pred < -10
+    assert rep.log10_accepted_fraction == pytest.approx(pred, abs=0.5)
+    assert rep.p_success_given_accepted is not None
+    assert rep.p_success_per_shot == pytest.approx(
+        10.0**rep.log10_accepted_fraction * rep.p_success_given_accepted, rel=1e-9
+    )
+    assert 0 < rep.p_success_per_shot < 1e-10
     doc = rep.to_json()
     assert doc["factors"] == [3, 5]
     assert doc["conditioned"] is True
