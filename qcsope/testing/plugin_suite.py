@@ -9,11 +9,17 @@ plugin 作者在自己的測試中呼叫 / a plug-in calls this from its own tes
 
 檢查項目 / checks:
 
-1. ``registered``：五個 entry-point 群組都為此架構提供物件（元件、物理模型、路徑產生器、結果萃取器、
-   PIR 方言）/ every entry-point group provides an object for the architecture.
-2. ``specs``：每個元件型別有中英原理、文獻、限制、物理模型；精度層級與模型一致；效應詞彙已登錄。
-3. ``dynamics``：裝置每個元件、每個精度層級的 ``derive_dynamics`` 可執行；``Hamiltonian`` 為 Hermitian。
-4. ``pir``：Bell 電路的 PIR 通過方言 schema，方言名稱即架構，且編譯是確定性的（相同 sha256）。
+1. ``registered``：五個 entry-point 群組都以架構名稱為此架構提供物件（元件、物理模型、路徑產生器、
+   結果萃取器、PIR 方言）；路徑產生器是 :class:`~qcsope.compiler.dialects.ArchitecturePathGenerator`
+   / every entry-point group provides an object named after the architecture; the path generator
+   subclasses the shared ABC.
+2. ``specs``：每個元件型別有中英原理、文獻、限制、物理模型；精度層級與模型一致；效應詞彙已登錄；
+   每個適用假設都有中文；``failure_modes()`` 正好是 §18 可注入此型別的效應；至少一個型別有 L2
+   （CP15 L1–L2）/ bilingual assumptions, §18 failure modes, at least one L2 model.
+3. ``dynamics``：裝置每個元件、每個精度層級的 ``derive_dynamics`` 可執行；``Hamiltonian`` 為 Hermitian；
+   架構的物理模型（``qcsope.physics_models``）在名義環境下可建立 / the architecture's physics model builds.
+4. ``pir``：Bell 電路的 PIR 通過方言 schema，方言名稱即架構，編譯是確定性的（相同 sha256），且
+   ``plan["paths"]`` 記錄每個原生操作選中的候選路徑（§10.6）/ the chosen candidate paths are recorded.
 5. ``probabilities``：結果機率非負、總和為 1。
 6. ``ideal``：``ideal`` preset（全部 L0）下 Bell 結果為理想 Bell 態（容差 ``ideal_tol``）。
 7. ``imperfect``：實際 preset 下保真度 < 1（物理效應確實作用）/ the realistic preset is imperfect.
@@ -22,6 +28,7 @@ plugin 作者在自己的測試中呼叫 / a plug-in calls this from its own tes
 from __future__ import annotations
 
 import math
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -31,7 +38,13 @@ from qcsope.hardware.registry import REGISTRY, load_plugins
 from qcsope.hardware.registry.plugins import ENTRY_POINT_GROUPS, plugin_objects
 from qcsope.physics.base import Hamiltonian
 from qcsope.physics.environment import NOMINAL_ENVIRONMENT
-from qcsope.physics.models import MODEL_REGISTRY, build_component, component_params, load_model_plugins
+from qcsope.physics.models import (
+    MODEL_REGISTRY,
+    build_component,
+    component_params,
+    load_model_plugins,
+    physics_model,
+)
 from qcsope.provenance.vocabulary import is_effect
 
 __all__ = ["PluginReport", "bell_circuit", "check_plugin", "run_plugin_suite"]
@@ -75,13 +88,19 @@ def bell_circuit() -> QuantumCircuit:
 
 
 def _check_registered(arch: str) -> list[str]:
+    from qcsope.compiler.dialects import ArchitecturePathGenerator, path_generator
+
     errs = []
     for group in ENTRY_POINT_GROUPS:
-        if group == "qcsope.physics_models":
-            continue  # 名稱不一定等於架構 / names need not equal the architecture
         if arch not in plugin_objects(group):
             errs.append(f"no '{arch}' entry point in {group}")
+    if not errs and not isinstance(path_generator(arch), ArchitecturePathGenerator):
+        errs.append(f"the '{arch}' path generator is not an ArchitecturePathGenerator")
     return errs
+
+
+def _has_cjk(text: str) -> bool:
+    return any("\u3400" <= ch <= "\u9fff" for ch in text)
 
 
 def _check_specs(arch: str) -> list[str]:
@@ -89,6 +108,10 @@ def _check_specs(arch: str) -> list[str]:
     specs = [s for s in REGISTRY.values() if s.architecture == arch]
     if not specs:
         return [f"no component specs for architecture '{arch}'"]
+    from qcsope.experiment.core.effects import EFFECTS
+
+    if not any("L2" in s.fidelity_levels for s in specs):
+        errs.append("no component type implements L2 (CP15 requires L1–L2)")
     for s in specs:
         name = s.type_name
         if not (s.principle_zh.strip() and s.principle_en.strip()):
@@ -109,15 +132,33 @@ def _check_specs(arch: str) -> list[str]:
             unknown = {e for e in cls.effects_by_level.get(lvl, ()) if not is_effect(e)}
             if unknown:
                 errs.append(f"{name} {lvl}: unregistered effects {sorted(unknown)}")
+            dom = cls.validity_domains.get(lvl)
+            if dom is not None:
+                if len(dom.assumptions_zh) != len(dom.assumptions_en):
+                    errs.append(f"{name} {lvl}: assumptions_zh and assumptions_en differ in length")
+                untranslated = [z for z in dom.assumptions_zh if not _has_cjk(z)]
+                if untranslated:
+                    errs.append(f"{name} {lvl}: assumptions_zh not in Chinese: {untranslated}")
+        modes = set(cls.failure_modes_)
+        injectable = {e for e, eff in EFFECTS.items() if eff.target_for(name) is not None}
+        if modes != injectable:
+            errs.append(
+                f"{name}: failure_modes {sorted(modes)} != §18 effects injectable into it {sorted(injectable)}"
+            )
     return errs
 
 
-def _check_dynamics(device: str | Path) -> list[str]:
+def _check_dynamics(device: str | Path, arch: str) -> list[str]:
     from qcsope.hardware import load_device
+    from qcsope.physics.env_model import EnvironmentModel
 
     errs: list[str] = []
     for preset in ("ideal", "literature_2026"):
         rd = load_device(device, preset=preset).realize(seed=0)
+        try:
+            physics_model(arch)(rd, EnvironmentModel.from_device(rd).nominal())
+        except Exception as exc:
+            errs.append(f"{preset}: the '{arch}' physics model failed: {exc}")
         for cid in rd.device.components:
             try:
                 comp = build_component(rd, cid)
@@ -155,7 +196,7 @@ def check_plugin(
     rep = PluginReport(architecture)
     rep._record("registered", _check_registered(architecture))
     rep._record("specs", _check_specs(architecture))
-    rep._record("dynamics", _check_dynamics(device))
+    rep._record("dynamics", _check_dynamics(device, architecture))
     qc = circuit if circuit is not None else bell_circuit()
     pir_errs: list[str] = []
     prob_errs: list[str] = []
@@ -177,6 +218,11 @@ def check_plugin(
             dialect.validate(prog.physical_ir.doc)
             if prog.physical_ir.sha256() != again.physical_ir.sha256():
                 pir_errs.append(f"{preset}: compilation is not deterministic")
+            from qcsope.compiler.dialects import ArchitectureProgram
+
+            paths = prog.plan.get("paths") if isinstance(prog, ArchitectureProgram) else None
+            if not paths or not all(isinstance(p, Mapping) and p.get("path") for p in paths):
+                pir_errs.append(f"{preset}: plan['paths'] does not record the chosen candidate paths (§10.6)")
             probs = dict(vb.exact(prog))
         except Exception as exc:
             pir_errs.append(f"{preset}: {type(exc).__name__}: {exc}")

@@ -16,10 +16,10 @@ dependencies = ["qcsope", "numpy>=2.0", "scipy>=1.13"]
 trapped_ion = "qcsope_trapped_ion.specs:component_plugin"
 
 [project.entry-points."qcsope.physics_models"]
-ion_chain = "qcsope_trapped_ion.physics:chain_hamiltonian"
+trapped_ion = "qcsope_trapped_ion.physics:chain_hamiltonian"
 
 [project.entry-points."qcsope.path_generators"]
-trapped_ion = "qcsope_trapped_ion.compiler:compile_program"
+trapped_ion = "qcsope_trapped_ion.compiler:TrappedIonPathGenerator"
 
 [project.entry-points."qcsope.channel_extractors"]
 trapped_ion = "qcsope_trapped_ion.simulator:simulate"

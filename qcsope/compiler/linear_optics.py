@@ -37,13 +37,13 @@ import numpy as np
 from numpy.typing import NDArray
 from scipy.optimize import minimize, minimize_scalar
 
-from qcsope.compiler.angles import Rotation, rotation_of
-from qcsope.compiler.native import expand_macros
+from qcsope.compiler.angles import Rotation
+from qcsope.compiler.gate_model import lower_rotation_cz
 from qcsope.compiler.pir import Instruction, LogicalBit, PhysicalIR, StaticSetting
 from qcsope.compiler.synthesis import _param
 from qcsope.engines.t0.network import NetworkBuilder, PortMode
 from qcsope.errors import CompileError
-from qcsope.frontend import LogicalIR, QuantumCircuit, lower_conditions
+from qcsope.frontend import LogicalIR, QuantumCircuit
 from qcsope.hardware import RealizedDevice
 from qcsope.physics import build_component, component_params
 from qcsope.physics.base import DetectorPOVM, ModeTransfer, SourceEmission
@@ -175,50 +175,15 @@ class LayerPlan:
 def lower_gate_model(
     circuit: QuantumCircuit | LogicalIR,
 ) -> tuple[LogicalIR, list[tuple[Rotation, ...]], list[tuple[int, int]], dict[int, int]]:
-    """P1–P2：旋轉段、CZ 序列與量測對應 / rotation segments, CZ list and measurement map.
-
-    Returns:
-        (logical IR, 旋轉段（長度 = CZ 數 + 1）, CZ 的 (control, target), qubit → clbit)。
+    """P1–P2：旋轉段、CZ 序列與量測對應（:func:`~qcsope.compiler.gate_model.lower_rotation_cz`）。
+    Rotation segments, CZ list and measurement map for the post-selected CZ route.
 
     Raises:
         CompileError: COMP-E001（未知閘）、COMP-E020（量測後還有操作、reset、古典控制）/ unknown gate;
             operations after measurement, reset or classical control.
     """
-    ir = lower_conditions(circuit.to_ir() if isinstance(circuit, QuantumCircuit) else circuit)
-    n = ir.n_qubits
-    pending = [Rotation() for _ in range(n)]
-    segments: list[tuple[Rotation, ...]] = []
-    czs: list[tuple[int, int]] = []
-    measured: dict[int, int] = {}
-    for lop in ir.ops:
-        if lop.name in ("reset", "rz_if"):
-            raise CompileError(
-                "COMP-E020",
-                f"postselected CZ 路線不支援 '{lop.name}'（沒有 feed-forward）",
-                f"the post-selected CZ route does not support '{lop.name}' (no feed-forward)",
-            )
-        for op in expand_macros(lop):
-            if op.name == "barrier":
-                continue
-            if any(w in measured for w in op.qubits):
-                raise CompileError(
-                    "COMP-E020",
-                    f"'{op.name}' 在量測之後；postselected CZ 路線只支援末端量測",
-                    f"'{op.name}' follows a measurement; the post-selected CZ route supports terminal "
-                    "measurements only",
-                )
-            if op.name == "cz":
-                segments.append(tuple(pending))
-                pending = [Rotation() for _ in range(n)]
-                a, b = op.qubits
-                czs.append((min(a, b), max(a, b)))  # CZ 對稱 / CZ is symmetric
-            elif op.name == "measure":
-                measured[op.qubits[0]] = op.clbits[0] if op.clbits else op.qubits[0]
-            else:
-                w = op.qubits[0]
-                pending[w] = pending[w].then(rotation_of(op))
-    segments.append(tuple(pending))
-    return ir, segments, czs, measured
+    g = lower_rotation_cz(circuit, route="postselected CZ")
+    return g.ir, list(g.segments), list(g.czs), g.measured
 
 
 # ----------------------------------------------------------------------------------- matrices

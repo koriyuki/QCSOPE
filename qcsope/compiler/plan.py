@@ -28,17 +28,27 @@ from typing import Any, Literal
 
 from qcsope.channels.primitives import (
     P1_PRIMITIVES,
-    PrimitiveRef,
     fusion_quality,
     preparation_quality,
     xy_measurement_quality,
 )
 from qcsope.compiler.fusion import DETECTORS, FUSION_PRIMITIVE, GENERATOR_PRIMITIVE, PHOTONS, FusionKind
 from qcsope.compiler.modules import FBQCInventory, ModuleInstruments
+from qcsope.compiler.paths import (
+    ZERO_COST,
+    CandidatePath,
+    CostVector,
+    PathGenerator,
+    _score,
+    combine_costs,
+    constraint_violations,
+    objective_score,
+)
 from qcsope.compiler.pattern import MeasurementPattern, needs_feedforward
 from qcsope.errors import CompileError
 
 __all__ = [
+    "ZERO_COST",
     "CandidatePath",
     "CostModel",
     "CostVector",
@@ -50,6 +60,8 @@ __all__ = [
     "PathSelector",
     "PhysicalPlan",
     "assembly_success",
+    "combine_costs",
+    "objective_score",
     "op_parts",
 ]
 
@@ -57,107 +69,6 @@ Objective = Literal[
     "minimize_total_failure", "maximize_fidelity", "minimize_resources", "minimize_latency", "weighted"
 ]
 _BEAM = {0: 1, 1: 4, 2: 16, 3: 64}
-
-
-# ------------------------------------------------------------------------------------- cost vector
-def _log1m(x: float) -> float:
-    return -math.inf if x >= 1.0 else math.log1p(-x)
-
-
-@dataclass(frozen=True, slots=True)
-class CostVector:
-    """成本向量（spec §10.6）/ cost vector.
-
-    ``total_failure = 1 − (1 − failure_prob)(1 − photon_loss)(1 − infidelity)``。
-    """
-
-    infidelity: float
-    photon_loss: float
-    failure_prob: float
-    total_failure: float
-    latency_s: float
-    duration_s: float
-    resources: Mapping[str, int]
-    uses_ancilla: bool
-    uncertainty: Mapping[str, float]
-    #: ln P(accepted)（避免 1 − failure 在極小成功率下的相消誤差）/ ln P(accepted), kept in log form so
-    #: tiny program-level success probabilities survive (1 − failure_prob would round to 0).
-    log_success: float = 0.0
-
-    @staticmethod
-    def of(
-        infidelity: float,
-        photon_loss: float,
-        failure_prob: float,
-        latency_s: float,
-        duration_s: float,
-        resources: Mapping[str, int],
-        uses_ancilla: bool,
-        uncertainty: Mapping[str, float] | None = None,
-        log_success: float | None = None,
-    ) -> CostVector:
-        infidelity, photon_loss, failure_prob = (
-            min(max(float(x), 0.0), 1.0) for x in (infidelity, photon_loss, failure_prob)
-        )
-        tf = 1.0 - (1.0 - failure_prob) * (1.0 - photon_loss) * (1.0 - infidelity)
-        if log_success is None:
-            log_success = _log1m(failure_prob) + _log1m(photon_loss)
-        return CostVector(
-            infidelity, photon_loss, failure_prob, tf, latency_s, duration_s, dict(resources), uses_ancilla,
-            dict(uncertainty or {}), float(log_success),
-        )  # fmt: skip
-
-    @property
-    def success_probability(self) -> float:
-        """被接受的機率 (1 − failure)(1 − loss) / probability that the shot is accepted."""
-        return math.exp(self.log_success)
-
-    @property
-    def fidelity(self) -> float:
-        return 1.0 - self.infidelity
-
-    def resource_total(self) -> int:
-        return int(self.resources.get("sources", 0) + self.resources.get("detectors", 0))
-
-    def as_dict(self) -> dict[str, Any]:
-        return {
-            "infidelity": self.infidelity,
-            "photon_loss": self.photon_loss,
-            "failure_prob": self.failure_prob,
-            "total_failure": self.total_failure,
-            "latency_s": self.latency_s,
-            "duration_s": self.duration_s,
-            "resources": dict(self.resources),
-            "uses_ancilla": self.uses_ancilla,
-            "uncertainty": dict(self.uncertainty),
-            "success_probability": self.success_probability,
-        }
-
-
-ZERO_COST = CostVector.of(0.0, 0.0, 0.0, 0.0, 0.0, {}, False)
-
-
-def combine_costs(costs: Iterable[CostVector]) -> CostVector:
-    """全程式合併：成功率相乘、延遲取最大、資源相加 / whole-program aggregation."""
-    s_f = s_l = s_i = 1.0
-    lat = dur = 0.0
-    res: dict[str, int] = {}
-    anc = False
-    unc: dict[str, float] = {}
-    log_s = 0.0
-    for c in costs:
-        log_s += c.log_success
-        s_f *= 1.0 - c.failure_prob
-        s_l *= 1.0 - c.photon_loss
-        s_i *= 1.0 - c.infidelity
-        lat = max(lat, c.latency_s)
-        dur = max(dur, c.duration_s)
-        for k, v in c.resources.items():
-            res[k] = res.get(k, 0) + int(v)
-        anc = anc or c.uses_ancilla
-        for k, u in c.uncertainty.items():
-            unc[k] = math.hypot(unc.get(k, 0.0), u)
-    return CostVector.of(1.0 - s_i, 1.0 - s_l, 1.0 - s_f, lat, dur, res, anc, unc, log_s)
 
 
 def assembly_success(q: float, retries: int) -> float:
@@ -275,27 +186,9 @@ class PathChoice:
     static_module: str = "mx_static"
 
 
-@dataclass(frozen=True, slots=True)
-class CandidatePath:
-    """候選物理路徑（spec §10.6）/ candidate physical path."""
-
-    id: str
-    logical_op_index: int
-    primitives: tuple[PrimitiveRef, ...]
-    components: tuple[str, ...]
-    feedforward: tuple[str, ...]
-    cost: CostVector
-    choice: PathChoice = PathChoice()
-
-
-class PathGenerator(ABC):
-    """架構相關的候選路徑產生器（光子、超導、離子）/ architecture-specific candidate generator."""
-
-    @abstractmethod
-    def candidates(self, op: OpParts, ctx: PathSearchContext) -> Iterable[CandidatePath]: ...
-
-
 class CostModel(ABC):
+    """光子路徑的成本模型（spec §10.6）/ cost model of photonic paths."""
+
     @abstractmethod
     def evaluate(self, path: CandidatePath, op: OpParts, ctx: PathSearchContext) -> CostVector: ...
 
@@ -586,45 +479,10 @@ def _violations(c: CostVector, path: CandidatePath, opts: Any) -> list[str]:
     out = []
     if path.choice.ff_module == "mx_static" and path.feedforward:
         out.append("COMP-E021: feed-forward via a slow thermo-optic actuator")
-    if opts.max_photon_loss is not None and c.photon_loss > opts.max_photon_loss:
-        out.append(f"max_photon_loss: {c.photon_loss:.3g} > {opts.max_photon_loss:.3g}")
-    if opts.max_latency is not None and c.latency_s > opts.max_latency:
-        out.append(f"max_latency: {c.latency_s * 1e9:.1f} ns > {opts.max_latency * 1e9:.1f} ns")
-    if opts.min_fidelity is not None and c.fidelity < opts.min_fidelity:
-        out.append(f"min_fidelity: {c.fidelity:.4g} < {opts.min_fidelity:.4g}")
-    if not opts.allow_ancilla and c.uses_ancilla:
-        out.append("allow_ancilla=False: path uses ancilla photons")
+    out += constraint_violations(c, opts)
     if c.resources.get("delay_infeasible"):
         out.append("COMP-E041: no delay line long enough for the feed-forward chain")
     return out
-
-
-def objective_score(c: CostVector, objective: str, weights: Mapping[str, float] | None = None) -> float:
-    """``optimization_objective`` 的純量（越小越好）/ the scalar of ``optimization_objective`` (lower wins)."""
-    return _score(c, objective, weights)
-
-
-def _score(c: CostVector, objective: str, weights: Mapping[str, float] | None) -> float:
-    if objective == "maximize_fidelity":
-        return c.infidelity
-    if objective == "minimize_resources":
-        return float(c.resource_total()) + c.total_failure
-    if objective == "minimize_latency":
-        return c.latency_s + 1e-12 * c.total_failure
-    if objective == "weighted":
-        w = dict(weights or {"total_failure": 1.0})
-        # 明確的欄位表（不用動態 getattr，spec §23.5 規則 3）/ explicit field table, no dynamic getattr
-        scalars = {
-            "infidelity": c.infidelity,
-            "photon_loss": c.photon_loss,
-            "failure_prob": c.failure_prob,
-            "total_failure": c.total_failure,
-            "latency_s": c.latency_s,
-            "duration_s": c.duration_s,
-            "log_success": c.log_success,
-        }
-        return sum(float(scalars[k] if k in scalars else c.resources.get(k, 0)) * v for k, v in w.items())
-    return c.total_failure
 
 
 def _pareto(costs: Sequence[CostVector]) -> tuple[CostVector, ...]:
