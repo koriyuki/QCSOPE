@@ -54,6 +54,7 @@ __all__ = [
     "EnvironmentSample",
     "OUProcess",
     "OneOverFProcess",
+    "StaticGaussianProcess",
     "TelegraphProcess",
     "telegraph_correlation",
 ]
@@ -233,6 +234,29 @@ def telegraph_correlation(rate_on: float, rate_off: float, dt_s: float) -> float
     k = rate_on + rate_off
     p_on = rate_on / k
     return p_on * (1.0 - p_on) * math.exp(-k * abs(dt_s))
+
+
+@dataclass(frozen=True, slots=True)
+class StaticGaussianProcess(EnvironmentProcess):
+    """準靜態高斯偏移：每條軌跡抽一次，之後不變（例如 Stark 調諧後的殘差，spec §7.10）。
+    Quasi-static Gaussian offset: drawn once per trajectory and then constant (e.g. the residual after
+    Stark tuning, spec §7.10)."""
+
+    mean: float = 0.0
+    std: float = 0.0
+
+    def sample_path(self, t_s: NDArray[np.float64], rng: np.random.Generator) -> NDArray[np.float64]:
+        t = np.asarray(t_s, dtype=float)
+        return np.full(t.shape, self.mean + self.std * float(rng.standard_normal()) if t.size else 0.0)
+
+    def initial(self, rng: np.random.Generator) -> NDArray[np.float64]:
+        return np.array([self.mean + self.std * float(rng.standard_normal())])
+
+    def advance(
+        self, state: NDArray[np.float64], dt_s: float, rng: np.random.Generator
+    ) -> NDArray[np.float64]:
+        del dt_s, rng
+        return np.array(state, dtype=float)
 
 
 @dataclass(frozen=True, slots=True)

@@ -18,6 +18,7 @@ one shot per trajectory through :meth:`EnvironmentModel.stream` (§7.16 rule 3).
 * ``vibration_displacement``：頻帶 ``band`` 內 1/f PSD（``psd_model: one_over_f``）或頻帶白雜訊
   （``white``，以轉角 f_max 的 OU 近似）、rms = ``amplitude_rms``；同一光學桌所有自由空間／光纖元件共用
   （寫到 ``<元件>.vibration_displacement``）/ shared by every free-space / fiber part on the table.
+* ``<qd>.tuning_offset``：Stark 調諧殘差（準靜態高斯）/ Stark-tuning residual (quasi-static);
 * ``<qd>.frequency_offset``：頻譜擴散 OU；``<qd>.blink_state``：閃爍 telegraph；
   ``pump_power_factor``：``environment.pump_drift`` OU，所有量子點共用。
 
@@ -53,6 +54,7 @@ from qcsope.physics.environment import (
     EnvironmentSample,
     OneOverFProcess,
     OUProcess,
+    StaticGaussianProcess,
     TelegraphProcess,
 )
 from qcsope.physics.models import build_component
@@ -164,7 +166,7 @@ class EnvironmentModel:
         """鍵的平穩標準差（OU 的 σ、1/f 的 rms；沒有隨機性時為 0）/ stationary std of a key."""
         for p in self.processes:
             if p.name == key:
-                if isinstance(p, OUProcess):
+                if isinstance(p, OUProcess | StaticGaussianProcess):
                     return p.std
                 if isinstance(p, OneOverFProcess):
                     return p.rms
@@ -318,6 +320,11 @@ def _processes(rd: RealizedDevice, env: Mapping[str, Any]) -> tuple[EnvironmentP
         tau = _param(rd, f"{cid}.spectral_diffusion_correlation_time")
         if sd and tau:
             procs.append(OUProcess(f"{cid}.frequency_offset", (cid,), 0.0, sd, tau))
+        # Stark 調諧後的殘差 Δω ~ N(0, σ_tune²)，每個量子點獨立（spec §7.10）/ the residual after Stark
+        # tuning, independent per dot
+        tune = _param(rd, f"{cid}.stark_tuning_residual")
+        if tune:
+            procs.append(StaticGaussianProcess(f"{cid}.tuning_offset", (cid,), 0.0, tune))
         k_on = _param(rd, f"{cid}.blinking.on_rate")
         k_off = _param(rd, f"{cid}.blinking.off_rate")
         if k_off and k_on:

@@ -223,6 +223,13 @@ _SPECS: list[ComponentSpec] = [
             "reexcitation_coefficient": num(phys=(0.0, 10.0)),
             # 量子侷限 Stark 效應的線性化係數（Δν = k V）[verify] / linearised QCSE coefficient
             "stark_tuning_coefficient": q("Hz/V"),
+            # Stark 調諧後的中心頻率殘差 σ_tune（每個量子點獨立的 N(0, σ²)，spec §7.10）/ residual
+            # centre-frequency error after Stark tuning, independent N(0, σ²) per dot
+            "stark_tuning_residual": q("frequency", phys=NON_NEG, typ=(0.0, 5e9)),
+            # 雙激子（雙光子激發，spec §7.10 L2）：結合能 E_b/h 與 XX 壽命 / biexciton binding energy E_b/h
+            # and the XX lifetime (two-photon excitation)
+            "biexciton_binding_energy": q("frequency", phys=POS, typ=(0.1e12, 1.5e12)),
+            "biexciton_lifetime": q("time", phys=POS, typ=(20e-12, 1e-9)),
             # L2 腔–量子點 Jaynes–Cummings 參數（cavity_filtered_detuned；皆為 /2π 的頻率）/
             # L2 cavity–QD parameters for cavity_filtered_detuned (all as frequencies, i.e. /2π)
             "cavity.coupling_g": q("frequency", phys=NON_NEG, typ=(0.0, 50e9)),

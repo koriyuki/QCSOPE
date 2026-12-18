@@ -13,12 +13,12 @@ Quantum-dot L2: Lindblad master equation of a pulsed two-level system (spec §7.
 雙時間關聯以量子迴歸定理計算（Kiraz, Atatüre & Imamoğlu, PRA 69, 032305 (2004)；
 Fischer et al., New J. Phys. 18, 113053 (2016)）：在每個起點 t 把 σ⁻ρ(t)（或 σ⁻ρ(t)σ⁺）
 以同一個時變 Liouvillian 向前傳播。時間網格在脈衝附近加密，之後 Liouvillian 為常數，
-傳播子只需算一次。不含雙激子（L2 選項，未實作）。
+傳播子只需算一次。雙激子（雙光子共振激發的三能階 G–X–XX）見 :func:`solve_two_photon_biexciton`。
 
 Two-time correlations follow the quantum regression theorem: σ⁻ρ(t) (or σ⁻ρ(t)σ⁺) is propagated
 forward from every start time t with the same time-dependent Liouvillian. The grid is fine around
-the pulse; afterwards the Liouvillian is constant and one propagator suffices. The biexciton is not
-included.
+the pulse; afterwards the Liouvillian is constant and one propagator suffices. The biexciton (the
+three-level G–X–XX ladder under two-photon resonant excitation) is :func:`solve_two_photon_biexciton`.
 
 實作只用 NumPy 與 scipy.linalg.expm（4×4），可直接移植到 C++ / Mojo。
 Only NumPy and a 4×4 matrix exponential: straightforward to port to C++ / Mojo.
@@ -41,6 +41,7 @@ __all__ = [
     "solve_cavity_filtered_pulse",
     "solve_cross_polarized_v",
     "solve_pulsed_two_level",
+    "solve_two_photon_biexciton",
 ]
 
 _FWHM_TO_SIGMA = 1.0 / (2.0 * math.sqrt(2.0 * math.log(2.0)))
@@ -430,6 +431,73 @@ def solve_cross_polarized_v(
     rho0[0, 0] = 1.0
     n_h, g2, m, _ = _correlate(props, rho0, math.sqrt(g_h) * proj(0, 1), t)
     return QDMasterResult(n_h, g2, m, len(t) - 1)
+
+
+def solve_two_photon_biexciton(
+    *,
+    exciton_lifetime_s: float,
+    biexciton_lifetime_s: float,
+    binding_energy: float,
+    pulse_area: float,
+    pulse_fwhm_s: float,
+    pure_dephasing_rate: float = 0.0,
+    n_fine: int = 400,
+    n_coarse: int = 500,
+) -> QDMasterResult:
+    """雙光子共振激發的三能階（基態 G、激子 X、雙激子 XX）主方程式，偵測 X → G 光子。
+    Three-level ladder (ground G, exciton X, biexciton XX) under two-photon resonant excitation; the
+    X → G photon is detected.
+
+    雷射頻率在 XX 能量的一半（Jayakumar et al. 2013；Schöll et al. 2019）。旋轉座標下 X 失諧
+    Δ = E_b/2（``binding_energy`` 為角頻率 E_b/ħ），XX 共振：
+    The laser sits at half the XX energy; in the rotating frame X is detuned by Δ = E_b/2 and XX is
+    resonant::
+
+        H(t) = Δ |X⟩⟨X| + (Ω(t)/2)(|G⟩⟨X| + |X⟩⟨XX| + h.c.)
+        L = √γ_XX |X⟩⟨XX|,  √γ_X |G⟩⟨X|,  √(2γ*) |X⟩⟨X|,  √(2γ*) |XX⟩⟨XX|
+
+    串聯衰變使 X 光子的發射時間抖動：γ* = 0、短脈衝時 M → γ_XX / (γ_XX + γ_X)（Simon & Poizat,
+    PRL 94, 030502 (2005)）；g2 來自脈衝期間的再激發，遠低於共振二能階。
+    The cascade jitters the X photon's emission time: with γ* = 0 and a short pulse M → γ_XX/(γ_XX +
+    γ_X); g2 comes from re-excitation during the pulse and is far below the resonant two-level value.
+
+    ``emission_probability`` 為 X 光子數 / the X-photon number.
+    """
+    g_x = 1.0 / exciton_lifetime_s
+    g_xx = 1.0 / biexciton_lifetime_s
+
+    def proj(i: int, j: int) -> NDArray[np.complex128]:
+        m = np.zeros((3, 3), dtype=np.complex128)
+        m[i, j] = 1.0
+        return m
+
+    h0 = 0.5 * binding_energy * proj(1, 1)
+    drive_op = proj(0, 1) + proj(1, 0) + proj(1, 2) + proj(2, 1)
+    ops = [math.sqrt(g_xx) * proj(1, 2), math.sqrt(g_x) * proj(0, 1)]
+    if pure_dephasing_rate > 0:
+        ops += [math.sqrt(2.0 * pure_dephasing_rate) * proj(k, k) for k in (1, 2)]
+    sigma_o = math.sqrt(2.0) * pulse_fwhm_s * _FWHM_TO_SIGMA
+    tau = exciton_lifetime_s + biexciton_lifetime_s
+    fine = np.linspace(-5.0 * sigma_o, 5.0 * sigma_o, n_fine + 1)
+    coarse = np.linspace(5.0 * sigma_o, 5.0 * sigma_o + 12.0 * tau, n_coarse + 1)[1:]
+    t = np.concatenate([fine, coarse])
+    l_free = _liouvillian_n(h0, ops)
+    props: list[NDArray[np.complex128]] = []
+    cache: dict[float, NDArray[np.complex128]] = {}
+    for j in range(len(t) - 1):
+        dt = float(t[j + 1] - t[j])
+        om = float(_gaussian_field(np.array([0.5 * (t[j] + t[j + 1])]), pulse_area, pulse_fwhm_s)[0])
+        if om < 1e-9 * g_x:
+            key = round(dt, 18)
+            if key not in cache:
+                cache[key] = _cexpm(l_free * dt)
+            props.append(cache[key])
+        else:
+            props.append(_cexpm(_liouvillian_n(h0 + 0.5 * om * drive_op, ops) * dt))
+    rho0 = np.zeros((3, 3), dtype=np.complex128)
+    rho0[0, 0] = 1.0
+    n_x, g2, m, _ = _correlate(props, rho0, math.sqrt(g_x) * proj(0, 1), t)
+    return QDMasterResult(n_x, g2, m, len(t) - 1)
 
 
 def first_rabi_peak(emission: Callable[[float], float], lo: float = 0.2, hi: float = 2.5 * math.pi) -> float:
