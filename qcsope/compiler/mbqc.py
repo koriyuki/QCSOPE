@@ -329,6 +329,17 @@ def _native_pattern(ir: LogicalIR, opts: CompileOptions) -> tuple[NativeLogicalI
     raise AssertionError("unreachable")  # pragma: no cover
 
 
+def _copy_detectors(prefix: str, copy: int, n_prototypes: int, excess: bool) -> list[str]:
+    """量測的探測器通道（時間標記器的通道名稱）：原型副本用裝置 id；時間多工的副本加 ``@copy``，多餘光子
+    的量測（副本另外編號）加 ``@xcopy``，使每個量測的通道與時間唯一。
+    A measurement's detector channels (the time tagger's channel names): prototype copies use the
+    device ids; time-multiplexed replicas get ``@copy`` and excess-photon measurements (numbered
+    separately) ``@xcopy``, so every measurement's channel and time are unique."""
+    replica = f"@{copy}" if copy >= max(n_prototypes, 1) else ""
+    tag = f"@x{copy}" if excess else replica
+    return [f"{prefix}_d0{tag}", f"{prefix}_d1{tag}"]
+
+
 def _pir(
     known: RealizedDevice,
     ir: LogicalIR,
@@ -380,7 +391,11 @@ def _pir(
         meas_meta.append(
             {"id": ms.id, "signal": ms.signal, "module": ms.module, "copy": copies[ms.id], "angle": ms.angle,
              "basis": ms.basis, "delay_line": sched.delay_line.get(ms.id), "clbit": ms.clbit,
-             "x_signals": list(ms.x_signals), "z_signals": list(ms.z_signals), "z_const": ms.z_const}
+             "x_signals": list(ms.x_signals), "z_signals": list(ms.z_signals), "z_const": ms.z_const,
+             "detectors": _copy_detectors(
+                prefix, copies[ms.id], mods.n_prototypes(ms.module), ms.role == "excess"
+             ),
+             "t_s": t, "window_s": 1e-9}
         )  # fmt: skip
     lbits = []
     for ms in net.measurements:

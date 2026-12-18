@@ -166,11 +166,11 @@ def heater_phase(
     P_π, i.e. the controller drives with its own calibration.
     """
     if fidelity == "L0":
-        if target is not None:
-            return target
-        if power_w is None or heater is None:
-            return 0.0
-        return math.pi * power_w / heater.power_per_pi(wavelength_m)
+        # 與 L1 相同，明確的驅動功率優先於相位指令 / as at L1, an explicit drive power takes precedence
+        # over the phase command
+        if power_w is not None and heater is not None:
+            return math.pi * power_w / heater.power_per_pi(wavelength_m)
+        return target if target is not None else 0.0
     if heater is None and cal_power_per_pi is None:
         raise PhysicsError(
             "PHYS-E001",

@@ -20,7 +20,9 @@ module from importing mocklab).
 
 from __future__ import annotations
 
+import dataclasses
 import hashlib
+import json
 import time
 from collections.abc import Mapping, Sequence
 from pathlib import Path
@@ -29,18 +31,28 @@ from typing import Any, Literal
 import numpy as np
 
 from qcsope.backends.base import BackendCapabilities, Job, QuantumBackend
-from qcsope.backends.drivers import DriverSet, TimeTagStream, apply_pir
-from qcsope.backends.executor import shot_period
+from qcsope.backends.drivers import DriverSet, FFRule, TimeTagStream, apply_pir
+from qcsope.backends.executor import shot_period, wavelength_of
 from qcsope.backends.virtual import Program, Runnable, VirtualBackend, logical_circuit_of
-from qcsope.compiler import CompiledProgram, CompileOptions, compile_circuit, validate_pir_against_device
+from qcsope.compiler import (
+    CompiledProgram,
+    CompileOptions,
+    MBQCProgram,
+    PostselectedProgram,
+    validate_pir_against_device,
+)
+from qcsope.compiler import compile as compile_program
 from qcsope.compiler.compile import COMPILER_VERSION
-from qcsope.compiler.pir import PhysicalIR
+from qcsope.compiler.entry import AnyProgram
+from qcsope.compiler.linear_optics import actuator_power
+from qcsope.compiler.pir import PhysicalIR, StaticSetting
 from qcsope.compiler.provenance import op_traces
 from qcsope.errors import BackendError
 from qcsope.experiment.core import Experiment
 from qcsope.frontend import LogicalIR, QuantumCircuit
 from qcsope.hardware import Device, RealizedDevice, load_device
 from qcsope.hardware.overlays import Overlay
+from qcsope.physics.env_model import EnvironmentModel
 from qcsope.physics.literature import literature_manifest_fields
 from qcsope.provenance.manifest import run_manifest
 from qcsope.provenance.version import qcsope_version
@@ -175,27 +187,71 @@ class RealBackend(QuantumBackend):
     # -- compile ---------------------------------------------------------------------------------
     def compile(
         self, circuit: QuantumCircuit | LogicalIR, options: CompileOptions | None = None
-    ) -> CompiledProgram:
-        """以控制系統的模型編譯 / compile with the control system's model."""
-        return compile_circuit(circuit, self.model, options)
+    ) -> AnyProgram:
+        """以控制系統的模型編譯（路線同 :func:`qcsope.compiler.compile`：單 qubit 的 P4.5、多 qubit 的
+        FBQC 或 postselected CZ）/ compile with the control system's model (routes as in
+        :func:`qcsope.compiler.compile`)."""
+        return compile_program(circuit, self.model, options)
 
-    def _pir(self, program: Runnable) -> tuple[PhysicalIR, int, str, CompiledProgram | None]:
+    def _pir(
+        self, program: Runnable
+    ) -> tuple[PhysicalIR, int, str, CompiledProgram | PostselectedProgram | MBQCProgram | None]:
         if isinstance(program, PhysicalIR):
             n = max((b.clbit for b in program.logical_bits), default=-1) + 1
             return program, n, str(program.metadata.get("circuit", "pir")), None
-        if not isinstance(program, (CompiledProgram, QuantumCircuit, LogicalIR)):
-            raise BackendError(
-                "BACK-E003", "RealBackend 尚不支援 MBQC 程式", "RealBackend does not run MBQC programs yet"
-            )
-        prog = program if isinstance(program, CompiledProgram) else self.compile(program)
-        return prog.physical_ir, prog.logical_ir.n_clbits, prog.logical_ir.name, prog
+        prog = self.compile(program) if isinstance(program, QuantumCircuit | LogicalIR) else program
+        if isinstance(prog, MBQCProgram):
+            # 模擬實驗室由 layout 重建設定所隱含的光路 / simulated labs rebuild the wiring from the layout
+            pir = dataclasses.replace(prog.physical_ir, layout=prog)
+            return pir, prog.logical_ir.n_clbits, prog.logical_ir.name, prog
+        if isinstance(prog, CompiledProgram | PostselectedProgram):
+            return prog.physical_ir, prog.logical_ir.n_clbits, prog.logical_ir.name, prog
+        raise BackendError(
+            "BACK-E003",
+            f"RealBackend 不執行 {type(prog).__name__}（以 CompileOptions.qec 編譯的邏輯程式只在 T3 執行）",
+            f"RealBackend does not run {type(prog).__name__} (logical programs compiled with "
+            "CompileOptions.qec run at T3 only)",
+        )
 
     # -- low-level lab control (spec §12.3) ------------------------------------------------------
     def load(self, pir: PhysicalIR) -> None:
         """驗證並把 PIR 交給實驗室 / validate and hand a PIR to the lab."""
         validate_pir_against_device(pir, self.device)
-        apply_pir(self.drivers, pir)
+        apply_pir(self.drivers, self._actuated(pir))
+        # feed-forward 規則交給序列器（FBQC 的自適應量測角度）/ feed-forward rules go to the sequencer
+        self.drivers.timing.load_feedforward(
+            tuple(FFRule(json.dumps(r["logic"], sort_keys=True), str(r["id"])) for r in pir.feedforward)
+        )
         self._last_pir = pir
+
+    def _actuated(self, pir: PhysicalIR) -> PhysicalIR:
+        """相位指令（``target_phase``）→ 加熱器功率（控制系統依已知模型換算；驅動只接受致動器量）。
+        Phase commands (``target_phase``) → heater powers, converted by the control system with the
+        known model (drivers take actuator quantities only).
+
+        Raises:
+            BackendError: BACK-E004，已知模型在功率範圍內達不到指令相位 / the known model cannot reach
+                the commanded phase within its power range.
+        """
+        if not any(s.field == "target_phase" for s in pir.static_settings):
+            return pir
+        env = EnvironmentModel.from_device(self.model).nominal()
+        lam = wavelength_of(pir)
+        out = []
+        for s in pir.static_settings:
+            if s.field != "target_phase":
+                out.append(s)
+                continue
+            power, residual = actuator_power(self.model, s.component, s.value, env, lam)
+            if residual > 1e-6:
+                raise BackendError(
+                    "BACK-E004",
+                    f"{s.component} 在功率範圍內達不到指令相位 {s.value:.6g} rad（殘差 {residual:.2e}）",
+                    f"{s.component} cannot reach the commanded phase {s.value:.6g} rad within its power "
+                    f"range (residual {residual:.2e})",
+                )
+            out.append(StaticSetting(s.component, "power", power, "W"))
+        return dataclasses.replace(pir, static_settings=tuple(out))
 
     def start(self) -> None:
         self.drivers.detectors.start()
@@ -223,6 +279,10 @@ class RealBackend(QuantumBackend):
                 "call load() first",
             )
         n = n_clbits if n_clbits is not None else max((b.clbit for b in p.logical_bits), default=-1) + 1
+        if p.metadata.get("route") == "fbqc":
+            # 每個量測的點擊與 Pauli frame XOR（spec §11、§13.2）/ per-measurement clicks + frame XOR
+            meas = json.loads(str(p.metadata.get("measurements") or "[]"))
+            return decode_events(stream, (), p.heralds, p.windows(), n, measurements=meas)
         lbits = p.rail_bits()
         return decode_events(stream, lbits, p.heralds, p.windows(), n)
 
@@ -270,6 +330,7 @@ class RealBackend(QuantumBackend):
             "shot_period_s": shot_period(pir),
             "calibration_overlays": [ov.source for ov in self._overlays],
             "circuit": name,
+            "route": str(pir.metadata.get("route", "direct")),
             "pir_sha256": hashlib.sha256(pir.dumps().encode("utf-8")).hexdigest(),
             "wall_time_s": time.perf_counter() - t0,
             "simulated_machine_time_s": int(shots) * shot_period(pir),
@@ -296,10 +357,12 @@ class RealBackend(QuantumBackend):
     def _program(self, program: Program) -> CompiledProgram:
         if isinstance(program, CompiledProgram):
             return program
-        if not isinstance(program, (QuantumCircuit, LogicalIR)):
+        prog = self.compile(program) if isinstance(program, QuantumCircuit | LogicalIR) else None
+        if not isinstance(prog, CompiledProgram):
             raise BackendError(
                 "BACK-E003",
-                "RealBackend 尚不支援 postselected CZ 程式",
-                "RealBackend does not run post-selected CZ programs yet",
+                "exact_model 只用於直接路線（T0 精確機率）；其他程式請在分身上執行",
+                "exact_model serves the direct route only (T0 exact probabilities); run other programs on "
+                "the twin",
             )
-        return self.compile(program)
+        return prog

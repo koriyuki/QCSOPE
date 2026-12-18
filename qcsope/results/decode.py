@@ -13,15 +13,25 @@ from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
+from typing import Any
 
 import numpy as np
 from numpy.typing import NDArray
 
 from qcsope.results.events import EventBatch
 
-__all__ = ["SHOT_CLASSES", "DecodedShots", "classify_clicks", "decode_events"]
+__all__ = [
+    "FUSION_CHANNEL",
+    "SHOT_CLASSES",
+    "DecodedShots",
+    "classify_clicks",
+    "decode_events",
+    "decode_frame",
+]
 
 SHOT_CLASSES = ("accepted", "aborted_herald", "erased", "invalid")
+#: fusion 位元通道名稱的前綴 / prefix of fusion-bit channel names.
+FUSION_CHANNEL = "fusion:"
 
 
 @dataclass(frozen=True, slots=True)
@@ -103,6 +113,7 @@ def decode_events(
     heralds: Sequence[str],
     windows: Mapping[str, tuple[float, float]],
     n_clbits: int,
+    measurements: Sequence[Mapping[str, Any]] | None = None,
 ) -> DecodedShots:
     """解碼事件 / decode events.
 
@@ -110,5 +121,105 @@ def decode_events(
         logical_bits: (clbit, (rail0 探測器, rail1 探測器))。
         heralds: 必須點擊的 herald 探測器 / herald detectors that must click.
         windows: 探測器 → (視窗起點, 寬度)（相對於 shot 起點）/ detector → (start, width) from shot start.
+        measurements: FBQC 程式的量測紀錄（PIR ``metadata["measurements"]``）；給定時以
+            :func:`decode_frame` 做 Pauli frame XOR / an FBQC program's measurement records; when given,
+            bits are decoded with the Pauli-frame XOR of :func:`decode_frame`.
     """
+    if measurements is not None:
+        return decode_frame(events, measurements, heralds, n_clbits)
     return classify_clicks(_clicked(events, windows), events.detector_table, logical_bits, heralds, n_clbits)
+
+
+def _window_clicks(
+    events: EventBatch, t_rel: NDArray[np.float64], det: str, start: float, width: float
+) -> NDArray[np.bool_]:
+    out = np.zeros(events.n_shots, dtype=bool)
+    if det not in events.detector_table:
+        return out
+    j = events.detector_table.index(det)
+    sel = (events.detector == j) & (t_rel >= start) & (t_rel <= start + width)
+    out[events.shot[sel]] = True
+    return out
+
+
+def decode_frame(
+    events: EventBatch,
+    measurements: Sequence[Mapping[str, Any]],
+    heralds: Sequence[str],
+    n_clbits: int,
+) -> DecodedShots:
+    """FBQC 程式的點擊解碼與 Pauli frame XOR（spec §11、§13.2）/ click decoding of an FBQC program with
+    the Pauli-frame XOR.
+
+    每筆量測紀錄需有 ``signal``、``basis``、``detectors``（rail0, rail1）、``t_s``、``window_s``、
+    ``x_signals``、``z_signals``、``z_const`` 與 ``clbit``（輸出才有）。任何量測兩軌都沒點擊 → erased；
+    兩軌都點擊 → invalid（frame 需要每個量測的位元，所以非輸出量測也算）。
+    Each record needs ``signal``, ``basis``, ``detectors`` (rail0, rail1), ``t_s``, ``window_s``,
+    ``x_signals``, ``z_signals``, ``z_const`` and ``clbit`` (outputs only). A measurement with no click
+    on either rail → erased; clicks on both → invalid (the frame needs every measurement's bit, so
+    non-output measurements count too).
+
+    ``events.slot_s`` 是 shot 週期 / ``events.slot_s`` is the shot period.
+    """
+    n = events.n_shots
+    t_rel = events.t_click_s - events.shot * events.slot_s if len(events) else np.zeros(0)
+    raw: dict[str, NDArray[np.int8]] = {}
+    erased = np.zeros(n, dtype=bool)
+    invalid = np.zeros(n, dtype=bool)
+    by_signal = {str(m["signal"]): m for m in measurements}
+    for m in measurements:
+        start, width = float(m["t_s"]), float(m.get("window_s") or 1e-9)
+        r0, r1 = (str(d) for d in m["detectors"])
+        c0 = _window_clicks(events, t_rel, r0, start, width)
+        c1 = _window_clicks(events, t_rel, r1, start, width)
+        raw[str(m["signal"])] = (c1 & ~c0).astype(np.int8)
+        erased |= ~c0 & ~c1
+        invalid |= c0 & c1
+
+    def fusion_bit(name: str) -> NDArray[np.int8]:
+        chan = FUSION_CHANNEL + name
+        out = np.zeros(n, dtype=np.int8)
+        if chan in events.detector_table:
+            out[events.shot[events.detector == events.detector_table.index(chan)]] = 1
+        return out
+
+    resolved: dict[str, NDArray[np.int8]] = {}
+
+    def value(name: str) -> NDArray[np.int8]:
+        # T1 的 signal 值：X/XY 基底的量測 = 原始 ⊕ z_const ⊕ (⊕ z signals) / T1's signal value
+        hit = resolved.get(name)
+        if hit is not None:
+            return hit
+        m = by_signal.get(name)
+        if m is None:
+            v = fusion_bit(name)
+        else:
+            v = raw[name].copy()
+            if m.get("basis") != "Z":
+                v ^= np.int8(int(m.get("z_const") or 0))
+                for z in m.get("z_signals") or ():
+                    v ^= value(str(z))
+        resolved[name] = v
+        return v
+
+    bits = np.full((n, n_clbits), -1, dtype=np.int8)
+    for m in measurements:
+        if m.get("clbit") is None:
+            continue
+        name = str(m["signal"])
+        if m.get("basis") == "Z":
+            b = raw[name].copy()
+            for x in m.get("x_signals") or ():
+                b ^= value(str(x))
+        else:
+            b = value(name)
+        bits[:, int(m["clbit"])] = b
+    herald_ok = np.ones(n, dtype=bool)
+    for h in heralds:
+        herald_ok &= _window_clicks(events, t_rel, h, -1e300, 2e300)  # 任何時間 / any time
+    cls = np.zeros(n, dtype=np.int8)
+    cls[invalid] = 3
+    cls[erased] = 2
+    cls[~herald_ok] = 1
+    bits[cls != 0] = -1
+    return DecodedShots(cls, bits)

@@ -35,7 +35,7 @@ from typing import Any
 
 import numpy as np
 from numpy.typing import NDArray
-from scipy.optimize import minimize
+from scipy.optimize import minimize, minimize_scalar
 
 from qcsope.compiler.angles import Rotation, rotation_of
 from qcsope.compiler.native import expand_macros
@@ -56,6 +56,7 @@ __all__ = [
     "GateModelLayout",
     "LayerPlan",
     "PostselectedProgram",
+    "actuator_power",
     "compile_postselected",
     "gate_model_layout",
     "lower_gate_model",
@@ -289,6 +290,48 @@ def _synth_bar(
 
 def _static_phase(known: RealizedDevice, ps: str, env: EnvironmentSample, lam: float) -> float:
     return float(np.angle(_transfer(known, ps, {"target_phase": 0.0}, env, lam)[0, 0]))
+
+
+def actuator_power(
+    known: RealizedDevice, ps: str, command: float, env: EnvironmentSample, lam: float
+) -> tuple[float, float]:
+    """相位指令 → 加熱器功率（控制系統的校正表；真實驅動只接受致動器量）。
+    Phase command → heater power (the control system's lookup; real drivers take actuator quantities).
+
+    在已知模型下找功率 P，使 ``power = P`` 的相位等於 ``target_phase = command`` 的相位（mod 2π）。
+    Finds the power whose known-model phase equals that of ``target_phase = command`` (mod 2π).
+
+    Returns:
+        (功率, |相位殘差|) / (power, |phase residual|).
+    """
+    want = float(np.angle(_transfer(known, ps, {"target_phase": command}, env, lam)[0, 0]))
+    params0 = component_params(known, ps)
+    params0.pop("target_phase", None)
+    comp = build_component(known, ps)
+
+    def phase(pw: float) -> float:
+        params = dict(params0)
+        base = params.get("power")
+        params["power"] = (
+            replace(base, value_si=float(pw), source_layer="runtime")
+            if base is not None
+            else _param(ps, "power", float(pw))
+        )
+        act = comp.derive_dynamics(params, env, lam)
+        assert isinstance(act, ModeTransfer)
+        return float(np.angle(np.asarray(act.matrix)[0, 0]))
+
+    def err(pw: float) -> float:
+        return abs(math.remainder(phase(pw) - want, 2.0 * math.pi))
+
+    fv = known.device.components[ps].layer("design").get("power")
+    lo, hi = fv.range_si if fv is not None and fv.range_si is not None else (0.0, 0.1)
+    grid = np.linspace(lo, hi, 801)
+    i = int(np.argmin([err(float(x)) for x in grid]))
+    a, b = float(grid[max(i - 1, 0)]), float(grid[min(i + 1, len(grid) - 1)])
+    res = minimize_scalar(err, bounds=(a, b), method="bounded", options={"xatol": 1e-13})
+    pw = float(res.x) if err(float(res.x)) <= err(float(grid[i])) else float(grid[i])
+    return pw, err(pw)
 
 
 def _fidelity(u: ComplexArray, m: ComplexArray) -> float:
