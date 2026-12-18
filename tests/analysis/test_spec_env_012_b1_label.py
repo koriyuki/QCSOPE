@@ -16,7 +16,11 @@ LABEL = f"{B1_LABEL_ZH} / {B1_LABEL_EN}"
 
 def _budget(platform: str):  # type: ignore[no-untyped-def]
     return noise_budget(
-        cached_backend(platform), h_circuit(), probability_metric(lambda p: p.get("0", 0.0)), shots=200, groups=["detector_efficiency"]
+        cached_backend(platform),
+        h_circuit(),
+        probability_metric(lambda p: p.get("0", 0.0)),
+        shots=200,
+        groups=["detector_efficiency"],
     )
 
 
