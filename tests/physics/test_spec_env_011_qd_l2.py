@@ -42,6 +42,7 @@ def _qd(fidelity: str, scheme: str = "two_photon", sigma_tune: float = 0.0, **de
 
 def test_spec_env_011_cascade_limits_indistinguishability() -> None:
     """γ* = 0、短脈衝：X 光子的 M → γ_XX/(γ_XX + γ_X)；g2 遠小於共振二能階 / cascade limit."""
+
     def solve(area: float) -> Any:
         return solve_two_photon_biexciton(
             exciton_lifetime_s=TAU_X,
