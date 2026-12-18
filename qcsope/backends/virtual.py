@@ -59,6 +59,7 @@ from qcsope.compiler import (
 from qcsope.compiler.compile import COMPILER_VERSION
 from qcsope.compiler.dialects import ArchitectureProgram
 from qcsope.compiler.linear_optics import PostselectedProgram, compile_postselected
+from qcsope.compiler.logical_route import LogicalProgram, compile_logical
 from qcsope.compiler.mbqc import MBQCProgram, compile_mbqc
 from qcsope.compiler.pir import PhysicalIR
 from qcsope.compiler.provenance import IID_PRIMITIVE_ENV, op_traces
@@ -89,6 +90,7 @@ Runnable = (
     | LogicalIR
     | PhysicalIR
     | MBQCProgram
+    | LogicalProgram
 )
 _MULTI = {"cx", "cz", "ccx", "ccz", "swap", "cswap"}
 #: auto 抽樣：預期接受 shot 少於此數時改用重要性抽樣 / auto sampling threshold (expected accepted shots).
@@ -99,6 +101,8 @@ def logical_circuit_of(program: Any) -> QuantumCircuit | LogicalIR | None:
     """程式的邏輯電路（裸 PIR 沒有）/ the logical circuit behind a program (None for a bare PIR)."""
     if isinstance(program, QuantumCircuit | LogicalIR):
         return program
+    if isinstance(program, LogicalProgram):
+        return program.ir
     ir = getattr(program, "logical_ir", None)
     return ir if isinstance(ir, LogicalIR) else None
 
@@ -166,6 +170,8 @@ class VirtualBackend(QuantumBackend):
         self.tier = tier if tier in ("T1", "T3") else "T0"
         self.qec = qec if qec is not None else (QECOptions() if tier == "T3" else None)
         self._logical_model = logical_error_model
+        #: 編譯選項帶的其他 QEC 設定的模型 / models for other QEC options carried by compiled programs
+        self._qec_models: dict[QECOptions, Any] = {}
         self.seed = int(seed)
         self.env_batches = int(env_batches)
         self.keep_events = keep_events
@@ -271,16 +277,28 @@ class VirtualBackend(QuantumBackend):
         )
 
     # -- QEC / T3 (CP12) ----------------------------------------------------------------------------
-    def logical_error_model(self) -> Any:
+    def logical_error_model(self, qec: QECOptions | None = None) -> Any:
         """T3 使用的 :class:`~qcsope.logical.LogicalErrorModel`（第一次呼叫時由模擬的裝置推導並快取）。
-        The logical error model used by T3 (derived from the simulated device on first use, cached)."""
+        The logical error model used by T3 (derived from the simulated device on first use, cached).
+
+        ``qec`` 與後端的 QEC 選項不同時（``CompileOptions.qec`` 編譯的程式）另外推導並快取 / a ``qec``
+        that differs from the backend's (a program compiled with ``CompileOptions.qec``) gets its own
+        cached model."""
+        if qec is not None and qec != (self.qec or QECOptions()):
+            if qec not in self._qec_models:
+                from qcsope.backends.t3 import logical_model_for
+
+                self._qec_models[qec] = logical_model_for(self.realized, qec)
+            return self._qec_models[qec]
         if self._logical_model is None:
             from qcsope.backends.t3 import logical_model_for
 
             self._logical_model = logical_model_for(self.realized, self.qec or QECOptions())
         return self._logical_model
 
-    def _run_t3(self, circuit: QuantumCircuit | LogicalIR, shots: int, seed: int | None) -> Job:
+    def _run_t3(
+        self, circuit: QuantumCircuit | LogicalIR, shots: int, seed: int | None, qec: QECOptions | None = None
+    ) -> Job:
         from qcsope.backends.t3 import run_t3
 
         if not isinstance(shots, int | np.integer) or shots <= 0:
@@ -290,12 +308,9 @@ class VirtualBackend(QuantumBackend):
                 f"shots must be a positive integer (got {shots!r})",
             )
         run_seed = self.seed if seed is None else int(seed)
-        model = self.logical_error_model()
-        return Job(
-            run_t3(
-                self.realized, model, circuit, int(shots), run_seed, self.qec or QECOptions(), self.platform
-            )
-        )
+        opts = qec if qec is not None else (self.qec or QECOptions())
+        model = self.logical_error_model(opts)
+        return Job(run_t3(self.realized, model, circuit, int(shots), run_seed, opts, self.platform))
 
     # -- compile & run ---------------------------------------------------------------------------
     def _use_mbqc(self, circuit: QuantumCircuit | LogicalIR, options: CompileOptions | None) -> bool:
@@ -323,6 +338,9 @@ class VirtualBackend(QuantumBackend):
         post-selected CZ route (CP14); other architectures go to their plug-in path generator (CP15)."""
         if self.architecture != "photonic":
             return compile_architecture(circuit, self.model, options)
+        if options is not None and options.qec is not None:
+            # CompileOptions.qec：邏輯程式，T3 執行（spec §10.1、§15）/ a logical program run at T3
+            return compile_logical(circuit, self.model, options)
         if self.tier == "T3":
             # T3 執行邏輯電路：編譯結果就是 LogicalIR，降階到 Clifford + T 在 run 內進行（spec §8.5）/
             # T3 runs logical circuits: the compiled program is the LogicalIR, lowered inside run
@@ -522,6 +540,7 @@ class VirtualBackend(QuantumBackend):
         other = copy.copy(self)
         other._realized = realized
         other._logical_model = None
+        other._qec_models = {}
         return other
 
     def experiment(self) -> Experiment[VirtualBackend]:
@@ -642,6 +661,17 @@ class VirtualBackend(QuantumBackend):
     ) -> Job:
         if self.architecture != "photonic":
             return self._run_architecture(program, shots, seed)
+        if isinstance(program, LogicalProgram):
+            if self.requested_tier not in ("auto", "T3"):
+                raise BackendError(
+                    "BACK-E003",
+                    f"以 CompileOptions.qec 編譯的邏輯程式只在 T3 執行（後端要求 {self.requested_tier}）",
+                    f"a logical program compiled with CompileOptions.qec runs at T3 only "
+                    f"(the backend requests {self.requested_tier})",
+                    "使用 tier='auto' 或 'T3' 的後端",
+                    "use a backend with tier='auto' or 'T3'",
+                )
+            return self._run_t3(program.ir, shots, seed, program.qec)
         if self.tier == "T3":
             if not isinstance(program, QuantumCircuit | LogicalIR):
                 raise BackendError(
@@ -708,6 +738,8 @@ class VirtualBackend(QuantumBackend):
                 f"shots 必須為正整數（得到 {shots!r}）",
                 f"shots must be a positive integer (got {shots!r})",
             )
+        if isinstance(program, LogicalProgram):
+            return self._run_t3(program.ir, int(shots), seed, program.qec)
         t0 = time.perf_counter()
         if isinstance(program, MBQCProgram):
             return self._run_mbqc(program, int(shots), seed, t0, settings)

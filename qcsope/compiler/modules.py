@@ -267,6 +267,7 @@ class ModuleInstruments:
         self._meas: dict[tuple[str, int, float], Instrument] = {}
         self._fam: dict[tuple[Any, ...], Any] = {}  # InstrumentFamily | PreparationFamily
         self._ctrl: dict[tuple[str, int, float], dict[str, float]] = {}
+        self._ctrl_res: dict[tuple[str, int, float], float] = {}
         self._xsyn: dict[str, Any] = {}
         self._ff: dict[str, FeedForwardTiming] = {}
 
@@ -507,11 +508,13 @@ class ModuleInstruments:
             return self._ctrl[key]
         prefix = self.module_prefix(kind, copy)
         ctrl: dict[str, float] = {}
+        residual = 0.0
         if kind in ("mx_static", "mx_eo"):
             mzi = f"{prefix}_mzi"
             fv = self.known.device.components[mzi].layer("design").get("control.internal_phase")
             rng = fv.range_si if fv is not None and fv.range_si is not None else (0.0, 0.1)
             syn = self._x_basis(mzi, rng)
+            residual = max(residual, float(syn.residual))
             ctrl.update({f"{c}.{f}": v for c, f, v, _u in syn.settings})
             if kind == "mx_static":
                 # 以已知模型扣除相移器的靜態相位（傳播相位、晶片溫度）/ subtract the phase shifter's
@@ -521,9 +524,17 @@ class ModuleInstruments:
             else:
                 pm = f"{prefix}_pm"
                 eo = synthesize_eo_pm(self.known, pm, -a, self.wavelength_m, env=self._env_nominal)
+                residual = max(residual, float(eo.residual))
                 ctrl.update({f"{c}.{f}": v for c, f, v, _u in eo.settings})
         self._ctrl[key] = ctrl
+        self._ctrl_res[key] = residual
         return ctrl
+
+    def control_residual(self, kind: str, angle: float, copy: int = 0) -> float:
+        """:meth:`controls` 的合成殘差（各合成步驟的最大值；Bloch／相位距離）/ synthesis residual of
+        :meth:`controls` (largest over its steps)."""
+        self.controls(kind, angle, copy)
+        return self._ctrl_res[(kind, copy, round(float(angle) % (2 * math.pi), 12))]
 
     def _static_phase(self, cid: str, control: str) -> float:
         """已知模型下控制量為 0 時元件的透射相位 / the component's transmission phase at zero control

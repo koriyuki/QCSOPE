@@ -33,7 +33,9 @@ __all__ = [
 # ------------------------------------------------------------------------------------------- QEC
 def _graph_json(graph: Any) -> dict[str, Any]:
     n = int(graph.n_nodes)
-    coords = np.stack(np.unravel_index(np.arange(n), tuple(graph.shape)), axis=1) if n else np.zeros((0, 3))
+    coords: np.ndarray = (
+        np.stack(np.unravel_index(np.arange(n), tuple(graph.shape)), axis=1) if n else np.zeros((0, 3))
+    )
     if coords.shape[1] < 3:
         coords = np.concatenate([coords, np.zeros((n, 3 - coords.shape[1]))], axis=1)
     return {

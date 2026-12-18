@@ -25,7 +25,7 @@ from __future__ import annotations
 import itertools
 import math
 from collections.abc import Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any, Literal
 
@@ -39,6 +39,7 @@ __all__ = [
     "find_gflow",
     "needs_feedforward",
     "pattern_has_gflow",
+    "signal_shift",
 ]
 
 
@@ -213,8 +214,9 @@ def _toggle(s: frozenset[int], t: frozenset[int]) -> frozenset[int]:
     return s ^ t
 
 
-def build_pattern(native: NativeLogicalIR) -> MeasurementPattern:
-    """P3：原生指令 → 標準形式的量測圖樣 / native ops → a standard-form measurement pattern."""
+def build_pattern(native: NativeLogicalIR, *, shift_signals: bool = True) -> MeasurementPattern:
+    """P3：原生指令 → 標準形式的量測圖樣，預設再做 signal shifting / native ops → a standard-form
+    measurement pattern, signal-shifted by default (spec §10.1 P3; see :func:`signal_shift`)."""
     n = native.n_qubits
     nodes: dict[int, dict[str, Any]] = {}
     cur: list[int] = []
@@ -281,7 +283,7 @@ def build_pattern(native: NativeLogicalIR) -> MeasurementPattern:
             () if is_out else tuple(d.get("c", ())),
         )
     frame = {w: (fx[w], fz[w]) for w in range(n)}
-    return MeasurementPattern(
+    pattern = MeasurementPattern(
         built,
         frozenset(edges),
         tuple(order),
@@ -294,6 +296,50 @@ def build_pattern(native: NativeLogicalIR) -> MeasurementPattern:
         native,
         {e: edge_source[e] for e in edges},
     )
+    return signal_shift(pattern) if shift_signals else pattern
+
+
+def signal_shift(p: MeasurementPattern) -> MeasurementPattern:
+    """Signal shifting（Danos–Kashefi–Panangaden）：把每個量測的 Z 依賴移出角度 / move every
+    measurement's Z dependencies out of its angle.
+
+    ^t[M_i^α]^s = S_i^t [M_i^α]^s：以 α（不加 tπ）量測得到 r_i = s_i ⊕ (⊕t)，所以之後所有含 s_i 的
+    domain 改用 r_i 並併入 t（依量測順序處理，t 只含先量測的節點）。量測節點不再有 Z 依賴，X 依賴可能
+    變大；輸出 frame 隨之更新。等價改寫：分支的修正後線性映射不變。
+    ^t[M_i^α]^s = S_i^t [M_i^α]^s: measuring at α (without tπ) gives r_i = s_i ⊕ (⊕t), so every later
+    domain containing s_i uses r_i with t toggled in (processed in measurement order; t holds only
+    earlier nodes). Measured nodes lose their Z dependencies, X dependencies may grow, and the output
+    frame follows. An equivalent rewrite: each branch's corrected linear map is unchanged.
+    """
+    xs = {v: set(n.x_deps) for v, n in p.nodes.items()}
+    zs = {v: set(n.z_deps) for v, n in p.nodes.items()}
+    out_frame = {w: (set(fx), set(fz)) for w, (fx, fz) in p.output_frame.items()}
+    pos = {v: k for k, v in enumerate(p.measurement_order)}
+    for i in p.measurement_order:
+        t = zs[i]
+        if not t:
+            continue
+        zs[i] = set()
+        for j in p.measurement_order[pos[i] + 1 :]:
+            if i in xs[j]:
+                xs[j] ^= t
+            if i in zs[j]:
+                zs[j] ^= t
+        for fx, fz in out_frame.values():
+            if i in fx:
+                fx ^= t
+            if i in fz:
+                fz ^= t
+    out_ids = {v: w for w, v in p.outputs.items()}
+    nodes = {}
+    for v, n in p.nodes.items():
+        if v in out_ids:
+            fx, fz = out_frame[out_ids[v]]
+            nodes[v] = replace(n, x_deps=frozenset(fx), z_deps=frozenset(fz))
+        else:
+            nodes[v] = replace(n, x_deps=frozenset(xs[v]), z_deps=frozenset(zs[v]))
+    frame = {w: (frozenset(fx), frozenset(fz)) for w, (fx, fz) in out_frame.items()}
+    return replace(p, nodes=nodes, output_frame=frame)
 
 
 def needs_feedforward(node: PatternNode) -> bool:

@@ -140,32 +140,41 @@ Compiler (spec §10): circuit → Physical IR. Single-qubit circuits take the di
 | 名稱 / name | 種類 / kind | 摘要 / summary |
 |---|---|---|
 | `COMPILER_VERSION` | constant | `str` |
+| `CliffordTProgram(…)` | class | P2 的 Clifford+T 輸出 / P2's Clifford+T output. |
 | `CompileContext(…)` | class | 編譯上下文（spec §10.1）/ compile context. |
 | `CompileOptions(…)` | class | 編譯選項（spec §10.1 的子集）/ compile options (subset of spec §10.1). |
 | `CompiledProgram(…)` | class | 保留所有中間表示供檢視 / holds every intermediate representation for inspection. |
 | `CompilerPass()` | class | 一個編譯 pass（spec §10.1）/ one compiler pass. |
+| `LogicalProgram(…)` | class | 有 QEC 執行的編譯結果 / the compiled program of a run with QEC. |
 | `MBQCProgram(…)` | class | MBQC/FBQC 編譯結果 / an MBQC/FBQC compilation. |
 | `PhysicalIR(…)` | class | Physical IR 程式 / a Physical IR program. |
 | `PostselectedProgram(…)` | class | 編譯後的 postselected CZ 程式 / a compiled post-selected CZ program. |
 | `QECOptions(…)` | class | 有 QEC 執行（T3）的選項（spec §10.1、§15；CP12）/ options for runs with QEC (T3). |
 | `compile(…)` | function | 編譯電路（只用 ``device`` 的已知模型）/ compile a circuit with the device's known model. |
 | `compile_circuit(…)` | function | 編譯單 qubit 電路（依序執行 :data:`DIRECT_PASSES`）/ compile a single-qubit circuit. |
+| `compile_logical(…)` | function | ``options.qec`` 路線 / the ``options.qec`` route. |
 | `compile_mbqc(…)` | function | 以 FBQC 路線編譯 / compile via the FBQC route. |
 | `compile_measurement(…)` | function | 量測基元 dr_measure / pol_measure(θ, φ)：bit 0 對應輸入態 \|ψ(θ, φ)⟩（spec §9.4）。 Measurement primitive: bit 0 corresponds to the input state \|ψ(θ, φ)⟩. |
 | `compile_postselected(…)` | function | 編譯到 postselected CZ 晶片（只用控制系統的已知模型）/ compile onto the post-selected CZ chip. |
+| `decompose_clifford_t(circuit: 'QuantumCircuit \| LogicalIR', epsilon: 'float' = 0.001) -> 'CliffordTProgram'` | function | P2：分解為 Clifford+T / decompose to Clifford+T (spec §10.1). |
 | `predicted_success(prog: 'AnyProgram') -> 'float'` | function | 已知模型預測的 shot 成功率 / shot success predicted by the known model. |
+| `route_cost(prog: 'AnyProgram') -> 'CostVector \| None'` | function | 路線的 CostVector：直接路徑（P6 由已知模型算出）或 FBQC 的程式成本 / a route's CostVector. |
 | `run_passes(…)` | function | 依序執行 ``passes`` / run ``passes`` in order. |
+| `select_single_qubit_route(…)` | function | P4.5 單 qubit 路徑搜尋（spec §10.6 的路徑 A 與 B）：靜態 MZI／波片直接路徑與 MBQC J-gadget 路徑 （裝置有 fbqc 區塊時）都編譯，以 ``optimization_objective`` 選擇；比較結果寫入程式的 diagnostics。 P4.5 for single-qubit circuits (paths A and B of spec §10.6): the static MZI/waveplate direct path and the MBQC J-gadget path (when the device has an fbqc block) are both compiled and the ``optimization_objective`` picks one; the comparison goes into the program's diagnostics. |
 | `validate_pir_against_device(pir: 'PhysicalIR', device: 'Device') -> 'None'` | function | 檢查每個 target 存在、每個值在致動器範圍內、device hash 相符。 Check that every target exists, every value is within actuator range and the device hash matches. |
 
 子模組 / submodules:
 
 - `qcsope.compiler.angles` — 單 qubit 旋轉的角度代數（四元數），供 P2 分解使用（spec §10.3）。
+- `qcsope.compiler.clifford_t` — P2 的 Clifford+T 目標（spec §10.1「{J(α), CZ, Z-measure, X-measure} 或 {Clifford + T}」）。
 - `qcsope.compiler.compile` — 編譯管線（spec §10.1）的 CP3 版本：單 qubit 電路 → Physical IR。
+- `qcsope.compiler.control` — P5 控制合成的輸出 ``ControlProgram``（spec §4.2、§10.1、§10.7）。
 - `qcsope.compiler.dialects` — PIR 方言與架構專屬路徑產生器（spec §5.5、§10.6、§11；CP15）。
 - `qcsope.compiler.entry` — 頂層 ``compile()``（spec §10.1）：依 ``CompileOptions`` 與裝置選擇路線，回傳保留所有中間 IR 的程式。
 - `qcsope.compiler.fusion` — P4：fusion 網路——以 GHZ-3 資源態與 type-II fusion 建構 MBQC 圖態（spec §10.5）。
 - `qcsope.compiler.layout` — 找出裝置上單一 qubit 的物理實作（P4.5 的 CP3 子集）。
 - `qcsope.compiler.linear_optics` — 閘模型線性光學路線：Ralph postselected CZ（spec §10.1 ``entangling_route = "postselected_cz"``，CP14）。
+- `qcsope.compiler.logical_route` — ``CompileOptions.qec`` 路線：邏輯程式（spec §10.1、§15）。
 - `qcsope.compiler.mbqc` — MBQC/FBQC 編譯管線（spec §10.1，CP8）/ the MBQC/FBQC compile pipeline (spec §10.1, CP8).
 - `qcsope.compiler.modules` — FBQC 模組清單與模組 instrument（spec §10.5–§10.8）/ FBQC module inventory and module instruments.
 - `qcsope.compiler.native` — P2 分解：LogicalIR → MBQC 原生指令集 {J(α), CZ, Z 量測}（spec §10.3）。

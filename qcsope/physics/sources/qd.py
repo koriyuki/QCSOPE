@@ -97,7 +97,8 @@ def phonon_zpl_fraction(alpha_s2: float, omega_c: float, temperature_k: float) -
 
 def lorentzian_overlap(gamma: float, delta_omega: float | np.ndarray) -> float | np.ndarray:
     """兩個指數衰減波包的重疊 |⟨ξ_a|ξ_b⟩|² = γ²/(γ² + Δω²) / overlap of two exponential wavepackets."""
-    return gamma * gamma / (gamma * gamma + np.asarray(delta_omega) ** 2)
+    out: float | np.ndarray = gamma * gamma / (gamma * gamma + np.asarray(delta_omega) ** 2)
+    return out
 
 
 def lorentzian_overlap_average(gamma: float, std_delta_omega: float) -> float:

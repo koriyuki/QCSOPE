@@ -5,8 +5,11 @@ a program that keeps every intermediate IR for inspection.
 
 路線 / routes:
 
-* 單 qubit 電路（``route`` 不是 ``mbqc``）：直接路線 P1–P6（:func:`compile_circuit`）。
-  Single-qubit circuits (unless ``route="mbqc"``): the direct route.
+* 單 qubit 電路（``route="auto"``）：P4.5 比較直接路徑與 MBQC 路徑（:func:`select_single_qubit_route`）；
+  ``route="direct"``／``"mbqc"`` 強制其一。Single-qubit circuits: P4.5 compares the direct and MBQC
+  paths; ``route="direct"`` or ``"mbqc"`` forces one.
+* ``options.qec`` 有設定：邏輯程式（:func:`~qcsope.compiler.logical_route.compile_logical`，T3 執行）。
+  With ``options.qec``: a logical program run at T3.
 * 多 qubit 電路：``entangling_route="fbqc"`` → FBQC（:func:`compile_mbqc`；裝置沒有 fbqc 區塊但有
   ``gate_model`` 時同 ``VirtualBackend`` 走 postselected CZ）；``"postselected_cz"`` →
   :func:`compile_postselected`；``"auto"`` → 裝置上可行的路線都編譯，取已知模型預測的 shot 成功率最高者
@@ -17,18 +20,23 @@ a program that keeps every intermediate IR for inspection.
 
 from __future__ import annotations
 
+import dataclasses
+import math
 from collections.abc import Mapping
+from typing import Any
 
 from qcsope.compiler.compile import CompiledProgram, CompileOptions, compile_circuit
 from qcsope.compiler.linear_optics import PostselectedProgram, compile_postselected
+from qcsope.compiler.logical_route import LogicalProgram, compile_logical
 from qcsope.compiler.mbqc import MBQCProgram, compile_mbqc
+from qcsope.compiler.plan import CostVector, objective_score
 from qcsope.errors import CompileError
 from qcsope.frontend import LogicalIR, QuantumCircuit
 from qcsope.hardware import RealizedDevice
 
-__all__ = ["AnyProgram", "compile", "predicted_success"]
+__all__ = ["AnyProgram", "compile", "predicted_success", "route_cost", "select_single_qubit_route"]
 
-AnyProgram = CompiledProgram | MBQCProgram | PostselectedProgram
+AnyProgram = CompiledProgram | MBQCProgram | PostselectedProgram | LogicalProgram
 
 #: 多 qubit 閘 / multi-qubit gates
 _MULTI = frozenset({"cx", "cz", "ccx", "ccz", "swap", "cswap"})
@@ -56,6 +64,56 @@ def predicted_success(prog: AnyProgram) -> float:
     return 1.0
 
 
+def route_cost(prog: AnyProgram) -> CostVector | None:
+    """路線的 CostVector：直接路徑（P6 由已知模型算出）或 FBQC 的程式成本 / a route's CostVector."""
+    if isinstance(prog, MBQCProgram):
+        return prog.cost  # type: ignore[no-any-return]
+    if isinstance(prog, CompiledProgram):
+        return prog.cost
+    return None
+
+
+def select_single_qubit_route(
+    circuit: QuantumCircuit | LogicalIR, device: RealizedDevice, options: CompileOptions | None = None
+) -> AnyProgram:
+    """P4.5 單 qubit 路徑搜尋（spec §10.6 的路徑 A 與 B）：靜態 MZI／波片直接路徑與 MBQC J-gadget 路徑
+    （裝置有 fbqc 區塊時）都編譯，以 ``optimization_objective`` 選擇；比較結果寫入程式的 diagnostics。
+    P4.5 for single-qubit circuits (paths A and B of spec §10.6): the static MZI/waveplate direct path
+    and the MBQC J-gadget path (when the device has an fbqc block) are both compiled and the
+    ``optimization_objective`` picks one; the comparison goes into the program's diagnostics.
+
+    ``device`` 是編譯用的模型（呼叫者已取 known）/ ``device`` is the compile model.
+
+    Raises:
+        CompileError: 兩條路徑都不可行時，拋出第一個錯誤 / the first error when neither path works.
+    """
+    opts = options or CompileOptions()
+    ir = circuit.to_ir() if isinstance(circuit, QuantumCircuit) else circuit
+    builds: list[tuple[str, Any]] = [("direct", compile_circuit)]
+    if isinstance(device.device.raw.get("fbqc"), Mapping):
+        builds.append(("mbqc", compile_mbqc))
+    done: list[tuple[str, AnyProgram, float]] = []
+    errors: list[tuple[str, CompileError]] = []
+    for name, build in builds:
+        try:
+            prog = build(ir, device, opts)
+        except CompileError as e:
+            errors.append((name, e))
+            continue
+        cost = route_cost(prog)
+        score = objective_score(cost, opts.optimization_objective, opts.weights) if cost else math.inf
+        done.append((name, prog, score))
+    if not done:
+        raise errors[0][1]
+    name, best, _ = min(done, key=lambda t: t[2])
+    if len(builds) == 1:
+        return best
+    parts = [f"{n}: {opts.optimization_objective}={s:.4g}" for n, _p, s in done]
+    parts += [f"{n}: infeasible ({e.code})" for n, e in errors]
+    note = f"P4.5 single-qubit route search: {'; '.join(parts)} -> {name}"
+    return dataclasses.replace(best, diagnostics=(*best.diagnostics, note))
+
+
 def compile(
     circuit: QuantumCircuit | LogicalIR,
     device: RealizedDevice,
@@ -80,11 +138,15 @@ def compile(
         )
     known = device.known()
     ir = circuit.to_ir() if isinstance(circuit, QuantumCircuit) else circuit
+    if opts.qec is not None:
+        return compile_logical(ir, known, opts)
     has_fbqc = isinstance(known.device.raw.get("fbqc"), Mapping)
     has_gate_model = isinstance(known.device.raw.get("gate_model"), Mapping)
     if opts.entangling_route == "postselected_cz":
         return compile_postselected(ir, known, opts)
-    if opts.route == "direct" or (opts.route == "auto" and not _is_multi(ir)):
+    if opts.route == "auto" and not _is_multi(ir):
+        return select_single_qubit_route(ir, known, opts)
+    if opts.route == "direct":
         return compile_circuit(ir, known, opts)
     if opts.route == "mbqc":
         return compile_mbqc(ir, known, opts)

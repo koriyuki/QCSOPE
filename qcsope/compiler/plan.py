@@ -599,6 +599,11 @@ def _violations(c: CostVector, path: CandidatePath, opts: Any) -> list[str]:
     return out
 
 
+def objective_score(c: CostVector, objective: str, weights: Mapping[str, float] | None = None) -> float:
+    """``optimization_objective`` 的純量（越小越好）/ the scalar of ``optimization_objective`` (lower wins)."""
+    return _score(c, objective, weights)
+
+
 def _score(c: CostVector, objective: str, weights: Mapping[str, float] | None) -> float:
     if objective == "maximize_fidelity":
         return c.infidelity

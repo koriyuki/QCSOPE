@@ -7,6 +7,7 @@ pattern → P4 fusion network → path selection → P6 scheduling).
 物理層合約：不得匯入理想閘 / must not import ideal gates.
 """
 
+from qcsope.compiler.clifford_t import CliffordTProgram, decompose_clifford_t
 from qcsope.compiler.compile import (
     COMPILER_VERSION,
     CompiledProgram,
@@ -15,28 +16,35 @@ from qcsope.compiler.compile import (
     compile_circuit,
     compile_measurement,
 )
-from qcsope.compiler.entry import compile, predicted_success
+from qcsope.compiler.entry import compile, predicted_success, route_cost, select_single_qubit_route
 from qcsope.compiler.linear_optics import PostselectedProgram, compile_postselected
+from qcsope.compiler.logical_route import LogicalProgram, compile_logical
 from qcsope.compiler.mbqc import MBQCProgram, compile_mbqc
 from qcsope.compiler.passes import CompileContext, CompilerPass, run_passes
 from qcsope.compiler.pir import PhysicalIR, validate_pir_against_device
 
 __all__ = [
     "COMPILER_VERSION",
+    "CliffordTProgram",
     "CompileContext",
     "CompileOptions",
     "CompiledProgram",
     "CompilerPass",
+    "LogicalProgram",
     "MBQCProgram",
     "PhysicalIR",
     "PostselectedProgram",
     "QECOptions",
     "compile",
     "compile_circuit",
+    "compile_logical",
     "compile_mbqc",
     "compile_measurement",
     "compile_postselected",
+    "decompose_clifford_t",
     "predicted_success",
+    "route_cost",
     "run_passes",
+    "select_single_qubit_route",
     "validate_pir_against_device",
 ]
