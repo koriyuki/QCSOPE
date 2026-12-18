@@ -148,7 +148,11 @@ class NetworkBuilder:
             p = {
                 "length": ResolvedParam("fiber.length", length, None, "design", "connection"),
                 "loss": ResolvedParam(
-                    "fiber.loss", silica.rayleigh_attenuation(self.wavelength_m), None, "design", "SiO2 Rayleigh"
+                    "fiber.loss",
+                    silica.rayleigh_attenuation(self.wavelength_m),
+                    None,
+                    "design",
+                    "SiO2 Rayleigh",
                 ),
             }
             act = fiber.derive_dynamics(p, self.env, self.wavelength_m)

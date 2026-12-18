@@ -90,6 +90,7 @@ class RoutineResult:
         entries: 寫入 calibration overlay 的項目 ``元件.欄位`` / overlay entries.
         thermal: 寫入 overlay ``thermal`` 區塊的串擾鏈 / crosstalk links for the overlay.
         chi2_red: χ²/ν；shots: 使用的 shot 數 / shots used.
+        dof: χ² 的自由度 ν（0 = 無擬合）/ the χ² degrees of freedom (0 = no fit).
         data: 原始掃描資料（作圖用）/ raw scan data (for plots).
     """
 
@@ -101,6 +102,7 @@ class RoutineResult:
     chi2_red: float = 0.0
     shots: int = 0
     data: Mapping[str, Any] = field(default_factory=dict)
+    dof: int = 0
 
 
 Routine = Callable[..., list[RoutineResult]]
@@ -426,6 +428,7 @@ def _fringe_result(
         chi2_red=fit.chi2_red,
         shots=shots_used,
         data={"power_w": powers, "cells": cells},
+        dof=fit.dof,
     )
 
 
@@ -550,6 +553,7 @@ def thermal_crosstalk(
                 fit.chi2_red,
                 len(rows) * shots,
                 {"heater_w": np.array(pa_all), "power_w": np.array(pb_all), "cells": cells},
+                dof=fit.dof,
             )
         )
     return out
@@ -685,6 +689,7 @@ def eo_vpi(session: LabSession, points: int = 41, shots: int = 20_000, **_: Any)
                 fit.chi2_red,
                 points * shots,
                 {"volts": volts, "cells": cells},
+                dof=fit.dof,
             )
         )
     return out
@@ -876,6 +881,7 @@ def hom_dip(
                 norm.chi2_red,
                 points * shots,
                 {"stage_m": xs, "coincidences": k, "shots": n},
+                dof=norm.dof,
             )
         )
     return out
@@ -959,6 +965,7 @@ def source_tuning(
                 fit.chi2_red,
                 coarse_points * coarse_shots + points * shots,
                 {"volts": xs, "coincidences": k, "coarse_volts": vs, "coarse_coincidences": kc},
+                dof=fit.dof,
             )
         )
     return out
@@ -1128,6 +1135,7 @@ def waveplate_offset(
                 fit.chi2_red,
                 n_pts * shots,
                 {"angles_rad": mesh, "cells": cells},
+                dof=fit.dof,
             )
         )
     return out
@@ -1282,6 +1290,7 @@ def detector_efficiency(
                 fit.chi2_red,
                 2 * shots,
                 {"cells": cells, "dark_counts": darks, "settings": settings},
+                dof=fit.dof,
             )
         )
     return out

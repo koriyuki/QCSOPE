@@ -23,6 +23,7 @@ from typing import Any
 
 import numpy as np
 import pytest
+from scipy import stats
 
 from qcsope.backends.mocklab import MockLab, reveal
 from qcsope.calibration import CalibrationSet, run_calibration
@@ -87,7 +88,13 @@ def test_ac_07_3_routine_coverage(bench: Any, b1: Any) -> None:
     assert ran == set(cr.ROUTINES)
     assert set(bench[2].skipped) == {"waveplate_offset", "detector_efficiency"}
     for res in (*bench[2].results, *b1[2].results):
-        assert 0.3 < res.chi2_red < 3.0, (res.routine, res.target, res.chi2_red)
+        # 上限 χ²/ν < 3 不變。下限 0.3 在 ν = 2–4（Klyshko 擬合合併小格子後）會拒絕 ~10 % 的真 χ²_ν
+        # 抽樣，所以下限取 min(0.3, χ²_ν 的 0.1 % 分位數 / ν)；ν ≳ 30 時仍是 0.3。
+        # The χ²/ν < 3 ceiling is unchanged. A 0.3 floor rejects ~10 % of true χ²_ν draws at ν = 2–4 (the
+        # pooled Klyshko fit), so the floor is min(0.3, the 0.1 % χ²_ν quantile / ν); it stays 0.3 for ν ≳ 30.
+        assert res.dof > 0, (res.routine, res.target)
+        floor = min(0.3, float(stats.chi2.ppf(1e-3, res.dof)) / res.dof)
+        assert floor < res.chi2_red < 3.0, (res.routine, res.target, res.chi2_red, res.dof)
 
 
 # ---------------------------------------------------------------------------------- mzi_fringe
