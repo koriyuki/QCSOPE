@@ -241,3 +241,21 @@ def test_spec_api_008_results_page_opens_saved_bundles(server: str, browser: Any
     assert _charts(page, "results") >= 1
     assert errors == []
     page.close()
+
+
+# ------------------------------------------------------------------------------- SPEC-ENV-012
+@pytest.mark.platform_b1  # 用到 B1 run / uses the B1 run
+@pytest.mark.parametrize("page_name", ["results", "run", "noise"])
+def test_spec_env_012_b1_runs_carry_the_label(server: str, browser: Any, page_name: str) -> None:
+    from qcsope.results import B1_LABEL_EN
+
+    page, errors = _open(browser, f"{server}/?run=h-b1#{page_name}", page_name)
+    banner = page.locator("#platform-label")
+    assert banner.is_visible()
+    assert B1_LABEL_EN in banner.inner_text()
+    assert errors == []
+    page.close()
+    page, errors = _open(browser, f"{server}/?run=h-p1#{page_name}", page_name)
+    assert not page.locator("#platform-label").is_visible()
+    assert errors == []
+    page.close()

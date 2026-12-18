@@ -111,6 +111,7 @@ def test_spec_api_001_qec_rejects_fractional_shots(tmp_path: Path) -> None:
     assert main(argv) == 2
 
 
+@pytest.mark.platform_b1  # 使用 B1 驗證平台（spec §5.3.1）/ uses the B1 bench
 def test_spec_api_001_calibrate_on_mocklab(tmp_path: Path) -> None:
     out = tmp_path / "runs" / "cal"
     argv = ["calibrate", "--device", str(DEV / "b1_polarization.qhdl.yaml"), "--mocklab"]
@@ -127,6 +128,7 @@ def test_spec_api_001_calibrate_on_mocklab(tmp_path: Path) -> None:
     assert all(abs(r["z_after"]) < 3.0 for r in cmp)
 
 
+@pytest.mark.platform_b1  # 使用 B1 驗證平台（spec §5.3.1）/ uses the B1 bench
 def test_spec_api_001_calibrate_without_mocklab_explains(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:

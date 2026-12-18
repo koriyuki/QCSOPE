@@ -57,7 +57,7 @@ async function renderNoise(run) {
     $("#noise-note").textContent = "此 run 沒有 noise budget / this run has no noise budget";
     empty("chart-waterfall", "—"); empty("chart-accepted", "—"); return;
   }
-  $("#noise-note").textContent = `※ ${nb.note}`;
+  $("#noise-note").textContent = (nb.platform_label ? `⚠ ${nb.platform_label} · ` : "") + `※ ${nb.note}`;
   const groups = Object.keys(nb.contributions);
   const x = ["完整 full", ...groups, "理想 ideal"];
   const base = [0]; const y = [nb.total.value]; const colors = [css("--accent")];
@@ -123,6 +123,11 @@ async function show() {
   delete document.body.dataset.ready;
   const needsRun = !["device", "experiments"].includes(page);
   if (!run && needsRun) { status.textContent = "runs/ 中沒有 run bundle / no run bundles in runs/"; return; }
+  // B1 驗證平台的結果在每一頁都標示（spec §5.3.1）/ B1 results are labelled on every page
+  const label = needsRun && run ? (RUNS.get(run) || {}).platform_label : null;
+  const banner = $("#platform-label");
+  banner.hidden = !label;
+  banner.textContent = label ? `⚠ ${label}（B1）` : "";
   status.textContent = "載入中 / loading…";
   await PAGES[page](encodeURIComponent(run || ""));
   status.textContent = "";
@@ -164,7 +169,7 @@ async function init() {
   (runs || []).forEach((r) => RUNS.set(r.id, r));
   (devices || []).forEach((d) => DEVICES.set(d.hash, d));
   const sel = $("#run-select");
-  sel.innerHTML = (runs || []).map((r) => `<option value="${r.id}">${r.name} · ${r.id}</option>`).join("");
+  sel.innerHTML = (runs || []).map((r) => `<option value="${esc(r.id)}">${esc(r.name)} · ${esc(r.id)}${r.platform_label ? " · B1" : ""}</option>`).join("");
   const want = new URLSearchParams(location.search).get("run");
   if (want && (runs || []).some((r) => r.id === want)) sel.value = want;
   sel.addEventListener("change", queueShow);

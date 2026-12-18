@@ -88,23 +88,15 @@ jobs:
         run: |
           python -c "import qcsope; print('qcsope', qcsope.__version__)"
           python -c "from qcsope.kernels import available_backends; print(available_backends())"
-      - name: pytest (not slow)
+      # 全部測試都在 QCSOPE_FORBID_IDEAL=1 下執行：物理層（含 compiler、channels、qec、logical、results…）
+      # 呼叫理想閘即失敗（spec §24.3）/ every test runs with QCSOPE_FORBID_IDEAL=1 (spec §24.3)
+      - name: pytest (not slow, QCSOPE_FORBID_IDEAL=1)
         env:
           QCSOPE_REQUIRE_CPP: "1"
+          QCSOPE_FORBID_IDEAL: "1"
         run: pytest -m "not slow and not perf" -n auto --timeout=600 --cov=qcsope --cov-report=term --cov-report=xml
       - name: pytest performance budgets (serial, no coverage; spec §24.6)
         run: pytest -m "perf and not slow" -p no:xdist --timeout=600
-      - name: pytest physical tiers with QCSOPE_FORBID_IDEAL=1 (spec §24.3)
-        run: |
-          dirs=""
-          for d in tests/no_ideal_leak tests/physics tests/engines tests/backends tests/sensitivity tests/invariants tests/architectures; do
-            if [ -d "$d" ]; then dirs="$dirs $d"; fi
-          done
-          if [ -z "$dirs" ]; then
-            echo "No physical-tier test directories yet (added from CP2) / 尚無物理層測試目錄"
-          else
-            QCSOPE_FORBID_IDEAL=1 pytest $dirs -m "not slow and not perf" -n auto --timeout=600
-          fi
       - name: Upload coverage
         if: matrix.os == 'ubuntu-latest' && matrix.python == '3.12'
         uses: actions/upload-artifact@v4
@@ -131,6 +123,13 @@ jobs:
         run: pytest tests/dashboard -p no:xdist --timeout=900 -rs -s
         env:
           QCSOPE_BENCH_OUT: bench-dashboard-3d.json
+      - name: Upload 3D frame-time bench (spec §24.4)
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: bench-dashboard-3d
+          path: bench-dashboard-3d.json
+          if-no-files-found: error
       - name: Examples 01–12 with QCSOPE_SMOKE=1 (spec §24.4, AC-16.4)
         run: python tools/run_examples.py
         env:

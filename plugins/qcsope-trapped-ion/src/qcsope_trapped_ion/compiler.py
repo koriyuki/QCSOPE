@@ -112,11 +112,11 @@ def calibrate_ms(system: IonSystem, pair: tuple[str, str], settings: CompileSett
     起點：ηΩ = δ/2、τ = 1/δ（一個相空間迴路，條件相位 π/4）/ start from ηΩ = δ/2, τ = 1/δ.
 
     Raises:
-        CompileError: COMP-E072，Lamb–Dicke 參數為 0 / zero Lamb–Dicke parameter.
+        CompileError: COMP-E020，Lamb–Dicke 參數為 0 / zero Lamb–Dicke parameter.
     """
     if system.eta <= 0:
         raise CompileError(
-            "COMP-E072",
+            "COMP-E020",
             "Lamb–Dicke 參數為 0，MS 閘無法耦合",
             "zero Lamb–Dicke parameter: the MS gate cannot couple",
         )
@@ -171,14 +171,14 @@ def compile_program(ir: LogicalIR, known: RealizedDevice, options: Any = None) -
     """``qcsope.path_generators`` entry point / the trapped-ion path generator.
 
     Raises:
-        CompileError: COMP-E061（離子不足）、COMP-E072（MS 無法實現、沒有偵測器）、COMP-E020。
+        CompileError: COMP-E030（離子不足）、COMP-E020（MS 無法實現、沒有偵測器）、COMP-E020。
     """
     del options
     settings = CompileSettings()
     system = build_system(known)
     if ir.n_qubits > system.n:
         raise CompileError(
-            "COMP-E061",
+            "COMP-E030",
             f"電路需要 {ir.n_qubits} 個 qubit，裝置只有 {system.n} 個離子",
             f"the circuit needs {ir.n_qubits} qubits, the device has {system.n} ions",
         )
@@ -256,7 +256,7 @@ def compile_program(ir: LogicalIR, known: RealizedDevice, options: Any = None) -
         det = system.detectors[k]
         if det is None:
             raise CompileError(
-                "COMP-E072", f"{qids[qk]} 沒有螢光偵測器", f"{qids[qk]} has no fluorescence detector"
+                "COMP-E020", f"{qids[qk]} 沒有螢光偵測器", f"{qids[qk]} has no fluorescence detector"
             )
         dur = system.detect_time_s[k]
         instr.append(

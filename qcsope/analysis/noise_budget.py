@@ -23,7 +23,7 @@ from qcsope.frontend import QuantumCircuit
 from qcsope.hardware import RealizedDevice
 from qcsope.physics import component_params
 from qcsope.physics.env_model import EnvironmentModel
-from qcsope.results import Estimate, Result
+from qcsope.results import B1_LABEL_EN, B1_LABEL_ZH, Estimate, Result
 from qcsope.results.result import register_analysis
 from qcsope.rng import make_generator
 
@@ -273,9 +273,12 @@ class NoiseBudget:
     #: 每個情境的 accepted_fraction（FBQC 路線）/ accepted fraction per scenario (FBQC route).
     accepted: Mapping[str, float] = field(default_factory=dict)
     excluded: Mapping[str, str] = field(default_factory=dict)
+    #: B1 驗證平台的結果帶「驗證平台，非目標架構」標籤（spec §5.3.1）/ the B1 validation-bench label.
+    platform_label: str | None = None
 
     def to_json(self) -> dict[str, object]:
         return {
+            "platform_label": self.platform_label,
             "metric": self.metric,
             "method": self.method,
             "total": self.total.to_json(),
@@ -293,9 +296,10 @@ class NoiseBudget:
 
     def show(self) -> str:
         """文字瀑布表 / text waterfall table."""
-        lines = [
+        lines = [f"⚠ {self.platform_label}"] if self.platform_label else []
+        lines.append(
             f"{self.metric}: full = {self.total.value:.6g}, ideal = {self.ideal.value:.6g} ({self.method})"
-        ]
+        )
         sym = "∂/∂ln" if self.method == "sensitivity" else "Δ"
         for g, e in self.ranked():
             lines.append(f"  {g:<22s} {sym} = {e.value:+.6g} ± {e.std_error:.2g}")
@@ -448,7 +452,8 @@ def noise_budget(
         )
         for name, ov in (what_if or {}).items()
     }
-    return NoiseBudget(metric_name, full, ideal, contrib, method, wi, excluded=excluded)
+    label = f"{B1_LABEL_ZH} / {B1_LABEL_EN}" if backend.platform == "B1" else None
+    return NoiseBudget(metric_name, full, ideal, contrib, method, wi, excluded=excluded, platform_label=label)
 
 
 def _result_noise_budget(

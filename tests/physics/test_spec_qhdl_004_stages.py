@@ -79,6 +79,7 @@ def test_spec_qhdl_004_rotation_stage_calibration_offset_enters_the_mean() -> No
     assert act.values["hwp0.angle_error"] == pytest.approx(0.1 * DEG)
 
 
+@pytest.mark.platform_b1  # 使用 B1 驗證平台（spec §5.3.1）/ uses the B1 bench
 def test_spec_qhdl_004_rotation_stage_l0_is_ideal() -> None:
     path = device_path("b1_polarization")
     doc = copy.deepcopy(dict(safe_load(path.read_text(encoding="utf-8"))))

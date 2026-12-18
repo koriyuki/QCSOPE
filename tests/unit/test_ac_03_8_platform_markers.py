@@ -76,3 +76,39 @@ def test_b1_results_and_capabilities_carry_the_label() -> None:
     res = b.run(h_circuit(), shots=200, seed=1).result()
     assert res.platform_label == label
     assert backend("p1").run(h_circuit(), shots=10).result().platform_label is None
+
+
+_B1_USE = re.compile(r"b1_polarization|[\"']b1[\"']")
+
+
+@pytest.mark.platform_p1  # 稽核屬於 P1 的驗收 / the audit belongs to P1 acceptance
+def test_spec_env_012_every_test_using_b1_is_marked() -> None:
+    """不限 AC-03：任何用到 B1 裝置的測試都標 ``platform_b1``（spec §5.3.1，SPEC-ENV-012）。
+    Beyond AC-03: every test that uses the B1 device carries ``platform_b1``."""
+    import ast
+    from pathlib import Path
+
+    missing = []
+    for path in sorted((Path(ROOT) / "tests").rglob("test_*.py")):
+        src = path.read_text(encoding="utf-8")
+        tree = ast.parse(src)
+        module_mark = any(
+            isinstance(n, ast.Assign)
+            and any(getattr(t, "id", "") == "pytestmark" for t in n.targets)
+            and "platform_b1" in (ast.get_source_segment(src, n) or "")
+            for n in tree.body
+        )
+        for node in ast.walk(tree):
+            if not isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef) or not node.name.startswith(
+                "test"
+            ):
+                continue
+            body = "\n".join(ast.get_source_segment(src, s) or "" for s in node.body)
+            decos = " ".join(ast.get_source_segment(src, d) or "" for d in node.decorator_list)
+            if (
+                (_B1_USE.search(body) or _B1_USE.search(decos))
+                and "platform_b1" not in decos
+                and not module_mark
+            ):
+                missing.append(f"{path.relative_to(ROOT)}::{node.name}")
+    assert not missing, missing

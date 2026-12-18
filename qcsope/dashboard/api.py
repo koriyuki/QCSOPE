@@ -9,6 +9,7 @@ from pathlib import Path
 from typing import Any
 
 from qcsope.dashboard.bundle import BUNDLE_FILES, EVENTS_PAGE_MAX, SCHEMAS, read_json, valid_run_id
+from qcsope.results import B1_LABEL_EN, B1_LABEL_ZH
 
 __all__ = ["RunNotFoundError", "RunStore"]
 
@@ -48,6 +49,9 @@ class RunStore:
                     "created": m.get("created", ""),
                     "kind": m.get("kind", "run"),
                     "status": m.get("status", "done"),
+                    # B1 驗證平台的標籤（spec §5.3.1）/ the B1 validation-bench label
+                    "platform_label": m.get("platform_label")
+                    or (f"{B1_LABEL_ZH} / {B1_LABEL_EN}" if m.get("device_platform") == "B1" else None),
                     "has": self._has(d),
                 }
             )

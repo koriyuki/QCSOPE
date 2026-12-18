@@ -34,9 +34,13 @@ FORBIDDEN_CALLERS: tuple[str, ...] = (
     "qcsope.engines.t0",
     "qcsope.engines.t1",
     "qcsope.channels.extraction",
+    "qcsope.channels.primitives",
     "qcsope.compiler",
     "qcsope.backends",
     "qcsope.results",
+    "qcsope.engines.t2",
+    "qcsope.qec",
+    "qcsope.logical",
 )
 
 #: 允許使用理想閘的抽象執行層（往上檢查時遇到即停止）/ abstract tiers allowed to use ideal gates.
