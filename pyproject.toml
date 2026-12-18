@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "qcsope"
-version = "0.0.1"
+version = "0.16.0"
 description = "Physics-based quantum computer simulator (photonic first) · 以物理為基礎的量子電腦模擬器"
 readme = "README.md"
 license = "MIT"

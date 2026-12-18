@@ -159,18 +159,18 @@ def calibrate_cz(system: TransmonSystem, pair: tuple[str, str], settings: Compil
     """以已知模型校正 flux-pulse CZ / calibrate the flux-pulse CZ with the known model.
 
     Raises:
-        CompileError: COMP-E072，沒有可調 qubit、耦合器或共振點超出調頻範圍 / no tunable qubit, no
+        CompileError: COMP-E020，沒有可調 qubit、耦合器或共振點超出調頻範圍 / no tunable qubit, no
             coupler, or the resonance is outside the tuning range.
     """
     a, b = pair
     cands = [q for q in (a, b) if system.qubits[system.index(q)].flux_line is not None]
     if not cands:
-        raise CompileError("COMP-E072", f"{a}、{b} 都沒有磁通線", f"neither {a} nor {b} has a flux line")
+        raise CompileError("COMP-E020", f"{a}、{b} 都沒有磁通線", f"neither {a} nor {b} has a flux line")
     tun = cands[0]
     other = b if tun == a else a
     sub = _subsystem(system, (tun, other))
     if not sub.couplers:
-        raise CompileError("COMP-E072", f"{a} 與 {b} 之間沒有耦合器", f"no coupler between {a} and {b}")
+        raise CompileError("COMP-E020", f"{a} 與 {b} 之間沒有耦合器", f"no coupler between {a} and {b}")
     cid, _, _, g_max, _ = sub.couplers[0]
     qt, qo = sub.qubits
     f_target = qo.idle_hz - qt.anharmonicity_hz  # |11⟩ ↔ |20⟩：f_t + α_t = f_o
@@ -178,13 +178,13 @@ def calibrate_cz(system: TransmonSystem, pair: tuple[str, str], settings: Compil
         flux0 = qt.model.flux_for_frequency(qt.params, f_target)
     except ValueError as exc:
         raise CompileError(
-            "COMP-E072",
+            "COMP-E020",
             f"{tun} 無法調到 {f_target:.6g} Hz 的 |11⟩–|20⟩ 共振",
             f"{tun} cannot reach the |11⟩–|20⟩ resonance at {f_target:.6g} Hz",
         ) from exc
     if abs(flux0) > qt.max_flux + 1e-12:
         raise CompileError(
-            "COMP-E072",
+            "COMP-E020",
             f"{tun} 的磁通 {flux0:.4f} 超出上限",
             f"flux {flux0:.4f} on {tun} exceeds the line limit",
         )
@@ -224,7 +224,7 @@ def calibrate_cz(system: TransmonSystem, pair: tuple[str, str], settings: Compil
     leak = 1.0 - float(np.sum(np.abs(blk) ** 2) / 4.0)
     amp = float(sol.x[1]) * u0
     if amp > 1.0:
-        raise CompileError("COMP-E072", "耦合器振幅超過 1", "the coupler amplitude exceeds 1")
+        raise CompileError("COMP-E020", "耦合器振幅超過 1", "the coupler amplitude exceeds 1")
     return CZCalibration(
         tun,
         other,
@@ -254,7 +254,7 @@ def compile_program(ir: LogicalIR, known: RealizedDevice, options: Any = None) -
     """``qcsope.path_generators`` entry point / the superconducting path generator.
 
     Raises:
-        CompileError: COMP-E061（qubit 不足）、COMP-E072（CZ 無法實現）、COMP-E020（量測後的操作等）。
+        CompileError: COMP-E030（qubit 不足）、COMP-E020（CZ 無法實現）、COMP-E020（量測後的操作等）。
     """
     del options
     settings = CompileSettings()
@@ -262,7 +262,7 @@ def compile_program(ir: LogicalIR, known: RealizedDevice, options: Any = None) -
     nq = len(system.qubits)
     if ir.n_qubits > nq:
         raise CompileError(
-            "COMP-E061",
+            "COMP-E030",
             f"電路需要 {ir.n_qubits} 個 qubit，裝置只有 {nq} 個",
             f"the circuit needs {ir.n_qubits} qubits, the device has {nq}",
         )
@@ -290,7 +290,7 @@ def compile_program(ir: LogicalIR, known: RealizedDevice, options: Any = None) -
             q = system.qubits[k]
             if cal.amplitude_hz > q.max_rabi_hz + 1e-6:
                 raise CompileError(
-                    "COMP-E072",
+                    "COMP-E020",
                     f"{q.id} 需要 {cal.amplitude_hz:.4g} Hz 的 Rabi 頻率，超過控制線上限",
                     f"{q.id} needs a {cal.amplitude_hz:.4g} Hz Rabi frequency, above the control-line limit",
                 )
@@ -349,7 +349,7 @@ def compile_program(ir: LogicalIR, known: RealizedDevice, options: Any = None) -
     for qk, cb in sorted(measured.items(), key=lambda x: x[1]):
         q = system.qubits[qk]
         if q.resonator is None:
-            raise CompileError("COMP-E072", f"{q.id} 沒有讀出共振腔", f"{q.id} has no readout resonator")
+            raise CompileError("COMP-E020", f"{q.id} 沒有讀出共振腔", f"{q.id} has no readout resonator")
         instr.append(
             {
                 "t_s": t,

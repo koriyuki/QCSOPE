@@ -8,9 +8,9 @@
 
 ## 狀態 · Status
 
-**[中]** 實作中，依 [spec.md](spec.md) 的 checkpoint 表（§25）分階段進行。目前完成：**CP0 基礎建設**（套件骨架、CI、單位與亂數模組、kernel registry、import-linter 架構合約）、**CP1 QHDL v0.1**（硬體描述語言、五層狀態模型、驗證規則、範例裝置）、**CP2 線性光學物理**（材料色散、模式求解器、波導／耦合器／MZI／相移器／EO／光纖／波片／PBS 模型、損耗擴張）。
+**[中]** 實作中，依 [spec.md](spec.md) 的 checkpoint 表（§25）分階段進行。CP0–CP16 已完成（套件版本 0.16.0；checkpoint 的 git tag `cpNN` 由 [`tools/tag_checkpoints.sh`](tools/tag_checkpoints.sh) 建立）；CP17–CP19（真實硬體整合）需要實際零件的 datasheet／PDK 才會開始。各 checkpoint 的內容見下表與 [CHANGELOG.md](CHANGELOG.md)。
 
-**[EN]** Under implementation, checkpoint by checkpoint per [spec.md](spec.md) §25. Done so far: **CP0 Foundations** (package skeleton, CI, units and RNG modules, kernel registry, import-linter architecture contracts) **CP1 QHDL v0.1** (hardware description language, five-layer state model, validation rules, example devices) and **CP2 Linear-optics physics** (material dispersion, mode solvers, waveguide / coupler / MZI / shifter / EO / fiber / wave-plate / PBS models, loss dilation).
+**[EN]** Under implementation, checkpoint by checkpoint per [spec.md](spec.md) §25. CP0–CP16 are done (package version 0.16.0; the checkpoint git tags `cpNN` are created by [`tools/tag_checkpoints.sh`](tools/tag_checkpoints.sh)); CP17–CP19 (real-hardware integration) start once real part datasheets / PDKs are available. See the table below and [CHANGELOG.md](CHANGELOG.md).
 
 | CP | 狀態 Status |
 |---|---|

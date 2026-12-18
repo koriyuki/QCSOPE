@@ -28,7 +28,7 @@ from qcsope.hardware.environment import check_environment
 from qcsope.hardware.fieldparse import parse_layer, parse_layer_into
 from qcsope.hardware.model import ComponentDecl, Connection, FieldValue, OpticalGraph, TemplateDecl
 from qcsope.hardware.overlays import Overlay, overlay_from_mapping
-from qcsope.hardware.registry import LAYERS, Layer, PortSpec, get_spec
+from qcsope.hardware.registry import LAYERS, REGISTRY, Layer, PortSpec, get_spec
 from qcsope.hardware.yamlio import safe_load
 from qcsope.units import parse_quantity
 
@@ -269,8 +269,24 @@ def _schema_diagnostics(doc: Mapping[str, Any], source: str, diags: DiagnosticLi
         diags.add(code, f"結構錯誤：{err.message}", f"structure error: {err.message}", loc)
 
 
+def _unknown_type_hint(architecture: str) -> tuple[str, str]:
+    """未知型別的修正建議：非光量子架構且沒有任何已安裝的型別時，提示安裝 plugin（spec §5.5、§19.3）。
+    Hint for an unknown type: for a non-photonic architecture with no installed types, name the plug-in."""
+    arch = architecture.strip()
+    if arch and arch != "photonic" and not any(s.architecture == arch for s in REGISTRY.values()):
+        pkg = "qcsope-" + arch.replace("_", "-")
+        return (
+            f"裝置架構 '{arch}' 的 plugin 沒有安裝：pip install {pkg}（或 repo 內的 plugins/{pkg}）",
+            f"no plug-in is installed for architecture '{arch}': pip install {pkg} (or plugins/{pkg} in the repo)",
+        )
+    return (
+        "可用型別見 qcsope.hardware.registry.REGISTRY",
+        "see qcsope.hardware.registry.REGISTRY for known types",
+    )
+
+
 def _parse_component(
-    raw: Mapping[str, Any], index: int, source: str, diags: DiagnosticList
+    raw: Mapping[str, Any], index: int, source: str, diags: DiagnosticList, architecture: str = ""
 ) -> ComponentDecl | None:
     cid = str(raw.get("id", f"#{index}"))
     loc = f"components[{cid}]"
@@ -282,8 +298,7 @@ def _parse_component(
             f"未知的 component type '{type_name}'",
             f"unknown component type '{type_name}'",
             f"{source}:{loc}",
-            "可用型別見 qcsope.hardware.registry.REGISTRY",
-            "see qcsope.hardware.registry.REGISTRY for known types",
+            *_unknown_type_hint(architecture),
         )
         return None
     for key in raw:
@@ -590,7 +605,7 @@ def parse_document(
 
     # 元件與 template / components and templates
     for i, raw in enumerate(doc.get("components") or []):
-        comp = _parse_component(raw, i, source, diags)
+        comp = _parse_component(raw, i, source, diags, pd.architecture)
         if comp is None:
             continue
         if comp.id in pd.components:
