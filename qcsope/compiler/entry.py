@@ -8,6 +8,8 @@ a program that keeps every intermediate IR for inspection.
 * 單 qubit 電路（``route="auto"``）：P4.5 比較直接路徑與 MBQC 路徑（:func:`select_single_qubit_route`）；
   ``route="direct"``／``"mbqc"`` 強制其一。Single-qubit circuits: P4.5 compares the direct and MBQC
   paths; ``route="direct"`` or ``"mbqc"`` forces one.
+* ``options.qec`` 有設定：邏輯程式（:func:`~qcsope.compiler.logical_route.compile_logical`，T3 執行）。
+  With ``options.qec``: a logical program run at T3.
 * 多 qubit 電路：``entangling_route="fbqc"`` → FBQC（:func:`compile_mbqc`；裝置沒有 fbqc 區塊但有
   ``gate_model`` 時同 ``VirtualBackend`` 走 postselected CZ）；``"postselected_cz"`` →
   :func:`compile_postselected`；``"auto"`` → 裝置上可行的路線都編譯，取已知模型預測的 shot 成功率最高者
@@ -25,6 +27,7 @@ from typing import Any
 
 from qcsope.compiler.compile import CompiledProgram, CompileOptions, compile_circuit
 from qcsope.compiler.linear_optics import PostselectedProgram, compile_postselected
+from qcsope.compiler.logical_route import LogicalProgram, compile_logical
 from qcsope.compiler.mbqc import MBQCProgram, compile_mbqc
 from qcsope.compiler.plan import CostVector, objective_score
 from qcsope.errors import CompileError
@@ -33,7 +36,7 @@ from qcsope.hardware import RealizedDevice
 
 __all__ = ["AnyProgram", "compile", "predicted_success", "route_cost", "select_single_qubit_route"]
 
-AnyProgram = CompiledProgram | MBQCProgram | PostselectedProgram
+AnyProgram = CompiledProgram | MBQCProgram | PostselectedProgram | LogicalProgram
 
 #: 多 qubit 閘 / multi-qubit gates
 _MULTI = frozenset({"cx", "cz", "ccx", "ccz", "swap", "cswap"})
@@ -135,6 +138,8 @@ def compile(
         )
     known = device.known()
     ir = circuit.to_ir() if isinstance(circuit, QuantumCircuit) else circuit
+    if opts.qec is not None:
+        return compile_logical(ir, known, opts)
     has_fbqc = isinstance(known.device.raw.get("fbqc"), Mapping)
     has_gate_model = isinstance(known.device.raw.get("gate_model"), Mapping)
     if opts.entangling_route == "postselected_cz":
