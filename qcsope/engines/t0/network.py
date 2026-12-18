@@ -31,7 +31,12 @@ from qcsope.physics.base import C_LIGHT, ComponentAction, DetectorPOVM, ModeTran
 from qcsope.physics.components.fiber import FiberDelayLine
 from qcsope.physics.materials import get_material
 
-__all__ = ["NetworkBuilder", "PortMode", "mode_label"]
+__all__ = ["FIBER_CONNECTIONS", "NetworkBuilder", "PortMode", "mode_label"]
+
+#: overrides 中代表所有光纖連線的鍵（連線不是元件；noise budget 的 ``delay_loss`` 以此理想化其損耗）/
+#: the overrides key standing for every fiber connection (connections are not components; the noise
+#: budget's ``delay_loss`` group idealizes their loss through it)
+FIBER_CONNECTIONS = "@fiber_connections"
 
 _MAX_DEPTH = 256
 
@@ -149,7 +154,9 @@ class NetworkBuilder:
                 "length": ResolvedParam("fiber.length", length, None, "design", "connection"),
                 "loss": ResolvedParam(
                     "fiber.loss",
-                    silica.rayleigh_attenuation(self.wavelength_m),
+                    self.overrides.get(FIBER_CONNECTIONS, {}).get(
+                        "loss", silica.rayleigh_attenuation(self.wavelength_m)
+                    ),
                     None,
                     "design",
                     "SiO2 Rayleigh",

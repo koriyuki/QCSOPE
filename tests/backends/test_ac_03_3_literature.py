@@ -17,6 +17,7 @@ from qcsope.physics import ModeTransfer, build_component, component_params
 from qcsope.physics.base import DetectorPOVM, SourceEmission
 from qcsope.physics.components.fiber import FiberDelayLine
 from qcsope.physics.env_model import EnvironmentModel
+from qcsope.physics.materials.sellmeier import get_material
 from qcsope.results import B1_LABEL_EN, B1_LABEL_ZH
 
 
@@ -71,6 +72,8 @@ def test_ac_03_3_sampled_budget_all_ideal_matches_ideal() -> None:
             "coupler_error",
             "phase_error",
             "switch_loss",
+            # 光纖連線的 Rayleigh 損耗（SPEC-ENV-011）/ the fiber connections' Rayleigh loss
+            "delay_loss",
             "detector_efficiency",
             "dark_counts",
             "jitter_and_deadtime",
@@ -80,6 +83,16 @@ def test_ac_03_3_sampled_budget_all_ideal_matches_ideal() -> None:
     res = b.run(h_circuit(), shots=shots, seed=2, settings=settings).result()
     assert res.shot_classes["erased"] == 0
     assert abs(res.counts["1"] / shots - 0.5) <= five_sigma(0.5, shots)
+
+
+def _connection(length_m: float, lam: float) -> dict[str, ResolvedParam]:
+    """光纖連線：長度與熔融石英的 Rayleigh 損耗（SPEC-ENV-011）/ a fiber connection's length and loss."""
+    return {
+        "length": ResolvedParam("f.length", length_m, None, "design", "connection"),
+        "loss": ResolvedParam(
+            "f.loss", get_material("SiO2").rayleigh_attenuation(lam), None, "design", "SiO2 Rayleigh"
+        ),
+    }
 
 
 def _transmission(act: ModeTransfer, col: int = 0) -> float:
@@ -102,9 +115,7 @@ def test_ac_03_3_erased_equals_one_minus_eta_total() -> None:
 
     src = act("qd0")
     assert isinstance(src, SourceEmission)
-    fiber = FiberDelayLine("qd0->fiber", "L1").derive_dynamics(
-        {"length": ResolvedParam("f.length", 1.0, None, "design", "connection")}, env, lam
-    )
+    fiber = FiberDelayLine("qd0->fiber", "L1").derive_dynamics(_connection(1.0, lam), env, lam)
     eta_path = _transmission(fiber)
     for cid in ("demux0", "rail0", "mzi_q0"):
         a = act(cid)
@@ -135,9 +146,7 @@ def test_ac_03_3_b1_literature_heralding_and_label() -> None:
     assert isinstance(src, SourceEmission)
     fc = build_component(rd, "fc_herald").derive_dynamics(component_params(rd, "fc_herald"), env, lam)
     assert isinstance(fc, ModeTransfer)
-    fiber = FiberDelayLine("f", "L1").derive_dynamics(
-        {"length": ResolvedParam("f.length", 2.0, None, "design", "connection")}, env, lam
-    )
+    fiber = FiberDelayLine("f", "L1").derive_dynamics(_connection(2.0, lam), env, lam)
     det = build_component(rd, "det_herald").derive_dynamics(component_params(rd, "det_herald"), env, lam)
     assert isinstance(det, DetectorPOVM)
     eta_h = _transmission(fc) * _transmission(fiber) * det.efficiency

@@ -19,6 +19,7 @@ from dataclasses import dataclass, field
 import numpy as np
 
 from qcsope.backends import ExecutionSettings, VirtualBackend
+from qcsope.engines.t0.network import FIBER_CONNECTIONS
 from qcsope.frontend import QuantumCircuit
 from qcsope.hardware import RealizedDevice
 from qcsope.physics import component_params
@@ -149,6 +150,9 @@ def group_overrides(rd: RealizedDevice, group: str) -> dict[str, dict[str, float
     rules = _RULES.get(group, ())
     if not rules:
         return out
+    if group == "delay_loss" and any(e.medium == "fiber" and e.length_m for e in rd.device.connections):
+        # 光纖連線的 Rayleigh 損耗（連線不是元件）/ the fiber connections' Rayleigh loss
+        out[FIBER_CONNECTIONS] = {"loss": 0.0}
     known = rd.known()
     for cid, comp in rd.device.components.items():
         mine = [(p, v) for t, p, v in rules if t == comp.type]
