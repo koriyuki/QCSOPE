@@ -4,7 +4,7 @@
 
 | 欄位 Field | 值 Value |
 |---|---|
-| 文件版本 Document version | 0.2.5 (error-code index completed, see §27.G) |
+| 文件版本 Document version | 0.2.6 (§19.1 example runs as written, see §27.G) |
 | 日期 Date | 2026-12-18 |
 | 狀態 Status | 待審核 Under review |
 | 授權 License | MIT |
@@ -2205,30 +2205,35 @@ class Experiment:
 
 ```python
 import qcsope as qs
+from qcsope.compiler import CompileOptions, QECOptions
 
-dev = qs.load_device("devices/photonic/p1_small.qhdl.yaml", preset="literature_2026")
+dev = qs.load_device("devices/photonic/p2_fbqc_small.qhdl.yaml", preset="literature_2026")
 backend = qs.VirtualBackend(dev, seed=42)
 
 qc = qs.QuantumCircuit(2, name="bell")
 qc.h(0).cx(0, 1).measure_all()                    # fluent API; each method returns the circuit
 
-res = backend.run(qc, shots=20_000).result()
-print(res.counts)                                 # {'00': 4902, '11': 4877, '01': 61, '10': 58}  (accepted only)
-print(res.shot_classes)                           # {'accepted': 9898, 'aborted_herald': 9790, 'erased': 312, ...}
-print(res.fidelity_to({"00": 0.5, "11": 0.5}))
+prog = backend.compile(qc, CompileOptions(min_success_probability=1e-5))   # inspect every IR
+res = backend.run(prog, shots=20_000).result()
+print(res.accepted_fraction)                      # 1.07e-05  (predicted success per shot)
+print(res.counts)                                 # {'00': 9738, '01': 229, '10': 235, '11': 9798}  (accepted branch)
+print(res.fidelity_to({"00": 0.5, "11": 0.5}))    # Estimate(value=0.977, low=0.975, high=0.979, ...)
 res.noise_budget().show()                         # opens the dashboard page for this result
 res.save("runs/bell_001")
 
-prog = backend.compile(qc)                        # inspect every IR
 prog.pattern.draw()                               # MBQC graph
 prog.physical_ir.to_json("bell.pir.json")
 
-exp = backend.experiment().inject("det_q0_r0", "dark_count", 1000, "Hz")
-exp.run(qc, shots=10_000)
+exp = backend.experiment().inject("fz_d1a", "dark_count", 1000, "Hz")
+exp.run(prog, shots=10_000)
 
-shor = qs.algorithms.shor_factor(backend, N=15, a=7)
-print(shor.factors, shor.p_success_per_shot)
+shor = qs.algorithms.shor_factor(backend, N=15, a=7, options=CompileOptions(qec=QECOptions(d=3)))
+print(shor.factors, shor.p_success_per_shot)      # (3, 5) 0.2
 ```
+
+**[中]** 範例使用 FBQC 裝置 `p2_fbqc_small`（`p1_small` 只有一個 qubit、沒有 `fbqc:` 區塊，無法執行雙 qubit 電路）。在 `literature_2026` 下，自動多工能達到的最高預估成功率約 4×10⁻⁵，低於預設門檻 0.5（§10.5），因此範例明確以 `min_success_probability` 降低門檻；結果的 `accepted_fraction` 誠實回報每 shot 的成功率，`counts` 描述被接受的分支。Shor 以 `CompileOptions.qec` 走邏輯層路徑（T3，§15），物理層直接執行的預估成功率約 10⁻¹⁴。註解中的數值是以此程式（seed 42）實際執行的輸出。
+
+**[EN]** The example uses the FBQC device `p2_fbqc_small` (`p1_small` has one qubit and no `fbqc:` block, so it cannot run a two-qubit circuit). Under `literature_2026` the best predicted success that automatic multiplexing reaches is about 4×10⁻⁵, below the default target of 0.5 (§10.5), so the example lowers the target explicitly with `min_success_probability`; the result's `accepted_fraction` reports the honest per-shot success and `counts` describe the accepted branch. Shor goes through the logical route (T3, §15) via `CompileOptions.qec`; run directly at the physical layer its predicted success is about 10⁻¹⁴. The numbers in the comments are the real output of this program (seed 42).
 
 **[中]** 直觀性要求：(1) 最常見的工作流程 ≤ 5 行；(2) 所有錯誤訊息中英並列並附錯誤碼與修正建議；(3) `QuantumCircuit` 方法名稱與 Qiskit 慣例一致（h、cx、measure_all），降低學習成本，但不依賴 Qiskit。
 
@@ -3096,6 +3101,7 @@ Fiber delay           L = c Δt / n_g
 | 0.2.3 | 2026-12-05 | 元件對環境的作用 `EnvironmentAction`（§6.5 第六種 `ComponentAction` 與規則 1–3、§7.13）：低溫平台與馬達旋轉台成為完整的 `PhysicalComponent`；§27.H 新增物理效應詞彙 `stage_positioning_error`（旋轉台量化殘差、校正偏移與重複性誤差）· component environment action `EnvironmentAction` (§6.5 sixth `ComponentAction` kind and rules 1–3, §7.13): the cryostat stage and the motorized rotation stage become full `PhysicalComponent`s; new §27.H physical-effect term `stage_positioning_error` (rotation-stage quantization residual, calibration offset and repeatability error) (audit SPEC-QHDL-004) |
 | 0.2.4 | 2026-12-12 | 文獻校正 · literature correction: §22 C10 由 ≈ 0.69 改為論文實驗值 0.579 ± 0.014（Bayerbach 2023 以兩顆輔助單光子，理論 0.625；舊值不在論文中）；C17 填入 Prevedel 2007 的 145 ± 3 ns；兩篇文獻已對照原文核對，移除 §22 與 §27.F 的 `[verify]`；更正 §27.F Bayerbach 2023 的作者（D'Aurelio、van Loock）· C10 corrected from ≈ 0.69 to the paper's measured 0.579 ± 0.014 (theory 0.625 with two ancillary single photons; the old value is not in the paper); C17 filled with Prevedel 2007's 145 ± 3 ns; both papers checked against the full text, `[verify]` removed in §22 and §27.F; §27.F author list of Bayerbach 2023 corrected (D'Aurelio, van Loock) (audit SPEC-ENV-010) |
 | 0.2.5 | 2026-12-18 | 錯誤碼總表補齊 · error-code index completed: §27.B 登記程式已使用但未列出的 23 個碼（BACK-E002–E006、CAL-E001–E002、CIRC-E001–E002、COMP-E071、COMP-W050、COMP-W060–W062、COMP-W070、KERNEL-E001、PHYS-E001–E004、QEC-W002、SIM-E010–E011），意義不變；新增 invariant 測試要求程式碼用到的每個碼都在 §27.B · registers in §27.B the 23 codes the code already raised but the index did not list, with unchanged meanings; a new invariant test requires every code used in the code to be in §27.B (audit SPEC-API-013) |
+| 0.2.6 | 2026-12-18 | §19.1 範例改寫為可原樣執行 · §19.1 example made runnable as written: 改用 `p2_fbqc_small`、以 `min_success_probability` 明確降低成功率門檻、Shor 走 `CompileOptions.qec` 邏輯路徑、注入目標改為 p2 的探測器 `fz_d1a`、註解改為實際輸出並說明原因；行為規則不變 · uses `p2_fbqc_small`, lowers the success target explicitly, runs Shor on the logical route, injects into p2's detector `fz_d1a`, and shows real outputs with the reasons; no rule changes (audit SPEC-API-002) |
 
 ### H. Provenance 受控詞彙 · Provenance Controlled Vocabulary
 
