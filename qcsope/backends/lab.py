@@ -61,6 +61,7 @@ from qcsope.engines.t0.network import NetworkBuilder
 from qcsope.errors import BackendError
 from qcsope.hardware import RealizedDevice
 from qcsope.physics.base import DetectorPOVM
+from qcsope.physics.components.phase_shifter import first_order_response
 from qcsope.physics.env_model import EnvironmentModel
 from qcsope.results.decode import FUSION_CHANNEL
 from qcsope.results.events import EventBatch
@@ -70,6 +71,8 @@ __all__ = ["SimulatedLab"]
 
 Overrides = Mapping[str, Mapping[str, float]]
 
+#: 沒有 time_constant 參數時的 τ_th（與 HeaterModel 相同）/ τ_th when no parameter is given
+_DEFAULT_TAU_S = 10e-6
 _HEATER_SETTLE_TAUS = 5.0  # 加熱器改變後等待 5 τ_th / wait 5 τ_th after a heater change
 
 
@@ -100,6 +103,8 @@ class SimulatedLab:
         self._clock_s = 0.0
         self._n_triggers = 0
         self._controls: dict[str, float] = {}
+        #: 加熱器功率的一階響應：路徑 → (起始功率, 目標功率, 設定時刻, τ) / first-order heater steps
+        self._heater_steps: dict[str, tuple[float, float, float, float]] = {}
         self._switch: dict[str, tuple[NDArray[np.int64], NDArray[np.float64]]] = {}
         self._pir: PhysicalIR | None = None
         self._ff_rules: dict[str, Mapping[str, Any]] = {}
@@ -109,7 +114,6 @@ class SimulatedLab:
         self._active_s = 0.0
         self._events: list[EventBatch] = []
         self._free_counts: dict[str, int] = {}
-        self._tau_heater = self._heater_time_constant()
         self._drivers = DriverSet(
             timing=_Timing(self),
             detectors=_Detectors(self),
@@ -147,14 +151,32 @@ class SimulatedLab:
             )
         return cid
 
-    def _heater_time_constant(self) -> float:
-        for cid, comp in self._rd.device.components.items():
-            if comp.type == "mzi":
-                try:
-                    return self._rd.resolve(f"{cid}.control.internal_phase.time_constant").value_si
-                except Exception:
-                    continue
-        return 10e-6
+    def _heater_time_constant(self, path: str | None = None) -> float:
+        """加熱器的熱時間常數 τ_th；``path`` 為 None 時取第一個 MZI 的 / thermal time constant.
+
+        ``path`` 是控制路徑（``mzi.internal_phase.power`` 或 ``ps.power``）/ the control path.
+        """
+        if path is None:
+            for cid, comp in self._rd.device.components.items():
+                if comp.type == "mzi":
+                    return self._heater_time_constant(f"{cid}.internal_phase.power")
+            return _DEFAULT_TAU_S
+        cid, _, rest = path.partition(".")
+        shifter = rest.removesuffix(".power").removesuffix("power").rstrip(".")
+        key = f"{cid}.control.{shifter}.time_constant" if shifter else f"{cid}.time_constant"
+        try:
+            return self._rd.resolve(key).value_si
+        except Exception:
+            return _DEFAULT_TAU_S
+
+    def _effective_control(self, path: str, value: float) -> float:
+        """加熱器功率依一階響應 1 − e^{−t/τ} 趨近目標（spec §7.4）/ heaters follow the first-order step."""
+        step = self._heater_steps.get(path)
+        if step is None:
+            return value
+        p_from, p_to, t_set, tau = step
+        frac = float(first_order_response(self._clock_s - t_set, tau))
+        return p_from + (p_to - p_from) * frac
 
     def _set(self, path: str, value: float) -> None:
         self._controls[path] = float(value)
@@ -178,7 +200,9 @@ class SimulatedLab:
                 "call configure_sequence(pir) first",
             )
         settings = tuple(
-            StaticSetting(path.split(".", 1)[0], path.split(".", 1)[1], value, "")
+            StaticSetting(
+                path.split(".", 1)[0], path.split(".", 1)[1], self._effective_control(path, value), ""
+            )
             for path, value in sorted(self._controls.items())
         )
         instr = [i for i in self._pir.instructions if i.op != "set_switch"]
@@ -411,8 +435,15 @@ class _Heater(_Facade, HeaterDriver):
             )
         path = self._path(channel)
         lab = self._lab
-        if lab._get(path) != watts:
-            lab._ready_at = max(lab._ready_at, lab._clock_s + _HEATER_SETTLE_TAUS * lab._tau_heater)
+        old = lab._get(path)
+        # L0 元件是理想規格（相位 = 指令），沒有熱暫態 / L0 is the ideal spec: no thermal transient
+        ideal = lab._rd.device.components[path.split(".", 1)[0]].fidelity == "L0"
+        if old != watts:
+            tau = lab._heater_time_constant(path)
+            if not ideal:
+                start = lab._effective_control(path, old)
+                lab._heater_steps[path] = (start, float(watts), lab._clock_s, tau)
+            lab._ready_at = max(lab._ready_at, lab._clock_s + _HEATER_SETTLE_TAUS * tau)
         lab._set(path, watts)
 
     def get_power(self, channel: str) -> float:
