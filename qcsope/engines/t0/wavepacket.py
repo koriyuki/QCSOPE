@@ -106,7 +106,45 @@ def overlap(a: Wavepacket, b: Wavepacket) -> complex:
         return pol * _exp_overlap(a, b)
     if isinstance(a, GaussianWavepacket) and isinstance(b, GaussianWavepacket):
         return pol * _gauss_overlap(a, b)
-    raise TypeError("mixed wavepacket kinds are not supported / 不支援不同種類波包的重疊")
+    if isinstance(a, ExponentialWavepacket) and isinstance(b, GaussianWavepacket):
+        return pol * _mixed_overlap(a, b)
+    if isinstance(a, GaussianWavepacket) and isinstance(b, ExponentialWavepacket):
+        return pol * _mixed_overlap(b, a).conjugate()
+    raise TypeError("unknown wavepacket kind / 未知的波包種類")
+
+
+def _mixed_overlap(e: ExponentialWavepacket, g: GaussianWavepacket) -> complex:
+    """⟨ξ_exp|ξ_gauss⟩ 數值積分（振盪權重求積）/ numerical exponential–Gaussian overlap.
+
+    ∫_{t0e}^∞ √γ e^{-γ(t-t0e)/2} (2πσ²)^{-1/4} e^{-(t-t0g)²/(4σ²)} e^{i(ω_e-ω_g)t} dt；
+    以 QUADPACK 的 cos/sin 權重處理頻差振盪 / QUADPACK cos/sin weights handle the beat.
+    """
+    from scipy.integrate import quad
+
+    sig = g.sigma_t_s
+    norm = math.sqrt(e.gamma) * (2.0 * math.pi * sig * sig) ** -0.25
+    delta = e.omega - g.omega
+    lo = max(e.t0_s, g.t0_s - 12.0 * sig)
+    hi = max(lo, g.t0_s + 12.0 * sig)
+    if hi <= lo:
+        return 0j
+    # 以 σ 為單位的無因次時間，避免極小步長 / dimensionless time in units of σ
+
+    def env(x: float) -> float:
+        t = lo + x * sig
+        return float(norm * sig) * math.exp(
+            -0.5 * e.gamma * (t - e.t0_s) - (t - g.t0_s) ** 2 / (4.0 * sig * sig)
+        )
+
+    span = (hi - lo) / sig
+    w = delta * sig
+    re = (
+        quad(env, 0.0, span, weight="cos", wvar=w, limit=400)[0]
+        if w != 0.0
+        else quad(env, 0.0, span, limit=400)[0]
+    )
+    im = quad(env, 0.0, span, weight="sin", wvar=w, limit=400)[0] if w != 0.0 else 0.0
+    return complex(re, im) * cmath.exp(1j * delta * lo)
 
 
 def gram_matrix(packets: Sequence[Wavepacket]) -> NDArray[np.complex128]:

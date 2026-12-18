@@ -143,3 +143,29 @@ KTP:
       T0: 293.15
       verified: false
       dn_dT_verified: false
+BBO:
+  description: beta barium borate (negative uniaxial; angle-tuned phase matching)
+  reference: Eimerl1987
+  axes:
+    o:
+      form: pole
+      A: 2.7359
+      B: [0.01878]
+      C: [0.01822]
+      D: 0.01354
+      range_um: [0.22, 1.06]
+      dn_dT: -9.3e-6
+      T0: 293.15
+      verified: false
+      dn_dT_verified: false
+    e:
+      form: pole
+      A: 2.3753
+      B: [0.01224]
+      C: [0.01667]
+      D: 0.01516
+      range_um: [0.22, 1.06]
+      dn_dT: -16.6e-6
+      T0: 293.15
+      verified: false
+      dn_dT_verified: false

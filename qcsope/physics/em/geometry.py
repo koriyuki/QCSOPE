@@ -6,8 +6,12 @@ Channel-waveguide geometry and effective-index calculations (spec §7.2, §7.3).
   Effective-index method: vertical slab (TE) first, then the lateral slab (TM, for quasi-TE).
 * L3：2D 半向量有限差分（``mode_solver_fd.solve_modes_2d``），格點以子像素平均處理界面。
   2D semi-vectorial finite differences with sub-pixel averaging at interfaces.
-* 耦合器超模：兩條相同核心，取最低兩個（偶、奇）模式，κ = (π/λ)(n_even − n_odd)。
+* 耦合器超模：兩條相同核心，取最低兩個（偶、奇）模式，κ = (π/λ)(n_even − n_odd)。L2 以 EIM 加水平
+  1D 有限差分；L3（``coupler_supermodes_fd``）直接解雙核心截面的 2D 半向量模式，以 x = 0 的對稱面
+  分成半域：偶模為 Neumann、奇模為 Dirichlet。
   Coupler supermodes: two identical cores, lowest two (even, odd) modes, κ = (π/λ)(n_even − n_odd).
+  L2 uses EIM plus a lateral 1D FD; L3 (``coupler_supermodes_fd``) solves the 2D semi-vectorial modes
+  of the two-core cross-section on the half domain x > 0: even = Neumann, odd = Dirichlet at x = 0.
 """
 
 from __future__ import annotations
@@ -26,6 +30,7 @@ from qcsope.physics.materials import get_material
 __all__ = [
     "ChannelGeometry",
     "coupler_supermodes",
+    "coupler_supermodes_fd",
     "eim_neff",
     "fd_neff",
     "group_index_numeric",
@@ -143,6 +148,64 @@ def coupler_supermodes(
     n_core, n_clad = geom.indices(wavelength_m, temperature_k)
     return _supermodes_eim(
         _r(geom.width), _r(geom.height), _r(gap_m), _r(n_core), _r(n_clad), _r(wavelength_m), _r(resolution_m)
+    )
+
+
+@lru_cache(maxsize=256)
+def _supermodes_fd(
+    width: float, height: float, gap: float, n_core: float, n_clad: float, lam: float, h: float, pad: float
+) -> tuple[float, float]:
+    # 半域 x ∈ [0, gap/2 + width + pad]：核心佔 [gap/2, gap/2 + width] / half domain, core at x ∈ [g/2, g/2+w]
+    x_max = gap / 2 + width + pad
+    nx = max(16, round(x_max / h))
+    ny = max(8, round((height + 2 * pad) / h))
+    x, hx = cell_grid(0.0, x_max, nx)
+    y, hy = cell_grid(-(height / 2 + pad), height / 2 + pad, ny)
+    fx = _fill_fraction(np.concatenate([x - hx / 2, [x[-1] + hx / 2]]), gap / 2, gap / 2 + width)
+    fy = _fill_fraction(np.concatenate([y - hy / 2, [y[-1] + hy / 2]]), -height / 2, height / 2)
+    n_grid = np.sqrt(n_clad**2 + (n_core**2 - n_clad**2) * np.outer(fy, fx))
+    out = []
+    for sym in ("neumann", "dirichlet"):  # 偶、奇（主分量 E_x 對 x = 0）/ even, odd in E_x about x = 0
+        try:
+            out.append(solve_modes_2d(lam, x, y, n_grid, pol="TE", boundary_x_low=sym)[0].n_eff)
+        except PhysicsError as exc:
+            if sym == "dirichlet":
+                raise PhysicsError(
+                    "PHYS-E003", "耦合器沒有奇超模", "the coupler has no odd supermode"
+                ) from exc
+            raise
+    return out[0], out[1]
+
+
+def coupler_supermodes_fd(
+    geom: ChannelGeometry,
+    gap_m: float,
+    wavelength_m: float,
+    temperature_k: float | None = None,
+    resolution_m: float = 20e-9,
+    padding_m: float | None = None,
+) -> tuple[float, float]:
+    """L3：雙核心截面的 2D 半向量有限差分偶、奇超模 n_eff / even and odd supermode indices from the
+    2D semi-vectorial FD solve of the two-core cross-section (half domain with a symmetry plane).
+
+    Raises:
+        PhysicsError: PHYS-E004（gap ≤ 0）、PHYS-E003（沒有奇超模）。
+    """
+    if gap_m <= 0.0:
+        raise PhysicsError(
+            "PHYS-E004", f"耦合器 gap 必須為正（{gap_m}）", f"coupler gap must be positive ({gap_m})"
+        )
+    n_core, n_clad = geom.indices(wavelength_m, temperature_k)
+    pad = padding_m if padding_m is not None else 1.5 * wavelength_m
+    return _supermodes_fd(
+        _r(geom.width),
+        _r(geom.height),
+        _r(gap_m),
+        _r(n_core),
+        _r(n_clad),
+        _r(wavelength_m),
+        _r(resolution_m),
+        _r(pad),
     )
 
 

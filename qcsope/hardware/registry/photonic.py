@@ -309,6 +309,10 @@ _SPECS: list[ComponentSpec] = [
             "crystal_length": q("length", phys=POS, typ=(1e-4, 0.1)),
             "poling_period": q("length", phys=POS),
             "phase_matching": enum("type_0", "type_i", "type_ii"),
+            # 相位匹配溫度（準相位匹配的極化週期設計點；缺省為操作溫度）/ phase-matching temperature
+            "phase_matching_temperature": q("temperature", phys=NON_NEG, typ=(0.01, 500.0)),
+            # 雙折射晶體（BBO）的切角；缺省時解出完美相位匹配角 / birefringent cut angle (default: solved)
+            "cut_angle": q("angle"),
             "apodization": enum("none", "gaussian"),
             "filter_bandwidth": q("frequency", phys=POS),
             # L1：每脈衝平均對數 μ = κ · P_pump（單一 Schmidt 模式）[verify]

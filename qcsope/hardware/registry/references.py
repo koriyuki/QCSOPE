@@ -40,6 +40,12 @@ BIBLIOGRAPHY: Mapping[str, Reference] = {
     "Browne2005": _r("Browne & Rudolph, Phys. Rev. Lett. 95, 010501 (2005)"),
     "Ciddor1996": _r("Ciddor, Appl. Opt. 35, 1566 (1996)"),
     "Delfosse2021": _r("Delfosse & Nickerson, Quantum 5, 595 (2021)"),
+    # BBO 的 Sellmeier 與熱光係數（材料資料，非 §27.F）/ BBO dispersion and dn/dT (material data)
+    "Eimerl1987": _r(
+        "Eimerl, Davis, Velsko, Graham & Zalkin, J. Appl. Phys. 62, 1968 (1987)",
+        in_spec=False,
+        needs_verify=True,
+    ),
     "Ghosh1999": _r("Ghosh, Opt. Commun. 163, 95 (1999)", needs_verify=True),
     "Graffitti2018": _r("Graffitti et al., Optica 5, 514 (2018)", needs_verify=True),
     "Kiraz2004": _r("Kiraz, Atatüre & Imamoğlu, Phys. Rev. A 69, 032305 (2004)"),

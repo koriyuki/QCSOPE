@@ -3,7 +3,8 @@
 ::
 
     L1:     κ = κ0 · exp(−(gap − gap0)/d_decay) · (λ/λ0)^p        （擬合參數 / fit parameters）
-    L2/L3:  κ = (π/λ)(n_even − n_odd)                              （超模求解 / supermode solve）
+    L2/L3:  κ = (π/λ)(n_even − n_odd)       （L2：EIM + 1D FD 超模；L3：2D 半向量 FD 超模
+                                             L2: EIM + 1D FD supermodes; L3: 2D semi-vectorial FD）
     θ = κ L + θ_bend
     S_dc = t_dc · [[cos θ, i sin θ], [i sin θ, cos θ]]
 
@@ -25,7 +26,7 @@ from numpy.typing import NDArray
 from qcsope.errors import PhysicsError
 from qcsope.hardware.registry import ValidityDomain
 from qcsope.physics.base import ModeTransfer, ParamMap, PhysicalComponent, overrides_model
-from qcsope.physics.em.geometry import ChannelGeometry, coupler_supermodes
+from qcsope.physics.em.geometry import ChannelGeometry, coupler_supermodes, coupler_supermodes_fd
 from qcsope.physics.environment import EnvironmentSample
 
 __all__ = [
@@ -58,6 +59,11 @@ def _kappa_l2(geom: ChannelGeometry, gap: float, lam: float, temperature_k: floa
     return math.pi / lam * (n_even - n_odd)
 
 
+def _kappa_l3(geom: ChannelGeometry, gap: float, lam: float, temperature_k: float | None) -> float:
+    n_even, n_odd = coupler_supermodes_fd(geom, gap, lam, temperature_k)
+    return math.pi / lam * (n_even - n_odd)
+
+
 def coupler_fit_from_supermodes(geom: ChannelGeometry, gap0: float, wavelength0: float) -> CouplerFit:
     """以 L2 超模在 (gap0, λ0) 附近擬合 L1 參數 / fit L1 parameters from L2 supermodes near (gap0, λ0)."""
     dg = 0.05 * gap0
@@ -87,8 +93,8 @@ def coupler_theta(
     """耦合角 θ / coupling angle θ.
 
     Args:
-        fidelity: L0（θ = π/4）、L1（擬合）、L2/L3（超模）。L3 目前與 L2 使用相同的超模求解，
-            另加 2D 驗證於測試中 / L3 uses the same supermode solve as L2 for now.
+        fidelity: L0（θ = π/4）、L1（擬合）、L2（EIM 超模）、L3（雙核心截面的 2D 有限差分超模）/
+            L0, L1 (fit), L2 (EIM supermodes), L3 (2D FD supermodes of the two-core cross-section).
         nominal_gap_m: L1 自動擬合時的 gap0（預設為 gap_m 取到 10 nm）/ gap0 for the automatic L1
             fit (default: gap_m snapped to 10 nm).
     """
@@ -114,7 +120,8 @@ def coupler_theta(
                 f"{fidelity} 耦合器需要波導幾何（waveguide template）",
                 f"an {fidelity} coupler needs the waveguide geometry (waveguide template)",
             )
-        kappa = _kappa_l2(geometry, gap_m, wavelength_m, temperature_k)
+        solve = _kappa_l3 if fidelity == "L3" else _kappa_l2
+        kappa = solve(geometry, gap_m, wavelength_m, temperature_k)
     return kappa * length_m + bend_angle
 
 
@@ -179,8 +186,16 @@ class DirectionalCoupler(PhysicalComponent):
         ),
         "L3": ValidityDomain(
             ranges={"gap": (100e-9, 1.5e-6), "wavelength": (400e-9, 2.0e-6)},
-            assumptions_zh=("耦合模理論", "忽略彎曲段（θ_bend）以外的過渡區"),
-            assumptions_en=("coupled-mode theory", "transitions beyond θ_bend neglected"),
+            assumptions_zh=(
+                "耦合模理論",
+                "2D 半向量有限差分超模（quasi-TE）",
+                "忽略彎曲段（θ_bend）以外的過渡區",
+            ),
+            assumptions_en=(
+                "coupled-mode theory",
+                "2D semi-vectorial finite-difference supermodes (quasi-TE)",
+                "transitions beyond θ_bend neglected",
+            ),
             references=("Yariv1973",),
         ),
     }
