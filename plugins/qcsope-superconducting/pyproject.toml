@@ -16,10 +16,10 @@ dependencies = ["qcsope", "numpy>=2.0", "scipy>=1.13"]
 superconducting = "qcsope_superconducting.specs:component_plugin"
 
 [project.entry-points."qcsope.physics_models"]
-transmon_pair = "qcsope_superconducting.physics:pair_hamiltonian"
+superconducting = "qcsope_superconducting.physics:pair_hamiltonian"
 
 [project.entry-points."qcsope.path_generators"]
-superconducting = "qcsope_superconducting.compiler:compile_program"
+superconducting = "qcsope_superconducting.compiler:SuperconductingPathGenerator"
 
 [project.entry-points."qcsope.channel_extractors"]
 superconducting = "qcsope_superconducting.simulator:simulate"

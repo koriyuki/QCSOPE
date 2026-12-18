@@ -18,3 +18,6 @@ pip install -e plugins/qcsope-trapped-ion
 | `trapped_ion:debye_waller` | Lamb–Dicke 展開外的 Debye–Waller 因子 · Debye–Waller factor beyond Lamb–Dicke |
 | `trapped_ion:spontaneous_raman_scattering` | Raman 光束的自發散射 · spontaneous scattering from Raman beams |
 | `trapped_ion:detection_error` | 螢光偵測的泊松閾值錯誤 · Poisson-threshold detection error |
+| `trapped_ion:temperature_scaled_heating` | L2：加熱率隨電極溫度 (T/T_ref)^β 縮放 · L2 heating rate scaled with electrode temperature |
+| `trapped_ion:ac_stark_shift` | L2：Raman 光束的差分 AC Stark 位移 δ_AC = κΩ · L2 differential AC Stark shift |
+| `trapped_ion:depumping` | L2：偵測期間明態被泵到暗態 · L2 bright-state depumping during detection |

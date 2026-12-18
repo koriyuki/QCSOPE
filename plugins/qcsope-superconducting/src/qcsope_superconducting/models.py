@@ -24,6 +24,9 @@ __all__ = ["MODELS", "ControlLine", "FluxLine", "ReadoutResonator", "Transmon", 
 
 ComplexArray = NDArray[np.complex128]
 TWO_PI = 2.0 * math.pi
+#: Planck 常數 h（J·s）與 Boltzmann 常數 k_B（J/K），SI 2019 定義值 / exact SI 2019 values
+H_PLANCK = 6.626_070_15e-34
+K_BOLTZMANN = 1.380_649e-23
 
 
 def ladder(levels: int) -> ComplexArray:
@@ -37,10 +40,14 @@ class Transmon(PhysicalComponent):
     Hamiltonian（rad/s）：H = 2π[(α/2) n(n−1) + δ(t) n + (Ω_I(t)/2)(a + a†) + (Ω_Q(t)/2) i(a† − a)]，
     控制 ``detuning`` = δ、``drive_i`` = Ω_I、``drive_q`` = Ω_Q（Hz）。
     L1 加入 Lindblad 算符 √(1/T1) a 與 √(2/Tφ) n，1/Tφ = 1/T2 − 1/(2T1)。
+    L2 加入有限溫度熱浴：n_th = 1/(e^{hf/kT} − 1)，降／升算符 √(Γ1(1+n_th)) a、√(Γ1 n_th) a†，初始態為
+    Boltzmann 分布；T 取 ``effective_temperature``（若有），否則環境樣本的元件／晶片溫度。
+    L2 adds a finite-temperature bath (thermal up/down transitions and a Boltzmann initial state) at
+    ``effective_temperature`` if given, else the component / chip temperature of the environment sample.
     """
 
     type_name: ClassVar[str] = "transmon"
-    fidelity_levels: ClassVar[tuple[str, ...]] = ("L0", "L1")
+    fidelity_levels: ClassVar[tuple[str, ...]] = ("L0", "L1", "L2")
     effects_by_level: ClassVar[dict[str, tuple[str, ...]]] = {
         "L0": ("superconducting:leakage",),
         "L1": (
@@ -48,6 +55,13 @@ class Transmon(PhysicalComponent):
             "superconducting:energy_relaxation",
             "superconducting:pure_dephasing",
             "superconducting:flux_detuning",
+        ),
+        "L2": (
+            "superconducting:leakage",
+            "superconducting:energy_relaxation",
+            "superconducting:pure_dephasing",
+            "superconducting:flux_detuning",
+            "superconducting:thermal_excitation",
         ),
     }
     validity_domains: ClassVar[dict[str, ValidityDomain]] = {
@@ -60,8 +74,13 @@ class Transmon(PhysicalComponent):
             assumptions_zh=("馬可夫 T1/Tφ", "旋轉波近似"),
             neglected_effects=("thermal_crosstalk",),
         ),
+        "L2": ValidityDomain(
+            ranges={"temperature": (0.0, 0.3)},
+            assumptions_en=("Markovian T1/Tφ", "RWA", "thermal bath in equilibrium at one temperature"),
+            assumptions_zh=("馬可夫 T1/Tφ", "旋轉波近似", "單一溫度的平衡熱浴"),
+            neglected_effects=("thermal_crosstalk",),
+        ),
     }
-    failure_modes_: ClassVar[tuple[str, ...]] = ("energy_relaxation", "pure_dephasing")
 
     def levels(self, params: ParamMap) -> int:
         return round(self._get(params, "levels", 3.0))
@@ -95,17 +114,48 @@ class Transmon(PhysicalComponent):
         gphi = max((0.0 if math.isinf(t2) else 1.0 / t2) - 0.5 * g1, 0.0)
         return g1, gphi
 
+    def bath_temperature(self, params: ParamMap, env: EnvironmentSample) -> float:
+        """熱浴溫度（K）/ bath temperature."""
+        t_eff = self._opt(params, "effective_temperature")
+        return t_eff if t_eff is not None else self.temperature(params, env)
+
+    def thermal_occupation(self, params: ParamMap, env: EnvironmentSample) -> float:
+        """n_th = 1/(e^{hf/kT} − 1)；L0/L1 為 0 / zero below L2."""
+        if self.fidelity != "L2":
+            return 0.0
+        temp = self.bath_temperature(params, env)
+        if temp <= 0.0:
+            return 0.0
+        x = H_PLANCK * self.frequency_hz(params) / (K_BOLTZMANN * temp)
+        return 0.0 if x > 700.0 else 1.0 / math.expm1(x)
+
+    def thermal_populations(self, params: ParamMap, env: EnvironmentSample) -> tuple[float, ...]:
+        """初始能階分布：L2 為 Boltzmann（E_n = n h f + h α n(n−1)/2），否則 |0⟩ / initial level populations."""
+        d = self.levels(params)
+        if self.fidelity != "L2":
+            return (1.0,) + (0.0,) * (d - 1)
+        temp = self.bath_temperature(params, env)
+        if temp <= 0.0:
+            return (1.0,) + (0.0,) * (d - 1)
+        f, alpha = self.frequency_hz(params), self.anharmonicity_hz(params)
+        e = np.array([H_PLANCK * (k * f + 0.5 * alpha * k * (k - 1)) for k in range(d)])
+        w = np.exp(-(e - e[0]) / (K_BOLTZMANN * temp))
+        return tuple(float(x) for x in w / w.sum())
+
     def derive_dynamics(self, params: ParamMap, env: EnvironmentSample, wavelength_m: float) -> Hamiltonian:
-        del env, wavelength_m
+        del wavelength_m
         d = self.levels(params)
         a = ladder(d)
         n = a.conj().T @ a
         alpha = self.anharmonicity_hz(params)
         h0 = TWO_PI * 0.5 * alpha * (n @ n - n)
         g1, gphi = self.rates(params)
+        n_th = self.thermal_occupation(params, env)
         coll: list[ComplexArray] = []
         if g1 > 0:
-            coll.append(math.sqrt(g1) * a)
+            coll.append(math.sqrt(g1 * (1.0 + n_th)) * a)
+            if n_th > 0:
+                coll.append(math.sqrt(g1 * n_th) * a.conj().T)
         if gphi > 0:
             coll.append(math.sqrt(2.0 * gphi) * n)
         return Hamiltonian(

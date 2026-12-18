@@ -32,8 +32,28 @@ _SIGMA_Y = np.array([[0, -1j], [1j, 0]], dtype=np.complex128)
 _SIGMA_Z = np.array([[1, 0], [0, -1]], dtype=np.complex128)
 
 
+#: 適用假設的中文 / Chinese text of the validity assumptions
+_ZH = {
+    "closed two-level system": "封閉二能階系統",
+    "Markovian dephasing": "馬可夫失相",
+    "ground-state cooled": "冷卻到運動基態",
+    "centre-of-mass mode only": "只保留質心模",
+    "thermal state after cooling": "冷卻後的熱態",
+    "Markovian heating": "馬可夫加熱",
+    "heating rate scales as (T/T_ref)^β with the electrode temperature": "加熱率隨電極溫度以 (T/T_ref)^β 縮放",
+    "Lamb-Dicke regime": "Lamb–Dicke 區域",
+    "resolved sidebands": "可解析邊帶",
+    "off-resonant carrier neglected": "忽略非共振載波",
+    "differential AC Stark shift proportional to the Rabi frequency": "差分 AC Stark 位移與 Rabi 頻率成正比",
+    "ideal state discrimination": "理想的態判別",
+    "Poisson counts": "泊松計數",
+    "no depumping": "無去泵浦",
+    "single depumping channel to the dark state": "單一去泵浦通道（到暗態）",
+}
+
+
 def _dom(*en: str) -> ValidityDomain:
-    return ValidityDomain(assumptions_en=en, assumptions_zh=en)
+    return ValidityDomain(assumptions_en=en, assumptions_zh=tuple(_ZH[e] for e in en))
 
 
 def lamb_dicke(
@@ -57,7 +77,6 @@ class TrappedIon(PhysicalComponent):
         "L0": _dom("closed two-level system"),
         "L1": _dom("Markovian dephasing"),
     }
-    failure_modes_: ClassVar[tuple[str, ...]] = ("spin_dephasing",)
 
     def mass_kg(self) -> float:
         return MASS_AMU[self.settings.get("species", "171Yb+")] * AMU
@@ -83,22 +102,34 @@ class TrappedIon(PhysicalComponent):
 
 
 class IonTrap(PhysicalComponent):
-    """質心聲子模：H = 0（交互作用表象），L1 加熱 √ṅ a、√ṅ a†，初始熱態 n̄。
+    """質心聲子模：H = 0（交互作用表象），L1 加熱 √ṅ a、√ṅ a†，初始熱態 n̄；L2 的 ṅ 隨電極溫度縮放：
+    ṅ(T) = ṅ_ref (T/T_ref)^β（T 取環境樣本的元件溫度或晶片溫度，Brownnutt 2015）。
 
-    Centre-of-mass phonon mode in the interaction picture; L1 adds heating and a thermal initial state.
+    Centre-of-mass phonon mode in the interaction picture; L1 adds heating and a thermal initial state;
+    L2 scales the heating rate with the electrode temperature from the environment sample.
     """
 
     type_name: ClassVar[str] = "ion_trap"
-    fidelity_levels: ClassVar[tuple[str, ...]] = ("L0", "L1")
+    fidelity_levels: ClassVar[tuple[str, ...]] = ("L0", "L1", "L2")
     effects_by_level: ClassVar[dict[str, tuple[str, ...]]] = {
         "L0": (),
         "L1": ("trapped_ion:motional_heating", "trapped_ion:thermal_motion"),
+        "L2": (
+            "trapped_ion:motional_heating",
+            "trapped_ion:thermal_motion",
+            "trapped_ion:temperature_scaled_heating",
+        ),
     }
     validity_domains: ClassVar[dict[str, ValidityDomain]] = {
         "L0": _dom("ground-state cooled", "centre-of-mass mode only"),
         "L1": _dom("thermal state after cooling", "Markovian heating", "centre-of-mass mode only"),
+        "L2": _dom(
+            "thermal state after cooling",
+            "Markovian heating",
+            "heating rate scales as (T/T_ref)^β with the electrode temperature",
+            "centre-of-mass mode only",
+        ),
     }
-    failure_modes_: ClassVar[tuple[str, ...]] = ("motional_heating",)
 
     def cutoff(self, params: ParamMap) -> int:
         return round(self._get(params, "phonon_cutoff", 12.0))
@@ -106,8 +137,16 @@ class IonTrap(PhysicalComponent):
     def mean_phonons(self, params: ParamMap) -> float:
         return 0.0 if self.fidelity == "L0" else self._get(params, "mean_phonons", 0.0)
 
-    def heating_rate(self, params: ParamMap) -> float:
-        return 0.0 if self.fidelity == "L0" else self._get(params, "heating_rate", 0.0)
+    def heating_rate(self, params: ParamMap, env: EnvironmentSample | None = None) -> float:
+        """ṅ（quanta/s）；L2 依環境溫度縮放 / heating rate, temperature-scaled at L2."""
+        if self.fidelity == "L0":
+            return 0.0
+        rate = self._get(params, "heating_rate", 0.0)
+        if self.fidelity == "L2" and env is not None and rate > 0:
+            t_ref = self._get(params, "heating_reference_temperature", 300.0)
+            beta = self._get(params, "heating_temperature_exponent")
+            rate *= (self.temperature(params, env) / t_ref) ** beta
+        return rate
 
     def thermal_state(self, params: ParamMap) -> NDArray[np.float64]:
         """截斷的熱分布 p(n) / truncated thermal distribution."""
@@ -122,10 +161,10 @@ class IonTrap(PhysicalComponent):
         return np.asarray(p / p.sum())
 
     def derive_dynamics(self, params: ParamMap, env: EnvironmentSample, wavelength_m: float) -> Hamiltonian:
-        del env, wavelength_m
+        del wavelength_m
         d = self.cutoff(params)
         a = np.diag(np.sqrt(np.arange(1, d, dtype=np.float64)), 1).astype(np.complex128)
-        h = self.heating_rate(params)
+        h = self.heating_rate(params, env)
         coll = (math.sqrt(h) * a, math.sqrt(h) * a.conj().T) if h > 0 else ()
         return Hamiltonian(
             (d,), (self.id,), np.zeros((d, d), dtype=np.complex128), {}, coll, "interaction picture"
@@ -133,18 +172,37 @@ class IonTrap(PhysicalComponent):
 
 
 class RamanLaser(PhysicalComponent):
-    """Raman 光束對：Rabi 頻率上限、Lamb–Dicke 參數與自發散射率 / Raman beam pair."""
+    """Raman 光束對：Rabi 頻率上限、Lamb–Dicke 參數與自發散射率；L2 加入差分 AC Stark 位移
+    δ_AC = κ Ω（κ = ``light_shift_per_rabi``，Ozeri 2007），光束開啟時作用在被照射的離子上。
+
+    Raman beam pair; L2 adds the differential AC Stark shift δ_AC = κ Ω on the illuminated ions while a
+    beam is on.
+    """
 
     type_name: ClassVar[str] = "raman_laser"
-    fidelity_levels: ClassVar[tuple[str, ...]] = ("L0", "L1")
+    fidelity_levels: ClassVar[tuple[str, ...]] = ("L0", "L1", "L2")
     effects_by_level: ClassVar[dict[str, tuple[str, ...]]] = {
         "L0": (),
         "L1": ("trapped_ion:debye_waller", "trapped_ion:spontaneous_raman_scattering"),
+        "L2": (
+            "trapped_ion:debye_waller",
+            "trapped_ion:spontaneous_raman_scattering",
+            "trapped_ion:ac_stark_shift",
+        ),
     }
     validity_domains: ClassVar[dict[str, ValidityDomain]] = {
         "L0": _dom("Lamb-Dicke regime", "resolved sidebands"),
         "L1": _dom("resolved sidebands", "off-resonant carrier neglected"),
+        "L2": _dom(
+            "resolved sidebands",
+            "off-resonant carrier neglected",
+            "differential AC Stark shift proportional to the Rabi frequency",
+        ),
     }
+
+    def light_shift_ratio(self, params: ParamMap) -> float:
+        """κ = δ_AC / Ω；L0/L1 為 0 / zero below L2."""
+        return self._get(params, "light_shift_per_rabi") if self.fidelity == "L2" else 0.0
 
     def eta(self, params: ParamMap, mass_kg: float, mode_hz: float, n_ions: int) -> float:
         return lamb_dicke(
@@ -170,25 +228,41 @@ class FluorescenceDetector(PhysicalComponent):
     """螢光偵測：泊松計數與閾值 / Poisson counts and a threshold."""
 
     type_name: ClassVar[str] = "fluorescence_detector"
-    fidelity_levels: ClassVar[tuple[str, ...]] = ("L0", "L1")
+    fidelity_levels: ClassVar[tuple[str, ...]] = ("L0", "L1", "L2")
     effects_by_level: ClassVar[dict[str, tuple[str, ...]]] = {
         "L0": (),
         "L1": ("trapped_ion:detection_error",),
+        "L2": ("trapped_ion:detection_error", "trapped_ion:depumping"),
     }
     validity_domains: ClassVar[dict[str, ValidityDomain]] = {
         "L0": _dom("ideal state discrimination"),
         "L1": _dom("Poisson counts", "no depumping"),
+        "L2": _dom("Poisson counts", "single depumping channel to the dark state"),
     }
 
     def assignment(self, params: ParamMap, scattering_rate: float) -> tuple[float, float]:
-        """(P(讀 1 | 暗態 0), P(讀 0 | 明態 1)) / assignment errors."""
+        """(P(讀 1 | 暗態 0), P(讀 0 | 明態 1)) / assignment errors.
+
+        L2：明態在時刻 s ~ γ e^{−γ s} 被泵到暗態後只剩暗計數，計數為 Poisson(η_c R s + μ_d)，
+        對 s 以 Gauss–Legendre 求積 / at L2 the bright ion is depumped at s ~ γ e^{−γs}, after which only
+        dark counts accrue; the mixture over s is integrated by Gauss–Legendre quadrature.
+        """
         if self.fidelity == "L0":
             return 0.0, 0.0
         t = self._get(params, "detection_time")
         mu_d = self._get(params, "dark_count_rate", 0.0) * t
-        mu_b = self._get(params, "collection_efficiency") * scattering_rate * t + mu_d
+        rate_b = self._get(params, "collection_efficiency") * scattering_rate
         k = round(self._get(params, "threshold", 1.0))
-        return float(poisson.sf(k - 1, mu_d)) if mu_d > 0 else 0.0, float(poisson.cdf(k - 1, mu_b))
+        e_dark = float(poisson.sf(k - 1, mu_d)) if mu_d > 0 else 0.0
+        e_bright = float(poisson.cdf(k - 1, rate_b * t + mu_d))
+        gamma = self._get(params, "depumping_rate", 0.0) if self.fidelity == "L2" else 0.0
+        if gamma > 0:
+            x, w = np.polynomial.legendre.leggauss(64)
+            s = 0.5 * t * (x + 1.0)
+            dens = gamma * np.exp(-gamma * s) * 0.5 * t
+            early = float(np.sum(w * dens * poisson.cdf(k - 1, rate_b * s + mu_d)))
+            e_bright = math.exp(-gamma * t) * e_bright + early
+        return e_dark, e_bright
 
     def derive_dynamics(self, params: ParamMap, env: EnvironmentSample, wavelength_m: float) -> Hamiltonian:
         del params, env, wavelength_m

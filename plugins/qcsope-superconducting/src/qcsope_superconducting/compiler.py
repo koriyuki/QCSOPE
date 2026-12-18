@@ -16,6 +16,7 @@ Superconducting path generator (spec §5.5 ``qcsope.path_generators``, §10.6).
 from __future__ import annotations
 
 import math
+from collections.abc import Iterator
 from dataclasses import dataclass
 from typing import Any
 
@@ -24,14 +25,26 @@ from numpy.typing import NDArray
 from scipy.optimize import least_squares
 
 from qcsope.compiler.angles import Rotation
-from qcsope.compiler.dialects import ArchitectureProgram, DialectPIR
-from qcsope.compiler.linear_optics import lower_gate_model
+from qcsope.compiler.dialects import ArchitecturePathGenerator, ArchitectureProgram, DialectPIR
+from qcsope.compiler.gate_model import lower_rotation_cz
+from qcsope.compiler.paths import ZERO_COST, CandidatePath, CostVector, select_path
 from qcsope.errors import CompileError
 from qcsope.frontend import LogicalIR
 from qcsope.hardware import RealizedDevice
-from qcsope_superconducting.physics import Pulse, TransmonSystem, build_system, gaussian, propagator
+from qcsope.physics.env_model import EnvironmentModel
+from qcsope.physics.models import physics_model
+from qcsope_superconducting.physics import Pulse, TransmonSystem, gaussian, propagator
 
-__all__ = ["CZCalibration", "PulseCalibration", "calibrate_cz", "calibrate_pulse", "compile_program"]
+__all__ = [
+    "CZCalibration",
+    "CompileSettings",
+    "NativeOp",
+    "PulseCalibration",
+    "SCCompileContext",
+    "SuperconductingPathGenerator",
+    "calibrate_cz",
+    "calibrate_pulse",
+]
 
 ComplexArray = NDArray[np.complex128]
 TWO_PI = 2.0 * math.pi
@@ -81,6 +94,7 @@ class CZCalibration:
     z_other: float
     infidelity: float
     leakage: float
+    resonance: str = "20"
 
     @property
     def duration_s(self) -> float:
@@ -155,8 +169,19 @@ def _pair_comp(sub: TransmonSystem) -> list[int]:
     return [0, 1, d1, d1 + 1]
 
 
-def calibrate_cz(system: TransmonSystem, pair: tuple[str, str], settings: CompileSettings) -> CZCalibration:
+def calibrate_cz(
+    system: TransmonSystem,
+    pair: tuple[str, str],
+    settings: CompileSettings,
+    tunable: str | None = None,
+    resonance: str = "20",
+) -> CZCalibration:
     """以已知模型校正 flux-pulse CZ / calibrate the flux-pulse CZ with the known model.
+
+    Args:
+        tunable: 以磁通調頻的 qubit；None = 第一個有磁通線的 / the flux-tuned qubit.
+        resonance: ``"20"``：|11⟩ ↔ |20⟩（f_t + α_t = f_o）；``"02"``：|11⟩ ↔ |02⟩（f_t = f_o + α_o）。
+            兩者是不同的物理路徑（磁通振幅不同、漏能到不同的 qubit）/ two different physical paths.
 
     Raises:
         CompileError: COMP-E020，沒有可調 qubit、耦合器或共振點超出調頻範圍 / no tunable qubit, no
@@ -166,21 +191,24 @@ def calibrate_cz(system: TransmonSystem, pair: tuple[str, str], settings: Compil
     cands = [q for q in (a, b) if system.qubits[system.index(q)].flux_line is not None]
     if not cands:
         raise CompileError("COMP-E020", f"{a}、{b} 都沒有磁通線", f"neither {a} nor {b} has a flux line")
-    tun = cands[0]
+    if tunable is not None and tunable not in cands:
+        raise CompileError("COMP-E020", f"{tunable} 沒有磁通線", f"{tunable} has no flux line")
+    tun = tunable if tunable is not None else cands[0]
     other = b if tun == a else a
     sub = _subsystem(system, (tun, other))
     if not sub.couplers:
         raise CompileError("COMP-E020", f"{a} 與 {b} 之間沒有耦合器", f"no coupler between {a} and {b}")
     cid, _, _, g_max, _ = sub.couplers[0]
     qt, qo = sub.qubits
-    f_target = qo.idle_hz - qt.anharmonicity_hz  # |11⟩ ↔ |20⟩：f_t + α_t = f_o
+    # |11⟩ ↔ |20⟩：f_t + α_t = f_o；|11⟩ ↔ |02⟩：f_t = f_o + α_o
+    f_target = qo.idle_hz - qt.anharmonicity_hz if resonance == "20" else qo.idle_hz + qo.anharmonicity_hz
     try:
         flux0 = qt.model.flux_for_frequency(qt.params, f_target)
     except ValueError as exc:
         raise CompileError(
             "COMP-E020",
-            f"{tun} 無法調到 {f_target:.6g} Hz 的 |11⟩–|20⟩ 共振",
-            f"{tun} cannot reach the |11⟩–|20⟩ resonance at {f_target:.6g} Hz",
+            f"{tun} 無法調到 {f_target:.6g} Hz 的 |11⟩–|{resonance}⟩ 共振",
+            f"{tun} cannot reach the |11⟩–|{resonance}⟩ resonance at {f_target:.6g} Hz",
         ) from exc
     if abs(flux0) > qt.max_flux + 1e-12:
         raise CompileError(
@@ -238,6 +266,7 @@ def calibrate_cz(system: TransmonSystem, pair: tuple[str, str], settings: Compil
         z_o,
         1.0 - fid,
         max(leak, 0.0),
+        resonance,
     )
 
 
@@ -250,42 +279,60 @@ def _cached(key: tuple[Any, ...], fn: Any) -> Any:
     return _CACHE[key]
 
 
-def compile_program(ir: LogicalIR, known: RealizedDevice, options: Any = None) -> ArchitectureProgram:
-    """``qcsope.path_generators`` entry point / the superconducting path generator.
+@dataclass(frozen=True)
+class NativeOp:
+    """超導的原生邏輯操作 / a native logical op of the transmon device.
 
-    Raises:
-        CompileError: COMP-E030（qubit 不足）、COMP-E020（CZ 無法實現）、COMP-E020（量測後的操作等）。
+    Attributes:
+        index: 同種操作中的序號 / position among ops of its kind.
+        kind: ``rotation``（一個 qubit 的旋轉段）或 ``cz`` / a rotation segment or a CZ.
+        qubits: 邏輯 qubit / logical qubits.
+        rotation: ``rotation`` 的目標旋轉 / the target rotation.
     """
-    del options
-    settings = CompileSettings()
-    system = build_system(known)
-    nq = len(system.qubits)
-    if ir.n_qubits > nq:
-        raise CompileError(
-            "COMP-E030",
-            f"電路需要 {ir.n_qubits} 個 qubit，裝置只有 {nq} 個",
-            f"the circuit needs {ir.n_qubits} qubits, the device has {nq}",
-        )
-    lir, segments, czs, measured = lower_gate_model(ir)
-    qids = [system.qubits[k].id for k in range(ir.n_qubits)]
-    frames = [0.0] * ir.n_qubits
-    t = 0.0
-    instr: list[dict[str, Any]] = []
-    diags: list[str] = []
-    h = known.hash()
-    worst_1q, worst_cz = 0.0, 0.0
 
-    def emit_segment(seg: tuple[Rotation, ...]) -> None:
-        nonlocal t, worst_1q
-        longest = 0.0
-        for k, w in enumerate(seg):
-            al, be, ga = w.normalized().euler_zyz()
+    index: int
+    kind: str
+    qubits: tuple[int, ...]
+    rotation: Rotation | None = None
+
+
+@dataclass(frozen=True)
+class SCCompileContext:
+    """編譯上下文（已知模型）/ compile context (known model)."""
+
+    system: TransmonSystem
+    qids: tuple[str, ...]
+    settings: CompileSettings
+    device_hash: str
+
+
+class SuperconductingPathGenerator(ArchitecturePathGenerator):
+    """``qcsope.path_generators`` entry point：超導路徑產生器（spec §5.5、§10.6）。
+
+    候選路徑 / candidate paths:
+
+    * 旋轉：一個 DRAG 脈衝；β = 0 時只更新虛擬 Z 框架 / one DRAG pulse, or a virtual-Z update.
+    * CZ：每個有磁通線的 qubit × 兩種共振（|11⟩ ↔ |20⟩ 或 |11⟩ ↔ |02⟩）；各自以已知模型校正
+      （殘餘不保真度、漏能、時長），依 ``CompileOptions.optimization_objective`` 選擇；調不到的共振
+      不列為候選 / every flux-tunable qubit × both resonances, each calibrated with the known model
+      and chosen by the compile objective; unreachable resonances are not candidates.
+    """
+
+    architecture = "superconducting"
+
+    def candidates(self, op: NativeOp, ctx: SCCompileContext) -> Iterator[CandidatePath]:
+        system = ctx.system
+        h = ctx.device_hash
+        if op.kind == "rotation":
+            assert op.rotation is not None
+            (k,) = op.qubits
+            qid = ctx.qids[k]
+            _, be, _ = op.rotation.normalized().euler_zyz()
             if abs(be) < 1e-12:
-                frames[k] += al + ga
-                continue
+                yield CandidatePath(f"virtual_z:{qid}", op.index, ("virtual_z",), (), (), ZERO_COST)
+                return
             cal = _cached(
-                ("1q", h, qids[k], round(be, 12)),
-                lambda q=qids[k], b=be: calibrate_pulse(system, q, b, settings),
+                ("1q", h, qid, round(be, 12)), lambda: calibrate_pulse(system, qid, be, ctx.settings)
             )
             q = system.qubits[k]
             if cal.amplitude_hz > q.max_rabi_hz + 1e-6:
@@ -294,6 +341,94 @@ def compile_program(ir: LogicalIR, known: RealizedDevice, options: Any = None) -
                     f"{q.id} 需要 {cal.amplitude_hz:.4g} Hz 的 Rabi 頻率，超過控制線上限",
                     f"{q.id} needs a {cal.amplitude_hz:.4g} Hz Rabi frequency, above the control-line limit",
                 )
+            cost = CostVector.of(cal.infidelity, 0.0, 0.0, 0.0, cal.duration_s, {"drag_pulses": 1}, False)
+            yield CandidatePath(f"drag:{qid}", op.index, ("drag_pulse",), (qid,), (), cost, cal)
+            return
+        i, j = op.qubits
+        pair = (ctx.qids[i], ctx.qids[j])
+        tunables = [q for q in pair if system.qubits[system.index(q)].flux_line is not None]
+        errors: list[CompileError] = []
+        found = False
+        for tun in tunables:
+            for res in ("20", "02"):
+                try:
+                    cz = _cached(
+                        ("cz", h, pair, tun, res),
+                        lambda t=tun, r=res: calibrate_cz(system, pair, ctx.settings, tunable=t, resonance=r),
+                    )
+                except CompileError as exc:
+                    errors.append(exc)
+                    continue
+                found = True
+                cost = CostVector.of(cz.infidelity, 0.0, 0.0, 0.0, cz.duration_s, {"cz_gates": 1}, False)
+                yield CandidatePath(
+                    f"cz_{res}:{tun}",
+                    op.index,
+                    ("flux_pulse", "coupler_pulse"),
+                    (tun, cz.coupler),
+                    (),
+                    cost,
+                    cz,
+                )
+        if not found:
+            if errors:
+                raise errors[0]
+            # 沒有磁通線：讓 calibrate_cz 報出原因 / no flux line: let calibrate_cz report why
+            calibrate_cz(system, pair, ctx.settings)
+
+    def compile(self, ir: LogicalIR, known: RealizedDevice, options: Any = None) -> ArchitectureProgram:
+        """以已知模型編譯 / compile against the known model.
+
+        Raises:
+            CompileError: COMP-E030（qubit 不足）、COMP-E020（CZ 無法實現、量測後的操作等）、COMP-E060
+                （沒有滿足 ``options`` 限制的路徑）。
+        """
+        return _compile(self, ir, known, options)
+
+
+def _compile(
+    gen: SuperconductingPathGenerator, ir: LogicalIR, known: RealizedDevice, options: Any
+) -> ArchitectureProgram:
+    settings = CompileSettings()
+    env = EnvironmentModel.from_device(known).nominal()
+    system = physics_model("superconducting")(known, env)
+    nq = len(system.qubits)
+    if ir.n_qubits > nq:
+        raise CompileError(
+            "COMP-E030",
+            f"電路需要 {ir.n_qubits} 個 qubit，裝置只有 {nq} 個",
+            f"the circuit needs {ir.n_qubits} qubits, the device has {nq}",
+        )
+    g = lower_rotation_cz(ir, route="superconducting gate-model")
+    lir, segments, czs, measured = g.ir, g.segments, g.czs, g.measured
+    qids = tuple(system.qubits[k].id for k in range(ir.n_qubits))
+    ctx = SCCompileContext(system, qids, settings, known.hash())
+    frames = [0.0] * ir.n_qubits
+    t = 0.0
+    instr: list[dict[str, Any]] = []
+    diags: list[str] = []
+    paths: list[dict[str, Any]] = []
+    worst_1q, worst_cz = 0.0, 0.0
+    n_rot = 0
+
+    def choose(op: NativeOp) -> CandidatePath:
+        chosen, rejected = select_path(list(gen.candidates(op, ctx)), options)
+        paths.append(
+            {"kind": op.kind, "op": op.index, "path": chosen.id, "rejected": [[p.id, r] for p, r in rejected]}
+        )
+        return chosen
+
+    def emit_segment(seg: tuple[Rotation, ...]) -> None:
+        nonlocal t, worst_1q, n_rot
+        longest = 0.0
+        for k, w in enumerate(seg):
+            path = choose(NativeOp(n_rot, "rotation", (k,), w))
+            n_rot += 1
+            al, _, ga = w.normalized().euler_zyz()
+            if path.choice is None:
+                frames[k] += al + ga
+                continue
+            cal: PulseCalibration = path.choice
             phase = (math.pi / 2.0 - ga - frames[k]) % TWO_PI
             frames[k] += al + ga
             instr.append(
@@ -318,8 +453,7 @@ def compile_program(ir: LogicalIR, known: RealizedDevice, options: Any = None) -
         emit_segment(seg)
         if s < len(czs):
             i, j = czs[s]
-            pair = (qids[i], qids[j])
-            cal = _cached(("cz", h, pair), lambda p=pair: calibrate_cz(system, p, settings))
+            cal: CZCalibration = choose(NativeOp(s, "cz", (i, j))).choice
             ti, tj = (i, j) if cal.tunable == qids[i] else (j, i)
             instr.append(
                 {
@@ -385,4 +519,5 @@ def compile_program(ir: LogicalIR, known: RealizedDevice, options: Any = None) -
         DialectPIR("superconducting", doc),
         tuple(diags),
         {"n_cz": len(czs), "frames": ",".join(f"{f:.6f}" for f in frames)},
+        {"paths": paths},
     )

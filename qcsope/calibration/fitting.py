@@ -23,10 +23,12 @@ from scipy.optimize import least_squares
 
 from qcsope.errors import QCSOPEError
 
-__all__ = ["CountFit", "FitError", "fit_counts", "multinomial_fit"]
+__all__ = ["POOL_MIN_EXPECTED", "CountFit", "FitError", "fit_counts", "multinomial_fit", "pooled_pearson"]
 
 Model = Callable[[NDArray[np.float64]], NDArray[np.float64]]
 _P_FLOOR = 1e-12
+# Cochran：期望計數低於 5 的格子合併後才計入 χ² / cells expected below 5 are pooled before the χ² test
+POOL_MIN_EXPECTED = 5.0
 
 
 class FitError(QCSOPEError):
@@ -146,6 +148,38 @@ def fit_counts(
     return _finish(names, x, expected, w, chi2, k.size - x.size)
 
 
+def pooled_pearson(k: NDArray[np.float64], mu: NDArray[np.float64], groups: int = 1) -> tuple[float, int]:
+    """合併小期望格子後的 Pearson χ² 與格子數 / Pearson χ² after pooling small cells, and the cell count.
+
+    期望值 < 1 的格子使 Pearson 統計量遠離 χ²_ν（多數時候貢獻約為期望值，偶爾極大）。
+    每組內把期望最小的格子依序合併，直到合併格 ≥ ``POOL_MIN_EXPECTED``；合併後的格子數決定自由度。
+    Cells with expected counts below one push Pearson's statistic far from χ²_ν (usually they add about
+    their expectation, occasionally a huge term). Within each group the smallest cells are merged in
+    order until the pooled cell reaches ``POOL_MIN_EXPECTED``; the pooled cell count sets the dof.
+    """
+    k = np.asarray(k, dtype=float)
+    mu = np.asarray(mu, dtype=float)
+    if k.size % groups:
+        raise ValueError("cells do not split evenly into groups")
+    chi2 = 0.0
+    cells = 0
+    for kg, mg in zip(np.split(k, groups), np.split(mu, groups), strict=True):
+        order = np.argsort(mg)
+        kk, mm = list(kg[order]), list(mg[order])
+        while len(mm) > 1 and mm[0] < POOL_MIN_EXPECTED:
+            m0, k0 = mm.pop(0), kk.pop(0)
+            mm[0] += m0
+            kk[0] += k0
+            j = 0
+            while j + 1 < len(mm) and mm[j] > mm[j + 1]:
+                mm[j], mm[j + 1], kk[j], kk[j + 1] = mm[j + 1], mm[j], kk[j + 1], kk[j]
+                j += 1
+        a, b = np.asarray(kk), np.asarray(mm)
+        chi2 += float(np.sum((a - b) ** 2 / b))
+        cells += len(mm)
+    return chi2, cells
+
+
 def multinomial_fit(
     names: Sequence[str],
     cells: Model,
@@ -176,9 +210,9 @@ def multinomial_fit(
         raise FitError("CAL-E001", f"擬合失敗：{sol.message}", f"fit failed: {sol.message}")
     x = np.asarray(sol.x, dtype=float)
     w = 1.0 / np.sqrt(n_total * np.clip(cells(x), _P_FLOOR, 1.0))
-    chi2 = float(np.sum(resid(x) ** 2))
 
     def expected(theta: NDArray[np.float64]) -> NDArray[np.float64]:
         return np.asarray(n_total * np.clip(cells(theta), _P_FLOOR, 1.0))
 
-    return _finish(names, x, expected, w, chi2, k.size - groups - x.size)
+    chi2, n_cells = pooled_pearson(k, expected(x), groups)
+    return _finish(names, x, expected, w, chi2, n_cells - groups - x.size)

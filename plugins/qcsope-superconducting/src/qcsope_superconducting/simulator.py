@@ -17,15 +17,15 @@ from qcsope.channels.extractors import ProgramOutcome
 from qcsope.compiler.dialects import ArchitectureProgram
 from qcsope.hardware import RealizedDevice
 from qcsope.physics.environment import EnvironmentSample
-from qcsope_superconducting.physics import Pulse, build_system, evolve
+from qcsope.physics.models import build_component, physics_model
+from qcsope_superconducting.physics import Pulse, evolve
 
 __all__ = ["simulate"]
 
 
 def simulate(program: ArchitectureProgram, rd: RealizedDevice, env: EnvironmentSample) -> ProgramOutcome:
     """``qcsope.channel_extractors`` entry point."""
-    del env
-    system = build_system(rd)
+    system = physics_model("superconducting")(rd, env)
     doc = program.physical_ir.doc
     pulses = [
         Pulse(float(i["t_s"]), float(i["duration_s"]), i) for i in doc["instructions"] if i["op"] != "measure"
@@ -34,9 +34,7 @@ def simulate(program: ArchitectureProgram, rd: RealizedDevice, env: EnvironmentS
     t_end = max((p.end for p in pulses), default=0.0)
     t_meas = min((float(m["t_s"]) for m in meas), default=t_end)
     open_system = any(q.gamma1 > 0 or q.gamma_phi > 0 for q in system.qubits)
-    rho = np.zeros((system.dim, system.dim), dtype=np.complex128)
-    rho[0, 0] = 1.0
-    rho = evolve(system, rho, pulses, 0.0, max(t_end, t_meas), open_system)
+    rho = evolve(system, system.initial_state(), pulses, 0.0, max(t_end, t_meas), open_system)
     diag = np.clip(np.real(np.diag(rho)), 0.0, None)
     diag = diag / diag.sum()
     # 每個 qubit 的讀出：能階 ≥ 1 判為激發態（|2⟩ 讀成 1）/ level ≥ 1 reads as excited
@@ -69,8 +67,6 @@ def simulate(program: ArchitectureProgram, rd: RealizedDevice, env: EnvironmentS
     for cid in rd.device.components:
         comp = rd.device.components[cid]
         if comp.type in ("transmon", "tunable_coupler", "readout_resonator"):
-            from qcsope.physics.models import build_component
-
             effects.update(build_component(rd, cid).effects_included())
     details: dict[str, Any] = {"duration_s": float(doc["metadata"].get("duration_s", t_end))}
     return ProgramOutcome(

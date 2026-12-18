@@ -23,6 +23,7 @@ from numpy.typing import NDArray
 
 from qcsope.engines.lindblad import evolve_density, evolve_unitary
 from qcsope.hardware import RealizedDevice
+from qcsope.physics.env_model import EnvironmentModel
 from qcsope.physics.environment import EnvironmentSample
 from qcsope.physics.models import build_component, component_params
 from qcsope_superconducting.models import ReadoutResonator, Transmon, TunableCoupler, ladder
@@ -62,6 +63,9 @@ class QubitInfo:
     assignment: tuple[float, float]
     model: Transmon
     params: Mapping[str, Any]
+    #: L2 熱占據數 n_th 與初始能階分布 / L2 thermal occupation and initial level populations
+    n_thermal: float = 0.0
+    populations: tuple[float, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -124,10 +128,22 @@ class TransmonSystem:
         out: list[ComplexArray] = []
         for k, q in enumerate(self.qubits):
             if q.gamma1 > 0:
-                out.append(math.sqrt(q.gamma1) * self.lowering[k])
+                out.append(math.sqrt(q.gamma1 * (1.0 + q.n_thermal)) * self.lowering[k])
+                if q.n_thermal > 0:
+                    out.append(math.sqrt(q.gamma1 * q.n_thermal) * self.lowering[k].conj().T)
             if q.gamma_phi > 0:
                 out.append(math.sqrt(2.0 * q.gamma_phi) * self.number[k])
         return tuple(out)
+
+    def initial_state(self) -> ComplexArray:
+        """各 transmon 的初始能階分布之張量積（L0/L1：|0…0⟩；L2：Boltzmann）/ initial density matrix."""
+        rho: ComplexArray = np.ones((1, 1), dtype=np.complex128)
+        for q in self.qubits:
+            pops = q.populations or (1.0,) + (0.0,) * (q.levels - 1)
+            rho = np.asarray(
+                np.kron(rho, np.diag(np.asarray(pops, dtype=np.complex128))), dtype=np.complex128
+            )
+        return rho
 
     def drive_ops(self, k: int) -> tuple[ComplexArray, ComplexArray]:
         """(a + a†, i(a† − a)) 於 qubit k / the two drive quadratures on qubit k."""
@@ -176,8 +192,13 @@ def _ports_from(rd: RealizedDevice, port: str) -> list[str]:
     return [c.dst.split(".", 1)[0] for c in rd.device.connections if c.src == port]
 
 
-def build_system(rd: RealizedDevice) -> TransmonSystem:
-    """由裝置建立系統模型 / build the system model from a device."""
+def build_system(rd: RealizedDevice, env: EnvironmentSample | None = None) -> TransmonSystem:
+    """由裝置與環境樣本建立系統模型 / build the system model from a device and an environment sample.
+
+    ``env`` 為 None 時用裝置環境的名義值 / ``env`` None means the device environment's nominal values.
+    """
+    if env is None:
+        env = EnvironmentModel.from_device(rd).nominal()
     comps = rd.device.components
     qubits: list[QubitInfo] = []
     for cid, comp in comps.items():
@@ -215,6 +236,8 @@ def build_system(rd: RealizedDevice) -> TransmonSystem:
                 assign,
                 model,
                 p,
+                model.thermal_occupation(p, env),
+                model.thermal_populations(p, env),
             )
         )
     sys_ = TransmonSystem(tuple(qubits), ())
@@ -361,6 +384,9 @@ def propagator(system: TransmonSystem, pulses: Sequence[Pulse], t0: float, t1: f
 
 
 def pair_hamiltonian(rd: RealizedDevice, env: EnvironmentSample | None = None) -> TransmonSystem:
-    """``qcsope.physics_models`` entry point：裝置的 transmon 系統模型 / the device's transmon system."""
-    del env
-    return build_system(rd)
+    """``qcsope.physics_models`` entry point：裝置在環境樣本下的 transmon 系統模型。
+
+    The device's transmon system model under an environment sample (the compiler and the channel
+    extractor both obtain the system through this entry point).
+    """
+    return build_system(rd, env)

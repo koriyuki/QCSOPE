@@ -37,6 +37,8 @@ components:
       heating_rate: {value: 100, unit: Hz}        # [verify] ṅ（quanta/s）/ quanta per second
       mean_phonons: 0.05                          # [verify] 邊帶冷卻後 / after sideband cooling
       phonon_cutoff: 8
+      heating_reference_temperature: {value: 300, unit: K}   # ṅ 在此溫度量得 / ṅ measured at this temperature
+      heating_temperature_exponent: 1.5           # [verify] L2：ṅ ∝ T^β（Brownnutt 2015 的量級）/ order of Brownnutt 2015
     fabrication:
       axial_frequency: {distribution: normal, sigma: 2, unit: kHz}
   - id: laser
@@ -47,6 +49,7 @@ components:
       max_rabi_frequency: {value: 500, unit: kHz}
       beam_angle: {value: 180, unit: deg}         # 反向光束 / counter-propagating
       scattering_per_rabi_cycle: 1e-6             # [verify] Ozeri 2007 量級 / order of Ozeri 2007
+      light_shift_per_rabi: 0.01                  # [verify] L2 差分 AC Stark δ_AC/Ω / differential light shift
   - id: pmt0
     type: fluorescence_detector
     fidelity: L1
@@ -55,6 +58,7 @@ components:
       detection_time: {value: 200, unit: us}
       dark_count_rate: {value: 50, unit: Hz}
       threshold: 2
+      depumping_rate: {value: 100, unit: Hz}      # [verify] L2 明態去泵浦 / bright-state depumping
   - id: pmt1
     type: fluorescence_detector
     fidelity: L1
@@ -69,3 +73,5 @@ connections:
 presets:
   ideal: {"*.fidelity": L0}
   literature_2026: {}
+  # L2 模型（溫度縮放加熱、AC Stark 位移、偵測去泵浦）/ the L2 models
+  l2: {"trap.fidelity": L2, "laser.fidelity": L2, "pmt0.fidelity": L2, "pmt1.fidelity": L2}

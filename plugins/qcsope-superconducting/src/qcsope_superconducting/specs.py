@@ -27,6 +27,7 @@ EFFECTS: tuple[str, ...] = (
     "superconducting:readout_assignment_error",
     "superconducting:readout_relaxation",
     "superconducting:flux_detuning",
+    "superconducting:thermal_excitation",
 )
 
 
@@ -72,12 +73,13 @@ def _spec(
     calibration: dict[str, FieldSpec] | None = None,
     runtime: dict[str, FieldSpec] | None = None,
     validity: ValidityDomain | None = None,
+    levels: tuple[str, ...] = ("L0", "L1"),
 ) -> ComponentSpec:
     return ComponentSpec(
         type_name=name,
         architecture="superconducting",
         ports=tuple(PortSpec(n, k) for n, k in ports),  # type: ignore[arg-type]
-        fidelity_levels=("L0", "L1"),
+        fidelity_levels=levels,
         design_fields=design,
         fabrication_fields=fabrication or {},
         instance_fields={},
@@ -108,15 +110,18 @@ SPECS: tuple[ComponentSpec, ...] = (
             "t1": _q("time", phys=_POS, typ=(1e-6, 1e-3)),
             "t2": _q("time", phys=_POS, typ=(1e-6, 1e-3)),
             "levels": _int(phys=(3, 6)),
+            "effective_temperature": _q("temperature", phys=_POS, typ=(0.01, 0.1)),
         },
         "Transmon：分流電容的約瑟夫森接面，非簡諧（Duffing）振子 H = ω n + (α/2) n(n−1)；SQUID 磁通調頻 "
-        "ω(Φ) = (ω_max − α)√|cos πΦ/Φ0| + α。",
+        "ω(Φ) = (ω_max − α)√|cos πΦ/Φ0| + α。L2 與溫度 T 的熱浴交換能量（n_th = 1/(e^{hf/kT} − 1)）。",
         "Transmon: a capacitively shunted Josephson junction, an anharmonic (Duffing) oscillator "
-        "H = ω n + (α/2) n(n−1); SQUID flux tuning ω(Φ) = (ω_max − α)√|cos πΦ/Φ0| + α.",
+        "H = ω n + (α/2) n(n−1); SQUID flux tuning ω(Φ) = (ω_max − α)√|cos πΦ/Φ0| + α. L2 exchanges "
+        "energy with a thermal bath at T (n_th = 1/(e^{hf/kT} − 1)).",
         ("Koch2007", "Krantz2019"),
         ("No charge dispersion; only the lowest `levels` levels; RWA drive.",),
         "qcsope_superconducting.models:Transmon",
         fabrication={"max_frequency": _dev("frequency", "max_frequency")},
+        levels=("L0", "L1", "L2"),
         calibration={
             "max_frequency": _q("frequency", phys=_POS),
             "anharmonicity": _q("frequency", phys=(-5e9, 0.0)),

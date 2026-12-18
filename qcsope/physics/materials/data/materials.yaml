@@ -9,6 +9,9 @@
 SiO2:
   description: fused silica
   reference: Malitson1965
+  # 本徵 Rayleigh 散射 α_R = A / λ⁴（dB/km，λ 以 µm）；A ≈ 0.8（Agrawal 2010 §2.5）[verify]
+  # intrinsic Rayleigh scattering α_R = A / λ⁴ (dB/km, λ in µm); A ≈ 0.8 (Agrawal 2010 §2.5) [verify]
+  rayleigh_db_km_um4: 0.8
   axes:
     iso:
       form: sellmeier

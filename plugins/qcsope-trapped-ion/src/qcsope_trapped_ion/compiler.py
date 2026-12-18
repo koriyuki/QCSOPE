@@ -16,6 +16,7 @@ Trapped-ion path generator (spec §5.5 ``qcsope.path_generators``, §10.6).
 from __future__ import annotations
 
 import math
+from collections.abc import Iterator
 from dataclasses import dataclass
 from typing import Any
 
@@ -24,14 +25,25 @@ from numpy.typing import NDArray
 from scipy.optimize import least_squares
 
 from qcsope.compiler.angles import Rotation
-from qcsope.compiler.dialects import ArchitectureProgram, DialectPIR
-from qcsope.compiler.linear_optics import lower_gate_model
+from qcsope.compiler.dialects import ArchitecturePathGenerator, ArchitectureProgram, DialectPIR
+from qcsope.compiler.gate_model import lower_rotation_cz
+from qcsope.compiler.paths import CandidatePath, CostVector, select_path
 from qcsope.errors import CompileError
 from qcsope.frontend import LogicalIR
 from qcsope.hardware import RealizedDevice
-from qcsope_trapped_ion.physics import IonSystem, Pulse, build_system, propagator
+from qcsope.physics.env_model import EnvironmentModel
+from qcsope.physics.models import physics_model
+from qcsope_trapped_ion.physics import IonSystem, Pulse, propagator
 
-__all__ = ["CompileSettings", "MSCalibration", "calibrate_ms", "compile_program", "cz_basis_change"]
+__all__ = [
+    "CompileSettings",
+    "IonCompileContext",
+    "MSCalibration",
+    "NativeOp",
+    "TrappedIonPathGenerator",
+    "calibrate_ms",
+    "cz_basis_change",
+]
 
 ComplexArray = NDArray[np.complex128]
 TWO_PI = 2.0 * math.pi
@@ -93,6 +105,7 @@ def _pair_system(system: IonSystem, pair: tuple[str, str]) -> IonSystem:
         False,
         system.laser,
         tuple(system.detect_time_s[k] for k in idx) if system.detect_time_s else (),
+        system.light_shift_per_rabi,
     )
 
 
@@ -106,10 +119,16 @@ def _xx_target(sign: int) -> ComplexArray:
     )
 
 
-def calibrate_ms(system: IonSystem, pair: tuple[str, str], settings: CompileSettings) -> MSCalibration:
+def calibrate_ms(
+    system: IonSystem, pair: tuple[str, str], settings: CompileSettings, detuning_sign: int = 1
+) -> MSCalibration:
     """以已知模型校正 MS 閘的失諧 δ 與閘時間 τ（Ω 固定）/ calibrate the MS detuning and duration.
 
-    起點：ηΩ = δ/2、τ = 1/δ（一個相空間迴路，條件相位 π/4）/ start from ηΩ = δ/2, τ = 1/δ.
+    起點：ηΩ = |δ|/2、τ = 1/|δ|（一個相空間迴路，條件相位 π/4）。``detuning_sign`` 選擇雙色光場對
+    邊帶的失諧方向（δ > 0 或 δ < 0），兩者是不同的物理路徑：XX 相位的符號相反、非共振載波項不同。
+    Start from ηΩ = |δ|/2, τ = 1/|δ|. ``detuning_sign`` picks the side of the sidebands the
+    bichromatic field is detuned to; the two are different physical paths (opposite XX phase,
+    different off-resonant carrier terms).
 
     Raises:
         CompileError: COMP-E020，Lamb–Dicke 參數為 0 / zero Lamb–Dicke parameter.
@@ -153,7 +172,7 @@ def calibrate_ms(system: IonSystem, pair: tuple[str, str], settings: CompileSett
 
         return resid
 
-    x0 = np.array([1.0, 1.0])
+    x0 = np.array([float(detuning_sign), float(detuning_sign)])
     blk0 = block(x0)
     sign = max((1, -1), key=lambda s: abs(np.trace(_xx_target(s).conj().T @ blk0)))
     sol = least_squares(resid_for(sign), x0, xtol=1e-13, ftol=1e-13, gtol=1e-13, max_nfev=200)
@@ -167,32 +186,118 @@ def calibrate_ms(system: IonSystem, pair: tuple[str, str], settings: CompileSett
 _CACHE: dict[tuple[Any, ...], Any] = {}
 
 
-def compile_program(ir: LogicalIR, known: RealizedDevice, options: Any = None) -> ArchitectureProgram:
-    """``qcsope.path_generators`` entry point / the trapped-ion path generator.
+@dataclass(frozen=True)
+class NativeOp:
+    """離子阱的原生邏輯操作 / a native logical op of the ion trap.
 
-    Raises:
-        CompileError: COMP-E030（離子不足）、COMP-E020（MS 無法實現、沒有偵測器）、COMP-E020。
+    Attributes:
+        index: 在原生操作序列中的位置 / position in the native-op sequence.
+        kind: ``rotation``（一個 qubit 的旋轉段）或 ``cz`` / a rotation segment or a CZ.
+        qubits: 邏輯 qubit / logical qubits.
+        rotation: ``rotation`` 的目標旋轉 / the target rotation.
     """
-    del options
+
+    index: int
+    kind: str
+    qubits: tuple[int, ...]
+    rotation: Rotation | None = None
+
+
+@dataclass(frozen=True)
+class IonCompileContext:
+    """編譯上下文（已知模型）/ compile context (known model)."""
+
+    system: IonSystem
+    qids: tuple[str, ...]
+    settings: CompileSettings
+    device_hash: str
+
+
+class TrappedIonPathGenerator(ArchitecturePathGenerator):
+    """``qcsope.path_generators`` entry point：離子阱路徑產生器（spec §5.5、§10.6）。
+
+    候選路徑 / candidate paths:
+
+    * 旋轉：一個 Raman 載波脈衝；β = 0 時只更新虛擬 Z 框架 / one Raman carrier pulse, or a virtual-Z
+      frame update when β = 0.
+    * CZ：MS 閘的雙色光場失諧在藍側（δ > 0）或紅側（δ < 0）；各自以已知模型校正，依
+      ``CompileOptions.optimization_objective`` 選擇 / the MS bichromatic detuning on either side,
+      each calibrated with the known model, chosen by the compile objective.
+    """
+
+    architecture = "trapped_ion"
+
+    def candidates(self, op: NativeOp, ctx: IonCompileContext) -> Iterator[CandidatePath]:
+        system = ctx.system
+        if op.kind == "rotation":
+            assert op.rotation is not None
+            (k,) = op.qubits
+            _, be, _ = op.rotation.normalized().euler_zyz()
+            if abs(be) < 1e-12:
+                cost = CostVector.of(0.0, 0.0, 0.0, 0.0, 0.0, {}, False)
+                yield CandidatePath(f"virtual_z:{ctx.qids[k]}", op.index, ("virtual_z",), (), (), cost)
+                return
+            rabi = ctx.settings.carrier_fraction * system.max_rabi_hz
+            dur = be / (TWO_PI * rabi)
+            cost = CostVector.of(0.0, 0.0, 0.0, 0.0, dur, {"raman_pulses": 1}, False)
+            yield CandidatePath(
+                f"raman:{ctx.qids[k]}", op.index, ("raman_pulse",), (ctx.qids[k], system.laser), (), cost
+            )
+            return
+        i, j = op.qubits
+        pair = (ctx.qids[i], ctx.qids[j])
+        for sign in (1, -1):
+            key = ("ms", ctx.device_hash, pair, sign)
+            if key not in _CACHE:
+                _CACHE[key] = calibrate_ms(system, pair, ctx.settings, detuning_sign=sign)
+            cal: MSCalibration = _CACHE[key]
+            cost = CostVector.of(cal.infidelity, 0.0, 0.0, 0.0, cal.duration_s, {"ms_gates": 1}, False)
+            side = "blue" if sign > 0 else "red"
+            yield CandidatePath(
+                f"ms_{side}:{pair[0]}-{pair[1]}", op.index, ("ms_gate",), (*pair, system.laser), (), cost, cal
+            )
+
+    def compile(self, ir: LogicalIR, known: RealizedDevice, options: Any = None) -> ArchitectureProgram:
+        """以已知模型編譯 / compile against the known model.
+
+        Raises:
+            CompileError: COMP-E030（離子不足）、COMP-E020（MS 無法實現、沒有偵測器）、COMP-E060（沒有
+                滿足 ``options`` 限制的路徑）。
+        """
+        return _compile(self, ir, known, options)
+
+
+def _compile(
+    gen: TrappedIonPathGenerator, ir: LogicalIR, known: RealizedDevice, options: Any
+) -> ArchitectureProgram:
     settings = CompileSettings()
-    system = build_system(known)
+    env = EnvironmentModel.from_device(known).nominal()
+    system = physics_model("trapped_ion")(known, env)
     if ir.n_qubits > system.n:
         raise CompileError(
             "COMP-E030",
             f"電路需要 {ir.n_qubits} 個 qubit，裝置只有 {system.n} 個離子",
             f"the circuit needs {ir.n_qubits} qubits, the device has {system.n} ions",
         )
-    lir, segments, czs, measured = lower_gate_model(ir)
-    qids = list(system.ions[: ir.n_qubits])
-    h = known.hash()
+    g = lower_rotation_cz(ir, route="trapped-ion gate-model")
+    lir, czs, measured = g.ir, g.czs, g.measured
+    qids = tuple(system.ions[: ir.n_qubits])
+    ctx = IonCompileContext(system, qids, settings, known.hash())
+    paths: list[dict[str, Any]] = []
+    n_op = 0
+
+    def choose(op: NativeOp) -> CandidatePath:
+        chosen, rejected = select_path(list(gen.candidates(op, ctx)), options)
+        paths.append(
+            {"kind": op.kind, "op": op.index, "path": chosen.id, "rejected": [[p.id, r] for p, r in rejected]}
+        )
+        return chosen
+
     cals: list[MSCalibration] = []
-    for i, j in czs:
-        key = ("ms", h, qids[i], qids[j])
-        if key not in _CACHE:
-            _CACHE[key] = calibrate_ms(system, (qids[i], qids[j]), settings)
-        cals.append(_CACHE[key])
+    for s, (i, j) in enumerate(czs):
+        cals.append(choose(NativeOp(s, "cz", (i, j))).choice)
     # 把 MS 前後的基底變換併入旋轉段 / fold the basis changes into the rotation segments
-    segs = [list(s) for s in segments]
+    segs = [list(seg) for seg in g.segments]
     for s, ((i, j), cal) in enumerate(zip(czs, cals, strict=True)):
         (pre_i, pre_j), (post_i, post_j) = cz_basis_change(cal.sign)
         segs[s][i] = segs[s][i].then(pre_i)
@@ -205,14 +310,16 @@ def compile_program(ir: LogicalIR, known: RealizedDevice, options: Any = None) -
     instr: list[dict[str, Any]] = []
 
     def emit_segment(seg: list[Rotation]) -> None:
-        nonlocal t
+        nonlocal t, n_op
         longest = 0.0
         for k, w in enumerate(seg):
-            al, be, ga = w.normalized().euler_zyz()
-            if abs(be) < 1e-12:
+            path = choose(NativeOp(n_op, "rotation", (k,), w))
+            n_op += 1
+            al, _be, ga = w.normalized().euler_zyz()
+            if path.primitives == ("virtual_z",):
                 frames[k] += al + ga
                 continue
-            dur = be / (TWO_PI * rabi)
+            dur = path.cost.duration_s
             instr.append(
                 {
                     "t_s": t,
@@ -296,4 +403,5 @@ def compile_program(ir: LogicalIR, known: RealizedDevice, options: Any = None) -
         DialectPIR("trapped_ion", doc),
         tuple(diags),
         {"n_ms": len(czs), "frames": ",".join(f"{f:.6f}" for f in frames)},
+        {"paths": paths},
     )

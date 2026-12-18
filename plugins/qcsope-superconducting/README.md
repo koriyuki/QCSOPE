@@ -24,3 +24,4 @@ print(vb.compile(bell).physical_ir.dumps())   # superconducting PIR dialect
 | `superconducting:readout_assignment_error` | 有限 SNR 造成的讀出指派錯誤 · assignment error from finite SNR |
 | `superconducting:readout_relaxation` | 讀出期間的 T1 弛豫 · relaxation during readout |
 | `superconducting:flux_detuning` | 磁通偏移造成的頻率失諧 · frequency detuning from flux offset |
+| `superconducting:thermal_excitation` | L2：溫度 T 熱浴的熱激發（n_th = 1/(e^{hf/kT} − 1)）與 Boltzmann 初態 · L2 thermal excitation from a bath at T |

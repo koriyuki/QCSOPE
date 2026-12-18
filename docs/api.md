@@ -165,6 +165,7 @@ Compiler (spec §10): circuit → Physical IR. Single-qubit circuits take the di
 
 子模組 / submodules:
 
+- `qcsope.compiler.analytic_cost` — P4.5 成本的 L1 解析層（spec §10.6 ``cost_model_tier="analytic"``，§4.1 L1 列）。
 - `qcsope.compiler.angles` — 單 qubit 旋轉的角度代數（四元數），供 P2 分解使用（spec §10.3）。
 - `qcsope.compiler.clifford_t` — P2 的 Clifford+T 目標（spec §10.1「{J(α), CZ, Z-measure, X-measure} 或 {Clifford + T}」）。
 - `qcsope.compiler.compile` — 編譯管線（spec §10.1）的 CP3 版本：單 qubit 電路 → Physical IR。
@@ -172,6 +173,7 @@ Compiler (spec §10): circuit → Physical IR. Single-qubit circuits take the di
 - `qcsope.compiler.dialects` — PIR 方言與架構專屬路徑產生器（spec §5.5、§10.6、§11；CP15）。
 - `qcsope.compiler.entry` — 頂層 ``compile()``（spec §10.1）：依 ``CompileOptions`` 與裝置選擇路線，回傳保留所有中間 IR 的程式。
 - `qcsope.compiler.fusion` — P4：fusion 網路——以 GHZ-3 資源態與 type-II fusion 建構 MBQC 圖態（spec §10.5）。
+- `qcsope.compiler.gate_model` — 閘模型降階（架構中立）：旋轉段 + CZ 序列 + 末端量測。
 - `qcsope.compiler.layout` — 找出裝置上單一 qubit 的物理實作（P4.5 的 CP3 子集）。
 - `qcsope.compiler.linear_optics` — 閘模型線性光學路線：Ralph postselected CZ（spec §10.1 ``entangling_route = "postselected_cz"``，CP14）。
 - `qcsope.compiler.logical_route` — ``CompileOptions.qec`` 路線：邏輯程式（spec §10.1、§15）。
@@ -179,6 +181,7 @@ Compiler (spec §10): circuit → Physical IR. Single-qubit circuits take the di
 - `qcsope.compiler.modules` — FBQC 模組清單與模組 instrument（spec §10.5–§10.8）/ FBQC module inventory and module instruments.
 - `qcsope.compiler.native` — P2 分解：LogicalIR → MBQC 原生指令集 {J(α), CZ, Z 量測}（spec §10.3）。
 - `qcsope.compiler.passes` — 編譯 pass 的共同介面（spec §10.1）/ the common compiler-pass interface (spec §10.1).
+- `qcsope.compiler.paths` — 架構中立的路徑搜尋介面（spec §10.6）：成本向量、候選路徑、路徑產生器與硬限制。
 - `qcsope.compiler.pattern` — P3：MBQC 量測圖樣（Danos–Kashefi–Panangaden measurement calculus，spec §10.4）。
 - `qcsope.compiler.pir` — Physical IR（spec §11）：虛擬與真實後端共用的低階程式。
 - `qcsope.compiler.plan` — P4.5：物理路徑搜尋與成本模型（spec §10.6）/ P4.5: physical path search and cost model.

@@ -16,12 +16,14 @@ from __future__ import annotations
 
 import hashlib
 import json
+from abc import abstractmethod
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from typing import Any
 
 import jsonschema
 
+from qcsope.compiler.paths import PathGenerator
 from qcsope.compiler.pir import pir_schema
 from qcsope.errors import CompileError, PIRError
 from qcsope.frontend import LogicalIR
@@ -32,6 +34,7 @@ from qcsope.provenance.trace import ProvenanceTrace
 __all__ = [
     "PATH_GENERATORS",
     "PIR_DIALECTS",
+    "ArchitecturePathGenerator",
     "ArchitectureProgram",
     "DialectPIR",
     "PIRDialect",
@@ -149,8 +152,28 @@ PIR_DIALECTS: dict[str, PIRDialect] = {
     )
 }
 
-#: 架構 → 路徑產生器 (LogicalIR, 已知模型, options) → ArchitectureProgram / architecture → path generator
-PATH_GENERATORS: dict[str, Callable[..., ArchitectureProgram]] = {}
+
+class ArchitecturePathGenerator(PathGenerator):
+    """plugin 架構的路徑產生器（spec §5.5 ``qcsope.path_generators``、§10.6）。
+
+    Path generator of a plug-in architecture. :meth:`candidates` lists the candidate physical paths of
+    one native operation (§10.6); :meth:`compile` lowers a whole LogicalIR, choosing one candidate
+    per operation with :func:`~qcsope.compiler.paths.select_path`, and returns the dialect PIR.
+    """
+
+    #: QHDL ``device.architecture``
+    architecture: str = ""
+
+    @abstractmethod
+    def compile(self, ir: LogicalIR, known: RealizedDevice, options: Any = None) -> ArchitectureProgram:
+        """以控制系統的已知模型編譯 / compile against the control system's known model."""
+
+    def __call__(self, ir: LogicalIR, known: RealizedDevice, options: Any = None) -> ArchitectureProgram:
+        return self.compile(ir, known, options)
+
+
+#: 架構 → 路徑產生器 / architecture → path generator
+PATH_GENERATORS: dict[str, ArchitecturePathGenerator] = {}
 _LOADED = False
 
 
@@ -164,8 +187,13 @@ def load_dialect_plugins() -> None:
         if not isinstance(d, PIRDialect):
             raise TypeError(f"qcsope.pir_dialects:{name} must be a PIRDialect / 須為 PIRDialect")
         PIR_DIALECTS.setdefault(d.name, d)
-    for name, fn in plugin_objects("qcsope.path_generators").items():
-        PATH_GENERATORS.setdefault(name, fn)
+    for name, obj in plugin_objects("qcsope.path_generators").items():
+        gen = obj() if isinstance(obj, type) and issubclass(obj, ArchitecturePathGenerator) else obj
+        if not isinstance(gen, ArchitecturePathGenerator):
+            raise TypeError(
+                f"qcsope.path_generators:{name} must be an ArchitecturePathGenerator / 須為 ArchitecturePathGenerator"
+            )
+        PATH_GENERATORS.setdefault(name, gen)
     _LOADED = True
 
 
@@ -182,7 +210,7 @@ def pir_dialect(name: str) -> PIRDialect:
     return PIR_DIALECTS[name]
 
 
-def path_generator(architecture: str) -> Callable[..., ArchitectureProgram]:
+def path_generator(architecture: str) -> ArchitecturePathGenerator:
     """架構的路徑產生器 / the path generator of an architecture.
 
     Raises:

@@ -25,9 +25,9 @@ PLUGINS = {
     "superconducting": (
         "qcsope_superconducting",
         ROOT / "devices/superconducting/sc_minimal.qhdl.yaml",
-        "transmon_pair",
+        "superconducting",
     ),
-    "trapped_ion": ("qcsope_trapped_ion", ROOT / "devices/trapped_ion/ion_minimal.qhdl.yaml", "ion_chain"),
+    "trapped_ion": ("qcsope_trapped_ion", ROOT / "devices/trapped_ion/ion_minimal.qhdl.yaml", "trapped_ion"),
 }
 
 

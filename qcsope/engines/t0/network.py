@@ -29,8 +29,14 @@ from qcsope.physics import (
 )
 from qcsope.physics.base import C_LIGHT, ComponentAction, DetectorPOVM, ModeTransfer, SourceEmission
 from qcsope.physics.components.fiber import FiberDelayLine
+from qcsope.physics.materials import get_material
 
-__all__ = ["NetworkBuilder", "PortMode", "mode_label"]
+__all__ = ["FIBER_CONNECTIONS", "NetworkBuilder", "PortMode", "mode_label"]
+
+#: overrides 中代表所有光纖連線的鍵（連線不是元件；noise budget 的 ``delay_loss`` 以此理想化其損耗）/
+#: the overrides key standing for every fiber connection (connections are not components; the noise
+#: budget's ``delay_loss`` group idealizes their loss through it)
+FIBER_CONNECTIONS = "@fiber_connections"
 
 _MAX_DEPTH = 256
 
@@ -131,15 +137,37 @@ class NetworkBuilder:
 
     # -- propagation -----------------------------------------------------------------------------
     def _medium_factor(self, src_cid: str, length: float | None, medium: str | None) -> tuple[complex, float]:
+        """連線介質的振幅與群延遲 / amplitude and group delay of a connection medium.
+
+        光纖連線：群延遲 n_g L / c 在每個精度層級都存在（時序是物理事實）；L1 以上另有傳播相位與
+        熔融石英的本徵 Rayleigh 散射損耗 α = A/λ⁴（連線沒有自己的損耗參數）。
+        Fiber connections: the group delay n_g L / c exists at every fidelity level; above L0 they add
+        the propagation phase and the intrinsic Rayleigh loss of fused silica (connections carry no
+        loss parameter of their own).
+        """
         if length is None or medium in (None, "electrical"):
             return 1.0 + 0j, 0.0
-        if self.rd.device.components[src_cid].fidelity == "L0":
-            return 1.0 + 0j, length / C_LIGHT
         if medium == "fiber":
             fiber = FiberDelayLine(f"{src_cid}->fiber", "L1")
-            p = {"length": ResolvedParam("fiber.length", length, None, "design", "connection")}
+            silica = get_material("SiO2")
+            p = {
+                "length": ResolvedParam("fiber.length", length, None, "design", "connection"),
+                "loss": ResolvedParam(
+                    "fiber.loss",
+                    self.overrides.get(FIBER_CONNECTIONS, {}).get(
+                        "loss", silica.rayleigh_attenuation(self.wavelength_m)
+                    ),
+                    None,
+                    "design",
+                    "SiO2 Rayleigh",
+                ),
+            }
             act = fiber.derive_dynamics(p, self.env, self.wavelength_m)
+            if self.rd.device.components[src_cid].fidelity == "L0":
+                return 1.0 + 0j, act.group_delay_s[0]
             return complex(act.matrix[0, 0]), act.group_delay_s[0]
+        if self.rd.device.components[src_cid].fidelity == "L0":
+            return 1.0 + 0j, length / C_LIGHT
         phase = 2.0 * math.pi * length / self.wavelength_m
         return complex(np.exp(1j * phase)), length / C_LIGHT
 

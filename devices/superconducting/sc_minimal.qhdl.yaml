@@ -27,6 +27,7 @@ components:
       t1: {value: 50, unit: us}        # [verify]
       t2: {value: 40, unit: us}        # [verify]
       levels: 3
+      effective_temperature: {value: 50, unit: mK}   # [verify] L2 熱浴（Jin 2015 量級）/ L2 bath
     fabrication:
       max_frequency: {distribution: normal, sigma: 20, unit: MHz}   # 接面電阻分散 [verify] / junction spread
   - id: q1
@@ -39,6 +40,7 @@ components:
       t1: {value: 60, unit: us}        # [verify]
       t2: {value: 50, unit: us}        # [verify]
       levels: 3
+      effective_temperature: {value: 50, unit: mK}   # [verify] L2 熱浴（Jin 2015 量級）/ L2 bath
   - id: c01
     type: tunable_coupler
     fidelity: L1
@@ -90,3 +92,5 @@ connections:
 presets:
   ideal: {"*.fidelity": L0}
   literature_2026: {}
+  # L2 transmon（有限溫度熱浴）/ L2 transmons (finite-temperature bath)
+  l2: {"q0.fidelity": L2, "q1.fidelity": L2}

@@ -53,7 +53,9 @@ from qcsope.physics.sources.qd_master import (
     solve_cavity_filtered_pulse,
     solve_cross_polarized_v,
     solve_pulsed_two_level,
+    solve_two_photon_biexciton,
 )
+from qcsope.provenance.vocabulary import check_effects
 
 __all__ = [
     "DEFAULT_CRYO_TEMPERATURE_K",
@@ -138,6 +140,45 @@ def _cavity_peak(key: _CavityKey) -> float:
                 correlations=False,
             ).emission_probability
         )
+    )
+
+
+_BiexcitonKey = tuple[float, float, float, float, float]
+
+
+@lru_cache(maxsize=64)
+def _biexciton_peak(key: _BiexcitonKey) -> float:
+    """雙光子激發的工作點：X 光子數的第一個 Rabi 峰（面積大於 π，因為是二階躍遷）/ working point of
+    two-photon excitation: the first Rabi maximum of the X-photon number (beyond π: second order)."""
+    tau_x, tau_xx, e_b, fwhm, deph = key
+    return first_rabi_peak(
+        lambda a: (
+            solve_two_photon_biexciton(
+                exciton_lifetime_s=tau_x,
+                biexciton_lifetime_s=tau_xx,
+                binding_energy=e_b,
+                pulse_area=a,
+                pulse_fwhm_s=fwhm,
+                pure_dephasing_rate=deph,
+                n_fine=200,
+                n_coarse=300,
+            ).emission_probability
+        ),
+        0.5,
+        8.0 * math.pi,
+    )
+
+
+@lru_cache(maxsize=256)
+def _l2_biexciton(key: _BiexcitonKey, area: float) -> QDMasterResult:
+    tau_x, tau_xx, e_b, fwhm, deph = key
+    return solve_two_photon_biexciton(
+        exciton_lifetime_s=tau_x,
+        biexciton_lifetime_s=tau_xx,
+        binding_energy=e_b,
+        pulse_area=area,
+        pulse_fwhm_s=fwhm,
+        pure_dephasing_rate=deph,
     )
 
 
@@ -248,13 +289,13 @@ class QuantumDotSource(PhysicalComponent):
             assumptions_zh=(
                 "高斯脈衝激發：共振二能階、交叉偏振 V 系統（精細結構分裂）或腔中二能階的失諧腔濾波脈衝",
                 "Markov 純去相位；失諧方案另含激發誘導去相位 A T Ω²",
-                "無雙激子",
+                "雙光子激發：基態–激子–雙激子三能階，偵測激子光子",
             ),
             assumptions_en=(
                 "Gaussian-pulse excitation: resonant two-level system, cross-polarized V system (fine-structure"
                 " splitting), or a detuned cavity-filtered pulse on a two-level system in a cavity",
                 "Markovian pure dephasing; the detuned scheme adds excitation-induced dephasing A T Ω²",
-                "no biexciton",
+                "two-photon excitation: the ground–exciton–biexciton ladder, detecting the exciton photon",
             ),
             references=("Kiraz2004", "Fischer2016", "Tomm2021", "Somaschi2016"),
         ),
@@ -325,6 +366,8 @@ class QuantumDotSource(PhysicalComponent):
         * ``cross_polarized_resonant``：V 系統，``emission_probability`` = 偵測偏振的 p_X。
         * ``cavity_filtered_detuned``：腔中二能階；未給 ``excitation.pulse_area`` 時取第一個 Rabi 峰
           （論文的工作點），泵浦漂移 f 使面積乘 √f。
+        * ``two_photon``：三能階 G–X–XX（雙激子，spec §7.10 L2）；未給面積時取 X 光子的第一個 Rabi 峰，
+          泵浦漂移使面積乘 √f / the G–X–XX ladder; without an area, the first Rabi peak of the X photon.
         * 其他：共振二能階 / otherwise the resonant two-level system.
         """
         tau = self._get(params, "radiative_lifetime")
@@ -345,6 +388,19 @@ class QuantumDotSource(PhysicalComponent):
                 t_p,
                 deph,
             )
+        if scheme == "two_photon":
+            bkey: _BiexcitonKey = (
+                tau,
+                self._get(params, "biexciton_lifetime"),
+                two_pi * self._get(params, "biexciton_binding_energy"),
+                t_p,
+                deph,
+            )
+            if self._opt(params, "excitation.pulse_area") is None:
+                f = env.scalar(f"{self.id}.pump_power_factor", 1.0)
+                area = _biexciton_peak(bkey) * math.sqrt(max(f, 0.0))
+            assert area is not None
+            return _l2_biexciton(bkey, area)
         if scheme == "cavity_filtered_detuned":
             key: _CavityKey = (
                 two_pi * self._get(params, "cavity.coupling_g"),
@@ -363,6 +419,27 @@ class QuantumDotSource(PhysicalComponent):
                 area = _cavity_peak(key) * math.sqrt(max(f, 0.0))
             return _l2_cavity(key, area)
         return _l2(tau, deph, math.pi if area is None else area, t_p)
+
+    def _cascade_lifetime(self, params: ParamMap) -> float | None:
+        """雙光子激發時的雙激子壽命（其他方案為 None）/ biexciton lifetime under two-photon excitation."""
+        if self.scheme() != "two_photon":
+            return None
+        return self._opt(params, "biexciton_lifetime")
+
+    def effects_included(self) -> tuple[str, ...]:
+        """依設定加入的效應：雙激子串聯的時間抖動、遠端量子點的調諧殘差 / effects added by the
+        configuration: the cascade's timing jitter and the remote-dot tuning residual (spec §7.10)."""
+        out = list(super().effects_included())
+        if self.fidelity in ("L1", "L2"):
+            try:
+                params = self.parameters()
+            except PhysicsError:  # 未綁定裝置：只有層級的效應 / unbound: the level's effects only
+                return tuple(out)
+            if self._cascade_lifetime(params) is not None and "timing_jitter" not in out:
+                out.append("timing_jitter")
+            if (self._opt(params, "stark_tuning_residual") or 0.0) > 0.0:
+                out.append("remote_source_mismatch")
+        return check_effects(out)
 
     def _chain(self, params: ParamMap) -> float:
         eta = 1.0
@@ -406,6 +483,10 @@ class QuantumDotSource(PhysicalComponent):
         else:
             p_exc = 1.0 if area is None else math.sin(area / 2.0) ** 2
             m_zpl = gamma / (gamma + 2.0 * g_star + 2.0 * g_sd)
+            tau_xx = self._cascade_lifetime(params)
+            if tau_xx is not None:
+                # 雙激子串聯的發射時間抖動：M × γ_XX/(γ_XX + γ_X)（Simon & Poizat 2005）/ cascade jitter
+                m_zpl *= tau / (tau + tau_xx)
         g2 = min(g2_qd + 2.0 * leak, 1.0)
         eta = p_exc * self._chain(params)
         filtered = self.settings.get("psb_filter", "false") == "true"
@@ -525,7 +606,8 @@ class QuantumDotSource(PhysicalComponent):
             "indistinguishability": p.indistinguishability,
             "zpl_fraction": p.zpl_fraction,
             "linewidth_hz": (p.gamma + 2.0 * p.pure_dephasing) / (2.0 * math.pi),
-            "frequency_offset_hz": env.scalar(f"{self.id}.frequency_offset", 0.0),
+            "frequency_offset_hz": env.scalar(f"{self.id}.frequency_offset", 0.0)
+            + env.scalar(f"{self.id}.tuning_offset", 0.0),
             "center_frequency_hz": self.center_frequency(params, lam),
         }
         return SourceEmission(

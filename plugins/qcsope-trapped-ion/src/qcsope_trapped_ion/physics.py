@@ -27,6 +27,7 @@ from scipy.linalg import expm
 
 from qcsope.engines.lindblad import evolve_density, evolve_unitary
 from qcsope.hardware import RealizedDevice
+from qcsope.physics.env_model import EnvironmentModel
 from qcsope.physics.environment import EnvironmentSample
 from qcsope.physics.models import build_component, component_params
 from qcsope_trapped_ion.models import FluorescenceDetector, IonTrap, RamanLaser, TrappedIon
@@ -70,6 +71,8 @@ class IonSystem:
     scatter_on: bool
     laser: str = ""
     detect_time_s: tuple[float, ...] = ()
+    #: L2 差分 AC Stark 位移 δ_AC / Ω / L2 differential AC Stark shift per Rabi frequency
+    light_shift_per_rabi: float = 0.0
 
     @property
     def n(self) -> int:
@@ -158,8 +161,13 @@ def _connected_to(rd: RealizedDevice, port: str) -> list[str]:
     return [c.src.split(".", 1)[0] for c in rd.device.connections if c.dst == port]
 
 
-def build_system(rd: RealizedDevice) -> IonSystem:
-    """由裝置建立系統模型 / build the system model from a device."""
+def build_system(rd: RealizedDevice, env: EnvironmentSample | None = None) -> IonSystem:
+    """由裝置與環境樣本建立系統模型 / build the system model from a device and an environment sample.
+
+    ``env`` 為 None 時用裝置環境的名義值 / ``env`` None means the device environment's nominal values.
+    """
+    if env is None:
+        env = EnvironmentModel.from_device(rd).nominal()
     comps = rd.device.components
     ions = [cid for cid, c in comps.items() if c.type == "trapped_ion"]
     traps = [cid for cid, c in comps.items() if c.type == "ion_trap"]
@@ -210,7 +218,7 @@ def build_system(rd: RealizedDevice) -> IonSystem:
         tuple(dets),
         trap.cutoff(tp),
         tuple(float(x) for x in trap.thermal_state(tp)),
-        trap.heating_rate(tp),
+        trap.heating_rate(tp, env),
         laser.eta(lp, mass, mode_hz, len(ions)),
         laser.fidelity != "L0",
         float(lp["max_rabi_frequency"].value_si),
@@ -218,6 +226,7 @@ def build_system(rd: RealizedDevice) -> IonSystem:
         laser.fidelity != "L0",
         lasers[0],
         tuple(tdet),
+        laser.light_shift_ratio(lp),
     )
 
 
@@ -231,15 +240,19 @@ def hamiltonian_at(system: IonSystem, t: float, pulses: Sequence[Pulse]) -> Comp
         om = float(op["rabi_frequency_hz"])
         if op["op"] == "raman_pulse":
             ph = float(op["phase_rad"])
-            sx, sy, _ = system.spin_ops[system.index(str(op["target"]))]
+            sx, sy, sz = system.spin_ops[system.index(str(op["target"]))]
             h += TWO_PI * 0.5 * om * (math.cos(ph) * sx + math.sin(ph) * sy)
+            if system.light_shift_per_rabi:
+                h += TWO_PI * 0.5 * system.light_shift_per_rabi * om * sz
         elif op["op"] == "ms_gate":
             delta = TWO_PI * float(op["detuning_hz"])
             tau = t - p.start
             s_phi = np.zeros((system.dim, system.dim), dtype=np.complex128)
             for i, ph in zip(op["targets"], op["phases_rad"], strict=True):
-                sx, sy, _ = system.spin_ops[system.index(str(i))]
+                sx, sy, sz = system.spin_ops[system.index(str(i))]
                 s_phi += math.cos(float(ph)) * sx + math.sin(float(ph)) * sy
+                if system.light_shift_per_rabi:
+                    h += TWO_PI * 0.5 * system.light_shift_per_rabi * om * sz
             b = system.sideband
             motion = b * np.exp(-1j * delta * tau) + b.conj().T * np.exp(1j * delta * tau)
             h += TWO_PI * 0.5 * om * (s_phi @ motion)
@@ -293,6 +306,9 @@ def propagator(system: IonSystem, pulses: Sequence[Pulse], t0: float, t1: float)
 
 
 def chain_hamiltonian(rd: RealizedDevice, env: EnvironmentSample | None = None) -> IonSystem:
-    """``qcsope.physics_models`` entry point：裝置的離子鏈系統模型 / the device's ion-chain system."""
-    del env
-    return build_system(rd)
+    """``qcsope.physics_models`` entry point：裝置在環境樣本下的離子鏈系統模型。
+
+    The device's ion-chain system model under an environment sample (the compiler and the channel
+    extractor both obtain the system through this entry point).
+    """
+    return build_system(rd, env)

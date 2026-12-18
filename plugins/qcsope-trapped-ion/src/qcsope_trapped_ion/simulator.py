@@ -20,16 +20,15 @@ from qcsope.channels.extractors import ProgramOutcome
 from qcsope.compiler.dialects import ArchitectureProgram
 from qcsope.hardware import RealizedDevice
 from qcsope.physics.environment import EnvironmentSample
-from qcsope.physics.models import build_component
-from qcsope_trapped_ion.physics import Pulse, build_system, evolve
+from qcsope.physics.models import build_component, physics_model
+from qcsope_trapped_ion.physics import Pulse, evolve
 
 __all__ = ["simulate"]
 
 
 def simulate(program: ArchitectureProgram, rd: RealizedDevice, env: EnvironmentSample) -> ProgramOutcome:
     """``qcsope.channel_extractors`` entry point."""
-    del env
-    system = build_system(rd)
+    system = physics_model("trapped_ion")(rd, env)
     doc = program.physical_ir.doc
     pulses = [
         Pulse(float(i["t_s"]), float(i["duration_s"]), i) for i in doc["instructions"] if i["op"] != "detect"

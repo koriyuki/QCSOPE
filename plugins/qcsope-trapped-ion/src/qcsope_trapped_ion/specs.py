@@ -27,6 +27,9 @@ EFFECTS: tuple[str, ...] = (
     "trapped_ion:debye_waller",
     "trapped_ion:spontaneous_raman_scattering",
     "trapped_ion:detection_error",
+    "trapped_ion:temperature_scaled_heating",
+    "trapped_ion:ac_stark_shift",
+    "trapped_ion:depumping",
 )
 
 
@@ -70,12 +73,13 @@ def _spec(
     fabrication: dict[str, FieldSpec] | None = None,
     calibration: dict[str, FieldSpec] | None = None,
     validity: ValidityDomain | None = None,
+    levels: tuple[str, ...] = ("L0", "L1"),
 ) -> ComponentSpec:
     return ComponentSpec(
         type_name=name,
         architecture="trapped_ion",
         ports=tuple(PortSpec(n, k) for n, k in ports),  # type: ignore[arg-type]
-        fidelity_levels=("L0", "L1"),
+        fidelity_levels=levels,
         design_fields=design,
         fabrication_fields=fabrication or {},
         instance_fields={},
@@ -115,15 +119,19 @@ SPECS: tuple[ComponentSpec, ...] = (
             "heating_rate": _q("rate", phys=(0.0, INF), typ=(0.0, 1e4)),
             "mean_phonons": _num(phys=(0.0, 1e3), typ=(0.0, 1.0)),
             "phonon_cutoff": _int(phys=(3, 60)),
+            "heating_reference_temperature": _q("temperature", phys=_POS, typ=(4.0, 400.0)),
+            "heating_temperature_exponent": _num(phys=(0.0, 10.0), typ=(1.0, 4.0)),
         },
         "線性 Paul 阱：射頻與直流電極形成諧振位能，離子鏈的質心模頻率 ω_z 由直流電壓決定；"
-        "表面電場雜訊造成加熱 ṅ。",
+        "表面電場雜訊造成加熱 ṅ；L2 中 ṅ 隨電極溫度 T 以 (T/T_ref)^β 縮放。",
         "Linear Paul trap: RF and DC electrodes form a harmonic well; the chain's centre-of-mass mode at "
-        "ω_z is set by the DC voltages; electric-field noise heats it at ṅ.",
+        "ω_z is set by the DC voltages; electric-field noise heats it at ṅ, which L2 scales with the "
+        "electrode temperature as (T/T_ref)^β.",
         ("Leibfried2003", "Brownnutt2015"),
         ("Only the axial centre-of-mass mode is kept.",),
         "qcsope_trapped_ion.models:IonTrap",
         fabrication={"axial_frequency": _dev("frequency", "axial_frequency")},
+        levels=("L0", "L1", "L2"),
         validity=ValidityDomain(
             assumptions_zh=("只保留質心模", "解析邊帶（旋轉波近似）"),
             assumptions_en=("centre-of-mass mode only", "resolved sidebands (RWA)"),
@@ -138,15 +146,18 @@ SPECS: tuple[ComponentSpec, ...] = (
             "max_rabi_frequency": _q("frequency", req=True, phys=_POS, typ=(1e3, 10e6)),
             "beam_angle": _q("angle", phys=(0.0, math.pi)),
             "scattering_per_rabi_cycle": _num(phys=(0.0, 1.0), typ=(0.0, 1e-3)),
+            "light_shift_per_rabi": _num(phys=(-1.0, 1.0), typ=(-0.1, 0.1)),
         },
         "受激 Raman 躍遷：兩道失諧光束的拍頻驅動 qubit；動量轉移 Δk = 2k sin(θ/2) 透過 Lamb–Dicke 參數 "
-        "η = Δk √(ħ/(2Nmω)) 耦合到運動；遠失諧仍有自發 Raman 散射。",
+        "η = Δk √(ħ/(2Nmω)) 耦合到運動；遠失諧仍有自發 Raman 散射。L2 加入光束開啟時的差分 AC Stark "
+        "位移 δ_AC = κ Ω。",
         "Stimulated Raman transitions: the beat note of two detuned beams drives the qubit; the momentum "
         "kick Δk = 2k sin(θ/2) couples to motion through η = Δk √(ħ/(2Nmω)); residual spontaneous Raman "
-        "scattering remains.",
+        "scattering remains. L2 adds the differential AC Stark shift δ_AC = κ Ω while a beam is on.",
         ("Wineland1998", "Ozeri2007"),
         ("Copropagating beams for single-qubit gates (no motional coupling).",),
         "qcsope_trapped_ion.models:RamanLaser",
+        levels=("L0", "L1", "L2"),
     ),
     _spec(
         "fluorescence_detector",
@@ -156,13 +167,17 @@ SPECS: tuple[ComponentSpec, ...] = (
             "detection_time": _q("time", req=True, phys=_POS, typ=(10e-6, 5e-3)),
             "dark_count_rate": _q("rate", phys=(0.0, INF), typ=(0.0, 1e4)),
             "threshold": _int(phys=(1, 1000)),
+            "depumping_rate": _q("rate", phys=(0.0, INF), typ=(0.0, 1e4)),
         },
-        "螢光偵測（PMT／相機）：明態每次偵測平均 μ_b = η_c R t 個光子，暗態只有暗計數；以閾值判別。",
+        "螢光偵測（PMT／相機）：明態每次偵測平均 μ_b = η_c R t 個光子，暗態只有暗計數；以閾值判別。"
+        "L2 加入偵測期間明態以速率 γ_dp 被泵到暗態（之後只剩暗計數）。",
         "Fluorescence detection (PMT/camera): the bright state yields μ_b = η_c R t counts, the dark state "
-        "only dark counts; a threshold discriminates.",
+        "only dark counts; a threshold discriminates. L2 adds off-resonant depumping of the bright state "
+        "at γ_dp during detection, after which only dark counts remain.",
         ("Olmschenk2007",),
-        ("Poisson counts; no bright-state depumping during detection.",),
+        ("Poisson counts; L1 has no bright-state depumping during detection (L2 adds it).",),
         "qcsope_trapped_ion.models:FluorescenceDetector",
+        levels=("L0", "L1", "L2"),
     ),
 )
 

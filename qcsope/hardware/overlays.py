@@ -62,6 +62,11 @@ class Overlay:
         instance_id: instance overlay 定義的實體 id / instance id defined by an instance overlay.
         lot: 製程批次 / process lot.
         source: 檔案路徑 / file path.
+        origin: 資料來源：``"file"``（從 overlay 檔載入，沒有實測證明）、或由
+            ``RealBackend.calibrate`` 在 ``"hardware"`` / ``"simulation"`` / ``"mocklab"`` 實驗室上量得
+            （spec §4.5：只有真實硬體的量測可聲稱 V3）/ where the data came from: an overlay file (no
+            attestation of measurement), or a calibration run on hardware, a simulated lab or MockLab
+            (spec §4.5: only measurements of real hardware may claim V3).
     """
 
     layer: OverlayLayer
@@ -72,6 +77,7 @@ class Overlay:
     lot: str | None = None
     source: str = ""
     extra: Mapping[str, Any] = field(default_factory=dict)
+    origin: str = "file"
 
 
 # 型別別名，與 spec §6.3 的名稱一致 / aliases matching spec §6.3 names
