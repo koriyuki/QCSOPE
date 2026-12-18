@@ -21,6 +21,7 @@ from qcsope.compiler.angles import Rotation, rotation_of
 from qcsope.compiler.layout import QubitLayout, find_layout
 from qcsope.compiler.passes import CompileContext, CompilerPass, run_passes
 from qcsope.compiler.pir import Instruction, LogicalBit, PhysicalIR, StaticSetting
+from qcsope.compiler.plan import CostVector
 from qcsope.compiler.synthesis import (
     MAX_RESIDUAL,
     TOLERANCE,
@@ -158,6 +159,8 @@ class CompiledProgram:
     #: 編譯選項（記錄於 RunManifest ``compile_options``，SPEC-API-009）/ the compile options, recorded
     #: in the RunManifest.
     options: CompileOptions | None = field(default=None, compare=False)
+    #: 直接路徑的 CostVector（P4.5 單 qubit 路線比較，spec §10.6）/ the direct path's CostVector.
+    cost: CostVector | None = field(default=None, compare=False)
 
     def trace(self, op_index: int) -> ProvenanceTrace:
         """第 ``op_index`` 個邏輯操作的 provenance trace（spec §9.5；參數取自編譯模型）。
@@ -184,6 +187,7 @@ class CompiledProgram:
             self.diagnostics,
             self.model,
             self.options,
+            self.cost,
         )
 
 
@@ -371,6 +375,7 @@ class SchedulePass(CompilerPass):
             PortMode(f"{layout.source}.{m}", emission.polarization.get(m, "")) for m in emission.modes_out
         ]
         net = nb.network(starts)
+        cost = _direct_cost(nb, net, emission, layout, syn)
         arrival: dict[str, float] = {}
         for label, d in zip(net.modes_out, net.delays_s, strict=True):
             arrival.setdefault(label.split(":", 1)[0], float(d))
@@ -426,7 +431,39 @@ class SchedulePass(CompilerPass):
             tuple(ctx.diagnostics),
             ctx.device,
             ctx.options,
+            cost,
         )
+
+
+def _direct_cost(
+    nb: NetworkBuilder, net: Any, emission: SourceEmission, layout: QubitLayout, syn: SynthesisResult
+) -> CostVector:
+    """直接路徑的 CostVector（spec §10.6，已知模型）/ the direct path's CostVector (known model).
+
+    photon_loss = 1 − P(發射 ≥ 1 光子) · Σ_d |S_{d,in}|² η_d（光路透射 × 探測效率）；infidelity =
+    r²/4（純態 Bloch 距離 r 的不忠實度）；沒有 herald、fusion，failure_prob = 0。
+    photon_loss = 1 − P(emit ≥ 1) · Σ_d |S_{d,in}|² η_d; infidelity = r²/4 (pure states at Bloch
+    distance r); no heralds or fusions, so failure_prob = 0.
+    """
+    port = layout.source_port if layout.source_port in emission.modes_out else emission.modes_out[0]
+    k = emission.modes_out.index(port)
+    p_emit = sum(p for occ, p in emission.distribution.items() if occ[k] >= 1)
+    col = [i for i, m in enumerate(net.modes_in) if m.startswith(f"{layout.source}.{port}")]
+    reach = 0.0
+    for det in layout.detectors:
+        resp = nb.action(det)
+        assert isinstance(resp, DetectorPOVM)
+        rows = [i for i, m in enumerate(net.modes_out) if m.split(":", 1)[0] == det]
+        reach += resp.efficiency * sum(float(abs(net.S[r, c]) ** 2) for r in rows for c in col[:1])
+    return CostVector.of(
+        syn.residual**2 / 4.0,
+        1.0 - p_emit * reach,
+        0.0,
+        0.0,
+        0.0,
+        {"sources": 1, "detectors": len(layout.detectors) + len(layout.heralds)},
+        False,
+    )
 
 
 #: 單 qubit 直接路徑的 pass 序列（P3／P4 只屬於 MBQC 路線）/ the single-qubit direct-path passes

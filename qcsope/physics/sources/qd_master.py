@@ -193,7 +193,7 @@ def _cexpm(x: NDArray[Any]) -> NDArray[np.complex128]:
 def _liouvillian_n(h: NDArray[Any], ops: Sequence[NDArray[Any]]) -> NDArray[np.complex128]:
     """任意維度的 Liouvillian（列優先向量化）/ Liouvillian of any dimension (row-major vec)."""
     eye = np.eye(h.shape[0], dtype=np.complex128)
-    out = -1j * (np.kron(h, eye) - np.kron(eye, h.T))
+    out: np.ndarray = -1j * (np.kron(h, eye) - np.kron(eye, h.T))
     for c in ops:
         cdc = c.conj().T @ c
         out += np.kron(c, c.conj()) - 0.5 * np.kron(cdc, eye) - 0.5 * np.kron(eye, cdc.T)

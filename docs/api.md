@@ -156,7 +156,9 @@ Compiler (spec §10): circuit → Physical IR. Single-qubit circuits take the di
 | `compile_postselected(…)` | function | 編譯到 postselected CZ 晶片（只用控制系統的已知模型）/ compile onto the post-selected CZ chip. |
 | `decompose_clifford_t(circuit: 'QuantumCircuit \| LogicalIR', epsilon: 'float' = 0.001) -> 'CliffordTProgram'` | function | P2：分解為 Clifford+T / decompose to Clifford+T (spec §10.1). |
 | `predicted_success(prog: 'AnyProgram') -> 'float'` | function | 已知模型預測的 shot 成功率 / shot success predicted by the known model. |
+| `route_cost(prog: 'AnyProgram') -> 'CostVector \| None'` | function | 路線的 CostVector：直接路徑（P6 由已知模型算出）或 FBQC 的程式成本 / a route's CostVector. |
 | `run_passes(…)` | function | 依序執行 ``passes`` / run ``passes`` in order. |
+| `select_single_qubit_route(…)` | function | P4.5 單 qubit 路徑搜尋（spec §10.6 的路徑 A 與 B）：靜態 MZI／波片直接路徑與 MBQC J-gadget 路徑 （裝置有 fbqc 區塊時）都編譯，以 ``optimization_objective`` 選擇；比較結果寫入程式的 diagnostics。 P4.5 for single-qubit circuits (paths A and B of spec §10.6): the static MZI/waveplate direct path and the MBQC J-gadget path (when the device has an fbqc block) are both compiled and the ``optimization_objective`` picks one; the comparison goes into the program's diagnostics. |
 | `validate_pir_against_device(pir: 'PhysicalIR', device: 'Device') -> 'None'` | function | 檢查每個 target 存在、每個值在致動器範圍內、device hash 相符。 Check that every target exists, every value is within actuator range and the device hash matches. |
 
 子模組 / submodules:

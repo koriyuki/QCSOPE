@@ -98,7 +98,8 @@ class T3Engine:
         psi[self._sl(n, {q: 1}, b == 0)] = 0.0
         norm = np.sqrt(np.where(b == 1, p1, 1.0 - p1) * tot)
         psi /= np.maximum(norm, 1e-300).reshape((-1,) + (1,) * n)
-        return b
+        bits: np.ndarray = b
+        return bits
 
     # -- run -------------------------------------------------------------------------------------------
     def run(self, ir: LogicalIR, shots: int, noise: NoiseFn | None = None) -> T3Run:

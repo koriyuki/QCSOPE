@@ -254,7 +254,8 @@ def queue_waits(service_s: np.ndarray, period_s: float, layers: int) -> np.ndarr
     s = np.asarray(service_s, dtype=float).reshape(-1, 1)
     k = np.arange(max(1, layers), dtype=float).reshape(1, -1)
     # 常數服務時間下 w_k = max(0, k (s − T)) / with constant service w_k = max(0, k (s − T))
-    return np.maximum(0.0, k * (s - period_s))
+    out: np.ndarray = np.maximum(0.0, k * (s - period_s))
+    return out
 
 
 def latency_stats(
