@@ -64,7 +64,7 @@ def test_ac_01_9_design_only_is_v1() -> None:
     [
         pytest.param("b1_polarization.qhdl.yaml", "V1", marks=pytest.mark.platform_b1),
         pytest.param("p1_single_qubit.qhdl.yaml", "V1", marks=pytest.mark.platform_p1),
-        pytest.param("p1_small.qhdl.yaml", "V3", marks=pytest.mark.platform_p1),
+        pytest.param("p1_small.qhdl.yaml", "V2", marks=pytest.mark.platform_p1),
     ],
 )
 def test_ac_01_9_example_twin_levels(name: str, level: str) -> None:

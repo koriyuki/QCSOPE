@@ -215,7 +215,7 @@ def test_ac_01_7_e014_mismatches() -> None:
         rd.with_calibration(_cal(_loss_cal(0.5), instance_id="chip_9999"), now=NOW)
     assert "QHDL-E014" in info.value.codes
     ok = rd.with_calibration(_cal(_loss_cal(0.5), design_hash=dev.design_hash()), now=NOW)
-    assert ok.twin_level == "V3"
+    assert ok.twin_level == "V2"  # 檔案 overlay 沒有實測證明 / files carry no attestation
     bad_inst = Overlay(
         layer="instance", instance_id="c", entries={}, design_hash="sha256:" + "1" * 64, source="<i>"
     )

@@ -10,9 +10,12 @@ Digital-twin 等級（spec §4.5）/ digital-twin level:
 
 * ``V1``：只有 design（行內 fabrication 視為設計時的公差假設）/ design only (inline fabrication
   blocks are design-time tolerance assumptions).
-* ``V2``：另有 fabrication overlay 檔（製程或 PDK 資料）/ plus fabrication overlay files.
-* ``V3``：另有量測的 instance 或 calibration 資料 / plus measured instance or calibration data.
-* ``V3-mock``：MockLab 的假裝 V3（``as_mock()``）/ MockLab's pretend V3.
+* ``V2``：另有 fabrication overlay 檔（製程或 PDK 資料），或描述具體實體的 instance / calibration
+  overlay 檔（檔案沒有實測證明，不能聲稱 V3）/ plus fabrication overlay files, or instance /
+  calibration overlay files describing a concrete part (files carry no attestation of measurement).
+* ``V3``：真實硬體上量得的 calibration（``Overlay.origin == "hardware"``）/ calibrations measured on
+  real hardware.
+* ``V3-mock``：MockLab 的假裝 V3（``as_mock()`` 或 MockLab 上的校正）/ MockLab's pretend V3.
 """
 
 from __future__ import annotations
@@ -439,7 +442,7 @@ class RealizedDevice:
                 diags.add("QHDL-E012", exc.message_zh, exc.message_en, cal.source)
                 links = ()
             thermal.update({(ln.heater, ln.target): ln for ln in links})
-        level: TwinLevel = "V3-mock" if self.twin_level == "V3-mock" else "V3"
+        level = _calibrated_level(self.twin_level, cal.origin)
         return RealizedDevice(
             dev,
             self.seed,
@@ -781,9 +784,27 @@ def _realize(dev: Device, seed: int, instance: Overlay | None, diags: Diagnostic
                 calibration.setdefault(comp.id, {})[fv.param] = ResolvedParam(
                     f"{comp.id}.{fv.param}", fv.value_si, fv.uncertainty_si, "calibration", fv.source_ref
                 )
+    # overlay 檔沒有實測證明，最多 V2（spec §4.5：V3 需要實際製造元件的量測，CP18/CP19 的匯入或
+    # 真實硬體上的校正）/ overlay files carry no attestation of measurement, so at most V2 (spec §4.5:
+    # V3 needs measurements of manufactured parts, imported by CP18/CP19 or calibrated on hardware)
     has_measured = bool(measured) or bool(calibration)
-    level: TwinLevel = "V3" if has_measured else ("V2" if dev.fabrication_overlays else "V1")
+    level: TwinLevel = "V2" if has_measured or dev.fabrication_overlays else "V1"
     return RealizedDevice(dev, seed, instance_id, realized, calibration, level, dev.diagnostics)
+
+
+def _calibrated_level(current: TwinLevel, origin: str) -> TwinLevel:
+    """套用一份 calibration 後的 twin_level（spec §4.5）/ the twin level after one calibration.
+
+    MockLab 的資料永遠是 ``V3-mock``；只有真實硬體（``origin == "hardware"``）的量測升到 V3；
+    檔案或模擬實驗室的 calibration 描述一個具體實體，最多 V2。
+    MockLab data is always ``V3-mock``; only measurements on real hardware reach V3; calibrations from
+    files or simulated labs describe a concrete instance and reach at most V2.
+    """
+    if current == "V3-mock" or origin == "mocklab":
+        return "V3-mock"
+    if current == "V3" or origin == "hardware":
+        return "V3"
+    return "V2"
 
 
 # ---------------------------------------------------------------------------- entry points

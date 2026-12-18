@@ -142,7 +142,9 @@ class RealBackend(QuantumBackend):
 
         model = self.model
         cal = run_calibration(self.drivers, model, routines, seed=self.seed, **options)
-        self._overlays = (*self._overlays, cal.to_overlay(model))
+        # 標記量測來源，決定 twin_level（spec §4.5）/ tag the origin, which sets the twin level
+        overlay = dataclasses.replace(cal.to_overlay(model), origin=run_source(self.identity))
+        self._overlays = (*self._overlays, overlay)
         return cal
 
     def twin(self, env_batches: int = 16) -> VirtualBackend:
@@ -181,7 +183,7 @@ class RealBackend(QuantumBackend):
     def capabilities(self) -> BackendCapabilities:
         enc = (self.device.raw.get("device") or {}).get("encoding") or {}
         notes = (f"{B1_LABEL_ZH} / {B1_LABEL_EN}",) if self.platform == "B1" else ()
-        level = self.identity.get("twin_level", "real")
+        level = self.identity.get("twin_level", self.model.twin_level)
         return BackendCapabilities(1, str(enc.get("primary", "")), (level,), self.platform, notes)
 
     # -- compile ---------------------------------------------------------------------------------
@@ -320,7 +322,7 @@ class RealBackend(QuantumBackend):
             "compiler_version": COMPILER_VERSION,
             "tier": "lab",
             "abstraction_level": "physical",
-            "twin_level": ident.get("twin_level", "real"),
+            "twin_level": ident.get("twin_level", self.model.twin_level),
             "lab": ident,
             "device_platform": self.platform,
             "source": run_source(ident),
