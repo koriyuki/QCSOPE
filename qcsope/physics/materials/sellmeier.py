@@ -110,6 +110,14 @@ class Material:
     description: str
     reference: str
     axes: dict[str, DispersionAxis]
+    #: Rayleigh 散射係數 A（dB/km·µm⁴），0 = 未知 / Rayleigh coefficient A (dB/km·µm⁴), 0 = unknown
+    rayleigh_db_km_um4: float = 0.0
+
+    def rayleigh_attenuation(self, wavelength_m: float) -> float:
+        """本徵 Rayleigh 散射的功率衰減 α = A/λ⁴（1/m）/ intrinsic Rayleigh power attenuation (1/m)."""
+        lam_um = wavelength_m / _UM
+        db_per_m = self.rayleigh_db_km_um4 / lam_um**4 / 1000.0
+        return db_per_m * math.log(10.0) / 10.0
 
     def axis(self, axis: str | None) -> DispersionAxis:
         """取得偏振軸；等向材料可省略 / get an axis; may be omitted for isotropic materials."""
@@ -177,7 +185,13 @@ def _materials() -> dict[str, Material]:
                 t0_k=float(a["T0"]),
                 verified=bool(a.get("verified", False)) and bool(a.get("dn_dT_verified", False)),
             )
-        out[str(name)] = Material(str(name), str(entry.get("description", "")), str(entry["reference"]), axes)
+        out[str(name)] = Material(
+            str(name),
+            str(entry.get("description", "")),
+            str(entry["reference"]),
+            axes,
+            float(entry.get("rayleigh_db_km_um4", 0.0)),
+        )
     return out
 
 
