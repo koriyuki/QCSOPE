@@ -4,8 +4,8 @@
 
 | 欄位 Field | 值 Value |
 |---|---|
-| 文件版本 Document version | 0.2.4 (literature correction C10/C17, see §27.G) |
-| 日期 Date | 2026-12-12 |
+| 文件版本 Document version | 0.2.5 (error-code index completed, see §27.G) |
+| 日期 Date | 2026-12-18 |
 | 狀態 Status | 待審核 Under review |
 | 授權 License | MIT |
 | Repo | https://github.com/koriyuki/QCSOPE |
@@ -2958,12 +2958,35 @@ Fiber delay           L = c Δt / n_g
 |---|---|---|
 | QHDL-E/W | 硬體描述 · hardware description | §6.6 |
 | COMP-E | 編譯器 · compiler | §10.9 |
+| COMP-E071 | 未知的 PIR 方言，或沒有該架構的路徑產生器 plugin · unknown PIR dialect, or no path-generator plug-in for the architecture | §5.5 |
+| COMP-W050 | 目標只能近似達到（控制合成殘差）· target only approximately reachable (control-synthesis residual) | §10.9 |
+| COMP-W060 | postselected CZ 在已知模型下的殘餘不保真度 · known-model residual infidelity of a post-selected CZ | §10.9 |
+| COMP-W061 | 分光比合成殘差 · split-ratio synthesis residual | §10.9 |
+| COMP-W062 | 串接 postselected CZ：符合計數不再保證前面的閘成功 · cascaded post-selected CZ: a coincidence no longer guarantees the earlier gates succeeded | §10.9 |
+| COMP-W070 | plugin 架構閘在已知模型下的殘餘不保真度 · known-model residual infidelity of a plug-in architecture gate | §5.5 |
+| CIRC-E001 | 電路的 qubit／clbit 索引或數量不合法 · invalid qubit or clbit index or count | §10.1 |
+| CIRC-E002 | 未知或不支援的電路操作或參數 · unknown or unsupported circuit operation or argument | §10.1 |
+| PHYS-E001 | 物理模型缺少所需參數 · physics model is missing a required parameter | §6.5 |
+| PHYS-E002 | 未知或尚未實作的物理模型 · unknown or not yet implemented physics model | §6.5 |
+| PHYS-E003 | 模式求解失敗（找不到導模）· mode solving failed (no guided mode) | §7.2 |
+| PHYS-E004 | 物理作用的形狀或數值不一致 · inconsistent shape or value of a physical action | §6.5 |
+| KERNEL-E001 | kernel 後端不可用或 ABI 不符 · kernel backend unavailable or ABI mismatch | §8.6 |
 | SIM-E001 | T0 光子數或模式數超出上限 · T0 photon/mode limit exceeded | §8.1 |
 | SIM-E002 | 主方程式積分失敗 · master-equation integration failed | §8.2 |
 | SIM-E003 | T1 live qubits 超出上限 · T1 live-qubit limit exceeded | §8.3 |
 | SIM-E004 | Instrument 違反 CP、單一 outcome TNI 或整體 TP 條件 · instrument violates CP, per-outcome TNI or whole-instrument TP | §9 |
+| SIM-E010 | 沒有該架構的通道萃取 plugin · no channel-extractor plug-in for the architecture | §5.5 |
+| SIM-E011 | 萃取的機率總和不為 1 · extracted probabilities do not sum to 1 | §9 |
+| BACK-E002 | 光路無法組裝（迴圈、缺元件）· optical network cannot be assembled (loop, missing component) | §12.2 |
+| BACK-E003 | 後端收到不合法的請求（shots、程式種類、tier）· invalid backend request (shots, program kind, tier) | §12.1 |
+| BACK-E004 | 驅動不支援的控制或通道 · control or channel not supported by the drivers | §12.3 |
+| BACK-E005 | 序列器尚未設定序列 · the sequencer has no sequence configured | §12.3 |
+| BACK-E006 | 致動器逾時（旋轉台等）· actuator timeout (rotation mount etc.) | §12.3 |
+| CAL-E001 | 校正擬合失敗或參數不可辨識 · calibration fit failed or parameters unidentifiable | §12.5 |
+| CAL-E002 | 未知的校正流程，或裝置缺少流程所需的元件 · unknown calibration routine, or the device lacks a component it needs | §12.5 |
 | PIR-E001..E005 | PIR schema / 目標不存在 / 範圍 / 版本 / 雜湊不符 · schema / target / range / version / hash mismatch | §11 |
 | QEC-W001 | 高於閾值 · above threshold | §15 |
+| QEC-W002 | 閾值判定不確定（d 與 d+2 的差異不顯著）· threshold verdict inconclusive (d vs d+2 not significant) | §15 |
 | EXP-E001 | 實驗模式：未知的效果、溫度位置或 mode，或效果不作用在該元件型別 · experiment mode: unknown effect, temperature location or mode, or effect not applicable to the component type | §18 |
 | EXP-E002 | 實驗模式：元件缺少效果所需的參數，無法求得目前值 · experiment mode: the component lacks the parameter the effect needs | §18 |
 | EXP-E003 | 實驗模式：注入值超出物理範圍（例如負溫度、非正頻寬、負 g2）· experiment mode: injected value outside the physical range | §18 |
@@ -3072,6 +3095,7 @@ Fiber delay           L = c Δt / n_g
 | 0.2.2 | 2026-12-05 | 環境溫度 OU 相關時間 QHDL 鍵 `correlation_time`（§6.1 範例、§6.6 QHDL-E006、§7.14 規則 1–4、§21.1 `environment_assumptions`、§27.E；預設 晶片 60 s、室溫 600 s） · QHDL key `correlation_time` for the chip/room temperature OU processes: parse-time validation (QHDL-E010 / QHDL-E006), defaults 60 s / 600 s recorded in the new RunManifest field `environment_assumptions`, constant temperature when σ = 0, tabletop chip follows the room trajectory |
 | 0.2.3 | 2026-12-05 | 元件對環境的作用 `EnvironmentAction`（§6.5 第六種 `ComponentAction` 與規則 1–3、§7.13）：低溫平台與馬達旋轉台成為完整的 `PhysicalComponent`；§27.H 新增物理效應詞彙 `stage_positioning_error`（旋轉台量化殘差、校正偏移與重複性誤差）· component environment action `EnvironmentAction` (§6.5 sixth `ComponentAction` kind and rules 1–3, §7.13): the cryostat stage and the motorized rotation stage become full `PhysicalComponent`s; new §27.H physical-effect term `stage_positioning_error` (rotation-stage quantization residual, calibration offset and repeatability error) (audit SPEC-QHDL-004) |
 | 0.2.4 | 2026-12-12 | 文獻校正 · literature correction: §22 C10 由 ≈ 0.69 改為論文實驗值 0.579 ± 0.014（Bayerbach 2023 以兩顆輔助單光子，理論 0.625；舊值不在論文中）；C17 填入 Prevedel 2007 的 145 ± 3 ns；兩篇文獻已對照原文核對，移除 §22 與 §27.F 的 `[verify]`；更正 §27.F Bayerbach 2023 的作者（D'Aurelio、van Loock）· C10 corrected from ≈ 0.69 to the paper's measured 0.579 ± 0.014 (theory 0.625 with two ancillary single photons; the old value is not in the paper); C17 filled with Prevedel 2007's 145 ± 3 ns; both papers checked against the full text, `[verify]` removed in §22 and §27.F; §27.F author list of Bayerbach 2023 corrected (D'Aurelio, van Loock) (audit SPEC-ENV-010) |
+| 0.2.5 | 2026-12-18 | 錯誤碼總表補齊 · error-code index completed: §27.B 登記程式已使用但未列出的 23 個碼（BACK-E002–E006、CAL-E001–E002、CIRC-E001–E002、COMP-E071、COMP-W050、COMP-W060–W062、COMP-W070、KERNEL-E001、PHYS-E001–E004、QEC-W002、SIM-E010–E011），意義不變；新增 invariant 測試要求程式碼用到的每個碼都在 §27.B · registers in §27.B the 23 codes the code already raised but the index did not list, with unchanged meanings; a new invariant test requires every code used in the code to be in §27.B (audit SPEC-API-013) |
 
 ### H. Provenance 受控詞彙 · Provenance Controlled Vocabulary
 
