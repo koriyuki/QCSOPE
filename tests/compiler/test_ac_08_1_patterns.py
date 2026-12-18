@@ -28,10 +28,13 @@ from qcsope.validation.pattern import equal_up_to_phase, native_state, native_un
 TOL = 1e-9
 
 # golden：(原生 J 數, 原生 CZ 數, 圖樣節點, 圖樣邊) / (native J, native CZ, nodes, edges)
+# (J, CZ, 節點, 邊) 不用 MX（x_measure=False）與用 MX：量測前的 J(0) 併入 X 量測，每個少一個節點與邊 /
+# (J, CZ, nodes, edges) without and with MX: a trailing J(0) folds into the X measurement, one node and
+# edge fewer each (SPEC-ENG-016, spec §10.1 P2)
 GOLDEN = {
-    "bell": (bell, 1, 1, 3, 2),
-    "ghz3": (ghz3, 2, 2, 5, 4),
-    "grover2": (grover2, 8, 2, 10, 10),
+    "bell": (bell, (1, 1, 3, 2), (0, 1, 2, 1, 1)),
+    "ghz3": (ghz3, (2, 2, 5, 4), (1, 2, 4, 3, 1)),
+    "grover2": (grover2, (8, 2, 10, 10), (6, 2, 8, 8, 2)),
 }
 
 
@@ -70,14 +73,18 @@ def test_ac_08_1_prepare_zero_state(qc: QuantumCircuit) -> None:
 
 @pytest.mark.parametrize("name", list(GOLDEN))
 def test_ac_08_1_golden_node_counts(name: str) -> None:
-    make, n_j, n_cz, n_nodes, n_edges = GOLDEN[name]
+    make, plain, with_mx = GOLDEN[name]
     qc = make()
-    nir = decompose(qc)
-    p = build_pattern(nir)
-    assert (nir.count("J"), nir.count("CZ"), len(p.nodes), len(p.edges)) == (n_j, n_cz, n_nodes, n_edges)
-    assert pattern_has_gflow(p)
-    out = simulate_pattern_ideal(p, np.random.default_rng(0))[:, 0]
-    assert equal_up_to_phase(out, ideal_output_state(qc.to_ir())) < TOL
+    for x_measure, golden in ((False, plain), (True, with_mx)):
+        nir = decompose(qc, x_measure=x_measure)
+        p = build_pattern(nir)
+        got = (nir.count("J"), nir.count("CZ"), len(p.nodes), len(p.edges))
+        if x_measure:
+            got = (*got, nir.count("MX"))
+        assert got == golden
+        assert pattern_has_gflow(p)
+        out = simulate_pattern_ideal(p, np.random.default_rng(0))[:, 0]
+        assert equal_up_to_phase(out, ideal_output_state(qc.to_ir())) < TOL
 
 
 def test_ac_08_1_simplification_rules() -> None:

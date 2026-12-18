@@ -48,8 +48,11 @@ def test_spec_eng_004_mbqc_pir_carries_the_output_frames() -> None:
         assert b.frame is not None
         assert b.frame_x == tuple(by_clbit[b.clbit].x_signals)
         assert b.frame_z == tuple(by_clbit[b.clbit].z_signals)
-    # 至少一個輸出位元確實有 X 依賴（Bell 的 CNOT 產生 byproduct）/ at least one real X dependency
-    assert any(b.frame_x for b in pir.logical_bits)
+    # 至少一個輸出位元的讀出確實被 frame 翻轉：Z 讀出看 X frame，X 讀出（MX）看 Z frame /
+    # at least one readout is really flipped by its frame: Z readouts by X, X readouts (MX) by Z
+    flips = [b.frame_x if by_clbit[b.clbit].basis == "Z" else b.frame_z for b in pir.logical_bits]
+    assert any(flips)
+    assert {ms.basis for ms in by_clbit.values()} == {"Z", "X"}  # Bell：q1 的 H 併入 MX / H folds into MX
     jsonschema.validate(pir.to_json(), pir_schema())
 
 

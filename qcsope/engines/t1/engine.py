@@ -898,9 +898,12 @@ class T1Engine:
                 if record:
                     rec["measurements"][s.signal] = (s.module, s.copy, angle, instr)
                 if s.clbit is not None:
-                    b = out.bits[0]
-                    for x in s.x_signals:
-                        b ^= value(x)
+                    if s.basis == "Z":
+                        b = out.bits[0]
+                        for x in s.x_signals:
+                            b ^= value(x)
+                    else:  # X 量測的輸出：Z frame 與副產物翻轉 / X-measured output: Z frame flips
+                        b = value(s.signal)
                     bits[s.clbit] = b
                     known.add(s.clbit)
         if record:

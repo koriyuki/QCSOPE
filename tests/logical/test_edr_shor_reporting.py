@@ -40,7 +40,9 @@ def test_edr_mbqc_reset_after_measure_is_a_fresh_wire() -> None:
     a fresh wire; a live qubit must not be reset."""
     nat = decompose(shor_circuit(15, 7, "iterative"))
     assert nat.n_qubits == 7  # 4 工作 + 3 輪控制光子 / 4 work + 3 control photons
-    assert nat.count("MZ") == 3
+    assert (
+        nat.count("MZ") + nat.count("MX") == 3
+    )  # 量測前的 H 併入 MX / an H before a measurement folds into MX
     bad = QuantumCircuit(1, 1)
     bad.h(0)
     bad.reset(0)

@@ -107,7 +107,7 @@ class MeasurementSlot:
     """一個單光子量測 / one single-photon measurement.
 
     Attributes:
-        role: ``node``（圖樣節點）、``output``（Z 量測的輸出）、``excess``（移除多餘的葉）。
+        role: ``node``（圖樣節點）、``output``（Z 或 X 量測的輸出）、``excess``（移除多餘的葉）。
         basis: ``XY``（角度 ``angle``）、``X`` 或 ``Z``。
         x_signals / z_signals: 角度與結果的依賴（signal 名稱）/ dependencies by signal name.
         z_const: 結果的常數翻轉 / constant outcome flip.
@@ -171,7 +171,9 @@ class FusionNetwork:
             streaming execution order for T1 keeping the live-qubit count small.
         node_qubit: 圖節點 → 其最終光子 qubit / graph node → its final photonic qubit.
         byproducts: 圖節點 → (常數, signal 名稱)，最終態為 ∏ Z_v^{s_v}|G⟩ / node byproduct signs.
-        output_x: 每個 clbit 的 X frame signal（Z 量測結果需翻轉）/ X-frame signals per clbit.
+        output_x: 每個 clbit 的 X frame signal（Z 量測結果需翻轉；X 量測的輸出為空，翻轉在該量測的
+            z_signals）/ X-frame signals per clbit (empty for X-measured outputs, whose flips are the
+            measurement's z_signals).
     """
 
     resource_states: tuple[ResourceStateSlot, ...]
@@ -417,31 +419,38 @@ def build_fusion_network(
             node_meas[v] = mid
             assert n.clbit is not None
             output_x[n.clbit] = xs
-        elif not n.is_output:
+        elif not n.is_output or n.plane == "X":
+            # 非輸出節點與 X 量測的輸出（MX）：XY 平面量測；Z frame 與副產物翻轉結果，X frame 與 X
+            # 量測對易 / non-output nodes and X-measured outputs (MX): XY-plane measurements; the Z frame
+            # and byproducts flip the outcome, an X frame commutes with an X measurement
+            is_mx = n.is_output
             zs = tuple(_node_signal(d) for d in sorted(n.z_deps)) + sigs
             ff = needs_feedforward(n)
-            mod: MeasModule = node_module.get(v, "mx_eo" if ff else "mx_static")
+            mod: MeasModule = "mx_static" if is_mx else node_module.get(v, "mx_eo" if ff else "mx_static")
             mid = len(meas)
             meas.append(
                 MeasurementSlot(
                     mid,
                     node_qubit[v],
-                    "node",
-                    "XY",
-                    n.angle,
-                    xs,
+                    "output" if is_mx else "node",
+                    "X" if is_mx else "XY",
+                    0.0 if is_mx else n.angle,
+                    () if is_mx else xs,
                     zs,
                     const,
                     ff,
                     mod,
                     _node_signal(v),
                     v,
-                    None,
+                    n.clbit if is_mx else None,
                     n.source,
-                    n.c_terms,
+                    () if is_mx else n.c_terms,
                 )
             )
             node_meas[v] = mid
+            if is_mx:
+                assert n.clbit is not None
+                output_x[n.clbit] = ()
 
     steps = _stream_steps(p, build_steps, edge_fusion, node_meas, byproducts, fusions)
     res = _resources(rs, fusions, meas, multiplexing)

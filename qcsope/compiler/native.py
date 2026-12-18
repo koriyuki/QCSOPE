@@ -70,14 +70,16 @@ class NativeOp:
     """一個原生操作 / one native operation.
 
     Attributes:
-        kind: ``J``（J(α) = H·Rz(α)）、``CZ`` 或 ``MZ``（Z 基底量測）。
+        kind: ``J``（J(α) = H·Rz(α)）、``CZ``、``MZ``（Z 基底量測）或 ``MX``（X 基底量測 = J(0)·MZ，
+            省去一個節點；spec §10.1 P2）/ ``J``, ``CZ``, ``MZ`` (Z-basis measurement) or ``MX``
+            (X-basis measurement = J(0)·MZ, one node fewer).
         qubits: 作用的 wire / wires acted on.
         angle: J 的角度（rad）/ J angle.
-        clbit: ``MZ`` 的古典位元 / classical bit of an ``MZ``.
+        clbit: ``MZ``／``MX`` 的古典位元 / classical bit of an ``MZ`` or ``MX``.
         source: 來源邏輯操作的索引（-1 = 初始化）/ index of the originating logical op (-1 = init).
     """
 
-    kind: Literal["J", "CZ", "MZ"]
+    kind: Literal["J", "CZ", "MZ", "MX"]
     qubits: tuple[int, ...]
     angle: float = 0.0
     clbit: int | None = None
@@ -304,6 +306,7 @@ def decompose(
     prepare_zero: bool = True,
     rules: Sequence[SimplificationRule] | None = None,
     max_node_degree: int | None = MAX_NODE_DEGREE,
+    x_measure: bool = True,
 ) -> NativeLogicalIR:
     """P2：分解為 MBQC 原生指令 / decompose into MBQC-native operations.
 
@@ -313,6 +316,9 @@ def decompose(
             Maximum CZs on one pattern node; beyond it J(0)·J(0) (= H·H = I) is inserted on that wire
             to start a fresh node, which bounds the width of the fusion network (photons alive at
             once). None disables the cap.
+        x_measure: 量測前的最後一個 J(0)（無古典項）與 MZ 合併為 ``MX``（J(0)·MZ = H 後量 Z = 量 X）。
+            A trailing J(0) (no classical terms) before a measurement merges with the MZ into ``MX``
+            (J(0)·MZ = measure Z after H = measure X).
 
     Raises:
         CompileError: COMP-E001（未知閘）、COMP-E020（量測後還有操作、對尚未量測的 qubit reset）/ unknown
@@ -421,7 +427,20 @@ def decompose(
                 flush(w)
                 clbit = op.clbits[0] if op.clbits else w
                 measured[w] = clbit
-                ops.append(NativeOp("MZ", (w,), 0.0, clbit, idx))
+                last = ops[-1] if ops else None
+                if (
+                    x_measure
+                    and last is not None
+                    and last.kind == "J"
+                    and last.qubits == (w,)
+                    and last.angle == 0.0
+                    and not last.cond
+                ):
+                    ops.pop()
+                    counts["x_measure"] = counts.get("x_measure", 0) + 1
+                    ops.append(NativeOp("MX", (w,), 0.0, clbit, idx))
+                else:
+                    ops.append(NativeOp("MZ", (w,), 0.0, clbit, idx))
     for w in range(len(pending)):
         if w not in measured:
             flush(w)
