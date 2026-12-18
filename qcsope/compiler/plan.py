@@ -32,6 +32,7 @@ from qcsope.channels.primitives import (
     preparation_quality,
     xy_measurement_quality,
 )
+from qcsope.compiler.analytic_cost import AnalyticCostModel, AnalyticQuality
 from qcsope.compiler.fusion import DETECTORS, FUSION_PRIMITIVE, GENERATOR_PRIMITIVE, PHOTONS, FusionKind
 from qcsope.compiler.modules import FBQCInventory, ModuleInstruments
 from qcsope.compiler.paths import (
@@ -204,31 +205,50 @@ class InstrumentCostModel(CostModel):
     def __init__(self, tier: str = "T0_extracted") -> None:
         self.tier = tier
         self._q: dict[Any, Any] = {}
+        self._analytic: AnalyticCostModel | None = None
+        #: 解析層正在評估的不確定度來源（None = 名義值）/ uncertainty source being evaluated (None: nominal)
+        self._shift: str | None = None
+
+    def analytic(self, ctx: PathSearchContext) -> AnalyticCostModel:
+        """L1 解析模型（``cost_model_tier="analytic"``）/ the L1 analytic model."""
+        if self._analytic is None:
+            mods = ctx.mods
+            self._analytic = AnalyticCostModel(
+                mods.rd,
+                mods.inv,
+                mods.wavelength_m,
+                lambda kind, angle: mods.controls(kind, angle, 0),
+                lambda kind: mods._ports(kind, mods.module_prefix(kind, 0)),
+            )
+        return self._analytic
+
+    def _shifted(self, q: AnalyticQuality) -> tuple[float, ...]:
+        if self._shift is None or self._shift not in q.deltas:
+            return q.values
+        return tuple(v + d for v, d in zip(q.values, q.deltas[self._shift], strict=True))
 
     def _prep(self, ctx: PathSearchContext, kind: str) -> tuple[float, float, float]:
+        if self.tier == "analytic":
+            return self._shifted(self.analytic(ctx).preparation(kind))  # type: ignore[return-value]
         key = ("prep", kind)
         if key not in self._q:
-            if self.tier == "analytic":
-                self._q[key] = (1.0 / 32.0, 0.0, 1.0)  # 2n 光子 GHZ-3：1/2^{2n−1} / L0 formula
-            else:
-                self._q[key] = preparation_quality(ctx.mods.preparation(kind))
+            self._q[key] = preparation_quality(ctx.mods.preparation(kind))
         return self._q[key]  # type: ignore[no-any-return]
 
     def _fusion(self, ctx: PathSearchContext, kind: str) -> tuple[float, float, float]:
+        if self.tier == "analytic":
+            return self._shifted(self.analytic(ctx).fusion(kind))  # type: ignore[return-value]
         key = ("fusion", kind)
         if key not in self._q:
-            if self.tier == "analytic":
-                self._q[key] = (0.75 if kind == "II_boosted" else 0.5, 0.0, 1.0)
-            else:
-                self._q[key] = fusion_quality(ctx.mods.fusion(kind))
+            self._q[key] = fusion_quality(ctx.mods.fusion(kind))
         return self._q[key]  # type: ignore[no-any-return]
 
     def _meas(self, ctx: PathSearchContext, kind: str, angle: float) -> tuple[float, float]:
+        if self.tier == "analytic":
+            return self._shifted(self.analytic(ctx).measurement(kind, angle))  # type: ignore[return-value]
         key = ("meas", kind, round(angle % (2 * math.pi), 9))
         if key not in self._q:
-            if self.tier == "analytic":
-                self._q[key] = (0.0, 0.0)
-            elif kind == "mz":
+            if kind == "mz":
                 ins = ctx.mods.measurement("mz", 0.0)
                 p = ins.probabilities_by_input.get("0", {})
                 self._q[key] = (1.0 - p.get("0", 0.0) - p.get("1", 0.0), p.get("1", 0.0))
@@ -239,7 +259,7 @@ class InstrumentCostModel(CostModel):
     def retry_buffer(self, ctx: PathSearchContext, retries: int) -> float:
         """最多 retries − 1 個時槽的緩衝透射（最壞情況，排程固定）/ buffer transmission for up to
         retries − 1 slots (worst case: the schedule is fixed)."""
-        if retries <= 1 or self.tier == "analytic":
+        if retries <= 1:
             return 1.0
         return float(ctx.mods.buffer_transmission((retries - 1) * slot_of(ctx.device)))
 
@@ -284,6 +304,49 @@ class InstrumentCostModel(CostModel):
         return math.inf, 0.0
 
     def evaluate(
+        self,
+        path: CandidatePath,
+        op: OpParts,
+        ctx: PathSearchContext,
+        delay_transmission: Mapping[int, float] | None = None,
+    ) -> CostVector:
+        cost = self._evaluate(path, op, ctx, delay_transmission)
+        if self.tier != "analytic":
+            return cost
+        # 解析層：每個不確定度來源 +1σ 重算，變化的平方和開根（§7.17）/ analytic tier: re-evaluate at
+        # +1σ of every uncertainty source and take the root-sum-square of the changes
+        sources = self._uncertainty_sources(ctx, path, op)
+        keys = ("infidelity", "photon_loss", "failure_prob", "total_failure")
+        nominal = (cost.infidelity, cost.photon_loss, cost.failure_prob, cost.total_failure)
+        acc = [0.0] * len(keys)
+        try:
+            for src in sorted(sources):
+                self._shift = src
+                c = self._evaluate(path, op, ctx, delay_transmission)
+                shifted = (c.infidelity, c.photon_loss, c.failure_prob, c.total_failure)
+                for i in range(len(keys)):
+                    acc[i] += (shifted[i] - nominal[i]) ** 2
+        finally:
+            self._shift = None
+        unc = {k: math.sqrt(v) for k, v in zip(keys, acc, strict=True)}
+        return replace(cost, uncertainty=unc)
+
+    def _uncertainty_sources(self, ctx: PathSearchContext, path: CandidatePath, op: OpParts) -> set[str]:
+        a = self.analytic(ctx)
+        ch = path.choice
+        qs = [a.fusion(ch.fusion)]
+        qs += [a.preparation(kind) for _v, kind in op.rs]
+        for v in op.nodes:
+            node = ctx.pattern.nodes[v]
+            mod = ch.ff_module if needs_feedforward(node) else ch.static_module
+            qs.append(a.measurement(mod, node.angle))
+        for v in op.outputs:
+            qs.append(a.measurement(_output_module(ctx.pattern.nodes[v]), 0.0))
+        if op.excess:
+            qs.append(a.measurement("mx_static", 0.0))
+        return {s for q in qs for s in q.deltas}
+
+    def _evaluate(
         self,
         path: CandidatePath,
         op: OpParts,

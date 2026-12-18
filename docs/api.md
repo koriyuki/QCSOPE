@@ -165,6 +165,7 @@ Compiler (spec §10): circuit → Physical IR. Single-qubit circuits take the di
 
 子模組 / submodules:
 
+- `qcsope.compiler.analytic_cost` — P4.5 成本的 L1 解析層（spec §10.6 ``cost_model_tier="analytic"``，§4.1 L1 列）。
 - `qcsope.compiler.angles` — 單 qubit 旋轉的角度代數（四元數），供 P2 分解使用（spec §10.3）。
 - `qcsope.compiler.clifford_t` — P2 的 Clifford+T 目標（spec §10.1「{J(α), CZ, Z-measure, X-measure} 或 {Clifford + T}」）。
 - `qcsope.compiler.compile` — 編譯管線（spec §10.1）的 CP3 版本：單 qubit 電路 → Physical IR。
