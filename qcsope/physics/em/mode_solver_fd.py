@@ -70,9 +70,13 @@ def cell_grid(x_min: float, x_max: float, n: int) -> tuple[FloatArray, float]:
     return grid, h
 
 
-def _second_diff(eps: FloatArray, h: float, weighted: bool, boundary: Boundary) -> sp.csr_matrix:
-    """1D 二階差分；``weighted`` 時為 ε ∂(1/ε ∂(·))（作用於 ε E）。
-    1D second difference; with ``weighted`` it is the TM-type operator."""
+def _second_diff(
+    eps: FloatArray, h: float, weighted: bool, boundary: Boundary, boundary_low: Boundary | None = None
+) -> sp.csr_matrix:
+    """1D 二階差分；``weighted`` 時為 ε ∂(1/ε ∂(·))（作用於 ε E）。``boundary_low`` 另設低端邊界
+    （對稱面）/ 1D second difference; with ``weighted`` it is the TM-type operator. ``boundary_low``
+    overrides the low-end boundary (a symmetry plane)."""
+    low = boundary if boundary_low is None else boundary_low
     n = eps.size
     if weighted:
         # 界面上 1/ε 的係數取調和平均（= 1/算術平均 ε），使通量 (1/ε)∂(εE) 連續且二階精確。
@@ -85,14 +89,23 @@ def _second_diff(eps: FloatArray, h: float, weighted: bool, boundary: Boundary) 
         diag = np.zeros(n)
         diag[:-1] -= inv_half * eps[:-1]
         diag[1:] -= inv_half * eps[1:]
+        # 外邊界：鬼點 E = 0 在一格外。對稱面（``boundary_low``，位於半格外的格面）：Dirichlet 為
+        # 反對稱鬼點 E₋₁ = −E₀，Neumann 為對稱鬼點（零通量）。
+        # Outer boundary: a zero ghost one cell out. Symmetry plane (``boundary_low``, on the cell
+        # face): Dirichlet = antisymmetric ghost E₋₁ = −E₀, Neumann = symmetric ghost (zero flux).
+        if low == "dirichlet":
+            diag[0] -= 2.0 if boundary_low is not None else 1.0
         if boundary == "dirichlet":
-            diag[0] -= 1.0
             diag[-1] -= 1.0
         mat = _tridiag(lower, diag, upper)
     else:
         diag = np.full(n, -2.0)
+        if low == "neumann":
+            diag[0] = -1.0
+        elif low == "dirichlet" and boundary_low is not None:
+            diag[0] = -3.0
         if boundary == "neumann":
-            diag[0] = diag[-1] = -1.0
+            diag[-1] = -1.0
         off = np.ones(n - 1)
         mat = _tridiag(off, diag, off)
     out: sp.csr_matrix = (mat / (h * h)).tocsr()
@@ -169,12 +182,15 @@ def solve_modes_2d(
     n_modes: int = 1,
     boundary_x: Boundary = "dirichlet",
     boundary_y: Boundary = "dirichlet",
+    boundary_x_low: Boundary | None = None,
 ) -> list[ModeSolution]:
     """2D 半向量模式 / 2D semi-vectorial modes.
 
     Args:
         n_grid: 形狀 (len(y), len(x)) 的折射率 / index array of shape (len(y), len(x)).
         pol: ``"TE"`` = quasi-TE（主分量 E_x）、``"TM"`` = quasi-TM（主分量 E_y）。
+        boundary_x_low: 低端 x 格面為對稱面：``"neumann"`` 偶、``"dirichlet"`` 奇 / the low-x cell
+            face is a symmetry plane: Neumann = even, Dirichlet = odd.
     """
     ny, nx = n_grid.shape
     hx, hy = float(x[1] - x[0]), float(y[1] - y[0])
@@ -182,7 +198,11 @@ def solve_modes_2d(
     k0 = 2.0 * math.pi / wavelength_m
     rows_x = []
     for j in range(ny):  # 每一列（固定 y）的 x 方向算子 / x operator on each row
-        rows_x.append(_second_diff(eps[j, :], hx, weighted=(pol == "TE"), boundary=boundary_x))
+        rows_x.append(
+            _second_diff(
+                eps[j, :], hx, weighted=(pol == "TE"), boundary=boundary_x, boundary_low=boundary_x_low
+            )
+        )
     dxx = sp.block_diag(rows_x, format="csr")
     # y 方向算子：對每一行（固定 x）建構，再重新排列到列優先索引 / y operator per column
     cols = []

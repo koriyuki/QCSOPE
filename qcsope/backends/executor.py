@@ -35,7 +35,7 @@ from qcsope.compiler.pir import PhysicalIR
 from qcsope.engines.t0.detection import capture_probability, click_pattern_distribution, detector_occupations
 from qcsope.engines.t0.fock import FockEngine, MixedInput
 from qcsope.engines.t0.network import NetworkBuilder, PortMode
-from qcsope.engines.t0.wavepacket import ExponentialWavepacket, overlap
+from qcsope.engines.t0.wavepacket import ExponentialWavepacket, GaussianWavepacket, Wavepacket, overlap
 from qcsope.errors import BackendError
 from qcsope.hardware import RealizedDevice, RuntimeState
 from qcsope.physics.base import C_LIGHT, DetectorPOVM, SourceEmission
@@ -322,10 +322,12 @@ def _distinguishable(
 ) -> list[MixedInput]:
     """不同光源的光子：波包 Gram 矩陣 + 正交雜質（x = √M）/ photons from different sources.
 
-    同一次發射的光子共享內部態與雜質分支；量子點以指數波包（γ = 1/τ、中心頻率差、到達時間差）表示。
+    同一次發射的光子共享內部態與雜質分支；量子點以指數波包（γ = 1/τ）、SPDC 以高斯波包（濾波頻寬）表示，
+    皆含中心頻率差與到達時間差。
     每個發射以機率 x_k = √M_k 處於其波包，否則處於與其他發射正交的私有模式。
     Photons of one emission share the internal state and the impurity branch; QDs use exponential
-    wavepackets (γ = 1/τ, centre-frequency difference, arrival-time difference). Emission k is in its
+    wavepackets (γ = 1/τ), SPDC Gaussian ones (filter bandwidth), both with the centre-frequency and
+    arrival-time differences. Emission k is in its
     wavepacket with probability √M_k, otherwise private.
 
     Args:
@@ -333,7 +335,7 @@ def _distinguishable(
             outputs (wavepacket onset); None 為全部同時 / None = simultaneous.
     """
     kinds = sorted(set(origin))
-    packets: dict[int, ExponentialWavepacket | None] = {}
+    packets: dict[int, Wavepacket | None] = {}
     purity: dict[int, float] = {}
     nu_ref = float(emissions[kinds[0]].internal.get("center_frequency_hz", 0.0))
     for k in kinds:
@@ -342,7 +344,7 @@ def _distinguishable(
         nu = float(em.internal.get("center_frequency_hz", nu_ref)) - nu_ref
         omega = 2.0 * math.pi * (nu + float(em.internal.get("frequency_offset_hz", 0.0)))
         t0 = float(arrival_s[k]) if arrival_s is not None else 0.0
-        packets[k] = ExponentialWavepacket(1.0 / tau, t0, omega) if tau > 0 else None
+        packets[k] = _packet(em, tau, t0, omega)
         m = float(em.internal.get("indistinguishability", em.internal.get("purity", 1.0)))
         purity[k] = math.sqrt(max(min(m, 1.0), 0.0))
     impure = [k for k in kinds if purity[k] < 1.0]
@@ -367,6 +369,19 @@ def _distinguishable(
                 gram[j, i] = np.conj(gram[i, j])
         out.append(MixedInput(w, inp.photons, gram))
     return out
+
+
+def _packet(em: SourceEmission, tau: float, t0: float, omega: float) -> Wavepacket | None:
+    """發射的時間波包：量子點為指數（γ = 1/τ），SPDC 為高斯（濾波後強度 FWHM）/ the emission's
+    temporal wavepacket: exponential for a QD, Gaussian for SPDC (filtered intensity FWHM)."""
+    if tau > 0:
+        return ExponentialWavepacket(1.0 / tau, t0, omega)
+    bw = float(em.internal.get("bandwidth_hz", 0.0))
+    if bw > 0.0 and "linewidth_hz" not in em.internal:
+        # 強度 FWHM → 角頻率 σ_ω；變換極限的時間強度 σ_t = 1/(2σ_ω) / transform-limited σ_t
+        sigma_w = 2.0 * math.pi * bw / (2.0 * math.sqrt(2.0 * math.log(2.0)))
+        return GaussianWavepacket(1.0 / (2.0 * sigma_w), t0, omega)
+    return None
 
 
 def exact_outcomes(

@@ -47,6 +47,7 @@ __all__ = [
     "heralded_g2",
     "joint_spectral_amplitude",
     "multimode_pair_distribution",
+    "phase_matching",
     "thermal_distribution",
 ]
 
@@ -58,7 +59,11 @@ _SINC_GAUSS = 0.193  # 高斯 apodization 與 sinc 主峰同寬 / Gaussian match
 _CRYSTALS: dict[str, tuple[str, dict[str, tuple[str, str, str]]]] = {
     "ppktp": ("KTP", {"type_ii": ("y", "y", "z"), "type_0": ("z", "z", "z"), "type_i": ("z", "y", "y")}),
     "ppln": ("LiNbO3", {"type_0": ("e", "e", "e"), "type_i": ("e", "o", "o"), "type_ii": ("e", "e", "o")}),
+    # 雙折射相位匹配（非極化）：e 波的折射率依切角 θ / birefringent (unpoled): the e-wave index depends on θ
+    "bbo": ("BBO", {"type_i": ("e", "o", "o"), "type_ii": ("e", "e", "o")}),
 }
+#: 以切角相位匹配的晶體（其餘為準相位匹配 QPM）/ angle-tuned crystals (the others are quasi-phase-matched)
+_BIREFRINGENT = frozenset({"bbo"})
 
 
 def thermal_distribution(mu: float, n_max: int) -> tuple[list[float], float]:
@@ -76,12 +81,16 @@ class JointSpectrum:
         omega_i: 閒置頻率偏移網格（rad/s）/ idler detuning grid.
         jsa: f(Ω_s, Ω_i)，Σ|f|² ΔΩ_s ΔΩ_i = 1 / normalized JSA.
         schmidt: λ_k（遞減，總和 1）/ Schmidt coefficients (descending, sum 1).
+        phase_matching_efficiency: Σ|f(Δk₀)|² / Σ|f(0)|²。
     """
 
     omega_s: NDArray[np.float64]
     omega_i: NDArray[np.float64]
     jsa: NDArray[np.complex128]
     schmidt: NDArray[np.float64]
+    #: 中心相位失配 Δk₀ 造成的對產生效率（相對於 Δk₀ = 0）/ pair-generation efficiency from the central
+    #: phase mismatch Δk₀, relative to Δk₀ = 0
+    phase_matching_efficiency: float = 1.0
 
     @property
     def purity(self) -> float:
@@ -103,10 +112,11 @@ def _grid_jsa(
     dk_i: float,
     apodization: str,
     sigma_f: float | None,
+    dk0: float = 0.0,
 ) -> NDArray[np.complex128]:
     s, i = np.meshgrid(ws, wi, indexing="ij")
     pump = np.exp(-((s + i) ** 2) / (4.0 * sigma_p * sigma_p))
-    x = 0.5 * length * (dk_s * s + dk_i * i)
+    x = 0.5 * length * (dk0 + dk_s * s + dk_i * i)
     pm: NDArray[np.complex128]
     if apodization == "gaussian":
         pm = np.exp(-_SINC_GAUSS * x * x).astype(np.complex128)
@@ -127,6 +137,7 @@ def joint_spectral_amplitude(
     apodization: str = "none",
     filter_sigma: float | None = None,
     n_grid: int = 160,
+    dk0: float = 0.0,
 ) -> JointSpectrum:
     """建立 JSA 並做 Schmidt 分解 / build the JSA and its Schmidt decomposition.
 
@@ -138,6 +149,8 @@ def joint_spectral_amplitude(
         apodization: ``none``（sinc）或 ``gaussian`` / sinc or Gaussian phase matching.
         filter_sigma: 每臂高斯濾波器強度 σ（rad/s）/ per-arm Gaussian filter σ.
         n_grid: 每軸點數 / grid points per axis.
+        dk0: 中心頻率的相位失配 Δk₀（1/m；溫度偏離相位匹配點）/ central phase mismatch (temperature
+            away from the phase-matching point).
     """
     widths = [pump_sigma]
     for dk in (dk_signal, dk_idler):
@@ -150,7 +163,7 @@ def joint_spectral_amplitude(
     # 反覆收縮到 |f| > 1e-4 max 的範圍 / shrink repeatedly to the support
     for _ in range(12):
         ws = np.linspace(-span, span, n_odd)
-        f = _grid_jsa(ws, ws, pump_sigma, crystal_length, dk_signal, dk_idler, apodization, filter_sigma)
+        f = _grid_jsa(ws, ws, pump_sigma, crystal_length, dk_signal, dk_idler, apodization, filter_sigma, dk0)
         mag = np.abs(f)
         rows = np.any(mag > 1e-4 * mag.max(), axis=1)
         step = ws[1] - ws[0]
@@ -160,11 +173,15 @@ def joint_spectral_amplitude(
             break
         span = new_span
     d = ws[1] - ws[0]
+    eff = 1.0
+    if dk0 != 0.0:
+        f0 = _grid_jsa(ws, ws, pump_sigma, crystal_length, dk_signal, dk_idler, apodization, filter_sigma)
+        eff = float(np.sum(np.abs(f) ** 2) / np.sum(np.abs(f0) ** 2))
     f = f / math.sqrt(float(np.sum(np.abs(f) ** 2)) * d * d)
     sv = np.linalg.svd(f * d, compute_uv=False)
     lam = sv**2
     lam = lam / lam.sum()
-    return JointSpectrum(ws, ws.copy(), f, np.asarray(lam, dtype=float))
+    return JointSpectrum(ws, ws.copy(), f, np.asarray(lam, dtype=float), eff)
 
 
 def multimode_pair_distribution(
@@ -210,25 +227,118 @@ def heralded_g2(pair_probs: list[float], herald_efficiency: float, dark_probabil
     return m2 * total / (m1 * m1)
 
 
-@lru_cache(maxsize=64)
-def _spectrum(
-    crystal: str, phase_matching: str, lam_p: float, length: float, sigma_p: float, apod: str, sigma_f: float
-) -> JointSpectrum:
+def _index(mat_name: str, axis: str, lam: float, temperature_k: float, theta: float | None) -> float:
+    """n(λ, T)；``theta`` 給定時 ``e`` 為切角 θ 的非尋常波 / the e wave at cut angle θ when given."""
+    mat = get_material(mat_name)
+    if theta is None or axis != "e":
+        return mat.n(lam, temperature_k, axis)
+    n_o = mat.n(lam, temperature_k, "o")
+    n_e = mat.n(lam, temperature_k, "e")
+    return 1.0 / math.sqrt((math.cos(theta) / n_o) ** 2 + (math.sin(theta) / n_e) ** 2)
+
+
+def _k(mat_name: str, axis: str, lam: float, temperature_k: float, theta: float | None) -> float:
+    return 2.0 * math.pi * _index(mat_name, axis, lam, temperature_k, theta) / lam
+
+
+def _k_prime(mat_name: str, axis: str, lam: float, temperature_k: float, theta: float | None) -> float:
+    """k' = dk/dω（s/m），中心差分 / group inverse velocity by central differences in ω."""
+    w = 2.0 * math.pi * C0 / lam
+    h = 1e-4 * w
+
+    def k_of(omega: float) -> float:
+        return _k(mat_name, axis, 2.0 * math.pi * C0 / omega, temperature_k, theta)
+
+    return (k_of(w + h) - k_of(w - h)) / (2.0 * h)
+
+
+def _mismatch(
+    mat_name: str, axes: tuple[str, str, str], lam_p: float, temperature_k: float, theta: float | None
+) -> float:
+    """k_p − k_s − k_i（簡併，1/m；QPM 的光柵向量另外扣除）/ degenerate mismatch before the grating."""
+    ax_p, ax_s, ax_i = axes
+    lam_s = 2.0 * lam_p
+    return (
+        _k(mat_name, ax_p, lam_p, temperature_k, theta)
+        - _k(mat_name, ax_s, lam_s, temperature_k, theta)
+        - _k(mat_name, ax_i, lam_s, temperature_k, theta)
+    )
+
+
+def phase_matching(
+    crystal: str,
+    phase_matching_type: str,
+    lam_p: float,
+    temperature_k: float,
+    matched_temperature_k: float,
+    cut_angle: float | None = None,
+) -> tuple[float, float, float, float | None]:
+    """一階色散的相位匹配 / first-order phase matching.
+
+    回傳 (k'_p − k'_s, k'_p − k'_i, Δk₀, θ)。QPM 晶體在 ``matched_temperature_k`` 由極化週期完全匹配；
+    BBO 的切角 θ 未給時取在 ``matched_temperature_k`` 使 Δk₀ = 0 的角度。Δk₀ 是在 ``temperature_k``
+    的中心相位失配（熱光係數 dn/dT）。
+    Returns (k'_p − k'_s, k'_p − k'_i, Δk₀, θ). QPM crystals are matched by the poling period at
+    ``matched_temperature_k``; BBO's cut angle defaults to the angle with Δk₀ = 0 there. Δk₀ is the
+    central mismatch at ``temperature_k`` (thermo-optic dn/dT).
+
+    Raises:
+        PhysicsError: PHYS-E002（沒有該晶體的色散資料）、PHYS-E004（此波長無法以切角相位匹配）。
+    """
     if crystal not in _CRYSTALS:
         raise PhysicsError(
             "PHYS-E002",
-            f"L2 SPDC 沒有晶體 '{crystal}' 的色散資料（可用：{sorted(_CRYSTALS)}）",
-            f"L2 SPDC has no dispersion data for crystal '{crystal}' (available: {sorted(_CRYSTALS)})",
+            f"SPDC 沒有晶體 '{crystal}' 的色散資料（可用：{sorted(_CRYSTALS)}）",
+            f"SPDC has no dispersion data for crystal '{crystal}' (available: {sorted(_CRYSTALS)})",
         )
-    mat_name, axes = _CRYSTALS[crystal]
-    ax_p, ax_s, ax_i = axes.get(phase_matching, axes["type_ii"])
-    mat = get_material(mat_name)
+    mat_name, table = _CRYSTALS[crystal]
+    axes = table.get(phase_matching_type, table.get("type_ii", next(iter(table.values()))))
+    theta: float | None = None
+    if crystal in _BIREFRINGENT:
+        if cut_angle is not None:
+            theta = cut_angle
+        else:
+
+            def at(th: float) -> float:
+                return _mismatch(mat_name, axes, lam_p, matched_temperature_k, th)
+
+            if at(0.0) * at(0.5 * math.pi) > 0:
+                raise PhysicsError(
+                    "PHYS-E004",
+                    f"BBO {phase_matching_type} 在 λ_p = {lam_p:.4g} m 無法以切角相位匹配",
+                    f"BBO {phase_matching_type} cannot be angle phase-matched at λ_p = {lam_p:.4g} m",
+                )
+            theta = float(brentq(at, 0.0, 0.5 * math.pi, xtol=1e-14))
+        dk0 = _mismatch(mat_name, axes, lam_p, temperature_k, theta)
+    else:
+        dk0 = _mismatch(mat_name, axes, lam_p, temperature_k, None) - _mismatch(
+            mat_name, axes, lam_p, matched_temperature_k, None
+        )
     lam_s = 2.0 * lam_p
-    kp = mat.group_index(lam_p, axis=ax_p) / C0
-    ks = mat.group_index(lam_s, axis=ax_s) / C0
-    ki = mat.group_index(lam_s, axis=ax_i) / C0
+    kp = _k_prime(mat_name, axes[0], lam_p, matched_temperature_k, theta)
+    ks = _k_prime(mat_name, axes[1], lam_s, matched_temperature_k, theta)
+    ki = _k_prime(mat_name, axes[2], lam_s, matched_temperature_k, theta)
+    return kp - ks, kp - ki, dk0, theta
+
+
+@lru_cache(maxsize=64)
+def _spectrum(
+    crystal: str,
+    phase_matching_type: str,
+    lam_p: float,
+    length: float,
+    sigma_p: float,
+    apod: str,
+    sigma_f: float,
+    temperature_k: float,
+    matched_temperature_k: float,
+    cut_angle: float | None,
+) -> JointSpectrum:
+    dk_s, dk_i, dk0, _ = phase_matching(
+        crystal, phase_matching_type, lam_p, temperature_k, matched_temperature_k, cut_angle
+    )
     return joint_spectral_amplitude(
-        sigma_p, length, kp - ks, kp - ki, apodization=apod, filter_sigma=sigma_f if sigma_f > 0 else None
+        sigma_p, length, dk_s, dk_i, apodization=apod, filter_sigma=sigma_f if sigma_f > 0 else None, dk0=dk0
     )
 
 
@@ -244,15 +354,23 @@ class SPDCSource(PhysicalComponent):
     fidelity_levels: ClassVar[tuple[str, ...]] = ("L0", "L1", "L2")
     effects_by_level: ClassVar[dict[str, tuple[str, ...]]] = {
         "L0": (),
-        "L1": ("source_inefficiency", "multiphoton_emission"),
-        "L2": ("source_inefficiency", "multiphoton_emission"),
+        "L1": ("source_inefficiency", "multiphoton_emission", "temperature_drift"),
+        "L2": ("source_inefficiency", "multiphoton_emission", "temperature_drift"),
     }
     validity_domains: ClassVar[dict[str, ValidityDomain]] = {
         "L0": ValidityDomain(assumptions_zh=("每脈衝一對",), assumptions_en=("one pair per pulse",)),
         "L1": ValidityDomain(
             ranges={"pump_power": (0.0, 0.5)},
-            assumptions_zh=("泵浦不耗盡", "單一 Schmidt 模式熱統計"),
-            assumptions_en=("undepleted pump", "single-Schmidt-mode thermal statistics"),
+            assumptions_zh=(
+                "泵浦不耗盡",
+                "單一 Schmidt 模式熱統計",
+                "溫度失配：有濾波器時為窄頻 sinc²(Δk₀L/2)，否則為信號頻移",
+            ),
+            assumptions_en=(
+                "undepleted pump",
+                "single-Schmidt-mode thermal statistics",
+                "temperature mismatch: narrowband sinc²(Δk₀L/2) when filtered, else a signal shift",
+            ),
             references=("Graffitti2018",),
         ),
         "L2": ValidityDomain(
@@ -270,16 +388,91 @@ class SPDCSource(PhysicalComponent):
     failure_modes_: ClassVar[tuple[str, ...]] = ("photon_bandwidth",)
     n_max: ClassVar[int] = 3
 
-    def mean_pairs(self, params: ParamMap) -> float:
-        """每脈衝平均對數 μ / mean pairs per pulse."""
+    def crystal_temperature(self, params: ParamMap, env: EnvironmentSample | None = None) -> float | None:
+        """晶體溫度：環境 ``<id>.temperature`` ≻ runtime ``temperature`` / crystal temperature."""
+        if env is not None and env.has(f"{self.id}.temperature"):
+            return env.scalar(f"{self.id}.temperature", 0.0)
+        return self._opt(params, "temperature")
+
+    def matched_temperature(self, params: ParamMap) -> float | None:
+        """相位匹配溫度：``phase_matching_temperature``，否則為 runtime 設定溫度（晶體在其匹配點操作）/
+        the phase-matching temperature, else the runtime setpoint (operated at its matched point)."""
+        t = self._opt(params, "phase_matching_temperature")
+        return t if t is not None else self._opt(params, "temperature")
+
+    def _crystal_known(self, params: ParamMap) -> bool:
+        return (
+            self.settings.get("crystal", "ppktp") in _CRYSTALS
+            and self._opt(params, "crystal_length") is not None
+            and self._opt(params, "pump_wavelength") is not None
+        )
+
+    def phase_matching_efficiency(self, params: ParamMap, env: EnvironmentSample | None = None) -> float:
+        """溫度偏離相位匹配點的對產生效率 / pair-generation efficiency away from the matched temperature.
+
+        L1：有濾波器時為窄頻近似 sinc²(Δk₀ L/2)（未濾波時失配只移動波長，見 ``frequency_offset_hz``）；
+        L2：JSA 的 Σ|f(Δk₀)|²/Σ|f(0)|²。沒有晶體資料或溫度時為 1。
+        L1: the narrowband sinc²(Δk₀ L/2) when filtered (unfiltered, the mismatch only retunes the
+        wavelengths); L2: the JSA ratio. 1 without crystal data or temperatures.
+        """
+        pm = self._mismatch(params, env)
+        if pm is None:
+            return 1.0
+        if self.fidelity == "L2":
+            return self.spectrum(params, env).phase_matching_efficiency
+        if not self._opt(params, "filter_bandwidth"):
+            return 1.0  # 未濾波：失配只移動信號/閒置波長 / unfiltered: the mismatch only retunes λ_s, λ_i
+        x = 0.5 * pm[2] * self._get(params, "crystal_length")
+        return float(np.sinc(x / math.pi) ** 2)
+
+    def _mismatch(
+        self, params: ParamMap, env: EnvironmentSample | None
+    ) -> tuple[float, float, float, float | None] | None:
+        t = self.crystal_temperature(params, env)
+        t_pm = self.matched_temperature(params)
+        if t is None or t_pm is None or not self._crystal_known(params):
+            return None
+        return phase_matching(
+            self.settings.get("crystal", "ppktp"),
+            self.settings.get("phase_matching", "type_ii"),
+            self._get(params, "pump_wavelength"),
+            t,
+            t_pm,
+            self._opt(params, "cut_angle"),
+        )
+
+    def frequency_offset_hz(self, params: ParamMap, env: EnvironmentSample | None = None) -> float:
+        """未濾波時晶體溫度失配造成的信號光子頻移 / the signal photon's shift from a temperature mismatch.
+
+        沿泵浦中心線 ω_s = −ω_i，一階相位匹配 Δk₀ + (k'_p−k'_s)ω_s + (k'_p−k'_i)ω_i = 0 給出
+        ω_s = −Δk₀/(Δk'_s − Δk'_i)（閒置光子反向移動）。有濾波器時中心由濾波器固定（失配改為降低對產生率）；
+        type-0/I 的簡併情形一階無頻移。
+        Along the pump centre line, first-order phase matching gives ω_s = −Δk₀/(Δk'_s − Δk'_i) (the
+        idler moves the other way). A filter pins the centre (the mismatch lowers the rate instead);
+        degenerate type-0/I has no first-order shift.
+        """
+        pm = self._mismatch(params, env)
+        if pm is None or self._opt(params, "filter_bandwidth"):
+            return 0.0
+        dks, dki, dk0, _ = pm
+        if dk0 == 0.0 or abs(dks - dki) < 1e-6 * max(abs(dks), abs(dki), 1e-30):
+            return 0.0
+        return float(-dk0 / (dks - dki) / (2.0 * math.pi))
+
+    def mean_pairs(self, params: ParamMap, env: EnvironmentSample | None = None) -> float:
+        """每脈衝平均對數 μ = κ P η_pm(T) / mean pairs per pulse."""
         kappa = self._opt(params, "pair_generation_efficiency")
         kappa = DEFAULT_PAIR_EFFICIENCY if kappa is None else kappa
-        return kappa * (self._opt(params, "pump_power") or 0.0)
+        mu = kappa * (self._opt(params, "pump_power") or 0.0)
+        return mu * self.phase_matching_efficiency(params, env) if mu > 0 else mu
 
-    def spectrum(self, params: ParamMap) -> JointSpectrum:
-        """L2 JSA 與 Schmidt 分解 / the L2 JSA and Schmidt decomposition."""
+    def spectrum(self, params: ParamMap, env: EnvironmentSample | None = None) -> JointSpectrum:
+        """L2 JSA 與 Schmidt 分解（含晶體溫度的中心失配）/ the L2 JSA and Schmidt decomposition."""
         bw = self._opt(params, "pump_bandwidth") or 0.44 / 2e-12  # 2 ps 轉換極限 / transform-limited
         fb = self._opt(params, "filter_bandwidth")
+        t_pm = self.matched_temperature(params)
+        t = self.crystal_temperature(params, env)
+        t_pm = 293.15 if t_pm is None else t_pm
         return _spectrum(
             self.settings.get("crystal", "ppktp"),
             self.settings.get("phase_matching", "type_ii"),
@@ -288,24 +481,35 @@ class SPDCSource(PhysicalComponent):
             _fwhm_hz_to_sigma(bw),
             self.settings.get("apodization", "none"),
             _fwhm_hz_to_sigma(fb) if fb else 0.0,
+            t_pm if t is None else t,
+            t_pm,
+            self._opt(params, "cut_angle"),
         )
 
-    def pair_distribution(self, params: ParamMap) -> tuple[list[float], float, float]:
+    def pair_distribution(
+        self, params: ParamMap, env: EnvironmentSample | None = None
+    ) -> tuple[list[float], float, float]:
         """(p(n), 截斷, 純度) / pair distribution, truncation and heralded purity."""
-        mu = self.mean_pairs(params)
+        mu = self.mean_pairs(params, env)
         if self.fidelity == "L2":
-            js = self.spectrum(params)
+            js = self.spectrum(params, env)
             probs, trunc = multimode_pair_distribution(mu, js.schmidt, self.n_max)
             return probs, trunc, js.purity
         probs, trunc = thermal_distribution(mu, self.n_max)
         return probs, trunc, 1.0
 
-    def heralded_g2(self, params: ParamMap, herald_efficiency: float, dark_probability: float = 0.0) -> float:
+    def heralded_g2(
+        self,
+        params: ParamMap,
+        herald_efficiency: float,
+        dark_probability: float = 0.0,
+        env: EnvironmentSample | None = None,
+    ) -> float:
         """預告信號光子的 g2(0) / heralded signal g2(0)."""
-        mu = self.mean_pairs(params)
+        mu = self.mean_pairs(params, env)
         n_max = 8
         if self.fidelity == "L2":
-            probs, _ = multimode_pair_distribution(mu, self.spectrum(params).schmidt, n_max)
+            probs, _ = multimode_pair_distribution(mu, self.spectrum(params, env).schmidt, n_max)
         else:
             probs, _ = thermal_distribution(mu, n_max)
         return heralded_g2(probs, herald_efficiency, dark_probability)
@@ -330,7 +534,7 @@ class SPDCSource(PhysicalComponent):
                 (),
                 internal={"purity": 1.0, **self._bandwidth(params)},
             )
-        probs, trunc, purity = self.pair_distribution(params)
+        probs, trunc, purity = self.pair_distribution(params, env)
         dist: dict[tuple[int, ...], float] = {(n, n): p for n, p in enumerate(probs)}
         return SourceEmission(
             ("signal", "idler"),
@@ -342,7 +546,13 @@ class SPDCSource(PhysicalComponent):
             self.fidelity,
             self.effects_included(),
             trunc,
-            internal={"purity": purity, "schmidt_number": 1.0 / purity, **self._bandwidth(params)},
+            internal={
+                "purity": purity,
+                "schmidt_number": 1.0 / purity,
+                "center_frequency_hz": C0 / lam,
+                "frequency_offset_hz": self.frequency_offset_hz(params, env),
+                **self._bandwidth(params),
+            },
         )
 
     def _bandwidth(self, params: ParamMap) -> dict[str, float]:
