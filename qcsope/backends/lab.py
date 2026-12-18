@@ -14,15 +14,30 @@ Only the timing part of a PIR (source triggers, detection windows) is executed b
 static controls come exclusively from driver calls, so ``RealBackend``'s PIR-to-driver translation is
 exercised too.
 
+FBQC 序列（PIR ``metadata["route"] == "fbqc"``）以 T1 軌跡引擎在這台機器上執行：PIR 的 ``layout``
+是設定所隱含的光路（模組副本與 fusion 網路）；量測的 EO 角度只在載入對應的 feed-forward 規則時隨
+signal 調整，否則停在規則的基底角。每個量測在其時間於 ``_d0``/``_d1`` 點擊，fusion 分類器的位元以
+``fusion:<signal>`` 通道輸出；中止的 shot 沒有點擊。量測的 MZI/EO 設定由實驗室已知的模型合成（同控制
+系統），尚不讀取驅動寫入的值。
+FBQC sequences (PIR ``metadata["route"] == "fbqc"``) run on this machine with the T1 trajectory
+engine: the PIR's ``layout`` is the network its settings imply (module copies and the fusion network);
+a measurement's EO angle follows the signals only when its feed-forward rule is loaded, otherwise it
+stays at the rule's base angle. Each measurement clicks ``_d0``/``_d1`` at its time, fusion
+classifiers report bits on ``fusion:<signal>`` channels, and aborted shots have no clicks. Measurement
+MZI/EO settings are synthesized from the lab's known model (as the control system does); values
+written through the drivers are not read yet.
+
 ``MockLab``（:mod:`qcsope.backends.mocklab`）在此之上加入隱藏的製程抽樣、校正偏移與漂移。
 ``MockLab`` (:mod:`qcsope.backends.mocklab`) adds hidden fabrication draws, offsets and drift.
 """
 
 from __future__ import annotations
 
+import json
 import math
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import replace
+from typing import Any
 
 import numpy as np
 from numpy.typing import NDArray
@@ -47,6 +62,7 @@ from qcsope.errors import BackendError
 from qcsope.hardware import RealizedDevice
 from qcsope.physics.base import DetectorPOVM
 from qcsope.physics.env_model import EnvironmentModel
+from qcsope.results.decode import FUSION_CHANNEL
 from qcsope.results.events import EventBatch
 from qcsope.rng import make_generator
 
@@ -86,6 +102,7 @@ class SimulatedLab:
         self._controls: dict[str, float] = {}
         self._switch: dict[str, tuple[NDArray[np.int64], NDArray[np.float64]]] = {}
         self._pir: PhysicalIR | None = None
+        self._ff_rules: dict[str, Mapping[str, Any]] = {}
         self._ready_at = 0.0
         self._recording = False
         self._t_start = 0.0
@@ -182,12 +199,85 @@ class SimulatedLab:
         opts = ExecutionSettings(overrides=overrides, env_batches=self._env_batches)
         seed = int(make_generator(self._seed, (7, self._n_triggers)).integers(0, 2**62))
         self._n_triggers += 1
-        events, _, _, _ = simulate_events(self._rd, pir, n_shots, seed, opts)
+        if pir.metadata.get("route") == "fbqc":
+            events = self._fbqc_events(pir, n_shots, seed, overrides)
+        else:
+            events, _, _, _ = simulate_events(self._rd, pir, n_shots, seed, opts)
         duration = n_shots * shot_period(pir)
         if self._recording:
             self._events.append(events)
             self._active_s += duration
         self._advance(duration)
+
+    def _fbqc_events(self, pir: PhysicalIR, n_shots: int, seed: int, overrides: Overrides) -> EventBatch:
+        from qcsope.backends.fbqc import executable_pattern
+        from qcsope.compiler.mbqc import MBQCProgram
+        from qcsope.compiler.modules import ModuleInstruments
+        from qcsope.engines.t1.engine import MeasStep, T1Engine
+
+        prog = pir.layout
+        if not isinstance(prog, MBQCProgram):
+            raise BackendError(
+                "BACK-E004",
+                "這個 FBQC 序列沒有光路佈線（PIR.layout），實驗室無法執行",
+                "this FBQC sequence carries no wiring (PIR.layout), so the lab cannot run it",
+                "以 RealBackend.run(MBQCProgram) 載入",
+                "load it with RealBackend.run(MBQCProgram)",
+            )
+        mi = ModuleInstruments(self._rd, known=self._rd.known(), overrides=overrides)
+        exe, _ = executable_pattern(prog, self._rd, mi)
+        # 量測 signal → 其 feed-forward 規則 / measurement signal → its feed-forward rule
+        signal_of = {ms.id: ms.signal for ms in prog.network.measurements}
+        rule_of = {signal_of[r.measurement]: r for r in prog.schedule.ff_rules}
+        steps = []
+        for s in exe.steps:
+            r = rule_of.get(s.signal) if isinstance(s, MeasStep) else None
+            if isinstance(s, MeasStep) and r is not None:
+                logic = self._ff_rules.get(r.id)
+                if logic is None:  # 未載入：EO 停在基底角 / not loaded: the EO stays at the base angle
+                    s = replace(s, angle=r.base_angle, x_signals=(), c_terms=())
+                else:
+                    terms = tuple((int(c), float(th)) for c, th in logic.get("classical_terms") or ())
+                    xs = tuple(str(x) for x in logic.get("x_signals") or ())
+                    s = replace(s, angle=float(logic["base_angle"]), x_signals=xs, c_terms=terms)
+            steps.append(s)
+        exe = replace(exe, steps=tuple(steps))
+        res = T1Engine(max_live=24, rng=make_generator(seed)).run_pattern(exe, int(n_shots), record=True)
+        meas = json.loads(str(pir.metadata.get("measurements") or "[]"))
+        msig = {str(m["signal"]) for m in meas}
+        period = shot_period(pir)
+        table: list[str] = []
+        col: dict[str, int] = {}
+
+        def chan(name: str) -> int:
+            if name not in col:
+                col[name] = len(table)
+                table.append(name)
+            return col[name]
+
+        shots, dets, ts = [], [], []
+        for i, rec in enumerate(res.records):
+            raw = rec["frame"].raw
+            for m in meas:
+                d = str(m["detectors"][int(raw[str(m["signal"])])])
+                shots.append(i)
+                dets.append(chan(d))
+                ts.append(i * period + float(m["t_s"]) + 0.5 * float(m.get("window_s") or 1e-9))
+            for sig, v in sorted(raw.items()):
+                if sig not in msig and v:
+                    shots.append(i)
+                    dets.append(chan(FUSION_CHANNEL + sig))
+                    ts.append(i * period)
+        # 中止的 shot 排在後面、沒有點擊 / aborted shots come last and have no clicks
+        return EventBatch(
+            np.asarray(shots, dtype=np.int64),
+            np.asarray(dets, dtype=np.int32),
+            np.asarray(ts, dtype=float),
+            np.zeros(len(shots), dtype=np.int8),
+            tuple(table),
+            int(n_shots),
+            period,
+        )
 
     def _dark_rates(self) -> dict[str, float]:
         env = EnvironmentModel.from_device(self._rd).nominal()
@@ -247,12 +337,23 @@ class _Timing(_Facade, TimingController):
         self._lab._pir = pir
 
     def load_feedforward(self, rules: Sequence[FFRule]) -> None:
-        if rules:
-            raise BackendError(
-                "BACK-E004",
-                "MockLab 尚不支援 feed-forward（CP10）",
-                "feed-forward is not supported yet (CP10)",
-            )
+        """載入 feed-forward 規則：``action`` 是規則 id，``condition`` 是 PIR 規則的 ``logic``（JSON）。
+        Load feed-forward rules: ``action`` is the rule id, ``condition`` the PIR rule's ``logic`` (JSON).
+
+        Raises:
+            BackendError: BACK-E004，邏輯不是 ``parity_angle`` / the logic is not ``parity_angle``.
+        """
+        loaded: dict[str, Mapping[str, Any]] = {}
+        for r in rules:
+            logic = json.loads(r.condition)
+            if not isinstance(logic, dict) or logic.get("kind") != "parity_angle":
+                raise BackendError(
+                    "BACK-E004",
+                    f"feed-forward 規則 {r.action} 的邏輯不受支援（需要 parity_angle）",
+                    f"feed-forward rule {r.action} has unsupported logic (parity_angle needed)",
+                )
+            loaded[r.action] = logic
+        self._lab._ff_rules = loaded
 
     def trigger(self, n_shots: int = 1) -> None:
         self._lab._trigger(int(n_shots))
