@@ -287,7 +287,15 @@ def synthesize_rotation(r: Rotation, epsilon: float = 1e-3) -> SynthesizedRotati
     """
     if not 1e-6 <= epsilon < 1.0:
         raise ValueError(f"epsilon must be in [1e-6, 1), got {epsilon} / ε 必須在 [1e-6, 1)")
-    target = _canon(np.array([r.w, r.x, r.y, r.z]))
+    # 同一角度常重複出現（例如 Shor 的 π/8、π/16）：以四元數取到 1e-12 為鍵快取 /
+    # the same angles recur (e.g. Shor's π/8, π/16): cache on the quaternion rounded to 1e-12
+    key = tuple(round(float(v), 12) + 0.0 for v in _canon(np.array([r.w, r.x, r.y, r.z])))
+    return _synthesize(key, float(epsilon))
+
+
+@cache
+def _synthesize(key: tuple[float, ...], epsilon: float) -> SynthesizedRotation:
+    target = np.array(key, dtype=np.float64)
     best: SynthesizedRotation | None = None
     for depth in range(MAX_DEPTH + 1):
         q, word = _sk(target, depth)
