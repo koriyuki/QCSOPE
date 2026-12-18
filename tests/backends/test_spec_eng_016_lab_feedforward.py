@@ -175,7 +175,7 @@ def test_spec_eng_016_decode_frame_xor() -> None:
         {"signal": "a", "basis": "XY", "detectors": ["a0", "a1"], "t_s": 1e-7, "window_s": 1e-9,
          "x_signals": [], "z_signals": ["f0x"], "z_const": 1, "clbit": None},
         # Z 基底輸出：位元 = 原始 ⊕ value(a) / Z-basis output: bit = raw ⊕ value(a)
-        {"signal": "b", "basis": "Z", "detectors": ["b0", "b1"], "t_s": 2e-7, "window_s": 1e-9,
+        {"signal": "b", "basis": "Z", "detectors": ["o0", "o1"], "t_s": 2e-7, "window_s": 1e-9,
          "x_signals": ["a"], "z_signals": [], "z_const": 0, "clbit": 0},
         # X 基底輸出：位元 = 原始 ⊕ z_const ⊕ value(a) / X-basis output
         {"signal": "c", "basis": "X", "detectors": ["c0", "c1"], "t_s": 3e-7, "window_s": 1e-9,
@@ -183,15 +183,15 @@ def test_spec_eng_016_decode_frame_xor() -> None:
     ]  # fmt: skip
     rows = [
         # shot 0：a 原始 0、f0x = 0 → value(a) = 1；b 原始 0 → 1；c 原始 0 → 0 ⊕ 1 ⊕ 1 = 0
-        (0, "a0", 1e-7), (0, "b0", 2e-7), (0, "c0", 3e-7),
+        (0, "a0", 1e-7), (0, "o0", 2e-7), (0, "c0", 3e-7),
         # shot 1：fusion 位元 1 → value(a) = 0；b 原始 1 → 1；c 原始 1 → 1 ⊕ 1 ⊕ 0 = 0
-        (1, FUSION_CHANNEL + "f0x", 0.0), (1, "a0", 1e-7), (1, "b1", 2e-7), (1, "c1", 3e-7),
+        (1, FUSION_CHANNEL + "f0x", 0.0), (1, "a0", 1e-7), (1, "o1", 2e-7), (1, "c1", 3e-7),
         # shot 2：a 沒有點擊 → erased（frame 需要它）/ a missing → erased
-        (2, "b0", 2e-7), (2, "c0", 3e-7),
+        (2, "o0", 2e-7), (2, "c0", 3e-7),
         # shot 3：b 兩軌都點擊 → invalid / both rails → invalid
-        (3, "a1", 1e-7), (3, "b0", 2e-7), (3, "b1", 2e-7), (3, "c0", 3e-7),
+        (3, "a1", 1e-7), (3, "o0", 2e-7), (3, "o1", 2e-7), (3, "c0", 3e-7),
         # shot 4：c 的點擊在視窗外 → erased / c's click outside its window → erased
-        (4, "a1", 1e-7), (4, "b0", 2e-7), (4, "c0", 3.5e-7),
+        (4, "a1", 1e-7), (4, "o0", 2e-7), (4, "c0", 3.5e-7),
     ]  # fmt: skip
     d = decode_events(_events(rows, 5), (), (), {}, 2, measurements=meas)
     assert d.shot_class.tolist() == [0, 0, 2, 3, 2]

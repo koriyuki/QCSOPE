@@ -280,6 +280,7 @@ def test_spec_env_004_ciddor_with_humidity() -> None:
     assert shift == pytest.approx(edlen, rel=0.03)
 
 
+@pytest.mark.platform_b1  # 使用 B1 驗證平台（spec §5.3.1）/ uses the B1 bench
 def test_spec_env_004_humidity_reaches_free_space_l2() -> None:
     doc = _doc("b1_polarization")
     doc["environment"] = {

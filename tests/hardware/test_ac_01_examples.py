@@ -19,6 +19,8 @@ EXAMPLES = sorted((REPO / "devices" / "photonic").glob("*.qhdl.yaml"))
 OVERLAYS = sorted(p for p in (REPO / "devices" / "photonic").glob("*/*.yaml") if p.parent.name != "presets")
 
 
+@pytest.mark.platform_b1  # 使用 B1 驗證平台（spec §5.3.1）/ uses the B1 bench
+@pytest.mark.platform_p1  # 同時涵蓋 P1 範例 / also covers the P1 examples
 def test_ac_01_1_examples_exist() -> None:
     names = {p.name for p in EXAMPLES}
     assert {"b1_polarization.qhdl.yaml", "p1_single_qubit.qhdl.yaml", "p1_small.qhdl.yaml"} <= names
@@ -59,7 +61,11 @@ def test_ac_01_9_design_only_is_v1() -> None:
 
 @pytest.mark.parametrize(
     ("name", "level"),
-    [("b1_polarization.qhdl.yaml", "V1"), ("p1_single_qubit.qhdl.yaml", "V1"), ("p1_small.qhdl.yaml", "V3")],
+    [
+        pytest.param("b1_polarization.qhdl.yaml", "V1", marks=pytest.mark.platform_b1),
+        pytest.param("p1_single_qubit.qhdl.yaml", "V1", marks=pytest.mark.platform_p1),
+        pytest.param("p1_small.qhdl.yaml", "V3", marks=pytest.mark.platform_p1),
+    ],
 )
 def test_ac_01_9_example_twin_levels(name: str, level: str) -> None:
     rd = load_device(REPO / "devices" / "photonic" / name, now=NOW).realize(1)
@@ -82,6 +88,7 @@ def test_ac_01_9_mock_and_fabrication_levels(tmp_path: Path) -> None:
     assert dev2.hash() != dev.hash()  # 但改變 device hash / but changes the device hash
 
 
+@pytest.mark.platform_b1  # 使用 B1 驗證平台（spec §5.3.1）/ uses the B1 bench
 def test_cli_validate_ok(capsys: pytest.CaptureFixture[str]) -> None:
     assert main(["validate", str(REPO / "devices" / "photonic" / "b1_polarization.qhdl.yaml")]) == 0
     out = capsys.readouterr().out

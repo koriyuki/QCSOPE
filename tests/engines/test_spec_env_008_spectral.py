@@ -81,6 +81,7 @@ def test_spec_env_008_single_bin_equals_monochromatic() -> None:
     assert FockEngine().mixed_output_distribution(spec, mix)
 
 
+@pytest.mark.platform_b1  # 使用 B1 驗證平台（spec §5.3.1）/ uses the B1 bench
 def test_spec_env_008_spectral_network_rederives_components() -> None:
     from qcsope.engines.t0.network import NetworkBuilder, PortMode
     from qcsope.experiment.presets import _backend
@@ -99,6 +100,7 @@ def test_spec_env_008_spectral_network_rederives_components() -> None:
     assert not np.allclose(net.spectral[0], net.spectral[2])  # 波片延遲色散 / retardance dispersion
 
 
+@pytest.mark.platform_b1  # 使用 B1 驗證平台（spec §5.3.1）/ uses the B1 bench
 def test_spec_env_008_executor_spectral_bins() -> None:
     from qcsope.experiment.presets import _backend, _h_circuit
 
