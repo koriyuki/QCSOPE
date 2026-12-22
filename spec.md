@@ -4,7 +4,7 @@
 
 | 欄位 Field | 值 Value |
 |---|---|
-| 文件版本 Document version | 0.2.6 (§19.1 example runs as written, see §27.G) |
+| 文件版本 Document version | 0.2.7 (plug-in override channel; §19.1 Shor output, see §27.G) |
 | 日期 Date | 2026-12-18 |
 | 狀態 Status | 待審核 Under review |
 | 授權 License | MIT |
@@ -423,6 +423,10 @@ PhysicalIR + QHDL(+calibration) ──▶ VirtualBackend
 **[中]** Plugin 效應詞彙：§27.H 只列核心詞彙。plugin 的架構專屬物理效應（例如 transmon 漏能、離子加熱）MUST 使用帶命名空間的詞彙 `<namespace>:<term>`（namespace = plugin 的架構名，例如 `superconducting:leakage`、`trapped_ion:motional_heating`），由 `qcsope.components` entry point 的 `ComponentPlugin.effects` 登錄，並在 plugin 文件列出定義。namespace 不得與其他 plugin 重複；未登錄的詞彙（無論有無 namespace）一律報錯，不得靜默過濾；plugin 不得以無 namespace 的方式加入或改寫核心詞彙。
 
 **[EN]** Plug-in effect vocabulary: §27.H lists core terms only. Architecture-specific effects of a plug-in (e.g. transmon leakage, ion heating) MUST use namespaced terms `<namespace>:<term>` (namespace = the plug-in's architecture name, e.g. `superconducting:leakage`, `trapped_ion:motional_heating`), registered through `ComponentPlugin.effects` of the `qcsope.components` entry point and defined in the plug-in's documentation. Namespaces MUST be unique across plug-ins; any unregistered term (namespaced or not) raises and is never silently filtered; plug-ins MUST NOT add or alter un-namespaced core terms.
+
+**[中]** Plugin override 通道：noise budget 的理想化（§17）與其他「單次執行的參數覆寫」（元件 id → 參數 → SI 值）對 plugin 架構與光量子架構同樣生效，MUST NOT 被拒絕或靜默丟棄。核心把覆寫交給 plugin 的入口：`qcsope.channel_extractors` 的萃取器簽名為 `simulate(program, rd, env, overrides)`，`qcsope.physics_models` 的模型為 `model(rd, env, overrides)`；plugin 讀元件參數 MUST 經由 `component_params(rd, component_id, overrides=overrides)`，語意與 T0 光路相同：被覆寫的參數取覆寫值，其他參數照 §6.3 的優先序解析。覆寫只存在於這次執行，MUST NOT 寫回 `RealizedDevice` 或 QHDL。覆寫指向裝置上不存在的元件時報 BACK-E003。plugin MAY 在 `ComponentPlugin.noise_groups` 登錄帶命名空間的誤差群組（`<namespace>:<group>` → 一組「元件型別、參數、理想值」規則，例如 `superconducting:energy_relaxation` 把 transmon 的 T1 設為無限大），noise budget 在該架構的裝置上使用這些群組；核心群組中對該裝置沒有作用的照常排除。
+
+**[EN]** Plug-in override channel: the noise-budget idealizations (§17) and any other per-run parameter overrides (component id → parameter → SI value) act on plug-in architectures exactly as on the photonic one and MUST NOT be refused or silently dropped. The core passes the overrides to the plug-in entry points: a `qcsope.channel_extractors` extractor has the signature `simulate(program, rd, env, overrides)` and a `qcsope.physics_models` model is `model(rd, env, overrides)`; plug-ins MUST read component parameters through `component_params(rd, component_id, overrides=overrides)`, with the same meaning as in the T0 network: an overridden parameter takes the override value, every other parameter resolves by the §6.3 precedence. Overrides live for that run only and MUST NOT be written back to the `RealizedDevice` or to QHDL. An override naming a component that is not on the device raises BACK-E003. Plug-ins MAY register namespaced error groups in `ComponentPlugin.noise_groups` (`<namespace>:<group>` → rules of component type, parameter and ideal value; e.g. `superconducting:energy_relaxation` sets the transmon T1 to infinity), which the noise budget uses on devices of that architecture; core groups that do not act on the device are excluded as usual.
 
 ---
 
@@ -2228,12 +2232,12 @@ exp = backend.experiment().inject("fz_d1a", "dark_count", 1000, "Hz")
 exp.run(prog, shots=10_000)
 
 shor = qs.algorithms.shor_factor(backend, N=15, a=7, options=CompileOptions(qec=QECOptions(d=3)))
-print(shor.factors, shor.p_success_per_shot)      # (3, 5) 0.2
+print(shor.factors, shor.p_success_per_shot)      # (3, 5) 1.0  (first run found the factors)
 ```
 
-**[中]** 範例使用 FBQC 裝置 `p2_fbqc_small`（`p1_small` 只有一個 qubit、沒有 `fbqc:` 區塊，無法執行雙 qubit 電路）。在 `literature_2026` 下，自動多工能達到的最高預估成功率約 4×10⁻⁵，低於預設門檻 0.5（§10.5），因此範例明確以 `min_success_probability` 降低門檻；結果的 `accepted_fraction` 誠實回報每 shot 的成功率，`counts` 描述被接受的分支。Shor 以 `CompileOptions.qec` 走邏輯層路徑（T3，§15），物理層直接執行的預估成功率約 10⁻¹⁴。註解中的數值是以此程式（seed 42）實際執行的輸出。
+**[中]** 範例使用 FBQC 裝置 `p2_fbqc_small`（`p1_small` 只有一個 qubit、沒有 `fbqc:` 區塊，無法執行雙 qubit 電路）。在 `literature_2026` 下，自動多工能達到的最高預估成功率約 4×10⁻⁵，低於預設門檻 0.5（§10.5），因此範例明確以 `min_success_probability` 降低門檻；結果的 `accepted_fraction` 誠實回報每 shot 的成功率，`counts` 描述被接受的分支。Shor 以 `CompileOptions.qec` 走邏輯層路徑（T3，§15），物理層直接執行的預估成功率約 10⁻¹⁴；`p_success_per_shot` 是「找到因數之前各次執行」的經驗比例（`shots_per_run=1`），第一次就成功時為 1.0，是雜訊很大的估計。註解中的數值是以此程式（seed 42）實際執行的輸出。
 
-**[EN]** The example uses the FBQC device `p2_fbqc_small` (`p1_small` has one qubit and no `fbqc:` block, so it cannot run a two-qubit circuit). Under `literature_2026` the best predicted success that automatic multiplexing reaches is about 4×10⁻⁵, below the default target of 0.5 (§10.5), so the example lowers the target explicitly with `min_success_probability`; the result's `accepted_fraction` reports the honest per-shot success and `counts` describe the accepted branch. Shor goes through the logical route (T3, §15) via `CompileOptions.qec`; run directly at the physical layer its predicted success is about 10⁻¹⁴. The numbers in the comments are the real output of this program (seed 42).
+**[EN]** The example uses the FBQC device `p2_fbqc_small` (`p1_small` has one qubit and no `fbqc:` block, so it cannot run a two-qubit circuit). Under `literature_2026` the best predicted success that automatic multiplexing reaches is about 4×10⁻⁵, below the default target of 0.5 (§10.5), so the example lowers the target explicitly with `min_success_probability`; the result's `accepted_fraction` reports the honest per-shot success and `counts` describe the accepted branch. Shor goes through the logical route (T3, §15) via `CompileOptions.qec`; run directly at the physical layer its predicted success is about 10⁻¹⁴. `p_success_per_shot` is the empirical fraction over the runs up to the first success (`shots_per_run=1`), so it is 1.0 when the first run succeeds: a very noisy estimate. The numbers in the comments are the real output of this program (seed 42).
 
 **[中]** 直觀性要求：(1) 最常見的工作流程 ≤ 5 行；(2) 所有錯誤訊息中英並列並附錯誤碼與修正建議；(3) `QuantumCircuit` 方法名稱與 Qiskit 慣例一致（h、cx、measure_all），降低學習成本，但不依賴 Qiskit。
 
@@ -3102,6 +3106,7 @@ Fiber delay           L = c Δt / n_g
 | 0.2.4 | 2026-12-12 | 文獻校正 · literature correction: §22 C10 由 ≈ 0.69 改為論文實驗值 0.579 ± 0.014（Bayerbach 2023 以兩顆輔助單光子，理論 0.625；舊值不在論文中）；C17 填入 Prevedel 2007 的 145 ± 3 ns；兩篇文獻已對照原文核對，移除 §22 與 §27.F 的 `[verify]`；更正 §27.F Bayerbach 2023 的作者（D'Aurelio、van Loock）· C10 corrected from ≈ 0.69 to the paper's measured 0.579 ± 0.014 (theory 0.625 with two ancillary single photons; the old value is not in the paper); C17 filled with Prevedel 2007's 145 ± 3 ns; both papers checked against the full text, `[verify]` removed in §22 and §27.F; §27.F author list of Bayerbach 2023 corrected (D'Aurelio, van Loock) (audit SPEC-ENV-010) |
 | 0.2.5 | 2026-12-18 | 錯誤碼總表補齊 · error-code index completed: §27.B 登記程式已使用但未列出的 23 個碼（BACK-E002–E006、CAL-E001–E002、CIRC-E001–E002、COMP-E071、COMP-W050、COMP-W060–W062、COMP-W070、KERNEL-E001、PHYS-E001–E004、QEC-W002、SIM-E010–E011），意義不變；新增 invariant 測試要求程式碼用到的每個碼都在 §27.B · registers in §27.B the 23 codes the code already raised but the index did not list, with unchanged meanings; a new invariant test requires every code used in the code to be in §27.B (audit SPEC-API-013) |
 | 0.2.6 | 2026-12-18 | §19.1 範例改寫為可原樣執行 · §19.1 example made runnable as written: 改用 `p2_fbqc_small`、以 `min_success_probability` 明確降低成功率門檻、Shor 走 `CompileOptions.qec` 邏輯路徑、注入目標改為 p2 的探測器 `fz_d1a`、註解改為實際輸出並說明原因；行為規則不變 · uses `p2_fbqc_small`, lowers the success target explicitly, runs Shor on the logical route, injects into p2's detector `fz_d1a`, and shows real outputs with the reasons; no rule changes (audit SPEC-API-002) |
+| 0.2.7 | 2026-12-22 | Plugin override 通道 · plug-in override channel（§5.5）：noise budget 的理想化與單次執行的參數覆寫經 `simulate(program, rd, env, overrides)`、`model(rd, env, overrides)` 與 `component_params(..., overrides=)` 作用在 plugin 架構，不再被拒絕；plugin 可登錄命名空間 noise budget 群組 `ComponentPlugin.noise_groups`；§19.1 Shor 註解改為實際輸出 `(3, 5) 1.0` 並說明 `p_success_per_shot` 是經驗估計 · noise-budget idealizations and per-run parameter overrides reach plug-in architectures through the extractor/model signatures and `component_params(..., overrides=)` instead of being refused; plug-ins may register namespaced noise-budget groups; §19.1 Shor comment shows the real output `(3, 5) 1.0` and explains that `p_success_per_shot` is an empirical estimate (audit SPEC-EXP-006, SPEC-API-002) |
 
 ### H. Provenance 受控詞彙 · Provenance Controlled Vocabulary
 
