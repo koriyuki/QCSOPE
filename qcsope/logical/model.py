@@ -647,10 +647,12 @@ def _injection_error(
             out += np.abs(amp) ** 2
         p_ok = float(out.sum())
         wrong.append(float(out[1 - s]) / max(p_ok, 1e-300))
-        erased.append(1.0 - p_ok)
+        # 迹保持的 instrument 數值上可能給 p_ok = 1 + ~1e-16；erasure 機率夾在 ≥ 0 / a trace-preserving
+        # instrument can give p_ok = 1 + ~1e-16 numerically; the erasure probability is clamped to ≥ 0
+        erased.append(max(0.0, 1.0 - p_ok))
     attempts = 1.0 / max(1e-12, 1.0 - float(np.mean(erased)))
-    # 數值萃取的 Pauli 機率可能有 ~1e-17 的負值；機率夾到 [0, 0.5] / numerically extracted Pauli
-    # probabilities can be ~1e-17 negative; clamp the probability to [0, 0.5]
+    # 數值萃取的機率可能有 ~1e-17 的負值；機率夾到 [0, 0.5] / numerically extracted probabilities
+    # can be ~1e-17 negative; clamp the probability to [0, 0.5]
     p = float(np.mean(wrong)) + float(sum(prep_pauli))
     return min(0.5, max(0.0, p)), attempts, rot
 
