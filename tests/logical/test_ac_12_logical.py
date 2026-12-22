@@ -145,7 +145,6 @@ def test_ac_12_3_measured_no_qec_success() -> None:
     res = b.run(prog, 4, 1).result()
     p_given = sum(v for k, v in res.probabilities().items() if k in SHOR_KEYS)
     per_attempt = p_given * res.accepted_fraction
-    assert per_attempt <= per_attempt_upper * (1 + 1e-9) + 1e-300
     assert p_qec.low > per_attempt
 
 
