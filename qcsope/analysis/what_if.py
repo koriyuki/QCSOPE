@@ -24,6 +24,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from qcsope.analysis.noise_budget import metric_estimate, probability_metric
 from qcsope.backends import ExecutionSettings, VirtualBackend
 from qcsope.compiler.compile import CompileOptions
 from qcsope.frontend import LogicalIR, QuantumCircuit
@@ -31,7 +32,16 @@ from qcsope.hardware import RealizedDevice, load_device
 from qcsope.jsontypes import JSONObject, as_int
 from qcsope.results import Estimate
 
-__all__ = ["KNOBS", "BundleRun", "Knob", "bundle_knobs", "bundle_what_if", "load_bundle_run"]
+__all__ = [
+    "KNOBS",
+    "SUPPORTED_TIERS",
+    "T1_WHAT_IF_SHOTS",
+    "BundleRun",
+    "Knob",
+    "bundle_knobs",
+    "bundle_what_if",
+    "load_bundle_run",
+]
 
 
 @dataclass(frozen=True, slots=True)
@@ -67,6 +77,11 @@ KNOBS = (
     Knob("waveguide_loss", "波導損耗", "waveguide loss", ("waveguide",), "loss", "1/m", 0.0, 50.0, 0.5),
 )  # fmt: skip
 _BY_KEY = {k.key: k for k in KNOBS}
+#: what-if 支援的 tier：T0 精確機率；T1（FBQC／MBQC）以抽樣重跑 / tiers with what-if: T0 exactly, T1
+#: (FBQC / MBQC) by re-sampling
+SUPPORTED_TIERS = ("T0", "T1")
+#: T1 what-if 的預設 shot 上限（沿用 bundle 的 shot 數，不超過此值）/ default cap on T1 what-if shots
+T1_WHAT_IF_SHOTS = 2000
 
 
 @dataclass(frozen=True, slots=True)
@@ -168,12 +183,27 @@ def bundle_knobs(bundle: str | Path) -> dict[str, Any]:
                 "targets": [f"{c}.{k.param}" for c in cids],
             }
         )
+    tier = _tier(run)
     return {
         "tier": run.manifest.get("tier"),
-        "supported": run.backend.tier == "T0",
+        "supported": tier in SUPPORTED_TIERS,
+        # T0 給精確機率；T1 以抽樣重跑（同 seed、同 shot 數）/ T0 is exact; T1 re-samples
+        "exact": tier == "T0",
+        "shots": None if tier == "T0" else _default_shots(run),
         "metric_key": _metric_key(run, None),
         "knobs": knobs,
     }
+
+
+def _tier(run: BundleRun) -> str:
+    """實際執行的 tier（bundle 記錄的優先；MBQC 程式在 auto 後端上走 T1）/ the tier that actually ran."""
+    tier = str(run.manifest.get("tier") or run.backend.tier)
+    return tier if tier != "auto" else run.backend.tier
+
+
+def _default_shots(run: BundleRun) -> int:
+    n = sum(run.counts.values()) or as_int(run.manifest.get("shots", T1_WHAT_IF_SHOTS) or T1_WHAT_IF_SHOTS)
+    return max(1, min(int(n), T1_WHAT_IF_SHOTS))
 
 
 def _metric_key(run: BundleRun, key: str | None) -> str:
@@ -185,14 +215,10 @@ def _metric_key(run: BundleRun, key: str | None) -> str:
 def _evaluate(
     run: BundleRun, settings: ExecutionSettings, key: str, shots: int | None, seed: int
 ) -> Estimate:
-    if shots is None:
-        p = run.backend.exact(run.program, settings, settings.environment)
-        v = float(p.get(key, 0.0))
-        return Estimate(v, v, v, 0.0, 0, "exact")
-    res = run.backend.run(run.program, shots=shots, seed=seed, settings=settings).result()
-    probs = res.probabilities(include_rejected=True)
-    n = int(sum(res.shot_classes.values()))
-    return Estimate.proportion(round(float(probs.get(key, 0.0)) * n), n)
+    """指標 P(key)，分母含被拒絕的 shot（T1 條件化抽樣含重要性權重的 bootstrap）/ the metric P(key)
+    over all shots (T1 conditioned sampling with the weighted bootstrap)."""
+    metric = probability_metric(lambda p: float(p.get(key, 0.0)))
+    return metric_estimate(run.backend, run.program, metric, settings, shots, seed)
 
 
 def bundle_what_if(
@@ -208,16 +234,22 @@ def bundle_what_if(
         values: 滑桿代號 → SI 值 / slider id → SI value.
         metric_key: 指標位元串（預設最常見者）；指標 = P(位元串)，分母含被拒絕的 shot / the metric
             bitstring (default the most frequent); metric = P(bitstring) over all shots.
-        shots: None = 精確機率 / None means exact probabilities.
+        shots: None = 精確機率（T0）；T1 run 為 None 時沿用 bundle 的 shot 數（上限
+            :data:`T1_WHAT_IF_SHOTS`）/ None means exact probabilities (T0); for a T1 run None takes the
+            bundle's shot count (capped at :data:`T1_WHAT_IF_SHOTS`).
     Raises:
-        ValueError: 未知滑桿、值超出範圍或非 T0 run / unknown slider, value out of range, not a T0 run.
+        ValueError: 未知滑桿、值超出範圍，或 tier 不支援（T2/T3/外掛）/ unknown slider, value out of
+            range, or an unsupported tier (T2/T3/plug-ins).
     """
     run = load_bundle_run(bundle)
-    if run.backend.tier != "T0":
+    tier = _tier(run)
+    if tier not in SUPPORTED_TIERS:
         raise ValueError(
-            f"what-if 只支援 T0 run（此 run 為 {run.backend.tier}）/ what-if supports T0 runs only "
-            f"(this run is {run.backend.tier})"
+            f"what-if 只支援 T0／T1 run（此 run 為 {tier}）/ what-if supports T0 and T1 runs only "
+            f"(this run is {tier})"
         )
+    if tier != "T0" and shots is None:
+        shots = _default_shots(run)
     rd = run.backend.realized
     overrides: dict[str, dict[str, float]] = {}
     for key, v in values.items():
@@ -241,4 +273,7 @@ def bundle_what_if(
         "baseline": base.to_json(),
         "what_if": what.to_json(),
         "delta": what.value - base.value,
+        "delta_std_error": math.hypot(what.std_error, base.std_error),
+        "tier": tier,
+        "shots": shots,
     }

@@ -121,3 +121,32 @@ def test_spec_api_003_http_routes(runs_v2: Path) -> None:
     assert "circuit.json" in q["reason"]
     assert c.get("/api/runs/nope/what_if").status_code == 404
     assert c.get("/api/runs/h-p1/circuit").json()["schema"] == "qcsope.logical_ir/0.1"
+
+
+def test_spec_api_003_what_if_on_t1_fbqc_runs(tmp_path: Path) -> None:
+    """T1／FBQC run 也能 what-if：同 seed、同 shot 數重新抽樣（條件化抽樣含重要性權重），回報標準誤 /
+    T1 / FBQC runs support what-if: re-sampled with the same seed and shots (importance-weighted
+    conditioned sampling), with standard errors. (The ideal preset's L0 detectors ignore
+    ``system_efficiency``, so this uses the §19.1 setup under ``literature_2026``.)"""
+    from fbqc_helpers import bell, p2_backend
+
+    from qcsope.compiler.compile import CompileOptions
+
+    vb = p2_backend("literature_2026")
+    prog = vb.compile(bell(), CompileOptions(min_success_probability=1e-5))
+    d = tmp_path / "bell-t1"
+    vb.run(prog, 32, 1).result().save(d)
+    info = bundle_knobs(d)
+    assert info["tier"] == "T1"
+    assert info["supported"]
+    assert info["exact"] is False
+    assert info["shots"] == 32
+    keys = {k["key"]: k for k in info["knobs"]}
+    assert "detector_efficiency" in keys
+    up = bundle_what_if(d, {"detector_efficiency": 1.0})
+    down = bundle_what_if(d, {"detector_efficiency": 0.5})
+    assert (up["tier"], up["shots"]) == ("T1", 32)
+    assert up["baseline"] == down["baseline"]
+    # 探測器效率越高，預告（接受）機率越大 / higher detector efficiency → larger herald probability
+    assert up["what_if"]["value"] > up["baseline"]["value"] > down["what_if"]["value"]
+    assert up["delta_std_error"] > 0.0

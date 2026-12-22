@@ -80,11 +80,14 @@ export async function renderWhatIf(run) {
     return;
   }
   if (!info.supported) {
-    box.innerHTML = `<p class="note">what-if 只支援 T0 run（此 run 為 ${esc(info.tier)}）/ what-if supports T0 runs only</p>`;
+    box.innerHTML = `<p class="note">what-if 只支援 T0／T1 run（此 run 為 ${esc(info.tier)}）/ what-if supports T0 and T1 runs only</p>`;
     return;
   }
-  box.innerHTML = `<p class="note">拖動滑桿後以物理引擎重跑（精確機率，指標 P(${esc(info.metric_key)})，分母含被拒絕的 shot）。
-    Moving a slider re-runs the physics engines (exact probabilities, metric P(${esc(info.metric_key)}) over all shots).</p>` +
+  const how = info.exact
+    ? ["精確機率", "exact probabilities"]
+    : [`同 seed 重新抽樣 ${info.shots} shots（T1，含 ± 標準誤）`, `re-sampling ${info.shots} shots with the same seed (T1, ± standard error)`];
+  box.innerHTML = `<p class="note">拖動滑桿後以物理引擎重跑（${how[0]}，指標 P(${esc(info.metric_key)})，分母含被拒絕的 shot）。
+    Moving a slider re-runs the physics engines (${how[1]}, metric P(${esc(info.metric_key)}) over all shots).</p>` +
     info.knobs.map((k) => `<label class="knob">${esc(k.label_zh)} · ${esc(k.label_en)}${k.unit ? ` (${esc(k.unit)})` : ""}
       <input type="range" data-knob="${esc(k.key)}" min="${k.min}" max="${k.max}" step="${k.step}" value="${k.value}">
       <output data-out="${esc(k.key)}">${fmt(k.value, 3)}</output></label>`).join("") +
@@ -98,13 +101,13 @@ export async function renderWhatIf(run) {
       $("#status").textContent = `重算中 / recomputing ${input.dataset.knob} = ${input.value}…`;
       try {
         const job = await postJSON("/api/experiments", {
-          run: decodeURIComponent(run), what_if: { [input.dataset.knob]: Number(input.value) }, shots: null,
+          run: decodeURIComponent(run), what_if: { [input.dataset.knob]: Number(input.value) }, shots: info.exact ? null : info.shots,
         });
         const r = await waitJob(job);
         cards("#whatif-result", [
           [`${esc(r.metric)} 基準 baseline`, fmt(r.baseline.value)],
           [`${esc(r.metric)} @ ${esc(input.dataset.knob)} = ${fmt(Number(input.value), 3)}`, fmt(r.what_if.value)],
-          ["Δ", fmt(r.delta)],
+          ["Δ", info.exact ? fmt(r.delta) : `${fmt(r.delta)} ± ${fmt(r.delta_std_error)}`],
         ]);
         res.dataset.done = `${input.dataset.knob}:${input.value}`;
         $("#status").textContent = "";
