@@ -74,6 +74,7 @@ def qec_doc(
             ``shots``）/ shots decoded one by one for the latency histogram and the sample (default
             ``shots``; p_L always uses all ``shots``)."""
     from qcsope.qec import UnionFindDecoder
+    from qcsope.qec.decoders import union_find_growth
     from qcsope.qec.experiment import device_qec_model, lattice_model, memory_experiment
     from qcsope.qec.lattice import build_fbqc_lattice
 
@@ -109,6 +110,9 @@ def qec_doc(
                 "syndrome": np.flatnonzero(syn[s]).tolist(),
                 "correction": np.flatnonzero(corr).tolist(),
                 "logical_flip": bool(graph.logical_flips(fp[s] ^ corr, list(lattice.spatial_cuts)).any()),
+                # union-find 叢集成長的逐輪快照（成長動畫，SPEC-API-003）/ round-by-round union-find
+                # cluster growth (the growth animation)
+                "growth": union_find_growth(graph, syn[s], ep[s]),
             }
     lat = model.latency
     t_dec = [lat.t_decode(g, c, w) for g, c, w in zip(growth, clusters, work, strict=True)]

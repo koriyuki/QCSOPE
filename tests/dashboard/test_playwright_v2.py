@@ -109,6 +109,14 @@ def test_ac_13_3_qec_page(server: str, browser: Any) -> None:
     for k in ("1", "2", "3"):
         page.click(f"#qec-stages button[data-stage='{k}']")
         assert page.locator("#qec-3d").get_attribute("data-stage") == k
+    # union-find 叢集成長動畫跑到最後一幀（SPEC-API-003）/ the cluster-growth animation reaches its last frame
+    page.click("#qec-grow")
+    page.wait_for_function(
+        "() => { const f = document.querySelector('#qec-3d').dataset.growthFrame;"
+        " return f && f.split('/')[0] === f.split('/')[1]; }",
+        timeout=READY,
+    )
+    assert page.locator("#qec-3d").get_attribute("data-stage") == "growth"
     assert page.locator("#chart-pl .scatterlayer .trace").count() == 2  # d = 3 與 5 / d = 3 and 5
     assert errors == []
     page.close()

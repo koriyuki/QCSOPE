@@ -173,12 +173,36 @@ function drawSyndrome(q) {
     qecScene.recolor("nodes", (it) => (k >= 2 && sy.has(it.id) ? "#c0504d" : "#8a8a85"));
     el.dataset.stage = String(k);
   };
+  // union-find 叢集成長：每輪一幀，長滿的邊為藍、長一半的邊為淺藍（syndrome 節點保持紅色）
+  // union-find cluster growth: one frame per round, full edges blue, half-grown edges light blue
+  const frames = s.growth || [];
+  const growFrame = (f) => {
+    const fr = frames[f]; const full = new Set(fr.full); const half = new Set(fr.half);
+    const segs = idx.map((ei, j) => {
+      const [a, b] = edges[j];
+      let c = er.has(ei) ? "#d9a441" : "#c9c8c2";
+      if (half.has(ei)) c = "#9ec5e8";
+      if (full.has(ei)) c = "#3b6fb6";
+      return [P(a), P(b), c];
+    });
+    qecScene.setLines("edges", segs);
+    qecScene.recolor("nodes", (it) => (sy.has(it.id) ? "#c0504d" : "#8a8a85"));
+    el.dataset.stage = "growth";
+    el.dataset.growthFrame = `${f + 1}/${frames.length}`;
+  };
+  const grow = async () => {
+    for (let f = 0; f < frames.length; f += 1) { growFrame(f); await new Promise((r) => setTimeout(r, 500)); }
+  };
   stage(0);
   $("#qec-stages").onclick = async (ev) => {
     const b = ev.target.closest("button");
     if (!b) return;
     if (b.id === "qec-play") {
-      for (let k = 0; k <= 3; k += 1) { stage(k); await new Promise((r) => setTimeout(r, 600)); }
+      for (let k = 0; k <= 2; k += 1) { stage(k); await new Promise((r) => setTimeout(r, 600)); }
+      await grow();
+      stage(3);
+    } else if (b.id === "qec-grow") {
+      if (frames.length) await grow();
     } else stage(Number(b.dataset.stage));
   };
 }
