@@ -34,6 +34,23 @@ def fbqc() -> tuple[VirtualBackend, Any]:
     return vb, vb.compile(grover(2, "11"), CompileOptions(multiplexing=64))
 
 
+def test_spec_eng_010_mbqc_chunks_do_not_depend_on_worker_count(fbqc: tuple[VirtualBackend, Any]) -> None:
+    """區塊在本程序或 spawn worker 執行結果逐位元相同：每個區塊都從新的環境串流開始（spec §12.2）。
+    Chunks give bit-identical results in-process and in spawned workers: every chunk starts a fresh
+    environment stream."""
+    vb, prog = fbqc
+    saved = vb.workers
+    try:
+        vb.workers = 1
+        one = vb.run(prog, 200, seed=5).result()
+        vb.workers = 2
+        two = vb.run(prog, 200, seed=5).result()
+    finally:
+        vb.workers = saved
+    assert one.probabilities() == two.probabilities()
+    assert one.accepted_fraction == two.accepted_fraction
+
+
 def test_spec_exp_004_mbqc_run_applies_execution_settings(fbqc: tuple[VirtualBackend, Any]) -> None:
     vb, prog = fbqc
     full = vb.run(prog, 200, seed=1).result()

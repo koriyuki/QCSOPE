@@ -247,7 +247,6 @@ def _run_chunks(
     environment = settings.environment if settings is not None else None
     ideal_fusion = bool(settings is not None and settings.ideal_fusion)
     mods = _module_instruments(backend.realized, backend.model, backend.cache_dir, overrides, backend)
-    exe, _ = executable_pattern(prog, backend.realized, mods, environment=environment)
     last_save = time.monotonic()
     ran = 0
     where: list[Path] = [bundle] if bundle is not None else []
@@ -269,6 +268,10 @@ def _run_chunks(
 
     def run_one(c: int) -> T1Result:
         n = min(chunk, shots - c * chunk)
+        # 每個區塊從新的環境串流開始，與 spawn worker 的區塊相同：結果與 worker 數無關（spec §12.2）
+        # each chunk starts a fresh environment stream, as a spawned worker's chunk does, so the
+        # result does not depend on the number of workers
+        exe, _ = executable_pattern(prog, backend.realized, mods, environment=environment)
         eng = T1Engine(int(job["max_live"]), _chunk_seed_rng(seed, c))
         return eng.run_pattern(
             exe,
