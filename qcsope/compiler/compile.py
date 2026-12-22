@@ -20,6 +20,7 @@ from typing import Any, Literal
 from qcsope.compiler.angles import Rotation, rotation_of
 from qcsope.compiler.layout import QubitLayout, find_layout
 from qcsope.compiler.passes import CompileContext, CompilerPass, run_passes
+from qcsope.compiler.paths import constraint_violations
 from qcsope.compiler.pir import Instruction, LogicalBit, PhysicalIR, StaticSetting
 from qcsope.compiler.plan import CostVector
 from qcsope.compiler.synthesis import (
@@ -133,6 +134,24 @@ class CompileOptions:
         assert isinstance(out, dict)
         return out
 
+    @classmethod
+    def from_json(cls, d: Mapping[str, Any]) -> CompileOptions:
+        """``to_json`` 的反向（重跑 bundle 時用原本的選項）/ inverse of ``to_json`` (bundle re-runs use
+        the original options).
+
+        Raises:
+            ValueError: 未知欄位 / unknown field.
+        """
+        names = {f.name for f in dataclasses.fields(cls)}
+        unknown = sorted(set(d) - names)
+        if unknown:
+            raise ValueError(f"unknown CompileOptions fields / 未知欄位: {', '.join(unknown)}")
+        kw: dict[str, Any] = dict(d)
+        qec = kw.get("qec")
+        if isinstance(qec, Mapping):
+            kw["qec"] = QECOptions(**qec)
+        return cls(**kw)
+
 
 def _jsonable(v: Any) -> Any:
     if isinstance(v, Mapping):
@@ -205,6 +224,16 @@ def _frontend(circuit: QuantumCircuit | LogicalIR) -> LogicalIR:
         if op.name not in _SINGLE | {"measure", "barrier"}:
             raise CompileError(
                 "COMP-E001", f"未知或不支援的邏輯閘 '{op.name}'", f"unknown or unsupported gate '{op.name}'"
+            )
+        if op.condition is not None:
+            # 直接路徑是靜態光路，沒有 feed-forward 可實現古典條件 / the direct path is a static
+            # circuit with no feed-forward to realize a classical condition
+            raise CompileError(
+                "COMP-E041",
+                f"帶古典條件的 '{op.name}' 需要 feed-forward，直接路徑沒有",
+                f"a classically conditioned '{op.name}' needs feed-forward, which the direct path lacks",
+                "使用 MBQC 路線（route='mbqc'）",
+                "use the MBQC route (route='mbqc')",
             )
         if op.name in _SINGLE and op.qubits[0] in measured:
             raise CompileError(
@@ -376,6 +405,18 @@ class SchedulePass(CompilerPass):
         ]
         net = nb.network(starts)
         cost = _direct_cost(nb, net, emission, layout, syn)
+        # 使用者的硬限制同樣約束直接路徑（spec §10.6 步驟 1）/ the user's hard constraints bind the
+        # direct path too
+        why = constraint_violations(cost, opts)
+        if why:
+            detail = "; ".join(why)
+            raise CompileError(
+                "COMP-E060",
+                f"直接路徑不滿足限制（{detail}）",
+                f"the direct path violates the constraints ({detail})",
+                "放寬限制，或改用 MBQC 路線",
+                "relax the constraints, or use the MBQC route",
+            )
         arrival: dict[str, float] = {}
         for label, d in zip(net.modes_out, net.delays_s, strict=True):
             arrival.setdefault(label.split(":", 1)[0], float(d))

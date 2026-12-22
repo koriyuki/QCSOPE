@@ -139,3 +139,20 @@ def test_spec_api_011_bench_workflow_runs_weekly() -> None:
     on = doc.get("on", doc.get(True))  # YAML 1.1 把 on 讀成 True / YAML 1.1 reads "on" as True
     assert on["schedule"][0]["cron"]
     assert "schedule" in doc["jobs"]["workload"]["if"]
+
+
+def test_spec_api_016_ghz3_bench_bypasses_disk_cache(monkeypatch: pytest.MonkeyPatch) -> None:
+    """GHZ-3 冷啟動基準必須真的萃取，不得命中預設磁碟快取 / the GHZ-3 cold-start bench must really
+    extract, never hit the default disk cache (spec §24.6, §3 P8)."""
+    import qcsope.channels.primitives as primitives
+    from qcsope import bench
+
+    calls: list[object] = []
+
+    def fake(rd: object, kind: str, **k: object) -> None:
+        calls.append(k.get("cache_dir"))
+
+    monkeypatch.setattr(primitives, "extract_preparation", fake)
+    *_t, note = bench._ghz3(2)
+    assert calls == [False, False]
+    assert "not disk-cached" in note

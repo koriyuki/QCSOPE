@@ -155,6 +155,10 @@ def compile(
         # as VirtualBackend.compile: chips with a gate_model block and no fbqc block use post-selected CZ
         if not has_fbqc and has_gate_model:
             return compile_postselected(ir, known, opts)
+        if not has_fbqc and not any(op.name in _MULTI for op in ir.ops):
+            # 沒有 fusion 網路、電路也沒有多 qubit 閘：由直接路徑回報 qubit 數不足（COMP-E030）/ no
+            # fusion network and no multi-qubit gates: the direct path reports too few qubits
+            return compile_circuit(ir, known, opts)
         return compile_mbqc(ir, known, opts)
     # entangling_route == "auto"：比較裝置上可行的路線 / compare the routes the device offers
     candidates: list[AnyProgram] = []
@@ -172,6 +176,10 @@ def compile(
     if not candidates:
         if errors:
             raise errors[0]
+        if not any(op.name in _MULTI for op in ir.ops):
+            # 只有直接路徑：由它回報 qubit 數不足（COMP-E030）/ only the direct path: it reports too
+            # few qubits
+            return compile_circuit(ir, known, opts)
         raise CompileError(
             "COMP-E020",
             "裝置既沒有 fbqc 也沒有 gate_model 區塊，多 qubit 電路沒有可行路線",

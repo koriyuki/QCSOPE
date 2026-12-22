@@ -234,9 +234,10 @@ class SimulatedLab:
         self._advance(duration)
 
     def _fbqc_events(self, pir: PhysicalIR, n_shots: int, seed: int, overrides: Overrides) -> EventBatch:
-        from qcsope.backends.fbqc import executable_pattern
+        from qcsope.backends.fbqc import ERASURE_ABORTS, executable_pattern
         from qcsope.compiler.mbqc import MBQCProgram
         from qcsope.compiler.modules import ModuleInstruments
+        from qcsope.compiler.pir import ASSEMBLY_HERALD
         from qcsope.engines.t1.engine import MeasStep, T1Engine
 
         prog = pir.layout
@@ -248,7 +249,12 @@ class SimulatedLab:
                 "以 RealBackend.run(MBQCProgram) 載入",
                 "load it with RealBackend.run(MBQCProgram)",
             )
-        mi = ModuleInstruments(self._rd, known=self._rd.known(), overrides=overrides)
+        # 控制量由控制系統的模型反解（編譯時的模型），絕不用實驗室的真值——MockLab 的隱藏校正只存在於
+        # 真值裡，未校正的控制系統不得看到它（spec §12.4）。Controls are inverted with the control
+        # system's model (the one the program was compiled against), never the lab truth: MockLab's
+        # hidden calibration lives only in the truth and an uncalibrated controller must not see it.
+        known = prog.model if prog.model is not None else self._rd.device.realize(0).known()
+        mi = ModuleInstruments(self._rd, known=known, overrides=overrides)
         exe, _ = executable_pattern(prog, self._rd, mi)
         # 量測 signal → 其 feed-forward 規則 / measurement signal → its feed-forward rule
         signal_of = {ms.id: ms.signal for ms in prog.network.measurements}
@@ -292,11 +298,22 @@ class SimulatedLab:
                     shots.append(i)
                     dets.append(chan(FUSION_CHANNEL + sig))
                     ts.append(i * period)
-        # 中止的 shot 排在後面、沒有點擊 / aborted shots come last and have no clicks
+        # 組裝預告：存活的 shot 與 erasure 類中止（光子遺失，生成器確實預告了）有一次點擊；預告中止
+        # （生成器或多工失敗）沒有點擊。中止的 shot 排在存活者之後，erasure 類在前。
+        # Assembly herald: survivors and erasure-type aborts (photon loss after a successful herald)
+        # click once; heralded aborts (generator or multiplexing failure) do not. Aborted shots come
+        # after the survivors, erasure-type ones first.
+        n_erased = sum(n for r, n in res.aborts.items() if r in ERASURE_ABORTS)
+        h = chan(ASSEMBLY_HERALD)
+        for i in range(len(res.records) + n_erased):
+            shots.append(i)
+            dets.append(h)
+            ts.append(i * period)
+        order = np.argsort(np.asarray(shots, dtype=np.int64), kind="stable")
         return EventBatch(
-            np.asarray(shots, dtype=np.int64),
-            np.asarray(dets, dtype=np.int32),
-            np.asarray(ts, dtype=float),
+            np.asarray(shots, dtype=np.int64)[order],
+            np.asarray(dets, dtype=np.int32)[order],
+            np.asarray(ts, dtype=float)[order],
             np.zeros(len(shots), dtype=np.int8),
             tuple(table),
             int(n_shots),

@@ -27,7 +27,7 @@ from qcsope.compiler.fusion import (
 from qcsope.compiler.modules import FBQCInventory, ModuleInstruments
 from qcsope.compiler.native import NativeLogicalIR, decompose
 from qcsope.compiler.pattern import MeasurementPattern, build_pattern, needs_feedforward, pattern_has_gflow
-from qcsope.compiler.pir import Instruction, LogicalBit, PhysicalIR, StaticSetting
+from qcsope.compiler.pir import ASSEMBLY_HERALD, Instruction, LogicalBit, PhysicalIR, StaticSetting
 from qcsope.compiler.plan import (
     CandidatePath,
     CostVector,
@@ -412,7 +412,7 @@ def _pir(
         static_settings=tuple(StaticSetting(c, f, v, "W") for (c, f), v in sorted(settings.items())),
         instructions=tuple(instr),
         logical_bits=tuple(sorted(lbits, key=lambda b: b.clbit)),
-        heralds=(),
+        heralds=(ASSEMBLY_HERALD,),
         metadata={
             "compiler_version": COMPILER_VERSION,
             "route": "fbqc",

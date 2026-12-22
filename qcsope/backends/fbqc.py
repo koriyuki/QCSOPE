@@ -198,6 +198,10 @@ def run_t1(
     )
 
 
+#: 歸為 ``erased`` 的 T1 中止原因（其餘為 ``aborted_herald``）/ T1 abort reasons counted as ``erased``
+ERASURE_ABORTS = frozenset({"loss", "false_herald", "fusion_erased", "measurement_erased"})
+
+
 def t1_decoded(res: T1Result, n_clbits: int) -> DecodedShots:
     """T1 結果 → DecodedShots（中止的 shot 歸為 aborted_herald 或 erased）/ T1 result → DecodedShots."""
     cls: list[int] = []
@@ -205,9 +209,8 @@ def t1_decoded(res: T1Result, n_clbits: int) -> DecodedShots:
     for key, n in res.counts.items():
         cls.extend([0] * n)
         rows.extend([[int(c) for c in key]] * n)
-    erased_like = {"loss", "false_herald", "fusion_erased", "measurement_erased"}
     for reason, n in res.aborts.items():
-        c = SHOT_CLASSES.index("erased") if reason in erased_like else SHOT_CLASSES.index("aborted_herald")
+        c = SHOT_CLASSES.index("erased") if reason in ERASURE_ABORTS else SHOT_CLASSES.index("aborted_herald")
         cls.extend([c] * n)
         rows.extend([[-1] * n_clbits] * n)
     bits = np.array(rows, dtype=np.int8).reshape(len(cls), n_clbits)

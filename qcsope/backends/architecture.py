@@ -100,8 +100,9 @@ def run_architecture(
     shots: int,
     seed: int,
     extra_manifest: Mapping[str, Any] | None = None,
+    env: EnvironmentSample | None = None,
 ) -> Result:
-    """抽樣 shots 個結果 / sample ``shots`` outcomes.
+    """抽樣 shots 個結果 / sample ``shots`` outcomes (``env``: fixed environment, default nominal).
 
     Raises:
         BackendError: BACK-E003，shots 不合法 / invalid shots.
@@ -113,7 +114,7 @@ def run_architecture(
             f"shots must be a positive integer (got {shots!r})",
         )
     t0 = time.perf_counter()
-    out = outcome(program, rd)
+    out = outcome(program, rd, env)
     keys = sorted(out.probabilities)
     p = np.array([max(float(out.probabilities[k]), 0.0) for k in keys])
     p /= p.sum()

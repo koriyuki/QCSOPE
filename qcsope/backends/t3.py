@@ -16,12 +16,16 @@ from __future__ import annotations
 
 import hashlib
 import time
+from collections.abc import Mapping
 from dataclasses import asdict
 from typing import Any
 
 import numpy as np
 
 from qcsope.compiler import QECOptions
+from qcsope.compiler.clifford_t import CliffordTProgram
+from qcsope.compiler.logical_route import LogicalProgram, register_logical_tracer
+from qcsope.compiler.modules import ModuleInstruments
 from qcsope.engines.t3.entry import t3_engine
 from qcsope.frontend import LogicalIR, QuantumCircuit
 from qcsope.hardware import RealizedDevice
@@ -33,14 +37,22 @@ from qcsope.provenance.version import qcsope_version
 from qcsope.results import DecodedShots, Result
 from qcsope.rng import make_generator
 
-__all__ = ["logical_model_for", "run_t3"]
+__all__ = ["logical_model_for", "logical_program_trace", "lowered", "run_t3"]
 
 #: 一個原始操作含多個降階操作時，合併 trace 的通道順序 / channel order when merging an op's traces.
 _PRIORITY = ("cnot", "t", "rz_synth", "measure", "h", "s")
 
 
-def logical_model_for(rd: RealizedDevice, qec: QECOptions) -> LogicalErrorModel:
-    """依 :class:`QECOptions` 由裝置推導邏輯錯誤模型 / derive the logical model per the options."""
+def logical_model_for(
+    rd: RealizedDevice, qec: QECOptions, overrides: Mapping[str, Mapping[str, float]] | None = None
+) -> LogicalErrorModel:
+    """依 :class:`QECOptions` 由裝置推導邏輯錯誤模型 / derive the logical model per the options.
+
+    ``overrides``（元件 → 參數 → SI 值，``ExecutionSettings.overrides``）在萃取模組 instrument 時套用，
+    noise budget 的理想化因此一路傳到邏輯錯誤率 / ``overrides`` apply when the module instruments
+    are extracted, so noise-budget idealizations reach the logical error rates.
+    """
+    mods = ModuleInstruments(rd, known=rd.known(), overrides=overrides) if overrides else None
     return build_logical_error_model(
         rd,
         qec.d,
@@ -52,7 +64,55 @@ def logical_model_for(rd: RealizedDevice, qec: QECOptions) -> LogicalErrorModel:
         seed=qec.seed,
         run_dir=qec.run_dir,
         synthesis_epsilon=qec.synthesis_epsilon,
+        mods=mods,
     )
+
+
+def lowered(ir: LogicalIR, clifford_t: CliffordTProgram | None = None) -> tuple[LogicalIR, tuple[int, ...]]:
+    """T3 執行的 Clifford+T 電路與每個操作的原始 op 索引。有 P2 的 Solovay–Kitaev 結果時用它（T 數與
+    ``LogicalProgram.summary()`` 一致），否則以 §8.5 的解析降階 / the Clifford+T circuit T3 runs and,
+    per op, the source op index: P2's Solovay–Kitaev output when there is one (so the T count matches
+    ``LogicalProgram.summary()``), else §8.5's analytic lowering."""
+    if clifford_t is None:
+        return lower_ir(ir)
+    low, sub = lower_ir(clifford_t.ir)
+    origin = clifford_t.origin
+    if len(origin) != len(clifford_t.ir.ops):
+        raise ValueError("CliffordTProgram has no origin map / 缺少原始 op 對應")
+    return low, tuple(origin[j] for j in sub)
+
+
+#: (裝置 hash, 實體, 校正來源, QEC 選項) → 邏輯錯誤模型（trace 用）/ logical models for traces
+_TRACE_MODELS: dict[tuple[Any, ...], LogicalErrorModel] = {}
+
+
+def logical_program_trace(program: LogicalProgram, op_index: int) -> ProvenanceTrace:
+    """:meth:`LogicalProgram.trace` 的實作：以編譯模型推導邏輯錯誤模型（快取），trace 一路展開到 T0。
+    Implements :meth:`LogicalProgram.trace`: the logical model is derived from the compile model
+    (cached) and the trace expands down to T0.
+
+    Raises:
+        LookupError: 沒有該操作或程式沒有編譯模型 / no such op, or no compile model.
+    """
+    rd = program.model
+    if rd is None:
+        raise LookupError("program has no compile model / 程式沒有編譯模型")
+    if not 0 <= int(op_index) < len(program.ir.ops):
+        raise LookupError(f"no logical op {op_index} / 沒有第 {op_index} 個邏輯操作")
+    key = (rd.device.hash(), rd.instance_id, tuple(rd.calibration_sources), program.qec)
+    model = _TRACE_MODELS.get(key)
+    if model is None:
+        model = _TRACE_MODELS[key] = logical_model_for(rd, program.qec)
+    low, origin = lowered(program.ir, program.clifford_t)
+    for tr in _op_traces(model, program.ir, low, origin):
+        if tr.logical_op_index == int(op_index):
+            return tr
+    raise LookupError(
+        f"logical op {op_index} ({program.ir.ops[int(op_index)].name}) has no error channel / 該操作沒有錯誤通道"
+    )
+
+
+register_logical_tracer(logical_program_trace)
 
 
 def _op_traces(
@@ -82,11 +142,18 @@ def run_t3(
     seed: int,
     qec: QECOptions,
     platform: str = "",
+    clifford_t: CliffordTProgram | None = None,
+    settings: Mapping[str, Any] | None = None,
 ) -> Result:
-    """在 T3 上執行並組成 :class:`Result` / run on T3 and build the Result."""
+    """在 T3 上執行並組成 :class:`Result` / run on T3 and build the Result.
+
+    ``clifford_t``：``LogicalProgram`` 的 P2 結果；有給時執行它（Solovay–Kitaev 序列本身，T 數與合成
+    誤差都來自它）/ a ``LogicalProgram``'s P2 output; when given it is what runs (the Solovay–Kitaev
+    sequences themselves, so T count and synthesis error come from it).
+    """
     t0 = time.perf_counter()
     ir = circuit.to_ir() if isinstance(circuit, QuantumCircuit) else circuit
-    low, origin = lower_ir(ir)
+    low, origin = lowered(ir, clifford_t)
     run = t3_engine(make_generator(int(seed), (12,))).run(low, int(shots), model.noise(low))
     decoded = DecodedShots(np.zeros(int(shots), dtype=np.int8), run.bits)
     res = model.total_resources(low)
@@ -107,6 +174,19 @@ def run_t3(
         "threshold_verdict": model.verdict,
         **literature_manifest_fields(rd.device, list(model.warnings())),
         "resources": res.to_json(),
+        "resources_kind": "logical",
+        "synthesis": (
+            {
+                "method": "solovay_kitaev",
+                "epsilon": clifford_t.epsilon,
+                "synthesis_error": clifford_t.synthesis_error,
+                "n_synthesized": clifford_t.n_synthesized,
+                "t_count": clifford_t.t_count,
+            }
+            if clifford_t is not None
+            else {"method": "analytic_count", "epsilon": model.synthesis_epsilon}
+        ),
+        **({"execution_settings": dict(settings)} if settings else {}),
         "lowered_ops": len(low.ops),
         "mean_logical_error_events": float(run.error_events.mean()) if shots else 0.0,
         "logical_ir_sha256": hashlib.sha256(ir.dumps().encode("utf-8")).hexdigest(),

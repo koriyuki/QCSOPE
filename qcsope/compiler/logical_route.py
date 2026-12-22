@@ -11,8 +11,8 @@ which the backend runs at T3 with §15's logical error model.
 
 from __future__ import annotations
 
-from collections.abc import Mapping
-from dataclasses import dataclass
+from collections.abc import Callable, Mapping
+from dataclasses import dataclass, field
 from typing import Any
 
 from qcsope.compiler.clifford_t import CliffordTProgram, decompose_clifford_t
@@ -20,8 +20,19 @@ from qcsope.compiler.compile import CompileOptions, QECOptions
 from qcsope.errors import CompileError
 from qcsope.frontend import LogicalIR, QuantumCircuit
 from qcsope.hardware import RealizedDevice
+from qcsope.provenance.trace import ProvenanceTrace
 
-__all__ = ["LogicalProgram", "compile_logical"]
+__all__ = ["LogicalProgram", "compile_logical", "register_logical_tracer"]
+
+#: :meth:`LogicalProgram.trace` 的實作；邏輯錯誤模型在 compiler 之上的層，由 :mod:`qcsope.backends.t3`
+#: 匯入時登錄 / the implementation of :meth:`LogicalProgram.trace`; the logical error model lives above
+#: the compiler, so :mod:`qcsope.backends.t3` registers it on import
+_TRACER: list[Callable[[LogicalProgram, int], ProvenanceTrace]] = []
+
+
+def register_logical_tracer(fn: Callable[[LogicalProgram, int], ProvenanceTrace]) -> None:
+    """登錄 :meth:`LogicalProgram.trace` 的實作 / register the implementation of ``trace``."""
+    _TRACER[:] = [fn]
 
 
 @dataclass(frozen=True, slots=True)
@@ -34,6 +45,8 @@ class LogicalProgram:
         clifford_t: P2 的 Clifford+T 電路（Solovay–Kitaev）/ P2's Clifford+T circuit.
         options: 使用的編譯選項 / the compile options used.
         diagnostics: 編譯註記 / compile notes.
+        model: 編譯時使用的控制系統模型（:meth:`trace` 用）/ the control model the program was
+            compiled against (used by :meth:`trace`).
     """
 
     ir: LogicalIR
@@ -41,6 +54,20 @@ class LogicalProgram:
     clifford_t: CliffordTProgram
     options: CompileOptions
     diagnostics: tuple[str, ...] = ()
+    model: RealizedDevice | None = field(default=None, repr=False, compare=False)
+
+    def trace(self, op_index: int) -> ProvenanceTrace:
+        """第 ``op_index`` 個邏輯操作的 provenance trace（spec §9.5）：由編譯模型推導 §15 的邏輯錯誤
+        模型，trace 從 T3 一路展開到 T0。Provenance trace of logical op ``op_index``: §15's logical
+        error model is derived from the compile model, and the trace expands from T3 down to T0.
+
+        Raises:
+            LookupError: 沒有該操作、程式沒有編譯模型，或沒有登錄實作 / no such op, no compile model,
+                or no registered implementation.
+        """
+        if not _TRACER:
+            raise LookupError("no logical tracer registered (import qcsope) / 未登錄 trace 實作")
+        return _TRACER[0](self, op_index)
 
     def summary(self) -> dict[str, Any]:
         """摘要 / summary."""
@@ -84,4 +111,4 @@ def compile_logical(
         f"qec route: d={qec.d}, Clifford+T with {ct.t_count} T gates "
         f"({ct.n_synthesized} Solovay–Kitaev blocks, total synthesis error ≤ {ct.synthesis_error:.3g})"
     )
-    return LogicalProgram(ir, qec, ct, options, (note,))
+    return LogicalProgram(ir, qec, ct, options, (note,), device)

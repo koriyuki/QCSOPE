@@ -18,6 +18,7 @@ import numpy as np
 from qcsope.provenance.trace import ProvenanceTrace, summarize_traces
 from qcsope.results.decode import SHOT_CLASSES, DecodedShots
 from qcsope.results.events import EventBatch
+from qcsope.results.resources import LogicalResourceReport
 from qcsope.rng import make_generator
 
 if TYPE_CHECKING:
@@ -265,12 +266,16 @@ class Result:
         )
 
     @property
-    def resources(self) -> HardwareResourceReport:
+    def resources(self) -> HardwareResourceReport | LogicalResourceReport:
         """硬體資源（spec §10.5）。編譯器回報的資源寫在 manifest；沒有時（T0 單 qubit 路徑）由執行的
-        PIR 計算觸發的光源、偵測視窗的探測器與設定的開關。
+        PIR 計算觸發的光源、偵測視窗的探測器與設定的開關。T3（``abstraction_level = "logical"``）的
+        結果回傳 §15 ``total_resources`` 的 :class:`~qcsope.logical.LogicalResourceReport`（光子、
+        fusion、資源態、機器時間、T 數…），不會拆進物理模組計數而歸零。
         Hardware resources. The compiler's report is in the manifest; otherwise (the T0
         single-qubit route) they are counted from the executed PIR's triggered sources, windowed
-        detectors and set switches.
+        detectors and set switches. T3 results (``abstraction_level = "logical"``) return §15's
+        ``total_resources`` report (photons, fusions, resource states, machine time, T count…) rather
+        than forcing it into physical module counts, which zeroed it.
 
         Raises:
             LookupError: 既沒有資源報告也沒有 PIR / neither a resource report nor a PIR.
@@ -281,6 +286,8 @@ class Result:
         from qcsope.compiler.fusion import HardwareResourceReport
 
         flat = self.manifest.get("resources")
+        if flat is not None and _is_logical(self.manifest):
+            return LogicalResourceReport.from_json(flat)
         if flat is None:
             if self.physical_ir_json is None:
                 raise LookupError("this result has no resource report / 此結果沒有資源報告")
@@ -640,6 +647,10 @@ def _pir_resources(pir: Mapping[str, Any]) -> dict[str, Any]:
         "detectors": len(by_op.get("detect_window", set())),
         "switches": len(by_op.get("set_switch", set())),
     }
+
+
+def _is_logical(manifest: Mapping[str, Any]) -> bool:
+    return manifest.get("resources_kind") == "logical" or manifest.get("abstraction_level") == "logical"
 
 
 def _resource_fields(flat: Mapping[str, Any]) -> dict[str, Any]:

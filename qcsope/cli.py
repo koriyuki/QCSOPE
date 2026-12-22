@@ -293,7 +293,7 @@ def _cmd_budget(args: argparse.Namespace) -> int:
         run = load_bundle_run(bundle)
     except FileNotFoundError as exc:
         raise _UsageError(str(exc)) from exc
-    man, qc, backend, counts = run.manifest, run.circuit, run.backend, run.counts
+    man, qc, backend, counts = run.manifest, run.program, run.backend, run.counts
     key = args.metric or (max(counts, key=lambda k: counts[k]) if counts else "")
     if not key:
         raise _UsageError("results.json 沒有計數，請用 --metric 指定位元串 / no counts; pass --metric")

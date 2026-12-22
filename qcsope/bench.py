@@ -168,7 +168,9 @@ def _ghz3(units: int) -> tuple[float, float, str]:
     rd = load_device(DEVICES / "p1_primitives.qhdl.yaml", preset="literature_2026").realize(0)
     t1 = time.perf_counter()
     for _ in range(units):
-        extract_preparation(rd, "ghz3_heralded")
+        # 冷啟動預算（§24.6）：關掉預設的磁碟快取，量的是萃取本身 / cold-start budget: the default
+        # disk cache is off, so this times the extraction itself
+        extract_preparation(rd, "ghz3_heralded", cache_dir=False)
     return t1 - t0, time.perf_counter() - t1, "p1_primitives literature_2026; not disk-cached"
 
 
