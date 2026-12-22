@@ -109,6 +109,14 @@ def test_ac_13_3_qec_page(server: str, browser: Any) -> None:
     for k in ("1", "2", "3"):
         page.click(f"#qec-stages button[data-stage='{k}']")
         assert page.locator("#qec-3d").get_attribute("data-stage") == k
+    # union-find 叢集成長動畫跑到最後一幀（SPEC-API-003）/ the cluster-growth animation reaches its last frame
+    page.click("#qec-grow")
+    page.wait_for_function(
+        "() => { const f = document.querySelector('#qec-3d').dataset.growthFrame;"
+        " return f && f.split('/')[0] === f.split('/')[1]; }",
+        timeout=READY,
+    )
+    assert page.locator("#qec-3d").get_attribute("data-stage") == "growth"
     assert page.locator("#chart-pl .scatterlayer .trace").count() == 2  # d = 3 與 5 / d = 3 and 5
     assert errors == []
     page.close()
@@ -182,6 +190,21 @@ def test_ac_13_5_provenance_lists_discarded_information(
         page.select_option("#prov-op", index=2)
         assert "components" in page.locator("#prov-detail").inner_text()
         assert _charts(page, "provenance") == 1
+    assert errors == []
+    page.close()
+
+
+def test_spec_api_003_provenance_shot_selector(server: str, browser: Any) -> None:
+    """Provenance 頁可選一個 shot：分類、位元、事件與其背後的操作（spec §20.2）/ the Provenance page
+    expands a chosen shot."""
+    page, errors = _open(browser, f"{server}/?run=h-p1#provenance", "provenance")
+    page.wait_for_selector("#prov-shot-detail[data-shot='0']", timeout=READY)
+    page.fill("#prov-shot", "3")
+    page.dispatch_event("#prov-shot", "change")
+    page.wait_for_selector("#prov-shot-detail[data-shot='3']", timeout=READY)
+    text = page.locator("#prov-shot-detail").inner_text()
+    assert "Shot 3" in text
+    assert "true_cause" in text
     assert errors == []
     page.close()
 

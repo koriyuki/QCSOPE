@@ -101,7 +101,8 @@ def create_app(runs: str | Path, devices: str | Path | None = DEFAULT_DEVICES) -
     * ``GET /api/runs``、``GET /api/runs/{id}/{manifest|results|noise_budget|failure_rates|qec|
       calibration|experiments|provenance|circuit|program|ir}``
     * ``GET /api/runs/{id}/events?offset&limit``（分頁 EventBatch / paged EventBatch）、
-      ``GET /api/runs/{id}/what_if``（noise budget 滑桿 / noise-budget sliders）
+      ``GET /api/runs/{id}/what_if``（noise budget 滑桿 / noise-budget sliders）、
+      ``GET /api/runs/{id}/shots/{k}``（單一 shot 的溯源 / one shot's provenance）
     * ``GET /api/devices``、``GET /api/devices/{hash}/layout``、``…/twin``、``…/components/{id}``
     * ``POST /api/experiments`` → job（含 ``{"run": id, "what_if": {...}}``）、``GET /api/jobs/{id}`` →
       ``{status, progress, result}``
@@ -162,7 +163,16 @@ def create_app(runs: str | Path, devices: str | Path | None = DEFAULT_DEVICES) -
             # 無法重建（缺 circuit.json／device.qhdl.yaml）不是錯誤，頁面顯示說明 / not rebuildable
             return {"schema": "qcsope.what_if_knobs/0.1", "supported": False, "knobs": [], "reason": str(e)}
 
+    def shot(run_id: str, k: int) -> dict[str, Any]:
+        try:
+            return store.shot(run_id, k)
+        except RunNotFoundError as e:
+            raise not_found(e) from e
+        except ValueError as e:
+            raise fastapi.HTTPException(status_code=422, detail=str(e)) from e
+
     app.add_api_route("/api/runs/{run_id}/events", events, methods=["GET"])
+    app.add_api_route("/api/runs/{run_id}/shots/{k}", shot, methods=["GET"])
     app.add_api_route("/api/runs/{run_id}/what_if", what_if_knobs, methods=["GET"])
 
     # -- devices --------------------------------------------------------------------------------------

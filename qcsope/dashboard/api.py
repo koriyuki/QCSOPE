@@ -123,6 +123,69 @@ class RunStore:
             },
         }
 
+    def shot(self, run_id: str, shot: int) -> dict[str, Any]:
+        """``GET /api/runs/{id}/shots/{k}``：一個 shot 的溯源（Provenance 頁的 shot 選擇器，spec §20.2）：
+        分類、解碼位元、該 shot 的探測器事件（含只有模擬才有的 true_cause）與決定它的每個邏輯操作
+        trace 的摘要。
+        One shot's provenance (the Provenance page's shot selector): its class, decoded bits, its
+        detector events (with the simulation-only true_cause) and a summary of every logical-op trace
+        that determined it.
+
+        Raises:
+            RunNotFoundError: 沒有這個 run 或沒有逐 shot 的解碼資料 / no such run or no per-shot data.
+            ValueError: shot 超出範圍 / shot out of range.
+        """
+        import numpy as np
+
+        from qcsope.results.bundle import BUNDLE_LAYOUT, read_provenance
+        from qcsope.results.decode import SHOT_CLASSES
+        from qcsope.results.events import EventBatch
+
+        d = self._dir(run_id)
+        f = d / BUNDLE_LAYOUT["decoded"]
+        if not f.is_file():
+            raise RunNotFoundError(f"{run_id}/shots")
+        with np.load(f, allow_pickle=False) as z:
+            cls = np.asarray(z["shot_class"])
+            bits = np.asarray(z["bits"])
+        n = int(cls.size)
+        if not 0 <= shot < n:
+            raise ValueError(f"shot 0 ≤ k < {n}")
+        events: list[dict[str, Any]] = []
+        ef = d / BUNDLE_LAYOUT["events"]
+        if ef.is_file():
+            ev = EventBatch.load(ef)
+            sel = np.flatnonzero(ev.shot == shot)
+            events = [
+                {
+                    "detector": ev.detector_table[int(ev.detector[i])],
+                    "t_click_s": float(ev.t_click_s[i]),
+                    "t_in_slot_s": float(ev.t_click_s[i] - shot * ev.slot_s),
+                    "true_cause": str(ev.true_cause[i]),
+                }
+                for i in sel.tolist()
+            ]
+        c = int(cls[shot])
+        traces = read_provenance(d / BUNDLE_LAYOUT["provenance"])
+        return {
+            "schema": "qcsope.shot_provenance/0.1",
+            "shot": shot,
+            "n_shots": n,
+            "shot_class": SHOT_CLASSES[c] if 0 <= c < len(SHOT_CLASSES) else str(c),
+            "bits": "".join(str(int(b)) for b in bits[shot]) if c == 0 else None,
+            "events": events,
+            "ops": [
+                {
+                    "index": t.logical_op_index,
+                    "op": t.logical_op,
+                    "tier": t.tier,
+                    "components": list(t.components),
+                    "discarded": sorted({x for a in t.approximations for x in a.discarded}),
+                }
+                for t in traces
+            ],
+        }
+
     def _provenance(self, d: Path, run_id: str) -> dict[str, Any]:
         """Provenance 頁：``provenance.jsonl`` 的 trace，或 QEC 記憶實驗的近似鏈（spec §20.2）。
         Provenance page: the traces of ``provenance.jsonl`` or the QEC memory approximation chain."""
@@ -135,4 +198,14 @@ class RunStore:
             doc = qec_provenance_doc(read_json(d / BUNDLE_FILES["qec"]))
         if doc is None:
             raise RunNotFoundError(f"{run_id}/provenance")
-        return {"schema": SCHEMAS["provenance"], **doc}
+        # 有逐 shot 解碼資料時頁面提供 shot 選擇器 / the page offers a shot selector when per-shot data exists
+        from qcsope.results.bundle import BUNDLE_LAYOUT
+
+        dec = d / BUNDLE_LAYOUT["decoded"]
+        n_shots = None
+        if dec.is_file():
+            import numpy as np
+
+            with np.load(dec, allow_pickle=False) as z:
+                n_shots = int(np.asarray(z["shot_class"]).size)
+        return {"schema": SCHEMAS["provenance"], **doc, "n_shots": n_shots}

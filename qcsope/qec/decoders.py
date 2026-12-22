@@ -32,7 +32,15 @@ from qcsope.qec.blossom import min_weight_perfect_matching
 from qcsope.qec.graph import SyndromeGraph
 from qcsope.qec.latency import DecoderLatencyModel, mwpm_work
 
-__all__ = ["DecodeStats", "Decoder", "LookupDecoder", "MWPMDecoder", "UnionFindDecoder", "decode_batch"]
+__all__ = [
+    "DecodeStats",
+    "Decoder",
+    "LookupDecoder",
+    "MWPMDecoder",
+    "UnionFindDecoder",
+    "decode_batch",
+    "union_find_growth",
+]
 
 _EPS_W = 1e-9
 
@@ -103,6 +111,59 @@ def _components(nv: int, edges: NDArray[np.int64]) -> NDArray[np.int64]:
     return np.asarray(lab, dtype=np.int64)
 
 
+def _uf_grow(
+    graph: SyndromeGraph,
+    d: NDArray[np.bool_],
+    er: NDArray[np.bool_],
+    frames: list[tuple[NDArray[np.bool_], NDArray[np.bool_]]] | None = None,
+) -> tuple[int, NDArray[np.int64], NDArray[np.bool_]]:
+    """union-find 的叢集成長（每輪奇數叢集向外長半條邊）；``frames`` 給定時記錄每輪的 (全邊, 半邊) /
+    union-find cluster growth (odd clusters grow by half an edge per round); with ``frames`` each
+    round's (full edges, half edges) is recorded."""
+    nv = graph.n_vertices
+    support = np.where(er, 2, 0).astype(np.int8)
+    full = er.copy()
+    a, b = graph.edges[:, 0], graph.edges[:, 1]
+    steps = 0
+    lab = _components(nv, graph.edges[full])
+    if frames is not None:
+        frames.append((full.copy(), support == 1))
+    while True:
+        par = np.bincount(lab, weights=d.astype(np.float64), minlength=nv).astype(np.int64) % 2
+        if graph.has_boundary:
+            par[lab[graph.n_nodes]] = 0
+        odd = par[lab].astype(bool)
+        if not odd.any():
+            break
+        grow = (odd[a].astype(np.int8) + odd[b].astype(np.int8)) * (~full)
+        support = np.minimum(support + grow, 2).astype(np.int8)
+        full = support >= 2
+        lab = _components(nv, graph.edges[full])
+        steps += 1
+        if frames is not None:
+            frames.append((full.copy(), support == 1))
+        if steps > 4 * nv:  # 不應發生 / cannot happen on a connected graph
+            raise RuntimeError("union-find growth did not terminate")
+    return steps, lab, full
+
+
+def union_find_growth(
+    graph: SyndromeGraph, syndrome: NDArray[np.bool_], erased: NDArray[np.bool_] | None = None
+) -> list[dict[str, list[int]]]:
+    """union-find 解碼的叢集成長逐輪快照（儀表板 QEC 頁的成長動畫，spec §20.2）：第 0 幀為 erasure，
+    之後每輪一幀；``full`` 為已長滿的邊、``half`` 為長了一半的邊。與 :class:`UnionFindDecoder` 用同一個
+    成長迴圈，所以幀數 − 1 = ``growth_steps``。
+    Round-by-round snapshots of union-find cluster growth (the QEC page's growth animation, §20.2):
+    frame 0 holds the erasures, then one frame per round; ``full`` are fully grown edges, ``half``
+    half-grown ones. The same growth loop as :class:`UnionFindDecoder`, so frames − 1 =
+    ``growth_steps``."""
+    d = _vertex_syndrome(graph, syndrome)
+    er = np.zeros(graph.n_edges, dtype=bool) if erased is None else np.asarray(erased, dtype=bool)
+    frames: list[tuple[NDArray[np.bool_], NDArray[np.bool_]]] = []
+    _uf_grow(graph, d, er, frames)
+    return [{"full": np.flatnonzero(f).tolist(), "half": np.flatnonzero(h).tolist()} for f, h in frames]
+
+
 class UnionFindDecoder(Decoder):
     """Union-find 解碼器（erasure 優先 + peeling）/ union-find decoder with erasure-first peeling."""
 
@@ -120,25 +181,8 @@ class UnionFindDecoder(Decoder):
         d = _vertex_syndrome(graph, syndrome)
         n_def = int(d.sum())
         er = np.zeros(graph.n_edges, dtype=bool) if erased is None else np.asarray(erased, dtype=bool)
-        support = np.where(er, 2, 0).astype(np.int8)
-        full = er.copy()
         a, b = graph.edges[:, 0], graph.edges[:, 1]
-        steps = 0
-        lab = _components(nv, graph.edges[full])
-        while True:
-            par = np.bincount(lab, weights=d.astype(np.float64), minlength=nv).astype(np.int64) % 2
-            if graph.has_boundary:
-                par[lab[graph.n_nodes]] = 0
-            odd = par[lab].astype(bool)
-            if not odd.any():
-                break
-            grow = (odd[a].astype(np.int8) + odd[b].astype(np.int8)) * (~full)
-            support = np.minimum(support + grow, 2).astype(np.int8)
-            full = support >= 2
-            lab = _components(nv, graph.edges[full])
-            steps += 1
-            if steps > 4 * nv:  # 不應發生 / cannot happen on a connected graph
-                raise RuntimeError("union-find growth did not terminate")
+        steps, lab, full = _uf_grow(graph, d, er)
         touched = np.zeros(nv, dtype=bool)
         touched[a[full]] = True
         touched[b[full]] = True

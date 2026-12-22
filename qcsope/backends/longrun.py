@@ -49,6 +49,7 @@ from qcsope.hardware.overlays import Overlay
 from qcsope.jsontypes import JSONValue
 from qcsope.physics.environment import EnvironmentSample
 from qcsope.results import Result
+from qcsope.results.bundle import save_result
 from qcsope.results.result import RunOrigin
 from qcsope.rng import make_generator
 
@@ -362,7 +363,12 @@ def _run_chunks(
     def rerun(k: int) -> Result:
         return backend._instance(k)._run_impl(prog, shots, seed, settings).result()  # type: ignore[no-any-return]
 
-    return replace(res, manifest={**res.manifest, **extra}, origin=origin, rerun=rerun)  # type: ignore[no-any-return]
+    final = replace(res, manifest={**res.manifest, **extra}, origin=origin, rerun=rerun)
+    if where:
+        # 檢查點目錄完成時即是完整的 §21.1 Run Bundle（job.json、progress.json 之外）
+        # (SPEC-API-004) / a finished checkpoint directory is a complete §21.1 run bundle
+        save_result(final, where[0], log=({"event": "resumable_run_done", "chunks": n_chunks},))
+    return final  # type: ignore[no-any-return]
 
 
 def run_resumable(

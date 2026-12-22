@@ -15,6 +15,7 @@ from __future__ import annotations
 import math
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
+from typing import Any
 
 import numpy as np
 
@@ -41,6 +42,7 @@ __all__ = [
     "excluded_groups",
     "group_overrides",
     "ideal_settings",
+    "metric_estimate",
     "noise_budget",
     "probability_metric",
     "register_viewer",
@@ -369,6 +371,20 @@ class NoiseBudget:
             lines.append(f"  {g:<22s} —  {why}")
         lines.append(f"  ※ {self.note}")
         return "\n".join(lines)
+
+
+def metric_estimate(
+    backend: VirtualBackend,
+    circuit: Any,
+    metric: Metric,
+    settings: ExecutionSettings,
+    shots: int | None,
+    seed: int,
+) -> Estimate:
+    """以 ``settings`` 跑一次並估計指標（含 FBQC 重要性抽樣的 bootstrap；shots None = 精確，僅 T0）/
+    run once with ``settings`` and estimate the metric (bootstrap incl. FBQC importance sampling;
+    ``shots=None`` is exact, T0 only)."""
+    return _evaluate(backend, circuit, metric, settings, shots, seed)
 
 
 def _evaluate(

@@ -121,3 +121,64 @@ def test_spec_api_003_http_routes(runs_v2: Path) -> None:
     assert "circuit.json" in q["reason"]
     assert c.get("/api/runs/nope/what_if").status_code == 404
     assert c.get("/api/runs/h-p1/circuit").json()["schema"] == "qcsope.logical_ir/0.1"
+
+
+def test_spec_api_003_what_if_on_t1_fbqc_runs(tmp_path: Path) -> None:
+    """T1／FBQC run 也能 what-if：同 seed、同 shot 數重新抽樣（條件化抽樣含重要性權重），回報標準誤 /
+    T1 / FBQC runs support what-if: re-sampled with the same seed and shots (importance-weighted
+    conditioned sampling), with standard errors. (The ideal preset's L0 detectors ignore
+    ``system_efficiency``, so this uses the §19.1 setup under ``literature_2026``.)"""
+    from fbqc_helpers import bell, p2_backend
+
+    from qcsope.compiler.compile import CompileOptions
+
+    vb = p2_backend("literature_2026")
+    prog = vb.compile(bell(), CompileOptions(min_success_probability=1e-5))
+    d = tmp_path / "bell-t1"
+    vb.run(prog, 32, 1).result().save(d)
+    info = bundle_knobs(d)
+    assert info["tier"] == "T1"
+    assert info["supported"]
+    assert info["exact"] is False
+    assert info["shots"] == 32
+    keys = {k["key"]: k for k in info["knobs"]}
+    assert "detector_efficiency" in keys
+    up = bundle_what_if(d, {"detector_efficiency": 1.0})
+    down = bundle_what_if(d, {"detector_efficiency": 0.5})
+    assert (up["tier"], up["shots"]) == ("T1", 32)
+    assert up["baseline"] == down["baseline"]
+    # 探測器效率越高，預告（接受）機率越大 / higher detector efficiency → larger herald probability
+    assert up["what_if"]["value"] > up["baseline"]["value"] > down["what_if"]["value"]
+    assert up["delta_std_error"] > 0.0
+
+
+def test_spec_api_003_shot_provenance(runs_v2: Path) -> None:
+    """``GET /api/runs/{id}/shots/{k}``：Provenance 頁的 shot 選擇器 / the shot selector's data."""
+    store = RunStore(runs_v2)
+    res = Result.load(runs_v2 / "h-p1")
+    ev = res.events
+    assert ev is not None
+    k = int(ev.shot[0])
+    doc = store.shot("h-p1", k)
+    assert doc["schema"] == "qcsope.shot_provenance/0.1"
+    assert doc["n_shots"] == res.n_shots
+    assert len(doc["events"]) == int((ev.shot == k).sum())
+    assert {e["true_cause"] for e in doc["events"]} <= {str(x) for x in ev.true_cause}
+    assert doc["ops"]
+    assert all(0.0 <= e["t_in_slot_s"] < ev.slot_s for e in doc["events"])
+    if doc["shot_class"] == "accepted":
+        assert doc["bits"] is not None
+        assert len(doc["bits"]) == len(next(iter(res.counts)))
+    with pytest.raises(ValueError, match="shot"):
+        store.shot("h-p1", res.n_shots)
+    with pytest.raises(RunNotFoundError):
+        store.shot("qec-p2", 0)
+    pytest.importorskip("fastapi")
+    from fastapi.testclient import TestClient
+
+    from qcsope.dashboard import create_app
+
+    c = TestClient(create_app(runs_v2))
+    assert c.get(f"/api/runs/h-p1/shots/{k}").json()["shot"] == k
+    assert c.get("/api/runs/h-p1/shots/-1").status_code == 422
+    assert c.get("/api/runs/qec-p2/shots/0").status_code == 404

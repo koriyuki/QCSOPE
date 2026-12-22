@@ -173,12 +173,36 @@ function drawSyndrome(q) {
     qecScene.recolor("nodes", (it) => (k >= 2 && sy.has(it.id) ? "#c0504d" : "#8a8a85"));
     el.dataset.stage = String(k);
   };
+  // union-find 叢集成長：每輪一幀，長滿的邊為藍、長一半的邊為淺藍（syndrome 節點保持紅色）
+  // union-find cluster growth: one frame per round, full edges blue, half-grown edges light blue
+  const frames = s.growth || [];
+  const growFrame = (f) => {
+    const fr = frames[f]; const full = new Set(fr.full); const half = new Set(fr.half);
+    const segs = idx.map((ei, j) => {
+      const [a, b] = edges[j];
+      let c = er.has(ei) ? "#d9a441" : "#c9c8c2";
+      if (half.has(ei)) c = "#9ec5e8";
+      if (full.has(ei)) c = "#3b6fb6";
+      return [P(a), P(b), c];
+    });
+    qecScene.setLines("edges", segs);
+    qecScene.recolor("nodes", (it) => (sy.has(it.id) ? "#c0504d" : "#8a8a85"));
+    el.dataset.stage = "growth";
+    el.dataset.growthFrame = `${f + 1}/${frames.length}`;
+  };
+  const grow = async () => {
+    for (let f = 0; f < frames.length; f += 1) { growFrame(f); await new Promise((r) => setTimeout(r, 500)); }
+  };
   stage(0);
   $("#qec-stages").onclick = async (ev) => {
     const b = ev.target.closest("button");
     if (!b) return;
     if (b.id === "qec-play") {
-      for (let k = 0; k <= 3; k += 1) { stage(k); await new Promise((r) => setTimeout(r, 600)); }
+      for (let k = 0; k <= 2; k += 1) { stage(k); await new Promise((r) => setTimeout(r, 600)); }
+      await grow();
+      stage(3);
+    } else if (b.id === "qec-grow") {
+      if (frames.length) await grow();
     } else stage(Number(b.dataset.stage));
   };
 }
@@ -322,6 +346,35 @@ export async function renderProvenance(run) {
   };
   sel.onchange = draw;
   draw();
+  bindShot(run, p.n_shots);
+}
+
+// 選一個 shot：分類、解碼位元、該 shot 的探測器事件與決定它的邏輯操作（spec §20.2）
+// choose a shot: its class, decoded bits, detector events and the logical ops behind it
+async function bindShot(run, nShots) {
+  const input = $("#prov-shot");
+  const box = $("#prov-shot-detail");
+  if (!nShots) { box.hidden = true; input.disabled = true; return; }
+  input.max = String(nShots - 1);
+  const show = async () => {
+    const k = Math.min(nShots - 1, Math.max(0, Math.floor(Number(input.value) || 0)));
+    const s = await getJSON(`/api/runs/${run}/shots/${k}`).catch(() => null);
+    if (!s) { box.hidden = true; input.disabled = true; return; }
+    input.disabled = false;
+    input.max = String(s.n_shots - 1);
+    box.hidden = false;
+    const ev = s.events.map((e) => `<tr><td>${esc(e.detector)}</td><td>${fmt(e.t_in_slot_s * 1e9, 3)}</td><td>${esc(e.true_cause)}</td></tr>`).join("");
+    const ops = s.ops.map((o) => `<tr><td>#${o.index ?? "—"} ${esc(o.op)}</td><td>${esc(o.tier)}</td><td>${o.discarded.map(esc).join(", ")}</td></tr>`).join("");
+    box.innerHTML = `<h2>Shot ${s.shot} / ${s.n_shots}</h2>
+      <p><strong>分類 class</strong>：${esc(s.shot_class)}${s.bits !== null ? ` · <strong>位元 bits</strong>：<code>${esc(s.bits)}</code>` : ""}</p>
+      <h2>事件 · events（true_cause 只有模擬可得 / simulation only）</h2>
+      <table><thead><tr><th>探測器 detector</th><th>t (ns, in slot)</th><th>true_cause</th></tr></thead><tbody>${ev || "<tr><td colspan=3>—</td></tr>"}</tbody></table>
+      <h2>決定此 shot 的操作 · ops behind this shot</h2>
+      <table><thead><tr><th>op</th><th>tier</th><th>丟棄 discarded</th></tr></thead><tbody>${ops || "<tr><td colspan=3>—</td></tr>"}</tbody></table>`;
+    box.dataset.shot = String(s.shot);
+  };
+  input.onchange = show;
+  await show();
 }
 
 // -------------------------------------------------------------------------------------------- Twin

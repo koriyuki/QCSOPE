@@ -24,7 +24,7 @@ import itertools
 import math
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field, replace
-from typing import Any
+from typing import Any, Protocol, TypeVar, cast
 
 import numpy as np
 
@@ -45,7 +45,7 @@ from qcsope.compiler.layout import _DETECTOR_TYPES as DETECTOR_TYPES
 from qcsope.compiler.layout import _SOURCE_TYPES
 from qcsope.compiler.synthesis import synthesize_eo_pm, synthesize_mzi
 from qcsope.errors import CompileError, PhysicsError
-from qcsope.hardware import RealizedDevice
+from qcsope.hardware import RealizedDevice, RuntimeState
 from qcsope.jsontypes import JSONObject
 from qcsope.physics import NOMINAL_ENVIRONMENT, EnvironmentSample, build_component, component_params
 from qcsope.physics.base import ModeTransfer
@@ -103,6 +103,16 @@ def _prep_family(
     base: EnvironmentSample,
 ) -> PreparationFamily:
     return PreparationFamily(axes, grid, err, base)
+
+
+_T = TypeVar("_T")
+_T_co = TypeVar("_T_co", covariant=True)
+
+
+class _Evaluable(Protocol[_T_co]):
+    """有 ``at(env)`` 的環境 family / an environment family with ``at(env)``."""
+
+    def at(self, env: EnvironmentSample) -> _T_co: ...
 
 
 @dataclass(frozen=True, slots=True)
@@ -288,9 +298,13 @@ class ModuleInstruments:
         env_points: int = 5,
         overrides: Mapping[str, Mapping[str, float]] | None = None,
         cache_dir: CacheDir = None,
+        held_controls: Mapping[str, float] | None = None,
     ) -> None:
         self.rd = rd
         self.cache_dir = cache_dir
+        # 其他模組加熱器的控制量（跨模組熱串擾，§7.4）；None = 各模組停在角度 0 的偏壓
+        # other modules' heater settings (cross-module thermal crosstalk); None = each at its angle-0 bias
+        self.held_controls = None if held_controls is None else dict(held_controls)
         if int(env_points) < 2:
             # 環境 family 需要至少 2 個格點才能內插並估內插誤差 / an environment family needs at least
             # two grid points to interpolate and estimate the interpolation error
@@ -311,6 +325,9 @@ class ModuleInstruments:
         self._ctrl_res: dict[tuple[str, int, float], float] = {}
         self._xsyn: dict[str, Any] = {}
         self._ff: dict[str, FeedForwardTiming] = {}
+        # 每個 family 最近一次的 (環境樣本, 結果)：同一條軌跡內重複的模組不重算 / the last (environment
+        # sample, result) per family: repeated modules within one trajectory are not recomputed
+        self._at_last: dict[tuple[Any, ...], tuple[EnvironmentSample, Any]] = {}
 
     # -- inventory helpers -------------------------------------------------------------------------
     def module_prefix(self, kind: str, copy: int = 0) -> str:
@@ -364,8 +381,18 @@ class ModuleInstruments:
         if env is not None:
             fam = self.preparation_family(kind)
             if fam is not None:
-                return fam.at(env)
+                return self._at(("prep", kind), fam, env)
         return self._nominal_preparation(kind)
+
+    def _at(self, key: tuple[Any, ...], fam: _Evaluable[_T], env: EnvironmentSample) -> _T:
+        """``fam.at(env)``，同一個環境樣本物件（一條軌跡）重複使用上次的結果 / ``fam.at(env)``, reusing the
+        last result for the same environment-sample object (one trajectory)."""
+        last = self._at_last.get(key)
+        if last is not None and last[0] is env:
+            return cast(_T, last[1])
+        out = fam.at(env)
+        self._at_last[key] = (env, out)
+        return out
 
     def preparation_family(self, kind: str) -> PreparationFamily | None:
         """環境過程網格上的製備 family；可忽略的軸（±4σ 端點與名義值之差 ≤ ``ENV_AXIS_TOL``）不展開，
@@ -578,7 +605,7 @@ class ModuleInstruments:
         environment process acting on the fusion module's components (§9.6), else nominal."""
         fam = self.fusion_family(kind) if env is not None else None
         if fam is not None:
-            return fam.at(env)
+            return self._at(("fusion", kind), fam, env)
         if kind not in self._fus:
             prim = self.inv.fusion[kind][0]
             self._fus[kind] = _shared(
@@ -745,10 +772,11 @@ class ModuleInstruments:
     def _extract(self, kind: str, copy: int, angle: float, env: EnvironmentSample) -> Instrument:
         prefix = self.module_prefix(kind, copy)
         ports, dets = self._ports(kind, prefix)
-        rt = self.rd.device.runtime_state()
+        rt = self._held_runtime(prefix)
         for k, v in self.controls(kind, angle, copy).items():
             rt.set(k, v, 0.0)
-        # 熱串擾（§7.4、§7.16）：此模組加熱器造成的鄰近溫升 / thermal crosstalk from this module's heaters
+        # 熱串擾（§7.4、§7.16）：此模組與其他模組加熱器造成的溫升 / thermal crosstalk from this
+        # module's heaters and from the other modules' held heaters
         env = with_crosstalk(self.rd, rt, env)
         return extract_measurement(
             self.rd,
@@ -760,6 +788,37 @@ class ModuleInstruments:
             overrides=self.overrides or None,
             cache_dir=self.cache_dir,
         )
+
+    def _held_runtime(self, prefix: str) -> RuntimeState:
+        """萃取 ``prefix`` 模組時的裝置 runtime：其他模組的加熱器維持通電（跨模組熱串擾，spec §7.4、
+        §7.16）。Device runtime used when extracting module ``prefix``: the other modules' heaters stay
+        powered (cross-module thermal crosstalk).
+
+        給了 ``held_controls`` 就用它；否則只對 ``thermal`` 區塊列為加熱器的模組，取其角度 0 的控制量
+        （``mx_static`` 的 MZI 內部加熱功率與角度無關；相移器取角度 0 是近似）。
+        Uses ``held_controls`` when given; otherwise each module that owns a ``thermal`` heater is held
+        at its angle-0 controls (the ``mx_static`` MZI heater power does not depend on the angle; the
+        angle-0 shifter setting is an approximation).
+        """
+        rt = self.rd.device.runtime_state()
+        links = self.rd.crosstalk_links()
+        if not links:
+            return rt
+        if self.held_controls is not None:
+            for k, v in self.held_controls.items():
+                if not k.startswith(f"{prefix}_"):
+                    rt.set(k, v, 0.0)
+            return rt
+        heated = {ln.heater.split(".")[0] for ln in links}
+        seen = {prefix}
+        for kind, (mods, _n) in sorted(self.inv.measurement.items()):
+            for copy, other in enumerate(mods):
+                if other in seen or not any(h.startswith(f"{other}_") for h in heated):
+                    continue
+                seen.add(other)
+                for k, v in self.controls(kind, 0.0, copy).items():
+                    rt.set(k, v, 0.0)
+        return rt
 
     def _temperature_dependent(self, kind: str, copy: int) -> bool:
         if kind == "mz":
@@ -797,7 +856,7 @@ class ModuleInstruments:
             )
             self._fam[key] = replace(tf, interpolation_error=err)
         tfam: InstrumentFamily = self._fam[key]
-        return tfam.at(env)
+        return self._at(("meas", *key), tfam, env)
 
     def rotation(self, kind: str, angle: float, copy: int = 0) -> Instrument:
         """量測模組的靜態旋轉 ``dr_rotate``（spec §9.4）：與 :meth:`measurement` 同樣的控制量，但光子停在
@@ -813,7 +872,7 @@ class ModuleInstruments:
         if key not in self._meas:
             prefix = self.module_prefix(kind, copy)
             ports, _ = self._ports(kind, prefix)
-            rt = self.rd.device.runtime_state()
+            rt = self._held_runtime(prefix)
             for k, v in self.controls(kind, a, copy).items():
                 rt.set(k, v, 0.0)
             env = with_crosstalk(self.rd, rt, self._env_nominal)
