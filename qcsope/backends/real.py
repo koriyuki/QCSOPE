@@ -32,7 +32,7 @@ import numpy as np
 
 from qcsope.backends.base import BackendCapabilities, Job, QuantumBackend
 from qcsope.backends.drivers import DriverSet, FFRule, TimeTagStream, apply_pir
-from qcsope.backends.executor import shot_period, wavelength_of
+from qcsope.backends.executor import pir_runtime, shot_period, wavelength_of
 from qcsope.backends.virtual import Program, Runnable, VirtualBackend, logical_circuit_of
 from qcsope.compiler import (
     CompiledProgram,
@@ -54,6 +54,7 @@ from qcsope.hardware import Device, RealizedDevice, load_device
 from qcsope.hardware.overlays import Overlay
 from qcsope.physics.env_model import EnvironmentModel
 from qcsope.physics.literature import literature_manifest_fields
+from qcsope.physics.models import validity_manifest_fields
 from qcsope.provenance.manifest import run_manifest
 from qcsope.provenance.version import qcsope_version
 from qcsope.results import B1_LABEL_EN, B1_LABEL_ZH, Result
@@ -324,6 +325,8 @@ class RealBackend(QuantumBackend):
         manifest: dict[str, Any] = {
             **model.manifest_fields(),
             **literature_manifest_fields(model.device),
+            # 控制系統模型的適用範圍（spec §7.17）/ validity of the control model (spec §7.17)
+            **validity_manifest_fields(model, wavelength_of(pir), pir_runtime(model, pir)),
             "qcsope_version": qcsope_version(),
             "compiler_version": COMPILER_VERSION,
             "tier": "lab",

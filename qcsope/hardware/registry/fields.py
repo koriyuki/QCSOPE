@@ -5,9 +5,12 @@ Data structures of the component-type registry (spec §6.4, §7.17).
 
 from __future__ import annotations
 
+import math
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from typing import Literal
+
+import numpy as np
 
 __all__ = [
     "LAYERS",
@@ -112,11 +115,62 @@ class ValidityDomain:
 
 @dataclass(frozen=True, slots=True)
 class ParameterUncertainty:
-    """參數不確定度（spec §7.17）/ parameter uncertainty (spec §7.17)."""
+    """參數不確定度（spec §7.17）：``Result.model_uncertainty`` 由它抽樣裝置實例。
+    Parameter uncertainty (spec §7.17): ``Result.model_uncertainty`` samples device instances from it.
+
+    Attributes:
+        path: ``元件.參數`` / ``component.param``.
+        kind: 分布種類 / distribution kind.
+        params: ``normal`` (平均 mean, 標準差 sd)、``lognormal`` (ln 的 μ, σ)、``uniform`` (下限 lo, 上限 hi)、
+            ``samples``（等權樣本 / equally weighted samples）。
+    """
 
     path: str
     kind: Literal["normal", "lognormal", "uniform", "samples"]
     params: tuple[float, ...]
+
+    def __post_init__(self) -> None:
+        n = {"normal": 2, "lognormal": 2, "uniform": 2}.get(self.kind)
+        if self.kind not in ("normal", "lognormal", "uniform", "samples"):
+            raise ValueError(f"unknown kind {self.kind!r} / 未知的分布種類")
+        if (n is not None and len(self.params) != n) or (self.kind == "samples" and not self.params):
+            raise ValueError(f"{self.kind} needs {n or '≥1'} params, got {len(self.params)} / 參數個數不符")
+        if self.kind in ("normal", "lognormal") and not self.params[1] >= 0.0:
+            raise ValueError("the spread must be ≥ 0 / 分布寬度須 ≥ 0")
+        if self.kind == "uniform" and not self.params[0] <= self.params[1]:
+            raise ValueError("uniform needs lo ≤ hi / 均勻分布須 lo ≤ hi")
+
+    @staticmethod
+    def of_value(path: str, value: float, sigma: float) -> ParameterUncertainty:
+        """由「值 ± 標準不確定度」建立：正值用平均與標準差相同的對數常態（保持正號），其餘用常態。
+        From "value ± standard uncertainty": a lognormal with the same mean and standard deviation for
+        positive values (keeps the sign), a normal otherwise."""
+        if value > 0.0:
+            s2 = math.log1p((sigma / value) ** 2)
+            return ParameterUncertainty(path, "lognormal", (math.log(value) - 0.5 * s2, math.sqrt(s2)))
+        return ParameterUncertainty(path, "normal", (value, sigma))
+
+    def mean(self) -> float:
+        """分布平均 / the distribution mean."""
+        a = self.params
+        if self.kind == "normal":
+            return a[0]
+        if self.kind == "lognormal":
+            return math.exp(a[0] + 0.5 * a[1] ** 2)
+        if self.kind == "uniform":
+            return 0.5 * (a[0] + a[1])
+        return math.fsum(a) / len(a)
+
+    def sample(self, rng: np.random.Generator) -> float:
+        """抽一個值（隨機性由呼叫者的 generator 提供）/ draw one value from the caller's generator."""
+        a = self.params
+        if self.kind == "normal":
+            return float(rng.normal(a[0], a[1]))
+        if self.kind == "lognormal":
+            return float(rng.lognormal(a[0], a[1]))
+        if self.kind == "uniform":
+            return float(rng.uniform(a[0], a[1]))
+        return float(a[int(rng.integers(len(a)))])
 
 
 @dataclass(frozen=True, slots=True)

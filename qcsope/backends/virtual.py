@@ -74,7 +74,7 @@ from qcsope.hardware.overlays import Overlay
 from qcsope.physics.env_model import EnvironmentModel
 from qcsope.physics.environment import EnvironmentSample
 from qcsope.physics.literature import literature_manifest_fields
-from qcsope.physics.models import model_validity_warnings
+from qcsope.physics.models import validity_manifest_fields
 from qcsope.provenance.manifest import run_manifest
 from qcsope.provenance.version import qcsope_version
 from qcsope.results import B1_LABEL_EN, B1_LABEL_ZH, Result
@@ -580,14 +580,18 @@ class VirtualBackend(QuantumBackend):
         )
 
     def _instance(self, seed: int) -> VirtualBackend:
-        """同一裝置的另一個實體（製程抽樣 seed 不同），控制模型不變（供模型不確定度使用）。
-        Another instance of the same device (different fabrication seed) with the same control model
-        (used for model uncertainty)."""
+        """同一裝置的另一個實體：製程抽樣 seed 不同，參數由 ``parameter_uncertainties`` 抽樣，控制模型不變
+        （供模型不確定度使用）。
+        Another instance of the same device: a different fabrication seed and parameters drawn from
+        ``parameter_uncertainties``, with the same control model (used for model uncertainty)."""
         other = copy.copy(self)
         rd = self.device.realize(int(seed))
         for cal in self._calibration:
             rd = rd.with_calibration(cal, self.device.reference_time)
-        other._realized = rd.known() if self.fabrication == "known" else rd
+        # 參數不確定度（校正與量測值的 ± 不確定度）也抽樣（spec §7.17 規則 3）/ the parameter
+        # uncertainties (± of calibrated and measured values) are sampled too
+        base = rd.known() if self.fabrication == "known" else rd
+        other._realized = base.with_parameter_sample(int(seed))
         other.seed = int(seed)
         # 邏輯錯誤模型屬於實體，不得沿用名目實體的快取 / logical models belong to the instance
         other._logical_model = None
@@ -910,11 +914,8 @@ def _validity_fields(rd: RealizedDevice, pir: PhysicalIR) -> dict[str, Any]:
     """manifest 的模型適用範圍欄位：QHDL 解析期 + 執行期（實際參數、runtime、注入、波長）的 QHDL-W004。
     Manifest validity fields: parse-time plus run-time QHDL-W004 (effective parameters, runtime,
     injections, wavelength) — spec §7.17 rule 2."""
-    runtime = model_validity_warnings(rd, wavelength_of(pir), pir_runtime(rd, pir))
-    static = [d.code for d in rd.diagnostics if d.code == "QHDL-W004"]
     return {
-        "model_validity_warnings": static + [w["code"] for w in runtime],
-        "model_validity": runtime,
+        **validity_manifest_fields(rd, wavelength_of(pir), pir_runtime(rd, pir)),
         # spec §0 [verify]：裝置用到的未查證常數（SPEC-ENV-010）/ unverified constants the device uses
         **literature_manifest_fields(rd.device),
     }

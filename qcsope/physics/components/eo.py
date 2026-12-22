@@ -79,11 +79,17 @@ class EOPhaseModulator(PhysicalComponent):
     validity_domains: ClassVar[dict[str, ValidityDomain]] = {
         "L0": ValidityDomain(assumptions_zh=("理想線性 Pockels",), assumptions_en=("ideal linear Pockels",)),
         "L1": ValidityDomain(
+            # 文獻展示的調變頻寬範圍（WangC2018 為 100 GHz 級）/ the modulation bandwidths demonstrated in
+            # the references (WangC2018 reaches the 100 GHz class)
+            ranges={"bandwidth": (1e8, 2e11)},
             assumptions_zh=("線性 Pockels 響應", "頻寬內"),
             assumptions_en=("linear Pockels response", "within bandwidth"),
             references=("WangC2018",),
         ),
         "L2": ValidityDomain(
+            # erf 邊緣是單極點驅動的近似：上升時間 ps 到 10 ns / the erf edge approximates a single-pole
+            # driver: rise times from ps to 10 ns
+            ranges={"bandwidth": (1e8, 2e11), "rise_time": (1e-12, 1e-8)},
             assumptions_zh=("線性 Pockels", "erf 開關邊緣"),
             assumptions_en=("linear Pockels", "erf switching edge"),
             neglected_effects=("temperature_drift",),

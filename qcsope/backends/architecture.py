@@ -32,6 +32,7 @@ from qcsope.hardware import RealizedDevice
 from qcsope.physics.env_model import EnvironmentModel
 from qcsope.physics.environment import EnvironmentSample
 from qcsope.physics.literature import literature_manifest_fields
+from qcsope.physics.models import validity_manifest_fields
 from qcsope.provenance.manifest import run_manifest
 from qcsope.provenance.version import qcsope_version
 from qcsope.results import Result
@@ -136,6 +137,8 @@ def run_architecture(
         "abstraction_level": "physical",
         "independence_assumptions": [STATIC_PLUGIN_ENV],
         **literature_manifest_fields(rd.device),
+        # 非光學架構：不檢查波長 / non-optical architecture: no wavelength check
+        **validity_manifest_fields(rd, None),
         "seed": int(seed),
         "shots": int(shots),
         "circuit": program.logical_ir.name,

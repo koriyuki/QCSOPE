@@ -191,7 +191,11 @@ class TunableCoupler(PhysicalComponent):
             assumptions_en=("coupler adiabatically eliminated",), assumptions_zh=("耦合器絕熱消去",)
         ),
         "L1": ValidityDomain(
-            assumptions_en=("coupler adiabatically eliminated",), assumptions_zh=("耦合器絕熱消去",)
+            # 絕熱消去需 g ≪ 耦合器失諧（~1 GHz）：g ≤ 100 MHz / adiabatic elimination needs g much below
+            # the coupler detuning (~1 GHz): g ≤ 100 MHz
+            ranges={"max_coupling": (0.0, 1e8)},
+            assumptions_en=("coupler adiabatically eliminated",),
+            assumptions_zh=("耦合器絕熱消去",),
         ),
     }
 
@@ -233,6 +237,8 @@ class ReadoutResonator(PhysicalComponent):
     validity_domains: ClassVar[dict[str, ValidityDomain]] = {
         "L0": ValidityDomain(assumptions_en=("ideal readout",), assumptions_zh=("理想讀出",)),
         "L1": ValidityDomain(
+            # 臨界光子數 (Δ/2g)² 通常為數十 / the critical photon number (Δ/2g)² is typically tens
+            ranges={"readout_photons": (0.0, 50.0)},
             assumptions_en=("Gaussian IQ blobs", "photon number below critical"),
             assumptions_zh=("高斯 IQ 分布", "光子數低於臨界值"),
         ),
@@ -274,7 +280,12 @@ class ControlLine(PhysicalComponent):
     effects_by_level: ClassVar[dict[str, tuple[str, ...]]] = {"L0": (), "L1": ()}
     validity_domains: ClassVar[dict[str, ValidityDomain]] = {
         "L0": ValidityDomain(assumptions_en=("classical drive",), assumptions_zh=("古典驅動",)),
-        "L1": ValidityDomain(assumptions_en=("classical drive",), assumptions_zh=("古典驅動",)),
+        # 旋轉波近似需 Ω ≲ 0.1 ω_q（ω_q ≈ 5 GHz）/ the RWA needs Ω ≲ 0.1 ω_q (ω_q ≈ 5 GHz)
+        "L1": ValidityDomain(
+            ranges={"max_rabi_frequency": (0.0, 5e8)},
+            assumptions_en=("classical drive", "RWA"),
+            assumptions_zh=("古典驅動", "旋轉波近似"),
+        ),
     }
 
     def derive_dynamics(self, params: ParamMap, env: EnvironmentSample, wavelength_m: float) -> Hamiltonian:
@@ -288,7 +299,16 @@ class FluxLine(PhysicalComponent):
     type_name: ClassVar[str] = "flux_line"
     fidelity_levels: ClassVar[tuple[str, ...]] = ("L0", "L1")
     effects_by_level: ClassVar[dict[str, tuple[str, ...]]] = {"L0": (), "L1": ()}
-    validity_domains: ClassVar[dict[str, ValidityDomain]] = ControlLine.validity_domains
+    validity_domains: ClassVar[dict[str, ValidityDomain]] = {
+        "L0": ValidityDomain(assumptions_en=("classical bias",), assumptions_zh=("古典偏壓",)),
+        # f(Φ) ∝ √|cos πΦ| 在 Φ = Φ0/2 對稱：可調範圍是 [0, ½] 個磁通量子 / f(Φ) ∝ √|cos πΦ| is
+        # symmetric about Φ0/2, so the tuning range is [0, ½] flux quanta
+        "L1": ValidityDomain(
+            ranges={"max_flux": (0.0, 0.5)},
+            assumptions_en=("classical bias", "symmetric transmon tuning"),
+            assumptions_zh=("古典偏壓", "對稱 transmon 調頻"),
+        ),
+    }
 
     def derive_dynamics(self, params: ParamMap, env: EnvironmentSample, wavelength_m: float) -> Hamiltonian:
         del params, env, wavelength_m

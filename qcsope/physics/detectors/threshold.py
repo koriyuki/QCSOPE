@@ -42,6 +42,10 @@ EFFECTS_BY_LEVEL: dict[str, tuple[str, ...]] = {
 VALIDITY_DOMAINS: dict[str, ValidityDomain] = {
     "L0": ValidityDomain(assumptions_zh=("完美探測",), assumptions_en=("perfect detection",)),
     "L1": ValidityDomain(
+        # 每個視窗至多一次點擊：10 ns 視窗內兩次暗計數的機率 (Rτ)²/2 ≤ 5e-5；抖動遠小於 ns 時槽 /
+        # at most one click per window: two darks in a 10 ns window has (Rτ)²/2 ≤ 5e-5; jitter well
+        # below the ns time slots
+        ranges={"dark_count_rate": (0.0, 1e6), "timing_jitter_fwhm": (0.0, 2e-9)},
         assumptions_zh=("門檻式 POVM", "泊松暗計數", "高斯抖動", "每個視窗至多一次點擊"),
         assumptions_en=(
             "threshold POVM",
@@ -53,6 +57,13 @@ VALIDITY_DOMAINS: dict[str, ValidityDomain] = {
         references=("Hadfield2009",),
     ),
     "L2": ValidityDomain(
+        # 後脈衝只到一階（不串接）：二階機率 p² ≤ 1 % / afterpulsing to first order (no cascades):
+        # the second-order probability p² ≤ 1 %
+        ranges={
+            "dark_count_rate": (0.0, 1e6),
+            "timing_jitter_fwhm": (0.0, 2e-9),
+            "afterpulse_probability": (0.0, 0.1),
+        },
         assumptions_zh=("門檻式或 PNR POVM", "泊松暗計數", "點擊後記憶以稀疏化實作（多光子事件為近似）"),
         assumptions_en=(
             "threshold or PNR POVM",

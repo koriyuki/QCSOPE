@@ -7,6 +7,7 @@ fidelity / TVD.
 
 from __future__ import annotations
 
+import dataclasses
 import math
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
@@ -17,7 +18,7 @@ import numpy as np
 
 from qcsope.hardware import Device, RealizedDevice
 from qcsope.jsontypes import JSONObject, as_float, as_object
-from qcsope.provenance.trace import ProvenanceTrace, summarize_traces
+from qcsope.provenance.trace import ProvenanceSummary, ProvenanceTrace, summarize_traces
 from qcsope.results.decode import SHOT_CLASSES, DecodedShots
 from qcsope.results.events import EventBatch
 from qcsope.results.resources import LogicalResourceReport
@@ -59,6 +60,14 @@ class OriginBackend(Protocol):
 
     @property
     def realized(self) -> RealizedDevice | None: ...
+
+
+class BudgetContributions(Protocol):
+    """noise budget 的介面（``qcsope.analysis.NoiseBudget``；results 不能匯入 analysis）/ the noise-budget
+    interface (results may not import analysis)."""
+
+    @property
+    def contributions(self) -> Mapping[str, Estimate]: ...
 
 
 class Rerun(Protocol):
@@ -237,7 +246,7 @@ class ModelUncertainty:
     以參數不確定度（製程分布）抽樣 ``n_ensemble`` 個裝置實例重跑同一程式：``band`` 為實例間的
     2.5–97.5 % 分位數，``model_std`` 為實例間標準差，``statistical_std`` 為單次執行的平均統計誤差。
     The same program re-run on ``n_ensemble`` device instances sampled from the parameter
-    uncertainties (fabrication distributions): ``band`` holds the 2.5–97.5 % quantiles across
+    uncertainties (fabrication distributions and the ± of calibrated and measured values): ``band`` holds the 2.5–97.5 % quantiles across
     instances, ``model_std`` their spread, ``statistical_std`` the mean per-run statistical error.
     """
 
@@ -420,18 +429,27 @@ class Result:
         return self.origin
 
     # -- provenance (spec §9.5) ------------------------------------------------------------------
-    def trace(self, op_index: int) -> ProvenanceTrace:
+    def trace(self, op_index: int, budget: BudgetContributions | None = None) -> ProvenanceTrace:
         """第 ``op_index`` 個邏輯操作的 trace / the trace of logical op ``op_index``.
 
+        Args:
+            budget: 此結果的 ``noise_budget()``；給定時 trace 帶各效應群組的誤差占比（spec §9.5 的
+                "Error contribution"）/ this result's ``noise_budget()``; when given, the trace carries
+                each effect group's share of the error (the "Error contribution" line of §9.5).
         Raises:
             LookupError: 此結果沒有該操作的 trace / no trace for that op.
         """
         for t in self.op_traces:
             if t.logical_op_index == op_index:
-                return t
+                if budget is None:
+                    return t
+                vals = {k: float(e.value) for k, e in budget.contributions.items()}
+                total = sum(v for v in vals.values() if v > 0)
+                shares = {k: (v / total if total > 0 else 0.0) for k, v in vals.items()}
+                return dataclasses.replace(t, error_contributions=shares)
         raise LookupError(f"no provenance trace for op {op_index} / 沒有操作 {op_index} 的 trace")
 
-    def trace_summary(self) -> dict[str, Any]:
+    def trace_summary(self) -> ProvenanceSummary:
         """所有 trace 的元件、效應與各層丟棄的資訊 / components, effects and discarded info per tier."""
         return summarize_traces(self.op_traces)
 
@@ -562,7 +580,7 @@ class Result:
     # -- model uncertainty (spec §7.17) ---------------------------------------------------------------
     def model_uncertainty(
         self,
-        n_ensemble: int = 8,
+        n_ensemble: int = 32,
         metric: Callable[[Result], float] | None = None,
         metric_name: str = "metric",
         seed: int = 1000,

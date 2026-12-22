@@ -167,7 +167,7 @@ def traces_provenance_doc(traces: Sequence[ProvenanceTrace], tier: Any) -> dict[
         "tier": tier,
         "traces": [t.to_json() for t in traces],
         "approximations": [],
-        "summary": summarize_traces(traces),
+        "summary": summarize_traces(traces).to_json(),
     }
 
 

@@ -27,12 +27,15 @@ from typing import Any
 import numpy as np
 from numpy.typing import NDArray
 
+from qcsope.channels.extraction import Instrument
+from qcsope.channels.primitives import PreparationInstrument
 from qcsope.compiler.modules import ModuleInstruments
+from qcsope.compiler.provenance import lattice_trace
 from qcsope.engines.t1 import ExecutablePattern, FuseStep, PrepStep, T1Engine
 from qcsope.engines.t1.engine import KrausInstrument
 from qcsope.hardware import RealizedDevice
 from qcsope.physics.electronics import device_feedforward
-from qcsope.provenance.trace import ApproximationStep
+from qcsope.provenance.trace import ApproximationStep, ProvenanceTrace
 from qcsope.qec.decoders import Decoder, UnionFindDecoder, decode_batch
 from qcsope.qec.errors import (
     ERASE,
@@ -118,6 +121,17 @@ class DeviceQECModel:
     drift_std: float = 0.0
     summary: Mapping[str, float] = field(default_factory=dict)
     flip_drifts: tuple[tuple[str, float, tuple[tuple[float, FusionOutcomeModel], ...]], ...] = ()
+    #: 資源態產生器的 instrument（provenance 用）/ the resource-state generator's instrument (provenance)
+    preparation: PreparationInstrument | None = None
+
+    def instruments(self) -> tuple[Instrument | PreparationInstrument, ...]:
+        """此模型由哪些萃取的 instrument 推導（trace 用）/ the extracted instruments behind this model."""
+        out: list[Instrument | PreparationInstrument] = []
+        if self.fusion.instrument is not None:
+            out.append(self.fusion.instrument)
+        if self.preparation is not None:
+            out.append(self.preparation)
+        return tuple(out)
 
     def with_latency(self, latency: DecoderLatencyModel) -> DeviceQECModel:
         return replace(self, latency=latency)
@@ -275,6 +289,7 @@ def device_qec_model(
         drift_std=sd,
         summary=summary,
         flip_drifts=tuple(flip_drifts),
+        preparation=prep,
     )
 
 
@@ -812,6 +827,9 @@ class QECResult:
     correlated: bool = True
     trace: tuple[ApproximationStep, ...] = ()
     independence_assumptions: tuple[str, ...] = ()
+    #: 完整的 provenance trace（元件、參數、instrument 雜湊、physics → T2 近似鏈；spec §9.5）/ the
+    #: full provenance trace (components, parameters, instrument hashes, chain physics → T2)
+    provenance: ProvenanceTrace | None = None
 
     def to_json(self) -> dict[str, Any]:
         return {
@@ -847,6 +865,7 @@ class QECResult:
                 for t in self.trace
             ],
             "independence_assumptions": list(self.independence_assumptions),
+            "provenance": None if self.provenance is None else self.provenance.to_json(),
         }
 
 
@@ -993,6 +1012,14 @@ def memory_experiment(
         correlated=correlated,
         trace=lem.trace,
         independence_assumptions=lem.independence_assumptions,
+        provenance=lattice_trace(
+            device,
+            "fbqc_memory",
+            f"fbqc_memory:{resource}:d{d}",
+            mdl.instruments(),
+            lem.trace,
+            tuple(lem.independence_assumptions),
+        ),
     )
 
 
