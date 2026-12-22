@@ -69,3 +69,16 @@ def test_spec_qec_008_conditional_is_not_halved_by_an_empty_run() -> None:
     assert rep.factors == (3, 5)
     assert rep.p_success_given_accepted == pytest.approx(1.0)  # 舊實作為 0.5 / was 0.5
     assert rep.p_success_per_shot == pytest.approx(0.5)
+
+
+def test_spec_qec_008_runs_are_weighted_by_accepted_shots() -> None:
+    # 第 1 次 4 shot 只接受 1 個（x = 0，失敗），第 2 次全接受（x = 2，成功）：
+    # P(成功 | 接受) = (1·0 + 4·1) / 5 = 0.8（等權平均會是 0.5）/ accepted-shot weighting gives 0.8
+    rep = shor_factor(_Backend([{"000": 1}, {"010": 4}]), 15, 7, max_runs=2, shots_per_run=4,
+                      variant="textbook")  # fmt: skip
+    assert rep.success
+    assert rep.p_success_given_accepted == pytest.approx(0.8)
+    assert rep.accepted_fraction == pytest.approx(5 / 8)
+    assert rep.p_success_per_shot == pytest.approx(0.5)  # = 4 成功 / 8 shot
+    # P(r 正確 | 接受) 與 TVD 也用同樣權重 / p(correct r) and the TVD use the same weights
+    assert rep.p_correct_r_given_accepted == pytest.approx(0.8)

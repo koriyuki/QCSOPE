@@ -245,16 +245,43 @@ class LatencyStats:
         )
 
 
-def queue_waits(service_s: np.ndarray, period_s: float, layers: int) -> np.ndarray:
-    """Lindley 佇列：每個 shot 每層的等待 w_k（shot 內每層服務時間相同）/ per-shot, per-layer waits.
+def layer_services(service_s: np.ndarray, layers: int, rng: np.random.Generator | None = None) -> np.ndarray:
+    """每個 shot 每層的服務時間 s_k / per-shot, per-layer service times s_k.
+
+    有 ``rng`` 時，每層的服務時間由各 shot 每層服務時間的經驗分佈獨立抽樣（G/D/1 佇列：解碼負載隨
+    syndrome 逐層隨機變動）；無 ``rng`` 時 shot 內每層相同（常數服務）。
+    With ``rng`` each layer's service is drawn independently from the empirical per-layer service
+    distribution over shots (a G/D/1 queue: the decoding load varies randomly from layer to layer
+    with the syndrome); without ``rng`` every layer of a shot has the same service.
 
     Returns:
         float[S, layers]
     """
-    s = np.asarray(service_s, dtype=float).reshape(-1, 1)
-    k = np.arange(max(1, layers), dtype=float).reshape(1, -1)
-    # 常數服務時間下 w_k = max(0, k (s − T)) / with constant service w_k = max(0, k (s − T))
-    out: np.ndarray = np.maximum(0.0, k * (s - period_s))
+    s = np.asarray(service_s, dtype=float).reshape(-1)
+    n = max(1, layers)
+    if rng is None or s.size <= 1:
+        return np.repeat(s.reshape(-1, 1), n, axis=1)
+    out: np.ndarray = s[rng.integers(0, s.size, size=(s.size, n))]
+    return out
+
+
+def queue_waits(service_s: np.ndarray, period_s: float, layers: int) -> np.ndarray:
+    """Lindley 佇列遞迴 w_0 = 0、w_{k+1} = max(0, w_k + s_k − T) / the Lindley recursion.
+
+    Args:
+        service_s: float[S]（每層相同）或 float[S, layers]（每層各自的服務時間）/ float[S] (same
+            service every layer) or float[S, layers].
+
+    Returns:
+        float[S, layers]
+    """
+    n = max(1, layers)
+    s = np.asarray(service_s, dtype=float)
+    if s.ndim < 2:
+        s = np.repeat(s.reshape(-1, 1), n, axis=1)
+    out = np.zeros((s.shape[0], n))
+    for k in range(1, n):
+        out[:, k] = np.maximum(0.0, out[:, k - 1] + s[:, k - 1] - period_s)
     return out
 
 
@@ -270,6 +297,7 @@ def latency_stats(
     *,
     work_per_layer: np.ndarray | None = None,
     layers: int = 1,
+    rng: np.random.Generator | None = None,
 ) -> LatencyStats:
     """由每個 shot 的解碼統計計算延遲（含跨層佇列）/ latency statistics including the queue.
 
@@ -277,6 +305,8 @@ def latency_stats(
         growth_per_layer, clusters_per_layer: UF 統計 / UF statistics.
         work_per_layer: MWPM 循序運算量（:func:`mwpm_work`）/ MWPM work.
         layers: 佇列跨越的層數 / layers the queue runs over.
+        rng: 有則每層服務時間隨機（:func:`layer_services`），佇列為隨機 Lindley 過程 / if given, per-layer
+            service times are random and the queue is a stochastic Lindley process.
     """
     g = np.asarray(growth_per_layer, dtype=float)
     c = np.asarray(clusters_per_layer, dtype=float)
@@ -285,9 +315,9 @@ def latency_stats(
         cyc = np.array([model.cycles(a, b, x) for a, b, x in zip(g, c, w, strict=True)])
     else:
         cyc = np.array([model.cycles(0.0, 0.0, 0.0)])
-    service = cyc / model.f_clk_hz
+    service = layer_services(cyc / model.f_clk_hz, layers, rng)
     waits = queue_waits(service, layer_period_s, layers)
-    t_dec = model.t_fixed_s + service.reshape(-1, 1) + waits
+    t_dec = model.t_fixed_s + service + waits
     mean_t = float(t_dec.mean())
     buf = np.vectorize(chain.buffer_time, otypes=[float])(t_dec)  # [S, layers]
     dt = float(buf.mean())

@@ -203,8 +203,8 @@ def test_ac_12_5_distillation_formula_and_scaling() -> None:
     # 每個 patch·週期的 fusion 數 ∝ d³，週期長度 ∝ d / fusions per patch-cycle ∝ d³, cycle ∝ d
     assert m5.patch.fusions / m3.patch.fusions == pytest.approx((5 / 3) ** 3, rel=1e-12)
     assert m5.cycle_s / m3.cycle_s == pytest.approx(5 / 3, rel=1e-12)
-    a = m3.total_resources(grover_circuit(2, 3).to_ir())
-    b = m5.total_resources(grover_circuit(2, 3).to_ir())
+    a = m3.logical_resources(grover_circuit(2, 3).to_ir())
+    b = m5.logical_resources(grover_circuit(2, 3).to_ir())
     assert b.fusions > a.fusions * (5 / 3) ** 3 * 0.9
     assert b.machine_time_s > a.machine_time_s
 

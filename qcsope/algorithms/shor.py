@@ -329,6 +329,21 @@ class FactorReport:
         }
 
 
+def _merge_weights(log10_acceptance: Sequence[float]) -> list[float]:
+    """多次執行合併的權重：與各執行的接受量（等 shot 時 ∝ 接受率）成正比，總和為 1；全部為 0 時退回等權
+    （SPEC-QEC-008）。Weights for merging runs: proportional to each run's accepted mass (∝ the
+    acceptance at equal shots), normalized to 1; equal weights when every acceptance is 0.
+    """
+    if not log10_acceptance:
+        return []
+    top = max(log10_acceptance)
+    if top == -math.inf:
+        return [1.0 / len(log10_acceptance)] * len(log10_acceptance)
+    raw = [10 ** (x - top) for x in log10_acceptance]
+    tot = math.fsum(raw)
+    return [x / tot for x in raw]
+
+
 def _log10_acceptance(res: Result, shots: int) -> float:
     """一次執行的 log10 接受率：manifest 的值優先（可能下溢），否則以接受的 shot 數計算。
     log10 acceptance of one run: the manifest's value first (it may underflow), else accepted / shots."""
@@ -397,7 +412,10 @@ def shor_factor(
     log_acc: list[float] = []
     p_cond: list[float] = []
     p_r: list[float] = []
-    mixed: dict[str, float] = {}
+    # 每個有接受 shot 的執行的 log10 接受率：合併時的權重（SPEC-QEC-008）/ log10 acceptance of each
+    # run with accepted shots: the merge weight
+    w_log: list[float] = []
+    mixed: dict[str, list[float]] = {}
     manifests: list[Mapping[str, Any]] = []
     conditioned = False
     ideal = ideal_distribution(qc.to_ir())
@@ -409,10 +427,19 @@ def shor_factor(
         """spec §16.2、§3 P8 的如實回報欄位 / the honest-reporting fields of §16.2 and §3 P8."""
         last = manifests[-1] if manifests else {}
         n_runs = len(p_r)
+        w = _merge_weights(w_log)
         warns = dict.fromkeys(str(w) for m in manifests for w in (m.get("warnings") or ()))
         return {
-            "p_correct_r_given_accepted": math.fsum(p_r) / n_runs if n_runs else None,
-            "tvd_to_ideal": _tvd({k: v / n_runs for k, v in mixed.items()}, ideal) if n_runs else None,
+            "p_correct_r_given_accepted": math.fsum(x * y for x, y in zip(w, p_r, strict=True))
+            if n_runs
+            else None,
+            "tvd_to_ideal": (
+                _tvd(
+                    {k: math.fsum(x * y for x, y in zip(w, v, strict=True)) for k, v in mixed.items()}, ideal
+                )
+                if n_runs
+                else None
+            ),
             "abstraction_level": last.get("abstraction_level"),
             "tier": last.get("tier"),
             "resources": dict(last.get("resources") or {}),
@@ -430,9 +457,12 @@ def shor_factor(
         l10_acc = (
             top + math.log10(sum(10 ** (x - top) for x in log_acc) / len(log_acc)) if top > -math.inf else top
         )
-        # 只對有被接受 shot 的執行平均（SPEC-QEC-008：沒有接受的執行條件機率未定義，不可當 0）/
-        # averaged over runs with accepted shots only (undefined otherwise, never 0)
-        ps: float | None = sum(p_cond) / len(p_cond) if p_cond else None
+        # 只對有被接受 shot 的執行合併（沒有接受的執行條件機率未定義，不可當 0），並以各執行的接受量
+        # 加權：P(成功 | 接受) = Σ_i acc_i·p_i / Σ_i acc_i（SPEC-QEC-008）/ merged over runs with
+        # accepted shots only (undefined otherwise, never 0), weighted by each run's accepted mass
+        ps: float | None = (
+            math.fsum(x * y for x, y in zip(_merge_weights(w_log), p_cond, strict=True)) if p_cond else None
+        )
         if ps is None:
             l10_ps = math.nan
         elif ps > 0 and l10_acc > -math.inf:
@@ -461,10 +491,13 @@ def shor_factor(
         log_acc.append(_log10_acceptance(res, shots_per_run))
         if res.counts:  # 沒有被接受的 shot 時條件分布未定義 / undefined without accepted shots
             p_cond.append(_p_success(res, n_count, N, base))
+            w_log.append(log_acc[-1])
             probs = res.probabilities()
             p_r.append(_p_correct_r(probs, n_count, N, base))
+            for v in mixed.values():
+                v.append(0.0)
             for k, v in probs.items():
-                mixed[k] = mixed.get(k, 0.0) + float(v)
+                mixed.setdefault(k, [0.0] * len(p_r))[-1] = float(v)
         xs = [bits_to_int(k) for k, v in sorted(res.counts.items()) for _ in range(v)]
         measured.extend(xs)
         out = shor_postprocess(xs, n_count, N, base)

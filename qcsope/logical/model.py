@@ -15,7 +15,10 @@ experiments.
 
 建模選擇（皆記錄於 trace）/ modelling choices (all recorded in the trace):
 
-* 一個邏輯週期 = d 層 fusion；idle 一個週期 / one logical cycle = d fusion layers; idle takes one.
+* 一個邏輯週期 = d 層 fusion；idle = 開放邊界 d × d patch（:func:`qcsope.qec.blocks.identity_block`）
+  的 T2 模擬，換算成一個週期；週期環面的記憶實驗只用於閾值判定與 p_logical 摘要 / one logical cycle =
+  d fusion layers; idle = T2 simulation of an open-boundary patch, scaled to one cycle; the periodic
+  memory experiment only gives the threshold verdict and the p_logical summary.
 * H = 時間方向 domain wall 區塊（:func:`qcsope.qec.blocks.hadamard_block`，max(d, 3) 層）、S = domain
   wall + twist（Y 量測）區塊（:func:`qcsope.qec.blocks.phase_block`，2d 層）的 T2 模擬 / H and S:
   T2 simulations of the domain-wall block and of the domain-wall-plus-twist block.
@@ -24,13 +27,15 @@ experiments.
   Pauli 通道 / CNOT: T2 simulation of the lattice-surgery block (2 cycles) — syndrome graph and
   membranes derived from the fusion pattern, sampled with the device's fusion errors and decoded
   into the output two-qubit Pauli channel.
-* 量測 = 一層橫向量測 + 解碼：X 翻轉機率取每層的 primal 失敗率 / transversal measurement: one layer.
-* T = magic state 注入（1 個週期）+ 機率 1/2 的 S 修正（保守地每次都計入 S 區塊）；注入態的錯誤
-  p_inj = 在 π/4 基底量測的錯誤（instrument，扣除 erasure 後重試）+ GHZ-3 qubit 的 Pauli 錯誤率總和；
-  twirl 後為 Z 錯誤。15-to-1 蒸餾（Bravyi & Kitaev 2005）：p_out = 35 p³，接受率 1 − 15p。
-  T by injection (1 cycle) + the S correction (the S block, conservatively always); p_inj = the error of
-  the π/4-basis measurement instrument (erasures retried) + the GHZ-3 qubit Pauli rates; a Z error
-  after twirling. 15-to-1 distillation: p_out = 35 p³, acceptance 1 − 15p.
+* 量測 = 以時間方向開放邊界結束的 patch（:func:`qcsope.qec.blocks.measure_block`，單 qubit 量測）的
+  T2 模擬，解碼後被量測 membrane 的翻轉 = Z 量測前的 X 錯誤 / measurement: T2 simulation of a patch
+  ended by a time-like open boundary; a decoded flip of the measured membrane is an X error.
+* T = magic state 注入（1 個週期）+ 機率 1/2 的 S 修正（S 區塊的 T2 通道）；注入態的錯誤
+  p_inj = 靜態旋轉 ``dr_rotate(π/4)`` 的錯誤（instrument，扣除 erasure 後重試）+ GHZ-3 qubit 的 Pauli
+  錯誤率總和；twirl 後為 Z 錯誤。15-to-1 蒸餾（Bravyi & Kitaev 2005）：p_out = 35 p³，接受率 1 − 15p。
+  T by injection (1 cycle) + the S correction (the S block's channel) with probability 1/2; p_inj =
+  the error of the static ``dr_rotate(π/4)`` instrument (erasures retried) + the GHZ-3 qubit Pauli
+  rates; a Z error after twirling. 15-to-1 distillation: p_out = 35 p³, acceptance 1 − 15p.
 * 不同操作與不同 patch 的邏輯錯誤彼此獨立（丟棄 ``logical_error_temporal_correlation``）/ logical
   errors are independent between operations and patches.
 """
@@ -50,6 +55,7 @@ import numpy as np
 
 from qcsope.channels.extraction import Instrument
 from qcsope.channels.primitives import PreparationInstrument
+from qcsope.compiler.fusion import DETECTORS, FUSION_PRIMITIVE, PHOTONS, HardwareResourceReport
 from qcsope.compiler.modules import DEFAULT_WAVELENGTH_M, ModuleInstruments
 from qcsope.compiler.provenance import lattice_trace
 from qcsope.engines.t3.pauli import PauliChannel
@@ -66,8 +72,11 @@ from qcsope.qec.blocks import (
     block_error_model,
     cnot_block,
     hadamard_block,
+    identity_block,
+    measure_block,
     phase_block,
     sample_block_channel,
+    sample_block_readout,
 )
 from qcsope.qec.decoders import Decoder, MWPMDecoder, UnionFindDecoder
 from qcsope.qec.experiment import (
@@ -96,7 +105,10 @@ __all__ = [
 
 OP_KEYS = ("idle", "h", "s", "cnot", "t", "measure")
 #: 每個操作的邏輯週期數（量測為一層 = 1/d 週期，於建立時換算）/ logical cycles per op.
-_CYCLES = {"idle": 1.0, "t": 2.0}  # H、S、CNOT 取區塊層數 / H, S, CNOT from the block layers
+# T = 注入 1 個週期 + 機率 1/2 的 S 區塊（2d 層 = 2 個週期）→ 期望 2 個週期；H、S、CNOT、量測取區塊層數
+# T = one injection cycle + the S block (2d layers = 2 cycles) with probability 1/2 → 2 cycles on
+# average; H, S, CNOT and measurement from the block layers
+_CYCLES = {"idle": 1.0, "t": 2.0}
 #: 15-to-1 工廠的大小（建模假設：16 個 patch，6 個週期；與 Litinski 2019 的緊湊區塊同一量級）/
 #: size of a 15-to-1 factory (modelling assumption of the same order as Litinski 2019's blocks).
 FACTORY_15TO1_PATCHES = 16
@@ -163,6 +175,7 @@ class LogicalErrorModel:
         summary: 報告用數值 / numbers for reports.
         bundle_root: run bundle 的根目錄 / bundle root directory.
         synthesis_epsilon: 任意角度的合成誤差 / synthesis error of arbitrary angles.
+        fusion_kind: 晶格使用的 fusion 模組 / the fusion module the lattice uses.
     """
 
     per_op: Mapping[str, PauliChannel]
@@ -183,6 +196,7 @@ class LogicalErrorModel:
     summary: Mapping[str, float] = field(default_factory=dict)
     bundle_root: str = ""
     synthesis_epsilon: float = 1e-4
+    fusion_kind: str = "II_boosted"
 
     # -- constructors ------------------------------------------------------------------------------
     @staticmethod
@@ -281,9 +295,42 @@ class LogicalErrorModel:
             return self.time_per_op_s["t"] * cost.t_count
         return self.time_per_op_s[cost.key] + (self.time_per_op_s["s"] if cost.s_count else 0.0)
 
-    def total_resources(self, circuit: LogicalIR) -> LogicalResourceReport:
-        """電路的硬體資源（依序排程；所有邏輯 qubit 全程存在）/ resources of a circuit (sequential
-        schedule; all logical qubits live throughout)."""
+    def total_resources(self, circuit: LogicalIR) -> HardwareResourceReport:
+        """電路同時需要的硬體（spec §15、§10.5）：峰值 patch 數 × 每個 patch 每層的 GHZ-3 產生器（含多工）、
+        fusion 模組與探測器；有 T 閘時加一個注入用的量測模組。數量與 FBQC 編譯器的
+        :class:`HardwareResourceReport` 同一套計數（每個產生器 6 個光源與 6 個預告探測器、每個 fusion
+        基元的輔助光子與探測器）。總量（光子、fusion、週期、magic state）見 :meth:`logical_resources`。
+        The hardware a circuit needs at once (spec §15, §10.5): peak patches × each patch's per-layer
+        GHZ-3 generators (incl. multiplexing), fusion modules and detectors, plus one measurement module
+        for injection when there are T gates; counted as the FBQC compiler counts. Totals over the run
+        are in :meth:`logical_resources`.
+        """
+        rep = self.logical_resources(circuit)
+        p = self.patch
+        peak = rep.peak_patches
+        mux = max(1, p.multiplexing)
+        gens = peak * p.generators
+        slots = peak * (p.generators // mux)
+        fus = peak * math.ceil(p.fusions / max(1, self.d))
+        prim = FUSION_PRIMITIVE.get(self.fusion_kind, "fusion_II")
+        mmods = {"injection": 1} if rep.t_count else {}
+        anc = fus * PHOTONS[prim]
+        det = gens * 6 + fus * DETECTORS[prim] + 2 * sum(mmods.values())
+        return HardwareResourceReport(
+            gens * 6 + anc,
+            {"ghz3": gens},
+            slots * (mux - 1),
+            det,
+            {self.fusion_kind: fus},
+            mmods,
+            0,
+            0.0,
+            anc,
+        )
+
+    def logical_resources(self, circuit: LogicalIR) -> LogicalResourceReport:
+        """電路在整個執行中的資源總量（依序排程；所有邏輯 qubit 全程存在）/ resource totals of a
+        circuit over the run (sequential schedule; all logical qubits live throughout)."""
         low = circuit if circuit.metadata.get("lowered_to") == "clifford+t" else lower_ir(circuit)[0]
         n = low.n_qubits
         patch_cycles = 0.0
@@ -399,13 +446,12 @@ class LogicalErrorModel:
 
 def _block_layers(d: int) -> dict[str, int]:
     """邏輯區塊的層數（與 :mod:`qcsope.qec.blocks` 的建構一致）/ fusion layers of the logical blocks."""
-    return {"h": max(d, 3), "s": 2 * d, "cnot": 2 * d}
+    return {"h": max(d, 3), "s": 2 * d, "cnot": 2 * d, "measure": 1 if d >= 3 else 3}
 
 
 def _times(cycle: float, d: int) -> dict[str, float]:
     out = {k: v * cycle for k, v in _CYCLES.items()}
     out.update({k: n * cycle / d for k, n in _block_layers(d).items()})
-    out["measure"] = cycle / d
     return out
 
 
@@ -581,22 +627,34 @@ def _block_bundle(
 def _injection_error(
     mi: ModuleInstruments, prep_pauli: tuple[float, float, float]
 ) -> tuple[float, float, Any]:
-    """(p_inj, 平均嘗試數, 量測 instrument)：π/4 基底量測的錯誤（排除 erasure）+ GHZ-3 qubit 錯誤。
-    (p_inj, mean attempts, measurement instrument)."""
+    """(p_inj, 平均嘗試數, 旋轉 instrument)：magic state 由量測模組的靜態旋轉 ``dr_rotate(π/4)``
+    （spec §9.4，:meth:`ModuleInstruments.rotation`）把 T 本徵態轉到計算基底；p_inj = 旋轉後落在錯誤
+    基底態的條件機率（erasure 重試）+ GHZ-3 qubit 的 Pauli 錯誤率。
+    (p_inj, mean attempts, rotation instrument): the magic state comes from the static rotation
+    ``dr_rotate(π/4)`` of a measurement module, which maps the T eigenstates to the computational
+    basis; p_inj = the conditional probability of landing in the wrong basis state (erasures retried)
+    + the GHZ-3 qubit Pauli rates."""
     kind = next((k for k in ("mx_eo", "mx_static") if k in mi.inv.measurement), None)
     if kind is None:
-        return min(0.5, sum(prep_pauli)), 1.0, None
-    meas = mi.measurement(kind, math.pi / 4)
+        return min(0.5, max(0.0, sum(prep_pauli))), 1.0, None
+    rot = mi.rotation(kind, math.pi / 4)
     wrong, erased = [], []
     for s in (0, 1):
         v = np.array([1.0, (-1) ** s * np.exp(1j * math.pi / 4)], dtype=np.complex128) / math.sqrt(2)
-        rho = np.outer(v, v.conj())
-        p_ok = meas.probability(str(s), rho)
-        p_bad = meas.probability(str(1 - s), rho)
-        wrong.append(p_bad / max(p_ok + p_bad, 1e-300))
-        erased.append(1.0 - p_ok - p_bad)
+        out = np.zeros(2)
+        for k in rot.outcomes["ok"]:
+            amp = k @ v
+            out += np.abs(amp) ** 2
+        p_ok = float(out.sum())
+        wrong.append(float(out[1 - s]) / max(p_ok, 1e-300))
+        # 迹保持的 instrument 數值上可能給 p_ok = 1 + ~1e-16；erasure 機率夾在 ≥ 0 / a trace-preserving
+        # instrument can give p_ok = 1 + ~1e-16 numerically; the erasure probability is clamped to ≥ 0
+        erased.append(max(0.0, 1.0 - p_ok))
     attempts = 1.0 / max(1e-12, 1.0 - float(np.mean(erased)))
-    return min(0.5, float(np.mean(wrong)) + float(sum(prep_pauli))), attempts, meas
+    # 數值萃取的機率可能有 ~1e-17 的負值；機率夾到 [0, 0.5] / numerically extracted probabilities
+    # can be ~1e-17 negative; clamp the probability to [0, 0.5]
+    p = float(np.mean(wrong)) + float(sum(prep_pauli))
+    return min(0.5, max(0.0, p)), attempts, rot
 
 
 def _trace(
@@ -698,7 +756,6 @@ def build_logical_error_model(
     verdict = threshold_verdict({d: pl1, d + 2: pl2}, float(pe.mean()), (d, d + 2))
 
     r = _rates(s1)
-    idle = PauliChannel.from_xyz(r["p_x"], r["p_y"], r["p_z"])
     # H、S、CNOT：邏輯區塊的 T2 模擬（SPEC-QEC-005）/ T2 simulations of the logical blocks
     # 跨 domain wall 的 fusion 多緩衝一層（SPEC-QEC-009）/ wall-crossing fusions buffer one more layer
     bt = tuple(s1.latency.buffer_time_per_layer_s) or (s1.latency.buffer_time_s,)
@@ -707,14 +764,32 @@ def build_logical_error_model(
     bmodel = block_error_model(s1.lattice_model, long_lem)
     block_ch: dict[str, PauliChannel] = {}
     block_ids: dict[str, str] = {}
-    for key, make in (("h", hadamard_block), ("s", phase_block), ("cnot", cnot_block)):
+    # idle 與量測也是開放邊界的區塊（SPEC-QEC-005），不再用週期環面的記憶實驗 / idle and measurement
+    # are open-boundary blocks too, not the periodic-torus memory experiment
+    makers: tuple[tuple[str, Any], ...] = (
+        ("idle", lambda n: identity_block(n, max(n, 3))),
+        ("h", hadamard_block),
+        ("s", phase_block),
+        ("cnot", cnot_block),
+        ("measure", lambda n: measure_block(n, "Z")),
+    )
+    for key, make in makers:
         t0 = time.perf_counter()
         blk = make(d)
-        if blk.layers != _block_layers(d)[key]:
-            raise RuntimeError(f"block {key}: {blk.layers} layers, expected {_block_layers(d)[key]}")
-        err, _ = sample_block_channel(blk, bmodel, dec, shots, rng)
+        want = max(d, 3) if key == "idle" else _block_layers(d)[key]
+        if blk.layers != want:
+            raise RuntimeError(f"block {key}: {blk.layers} layers, expected {want}")
+        if key == "measure":
+            # 讀出翻轉 = Z 量測前的 X 錯誤 / a readout flip is an X error before the Z measurement
+            p_ro, _ = sample_block_readout(blk, bmodel, dec, shots, rng)
+            err = {"X": p_ro} if p_ro > 0 else {}
+            block_ch[key] = PauliChannel.from_xyz(p_ro, 0.0, 0.0)
+        else:
+            err, _ = sample_block_channel(blk, bmodel, dec, shots, rng)
+            ch = PauliChannel.from_errors(len(blk.inputs), err)
+            # idle 區塊 max(d, 3) 層 → 每週期（d 層）的通道 / per-cycle channel from the idle block
+            block_ch[key] = ch.power(d / blk.layers) if key == "idle" and blk.layers != d else ch
         wb = time.perf_counter() - t0
-        block_ch[key] = PauliChannel.from_errors(len(blk.inputs), err)
         block_ids[key] = _block_bundle(
             root,
             device,
@@ -729,29 +804,35 @@ def build_logical_error_model(
             (fusion, prep),
             tuple(s1.lattice_model.trace),
         )
-    p_flip_layer = 1.0 - (1.0 - (r["p_x"] + r["p_y"])) ** (1.0 / d)
-    measure = PauliChannel.from_xyz(p_flip_layer, 0.0, 0.0)
+    idle = block_ch["idle"]
     p_inj, attempts, meas = _injection_error(mi, mdl.prep_pauli)
     p_t, acc = (p_inj, 1.0)
     if distillation == "15to1":
         p_t, acc = distill_15to1(p_inj)
-    t = PauliChannel.from_xyz(0.0, 0.0, p_t).then(idle.power(_CYCLES["t"]))
-    per_op = {"idle": idle, **block_ch, "t": t, "measure": measure}
+    # T = 注入（1 個週期）後以機率 1/2 做 S 修正（S 區塊的 T2 通道）/ injection (one cycle), then the
+    # S correction (the S block's T2 channel) with probability 1/2
+    s_fix = block_ch["s"]
+    half_s = PauliChannel.of(1, 0.5 * s_fix.probs + 0.5 * np.eye(1, 4, 0).ravel())
+    t = PauliChannel.from_xyz(0.0, 0.0, p_t).then(idle).then(half_s)
+    per_op = {**block_ch, "t": t}
     cycle = d * mdl.layer_period_s
 
     ltrace = tuple(s1.lattice_model.trace)
     bundles = (b1,)
     sources = {k: ((block_ids[k],) if k in block_ids else bundles) for k in OP_KEYS}
     why = {
-        "idle": "one logical cycle = d fusion layers; primal spatial failure → X, dual → Z, both → Y",
+        "idle": "T2 simulation of an open-boundary d×d patch over max(d,3) layers (one cycle = d layers); "
+        "syndrome graph and membranes derived from the 6-ring fusion pattern; decoded output Pauli error",
         "h": "T2 simulation of the transversal-H block (time-like domain wall, max(d,3) layers); syndrome "
         "graph and membranes derived from the 6-ring fusion pattern; decoded output Pauli error",
         "s": "T2 simulation of the phase-gate block (domain wall + twist with Y measurements, 2d layers); "
         "syndrome graph and membranes derived from the 6-ring fusion pattern; decoded output Pauli error",
         "cnot": "T2 simulation of the lattice-surgery CNOT block (ZZ merge then XX merge, 2d layers); "
         "syndrome graph and membranes derived from the 6-ring fusion pattern; decoded output Pauli error",
-        "measure": "transversal single-layer measurement + decoding; per-layer primal failure rate",
-        "t": "magic-state injection via a π/4-basis measurement instrument; twirled to a Z error"
+        "measure": "T2 simulation of a Z readout: d×d patch ended by a time-like open boundary of single-qubit "
+        "measurements; decoded flip of the measured logical membrane",
+        "t": "magic-state injection via the static dr_rotate(π/4) instrument (erasures retried), twirled to a Z "
+        "error, one idle cycle, then the S block channel with probability 1/2"
         + ("; 15-to-1 distillation p_out = 35 p^3" if distillation == "15to1" else ""),
     }
     traces = {
@@ -799,4 +880,5 @@ def build_logical_error_model(
         summary=summary,
         bundle_root=str(root),
         synthesis_epsilon=synthesis_epsilon,
+        fusion_kind=fusion_kind,
     )

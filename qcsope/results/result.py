@@ -328,8 +328,9 @@ class Result:
     def resources(self) -> HardwareResourceReport | LogicalResourceReport:
         """硬體資源（spec §10.5）。編譯器回報的資源寫在 manifest；沒有時（T0 單 qubit 路徑）由執行的
         PIR 計算觸發的光源、偵測視窗的探測器與設定的開關。T3（``abstraction_level = "logical"``）的
-        結果回傳 §15 ``total_resources`` 的 :class:`~qcsope.logical.LogicalResourceReport`（光子、
-        fusion、資源態、機器時間、T 數…），不會拆進物理模組計數而歸零。
+        結果回傳 ``LogicalErrorModel.logical_resources`` 的 :class:`~qcsope.logical.LogicalResourceReport`
+        （光子、fusion、資源態、機器時間、T 數…）；§15 ``total_resources`` 的同時硬體清單在 manifest 的
+        ``hardware_resources``。
         Hardware resources. The compiler's report is in the manifest; otherwise (the T0
         single-qubit route) they are counted from the executed PIR's triggered sources, windowed
         detectors and set switches. T3 results (``abstraction_level = "logical"``) return §15's
