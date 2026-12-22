@@ -145,7 +145,7 @@ class RunStore:
         f = d / BUNDLE_LAYOUT["decoded"]
         if not f.is_file():
             raise RunNotFoundError(f"{run_id}/shots")
-        with np.load(f) as z:
+        with np.load(f, allow_pickle=False) as z:
             cls = np.asarray(z["shot_class"])
             bits = np.asarray(z["bits"])
         n = int(cls.size)
@@ -206,6 +206,6 @@ class RunStore:
         if dec.is_file():
             import numpy as np
 
-            with np.load(dec) as z:
+            with np.load(dec, allow_pickle=False) as z:
                 n_shots = int(np.asarray(z["shot_class"]).size)
         return {"schema": SCHEMAS["provenance"], **doc, "n_shots": n_shots}
