@@ -231,8 +231,8 @@ def test_ac_12_6_t3_trace_reaches_t0() -> None:
     t_op = res.trace(i_ccx)
     assert len(t_op.instrument_hashes) == 3  # fusion、GHZ-3、π/4 量測 / fusion, GHZ-3, π/4 measurement
     summary = res.trace_summary()
-    assert "T2→T3" in summary["discarded"]
-    assert "syndrome_history" in summary["discarded"]["T2→T3"]
+    assert "T2→T3" in summary.discarded
+    assert "syndrome_history" in summary.discarded["T2→T3"]
     with pytest.raises(LookupError):
         res.trace(10_000)
 

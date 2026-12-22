@@ -29,6 +29,9 @@ class ActiveDemux(PhysicalComponent):
     validity_domains: ClassVar[dict[str, ValidityDomain]] = {
         "L0": ValidityDomain(assumptions_zh=("無損路由",), assumptions_en=("lossless routing",)),
         "L1": ValidityDomain(
+            # 串擾併入損耗只在每級損耗小時成立（WangH2017 的開關級 ≲ 1 dB）/ folding crosstalk into loss
+            # holds only for small per-stage loss (≲ 1 dB per stage in WangH2017)
+            ranges={"stage_loss": (0.0, 3.0)},
             assumptions_zh=("每級固定損耗", "串擾併入損耗"),
             assumptions_en=("fixed per-stage loss", "crosstalk folded into loss"),
             neglected_effects=("switch_crosstalk",),

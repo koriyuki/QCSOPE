@@ -19,7 +19,7 @@ from typing import Any, Literal
 from qcsope.hardware import ResolvedParam
 from qcsope.provenance.vocabulary import check_discarded, check_effects
 
-__all__ = ["TIER_ORDER", "ApproximationStep", "ProvenanceTrace", "summarize_traces"]
+__all__ = ["TIER_ORDER", "ApproximationStep", "ProvenanceSummary", "ProvenanceTrace", "summarize_traces"]
 
 TIER_ORDER = ("physics", "T0", "T1", "T2", "T3")
 
@@ -76,7 +76,15 @@ class ApproximationStep:
 
 @dataclass(frozen=True, slots=True)
 class ProvenanceTrace:
-    """一個邏輯操作的物理來源 / physical provenance of one logical operation."""
+    """一個邏輯操作的物理來源 / physical provenance of one logical operation.
+
+    除 spec §9.5 的欄位外 / beyond the §9.5 fields:
+
+    * ``feedforward``：此操作的 feed-forward 規則與延遲（§7.15）；沒有 feed-forward 時為空 / the
+      op's feed-forward rules and latency; empty when there is none.
+    * ``error_contributions``：noise budget（§17）各效應群組對誤差的占比；``Result.trace(i, budget)``
+      填入 / the noise-budget share of each effect group, filled by ``Result.trace(i, budget)``.
+    """
 
     logical_op_index: int | None
     logical_op: str
@@ -90,6 +98,8 @@ class ProvenanceTrace:
     independence_assumptions: tuple[str, ...]
     twin_level: str
     fidelity_levels: Mapping[str, str] = field(default_factory=dict)
+    feedforward: tuple[str, ...] = ()
+    error_contributions: Mapping[str, float] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
         check_effects(self.effects_included)
@@ -99,6 +109,11 @@ class ProvenanceTrace:
                 raise ValueError(
                     f"approximation chain not contiguous: {a.to_tier} → {b.from_tier} / 近似鏈不連續"
                 )
+
+    @property
+    def tier(self) -> str:
+        """此 trace 所屬的最高層級（近似鏈的終點）/ the tier this trace ends at."""
+        return self.approximations[-1].to_tier if self.approximations else "physics"
 
     def tiers(self) -> tuple[str, ...]:
         """近似鏈經過的層級 / tiers along the approximation chain."""
@@ -129,6 +144,8 @@ class ProvenanceTrace:
             "independence_assumptions": list(self.independence_assumptions),
             "twin_level": self.twin_level,
             "fidelity_levels": dict(self.fidelity_levels),
+            "feedforward": list(self.feedforward),
+            "error_contributions": dict(self.error_contributions),
         }
 
     @classmethod
@@ -158,6 +175,8 @@ class ProvenanceTrace:
             tuple(str(a) for a in d["independence_assumptions"]),
             str(d["twin_level"]),
             {str(k): str(v) for k, v in d.get("fidelity_levels", {}).items()},
+            tuple(str(f) for f in d.get("feedforward", ())),
+            {str(k): float(v) for k, v in d.get("error_contributions", {}).items()},
         )
 
     def render(self, lang: Literal["zh", "en", "both"] = "both") -> str:
@@ -172,9 +191,10 @@ class ProvenanceTrace:
         lines = [
             f"{h('邏輯操作', 'Logical op')}: {self.logical_op}"
             + (f"  #{self.logical_op_index}" if self.logical_op_index is not None else "")
-            + f"    twin_level: {self.twin_level}",
+            + f"    tier: {self.tier}    twin_level: {self.twin_level}",
             f"{h('物理實作', 'Physical implementation')} ({self.compiled_path_id}):",
             "    " + " · ".join(f"{c} [{self.fidelity_levels.get(c, '?')}]" for c in self.components),
+            "    feed-forward: " + ("; ".join(self.feedforward) or h("無", "none")),
             f"{h('納入的物理效應', 'Physical effects included')}:",
             "    " + (" · ".join(self.effects_included) or "—"),
             f"{h('未納入', 'Physical effects NOT included')}:",
@@ -197,21 +217,115 @@ class ProvenanceTrace:
             f"{h('獨立性假設', 'Independence assumptions')}: "
             + (", ".join(self.independence_assumptions) or "none")
         )
+        head = f"{h('誤差貢獻', 'Error contribution')} ({h('敏感度', 'sensitivity')}, §17): "
+        if self.error_contributions:
+            ranked = sorted(self.error_contributions.items(), key=lambda kv: -abs(kv[1]))
+            lines.append(head + ", ".join(f"{k} {100.0 * v:.0f} %" for k, v in ranked))
+        else:
+            lines.append(
+                head
+                + h("未計算（Result.trace(i, budget=Result.noise_budget())）", "not computed")
+                + ("" if lang == "zh" else " (Result.trace(i, budget=Result.noise_budget()))")
+            )
         return "\n".join(lines)
 
 
-def summarize_traces(traces: Iterable[ProvenanceTrace]) -> dict[str, Any]:
+@dataclass(frozen=True, slots=True)
+class ProvenanceSummary:
+    """一個結果所有 trace 的摘要（``Result.trace_summary()``，spec §19）：元件、效應與各層丟棄的資訊。
+    Summary of a result's traces (``Result.trace_summary()``): components, effects and the information
+    discarded at each tier step.
+
+    Attributes:
+        n_traces: trace 數 / number of traces.
+        tiers: 經過的層級（依 :data:`TIER_ORDER`）/ tiers visited, in tier order.
+        components / instrument_hashes: 聯集 / unions.
+        effects_included / effects_excluded: 聯集；任何 trace 納入的效應不列為排除 / unions; an effect
+            included by any trace is not listed as excluded.
+        discarded: ``"T0→T1"`` → 該步丟棄的資訊 / tier step → discarded information.
+        independence_assumptions / twin_levels: 聯集 / unions.
+    """
+
+    n_traces: int
+    tiers: tuple[str, ...]
+    components: tuple[str, ...]
+    effects_included: tuple[str, ...]
+    effects_excluded: tuple[str, ...]
+    discarded: Mapping[str, tuple[str, ...]]
+    instrument_hashes: tuple[str, ...]
+    independence_assumptions: tuple[str, ...]
+    twin_levels: tuple[str, ...]
+
+    def to_json(self) -> dict[str, Any]:
+        return {
+            "n_traces": self.n_traces,
+            "tiers": list(self.tiers),
+            "components": list(self.components),
+            "effects_included": list(self.effects_included),
+            "effects_excluded": list(self.effects_excluded),
+            "discarded": {k: list(v) for k, v in self.discarded.items()},
+            "instrument_hashes": list(self.instrument_hashes),
+            "independence_assumptions": list(self.independence_assumptions),
+            "twin_levels": list(self.twin_levels),
+        }
+
+    def render(self, lang: Literal["zh", "en", "both"] = "both") -> str:
+        """人類可讀的摘要 / human-readable summary."""
+
+        def h(zh: str, en: str) -> str:
+            return {"zh": zh, "en": en, "both": f"{zh} · {en}"}[lang]
+
+        lines = [
+            f"{h('操作數', 'Operations')}: {self.n_traces}    tiers: {' → '.join(self.tiers) or '—'}"
+            f"    twin_level: {', '.join(self.twin_levels) or '—'}",
+            f"{h('元件', 'Components')} ({len(self.components)}): " + (", ".join(self.components) or "—"),
+            f"{h('納入的物理效應', 'Physical effects included')}: "
+            + (" · ".join(self.effects_included) or "—"),
+            f"{h('未納入', 'Physical effects NOT included')}: " + (" · ".join(self.effects_excluded) or "—"),
+            f"{h('萃取的 instrument', 'Extracted instruments')}: {len(self.instrument_hashes)}",
+            f"{h('各層丟棄的資訊', 'Discarded per tier step')}:",
+        ]
+        lines.extend(f"    {k}: {', '.join(v)}" for k, v in self.discarded.items())
+        lines.append(
+            f"{h('獨立性假設', 'Independence assumptions')}: "
+            + (", ".join(self.independence_assumptions) or "none")
+        )
+        return "\n".join(lines)
+
+
+def summarize_traces(traces: Iterable[ProvenanceTrace]) -> ProvenanceSummary:
     """所有 trace 的元件、效應與各層丟棄的資訊 / components, effects and discarded info per tier."""
-    comps: set[str] = set()
-    effects: set[str] = set()
-    discarded: dict[str, set[str]] = {}
-    for t in traces:
-        comps.update(t.components)
-        effects.update(t.effects_included)
+
+    def add(acc: list[str], items: Iterable[str]) -> None:
+        acc.extend(x for x in items if x not in acc)
+
+    ts = list(traces)
+    comps: list[str] = []
+    inc: list[str] = []
+    exc: list[str] = []
+    hashes: list[str] = []
+    ind: list[str] = []
+    twins: list[str] = []
+    discarded: dict[str, list[str]] = {}
+    tiers: set[str] = set()
+    for t in ts:
+        add(comps, t.components)
+        add(inc, t.effects_included)
+        add(exc, t.effects_excluded)
+        add(hashes, t.instrument_hashes)
+        add(ind, t.independence_assumptions)
+        add(twins, (t.twin_level,))
+        tiers.update(t.tiers())
         for a in t.approximations:
-            discarded.setdefault(f"{a.from_tier}→{a.to_tier}", set()).update(a.discarded)
-    return {
-        "components": sorted(comps),
-        "effects_included": sorted(effects),
-        "discarded": {k: sorted(v) for k, v in discarded.items()},
-    }
+            add(discarded.setdefault(f"{a.from_tier}→{a.to_tier}", []), a.discarded)
+    return ProvenanceSummary(
+        len(ts),
+        tuple(x for x in TIER_ORDER if x in tiers),
+        tuple(comps),
+        tuple(inc),
+        tuple(e for e in exc if e not in inc),
+        {k: tuple(v) for k, v in discarded.items()},
+        tuple(hashes),
+        tuple(ind),
+        tuple(twins),
+    )

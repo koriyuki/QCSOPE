@@ -18,7 +18,7 @@ boundary, through :func:`load_model_plugins`.
 
 from __future__ import annotations
 
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from typing import Any
 
 from qcsope.errors import PhysicsError, QHDLError
@@ -49,9 +49,11 @@ __all__ = [
     "build_component",
     "component_params",
     "component_settings",
+    "excluded_effects",
     "load_model_plugins",
     "model_validity_warnings",
     "physics_model",
+    "validity_manifest_fields",
 ]
 
 MODEL_REGISTRY: dict[str, type[PhysicalComponent]] = {
@@ -231,7 +233,7 @@ def build_component(rd: RealizedDevice, component_id: str) -> PhysicalComponent:
 
 
 def model_validity_warnings(
-    rd: RealizedDevice, wavelength_m: float, runtime: RuntimeState | None = None
+    rd: RealizedDevice, wavelength_m: float | None, runtime: RuntimeState | None = None
 ) -> list[dict[str, str]]:
     """執行期的模型適用範圍檢查（spec §7.17 規則 2）：每個元件在其精度層級、以實際參數（含 runtime 與
     實驗注入）、名義環境與工作波長檢查 ``ValidityDomain``；超出時回傳 QHDL-W004 供 manifest 記錄。
@@ -252,3 +254,40 @@ def model_validity_warnings(
                 {"code": d.code, "component": cid, "message_zh": d.message_zh, "message_en": d.message_en}
             )
     return out
+
+
+def validity_manifest_fields(
+    rd: RealizedDevice, wavelength_m: float | None, runtime: RuntimeState | None = None
+) -> dict[str, Any]:
+    """manifest 的模型適用範圍欄位（spec §7.17 規則 2）：QHDL 解析期加上執行期的 QHDL-W004。
+    每條執行路徑（虛擬、實驗室、T3、QEC、跨架構 plugin）都用它，所以 manifest 一定記錄。
+    Manifest validity fields (spec §7.17 rule 2): parse-time plus run-time QHDL-W004. Every run path
+    (virtual, lab, T3, QEC, cross-architecture plug-ins) uses it, so manifests always record them.
+
+    Args:
+        wavelength_m: 工作波長；非光學架構為 None / working wavelength; None for non-optical
+            architectures.
+        runtime: 執行期狀態（PIR 的控制值）/ run-time state (the PIR's control values).
+    """
+    runtime_warnings = model_validity_warnings(rd, wavelength_m, runtime)
+    static = [d.code for d in rd.diagnostics if d.code == "QHDL-W004"]
+    return {
+        "model_validity_warnings": static + [w["code"] for w in runtime_warnings],
+        "model_validity": runtime_warnings,
+    }
+
+
+def excluded_effects(
+    rd: RealizedDevice, component_ids: Iterable[str], included: Iterable[str] = ()
+) -> tuple[str, ...]:
+    """一組元件在其精度層級「沒有」納入的物理效應（spec §9.5 trace 的 ``effects_excluded``），扣掉任何
+    元件已納入的 ``included``。沒有物理模型的元件不貢獻。
+    Effects the components do NOT model at their fidelity levels (``effects_excluded`` of a §9.5
+    trace), minus anything in ``included``; components without a physics model contribute nothing."""
+    have = set(included)
+    out: list[str] = []
+    for cid in component_ids:
+        if cid not in rd.device.components or rd.device.components[cid].type not in MODEL_REGISTRY:
+            continue
+        out.extend(e for e in build_component(rd, cid).effects_excluded() if e not in have and e not in out)
+    return tuple(out)

@@ -24,6 +24,7 @@ models up to the tier that ran it.
 from __future__ import annotations
 
 from collections.abc import Iterable, Mapping, Sequence
+from dataclasses import replace
 from typing import Any
 
 from qcsope.channels.extraction import Instrument
@@ -38,10 +39,18 @@ from qcsope.compiler.native import expand_macros
 from qcsope.compiler.plan import photonic_choice
 from qcsope.errors import PhysicsError
 from qcsope.hardware import RealizedDevice, ResolvedParam
-from qcsope.physics.models import build_component, component_params
+from qcsope.physics.electronics import device_feedforward
+from qcsope.physics.models import build_component, component_params, excluded_effects
 from qcsope.provenance.trace import ApproximationStep, ProvenanceTrace
 
-__all__ = ["IID_PRIMITIVE_ENV", "PHYSICS_TO_T0", "STATIC_PLUGIN_ENV", "op_traces", "program_trace"]
+__all__ = [
+    "IID_PRIMITIVE_ENV",
+    "PHYSICS_TO_T0",
+    "STATIC_PLUGIN_ENV",
+    "lattice_trace",
+    "op_traces",
+    "program_trace",
+]
 
 #: T1 ``independence_assumption=True``：每個基元各自抽平穩環境（§7.16 規則 5）/ per-primitive draws.
 IID_PRIMITIVE_ENV = (
@@ -125,20 +134,23 @@ def _merge_steps(groups: Sequence[Sequence[ApproximationStep]]) -> tuple[Approxi
 
 def _trace(
     rd: RealizedDevice,
-    index: int,
+    index: int | None,
     name: str,
     comps: Sequence[str],
     path_id: str,
     instruments: Sequence[Instrument | PreparationInstrument] = (),
     independence: tuple[str, ...] = (),
     sink: dict[str, Instrument | PreparationInstrument] | None = None,
+    feedforward: tuple[str, ...] = (),
 ) -> ProvenanceTrace:
     comps = tuple(dict.fromkeys(comps))
     params, effects, fid = _component_parts(rd, comps)
     hashes: list[str] = []
     steps: list[Sequence[ApproximationStep]] = []
+    modelled = list(comps)
     for ins in instruments:
         t = ins.trace()
+        modelled.extend(c for c in t.components if c not in modelled)
         hashes.extend(h for h in t.instrument_hashes if h not in hashes)
         if sink is not None:
             for h in t.instrument_hashes:
@@ -156,12 +168,13 @@ def _trace(
         path_id,
         tuple(params),
         tuple(effects),
-        (),
+        excluded_effects(rd, modelled, effects),
         tuple(hashes),
         chain,
         independence,
         rd.twin_level,
         fid,
+        feedforward,
     )
 
 
@@ -227,8 +240,19 @@ def _mbqc(
         ch = photonic_choice(path)
         modules = (ch.ff_module, ch.static_module)
         comps = (*path.components, *(c for c in modules if c in rd.device.components))
-        out.append(_trace(rd, i, op.name, comps, path.id, instruments, independence, sink))
+        ff = _feedforward_line(rd, ch.ff_module, ch.ff_route)
+        out.append(_trace(rd, i, op.name, comps, path.id, instruments, independence, sink, ff))
     return out
+
+
+def _feedforward_line(rd: RealizedDevice, module: str, route: str) -> tuple[str, ...]:
+    """MBQC 路徑的 feed-forward 描述（§7.15 延遲鏈，讀自 QHDL）/ the feed-forward of an MBQC path."""
+    ff = device_feedforward(rd, route)
+    total = ff.readout_s + ff.tagger_s + ff.controller_s + ff.dac_s + ff.eo_s
+    return (
+        f"{module} via {ff.route or route}: readout → tagger → controller → DAC → EO, "
+        f"latency {total * 1e9:.1f} ns",
+    )
 
 
 def _plugin(prog: ArchitectureProgram, rd: RealizedDevice, ind: tuple[str, ...]) -> list[ProvenanceTrace]:
@@ -292,3 +316,23 @@ def program_trace(program: Program, rd: RealizedDevice, op_index: int) -> Proven
         if t.logical_op_index == op_index:
             return t
     raise LookupError(f"no logical op {op_index} / 沒有第 {op_index} 個邏輯操作")
+
+
+def lattice_trace(
+    rd: RealizedDevice,
+    name: str,
+    path_id: str,
+    instruments: Sequence[Instrument | PreparationInstrument],
+    lattice_steps: Sequence[ApproximationStep],
+    independence: tuple[str, ...] = (),
+) -> ProvenanceTrace:
+    """T2 晶格模擬（記憶實驗、邏輯區塊）的完整 trace：instrument 的元件、參數、效應與雜湊，近似鏈
+    physics → T0 → T1 再接晶格模型的步驟（spec §9.5 規則 3）。
+    The full trace of a T2 lattice simulation (memory experiment, logical block): the instruments'
+    components, parameters, effects and hashes, with the chain physics → T0 → T1 followed by the
+    lattice model's steps (spec §9.5 rule 3)."""
+    comps: list[str] = []
+    for ins in instruments:
+        comps.extend(c for c in ins.trace().components if c not in comps)
+    t = _trace(rd, None, name, comps, path_id, instruments, independence)
+    return replace(t, approximations=(*t.approximations, *lattice_steps))

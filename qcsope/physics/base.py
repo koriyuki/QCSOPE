@@ -630,6 +630,18 @@ class PhysicalComponent(ABC):
         """此精度層級納入的物理效應（spec §9.5）/ physical effects modelled at this fidelity."""
         return check_effects(self.effects_by_level.get(self.fidelity, ()))
 
+    def effects_excluded(self) -> tuple[str, ...]:
+        """此精度層級「沒有」納入的物理效應（spec §9.5 的 "Physical effects NOT included"）：適用範圍
+        宣告的忽略效應，加上此元件最高精度層級有、此層級沒有的效應。
+        Effects this fidelity does NOT model (the "Physical effects NOT included" of spec §9.5): the
+        validity domain's neglected effects plus those the component's top fidelity level models and
+        this level does not."""
+        have = set(self.effects_by_level.get(self.fidelity, ()))
+        top = self.effects_by_level.get(self.fidelity_levels[-1], ()) if self.fidelity_levels else ()
+        out = [e for e in self.validity().neglected_effects if e not in have]
+        out.extend(e for e in top if e not in have and e not in out)
+        return check_effects(tuple(out))
+
     def validity(self) -> ValidityDomain:
         """此精度層級的模型適用範圍（spec §7.17）/ validity domain at this fidelity."""
         return self.validity_domains.get(self.fidelity, ValidityDomain())
@@ -639,12 +651,14 @@ class PhysicalComponent(ABC):
         return self.failure_modes_
 
     def validity_warnings(
-        self, params: ParamMap, env: EnvironmentSample, wavelength_m: float
+        self, params: ParamMap, env: EnvironmentSample, wavelength_m: float | None
     ) -> list[Diagnostic]:
         """參數超出適用範圍時回傳 QHDL-W004 / QHDL-W004 diagnostics for out-of-domain values.
 
-        ``ranges`` 的鍵可為參數名、``"wavelength"`` 或 ``"temperature"``。
-        ``ranges`` keys may be parameter names, ``"wavelength"`` or ``"temperature"``.
+        ``ranges`` 的鍵可為參數名、``"wavelength"`` 或 ``"temperature"``；``wavelength_m`` 為 None（非光學
+        架構）時不檢查波長。
+        ``ranges`` keys may be parameter names, ``"wavelength"`` or ``"temperature"``; the wavelength is
+        not checked when ``wavelength_m`` is None (non-optical architectures).
         """
         out: list[Diagnostic] = []
         for key, (lo, hi) in sorted(self.validity().ranges.items()):

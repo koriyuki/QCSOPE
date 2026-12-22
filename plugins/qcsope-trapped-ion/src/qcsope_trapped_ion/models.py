@@ -8,6 +8,7 @@ Physics models of the trapped-ion components (spec §6.5, returning ``Hamiltonia
 from __future__ import annotations
 
 import math
+from collections.abc import Mapping
 from typing import ClassVar
 
 import numpy as np
@@ -52,8 +53,10 @@ _ZH = {
 }
 
 
-def _dom(*en: str) -> ValidityDomain:
-    return ValidityDomain(assumptions_en=en, assumptions_zh=tuple(_ZH[e] for e in en))
+def _dom(*en: str, ranges: Mapping[str, tuple[float, float]] | None = None) -> ValidityDomain:
+    return ValidityDomain(
+        ranges=dict(ranges or {}), assumptions_en=en, assumptions_zh=tuple(_ZH[e] for e in en)
+    )
 
 
 def lamb_dicke(
@@ -75,7 +78,8 @@ class TrappedIon(PhysicalComponent):
     effects_by_level: ClassVar[dict[str, tuple[str, ...]]] = {"L0": (), "L1": ("trapped_ion:spin_dephasing",)}
     validity_domains: ClassVar[dict[str, ValidityDomain]] = {
         "L0": _dom("closed two-level system"),
-        "L1": _dom("Markovian dephasing"),
+        # 馬可夫失相：T2 遠大於閘時間（µs–ms）/ Markovian dephasing: T2 far above gate times
+        "L1": _dom("Markovian dephasing", ranges={"t2": (1e-4, math.inf)}),
     }
 
     def mass_kg(self) -> float:
@@ -125,12 +129,24 @@ class IonTrap(PhysicalComponent):
     }
     validity_domains: ClassVar[dict[str, ValidityDomain]] = {
         "L0": _dom("ground-state cooled", "centre-of-mass mode only"),
-        "L1": _dom("thermal state after cooling", "Markovian heating", "centre-of-mass mode only"),
+        # 冷卻後 n̄ ≤ 1 使 η²(2n̄+1) ≪ 1（Lamb–Dicke）/ n̄ ≤ 1 after cooling keeps η²(2n̄+1) ≪ 1
+        "L1": _dom(
+            "thermal state after cooling",
+            "Markovian heating",
+            "centre-of-mass mode only",
+            ranges={"mean_phonons": (0.0, 1.0)},
+        ),
+        # β 的文獻範圍 1–4、參考溫度 4–400 K / literature β 1–4, reference temperatures 4–400 K
         "L2": _dom(
             "thermal state after cooling",
             "Markovian heating",
             "heating rate scales as (T/T_ref)^β with the electrode temperature",
             "centre-of-mass mode only",
+            ranges={
+                "mean_phonons": (0.0, 1.0),
+                "heating_temperature_exponent": (1.0, 4.0),
+                "heating_reference_temperature": (4.0, 400.0),
+            },
         ),
     }
 
@@ -198,11 +214,18 @@ class RamanLaser(PhysicalComponent):
     }
     validity_domains: ClassVar[dict[str, ValidityDomain]] = {
         "L0": _dom("Lamb-Dicke regime", "resolved sidebands"),
-        "L1": _dom("resolved sidebands", "off-resonant carrier neglected"),
+        # 散射當微擾（每 Rabi 週期 ≤ 1e-3）/ scattering as a perturbation (≤ 1e-3 per Rabi cycle)
+        "L1": _dom(
+            "resolved sidebands",
+            "off-resonant carrier neglected",
+            ranges={"scattering_per_rabi_cycle": (0.0, 1e-3)},
+        ),
+        # AC Stark 線性於 Ω 只在 |κ| ≤ 0.1 / the AC Stark shift is linear in Ω only for |κ| ≤ 0.1
         "L2": _dom(
             "resolved sidebands",
             "off-resonant carrier neglected",
             "differential AC Stark shift proportional to the Rabi frequency",
+            ranges={"scattering_per_rabi_cycle": (0.0, 1e-3), "light_shift_per_rabi": (-0.1, 0.1)},
         ),
     }
 
@@ -242,8 +265,14 @@ class FluorescenceDetector(PhysicalComponent):
     }
     validity_domains: ClassVar[dict[str, ValidityDomain]] = {
         "L0": _dom("ideal state discrimination"),
-        "L1": _dom("Poisson counts", "no depumping"),
-        "L2": _dom("Poisson counts", "single depumping channel to the dark state"),
+        # 泊松計數需暗計數遠低於明態計數率 / Poisson counts with darks far below the bright rate
+        "L1": _dom("Poisson counts", "no depumping", ranges={"dark_count_rate": (0.0, 1e4)}),
+        # 單一去泵浦通道：去泵浦率遠低於散射率 / one depumping channel, far slower than scattering
+        "L2": _dom(
+            "Poisson counts",
+            "single depumping channel to the dark state",
+            ranges={"dark_count_rate": (0.0, 1e4), "depumping_rate": (0.0, 1e4)},
+        ),
     }
 
     def assignment(self, params: ParamMap, scattering_rate: float) -> tuple[float, float]:

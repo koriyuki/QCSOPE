@@ -52,6 +52,7 @@ from qcsope.hardware.qhdl_parser import (
     merge_overlay_entries,
     parse_document,
 )
+from qcsope.hardware.registry.fields import ParameterUncertainty
 from qcsope.hardware.thermal import CrosstalkLink, parse_crosstalk
 from qcsope.rng import make_generator
 
@@ -71,6 +72,10 @@ __all__ = [
 SourceLayer = Literal[
     "design", "fabrication_sampled", "instance_measured", "calibration", "experiment", "runtime"
 ]
+#: 帶不確定度、由 model_uncertainty 抽樣的來源層 / layers whose uncertainties model_uncertainty samples
+_UNCERTAIN_LAYERS = frozenset({"design", "instance_measured", "calibration"})
+#: 參數抽樣的 RNG 子流（與製程抽樣分開）/ RNG sub-stream of parameter samples (apart from fabrication)
+_PARAM_SAMPLE_STREAM = 17
 #: 實驗注入可設定的環境鍵（spec §18）/ environment keys an experiment may inject.
 ENVIRONMENT_INJECTION_KEYS = (
     "chip_temperature",
@@ -546,6 +551,59 @@ class RealizedDevice:
             self.diagnostics,
             self.calibration_sources,
             self.thermal_calibration,
+        )
+
+    # -- parameter uncertainty (spec §7.17) ---------------------------------------------------------
+    def parameter_uncertainties(self) -> tuple[ParameterUncertainty, ...]:
+        """有效值帶有不確定度、且不是製程抽樣的參數（design、量測的 instance、calibration）。製程抽樣值
+        的變異已由 :meth:`Device.realize` 的 seed 涵蓋。
+        Parameters whose effective value carries an uncertainty and is not a fabrication sample (design,
+        measured instance, calibration); fabrication spread is already covered by the realize seed."""
+        out: list[ParameterUncertainty] = []
+        for cid in sorted(self.device.components):
+            for _, rp in sorted(self.params(cid).items()):
+                if (
+                    rp.source_layer in _UNCERTAIN_LAYERS
+                    and rp.uncertainty_si is not None
+                    and rp.uncertainty_si > 0.0
+                    and math.isfinite(rp.value_si)
+                ):
+                    out.append(ParameterUncertainty.of_value(rp.path, rp.value_si, rp.uncertainty_si))
+        return tuple(out)
+
+    def with_parameter_sample(self, seed: int) -> RealizedDevice:
+        """依 :meth:`parameter_uncertainties` 抽樣一組參數值的實體（``Result.model_uncertainty`` 用）。
+        抽到的值夾在欄位的物理範圍內，來源層不變，``source_ref`` 註明抽樣 seed。
+        An instance with every uncertain parameter drawn from :meth:`parameter_uncertainties` (used by
+        ``Result.model_uncertainty``). Draws are clipped to the field's physical range; the source layer
+        is kept and ``source_ref`` names the sample seed."""
+        rng = make_generator(int(seed), (_PARAM_SAMPLE_STREAM,))
+        inst = {cid: dict(v) for cid, v in self._instance.items()}
+        cal = {cid: dict(v) for cid, v in self._calibration.items()}
+        for u in self.parameter_uncertainties():
+            cid, param = u.path.split(".", 1)
+            rp = self.resolve(u.path)
+            value = u.sample(rng)
+            spec = self.device.components[cid].spec
+            fs = spec.calibration_fields.get(param) or spec.design_fields.get(param)
+            if fs is not None and fs.physical is not None:
+                value = min(max(value, fs.physical[0]), fs.physical[1])
+            drawn = ResolvedParam(
+                u.path, value, rp.uncertainty_si, rp.source_layer, f"{rp.source_ref} [sample {int(seed)}]"
+            )
+            (cal if rp.source_layer == "calibration" else inst).setdefault(cid, {})[param] = drawn
+        return RealizedDevice(
+            self.device,
+            self.seed,
+            f"{self.instance_id}:sample{int(seed)}",
+            inst,
+            cal,
+            self.twin_level,
+            self.diagnostics,
+            self.calibration_sources,
+            self.thermal_calibration,
+            self._injected,
+            self.environment_injections,
         )
 
     def known(self) -> RealizedDevice:

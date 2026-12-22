@@ -96,9 +96,15 @@ class FiberCoupler(PhysicalComponent):
     validity_domains: ClassVar[dict[str, ValidityDomain]] = {
         "L0": ValidityDomain(assumptions_zh=("完美耦合",), assumptions_en=("perfect coupling",)),
         "L1": ValidityDomain(
-            assumptions_zh=("只有效率",), assumptions_en=("efficiency only",), references=("SnyderLove1983",)
+            # 只計效率：模場重疊 ≥ 0.3 時反射與高階模可忽略（SnyderLove1983 的高斯重疊區）/
+            # efficiency only: reflections and higher-order modes are negligible for overlap ≥ 0.3
+            ranges={"mode_overlap_efficiency": (0.3, 1.0)},
+            assumptions_zh=("只有效率",),
+            assumptions_en=("efficiency only",),
+            references=("SnyderLove1983",),
         ),
         "L2": ValidityDomain(
+            ranges={"mode_overlap_efficiency": (0.3, 1.0)},
             assumptions_zh=("只有效率；模場相位未建模",),
             assumptions_en=("efficiency only; mode-mismatch phase not modelled",),
             references=("SnyderLove1983",),

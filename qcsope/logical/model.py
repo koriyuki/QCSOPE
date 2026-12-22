@@ -48,13 +48,16 @@ from typing import Any, Literal
 
 import numpy as np
 
+from qcsope.channels.extraction import Instrument
 from qcsope.channels.primitives import PreparationInstrument
-from qcsope.compiler.modules import ModuleInstruments
+from qcsope.compiler.modules import DEFAULT_WAVELENGTH_M, ModuleInstruments
+from qcsope.compiler.provenance import lattice_trace
 from qcsope.engines.t3.pauli import PauliChannel
 from qcsope.frontend.ir import LogicalIR, LogicalOp
 from qcsope.hardware import RealizedDevice
 from qcsope.logical.lowering import lower_ir, op_cost
 from qcsope.physics.literature import literature_manifest_fields
+from qcsope.physics.models import excluded_effects, validity_manifest_fields
 from qcsope.provenance.manifest import run_manifest
 from qcsope.provenance.trace import ApproximationStep, ProvenanceTrace
 from qcsope.provenance.vocabulary import check_effects
@@ -411,8 +414,7 @@ def _save_bundle(
     root: Path,
     manifest: Mapping[str, Any],
     payload: Mapping[str, Any],
-    trace: Sequence[ApproximationStep],
-    device: RealizedDevice,
+    trace: ProvenanceTrace,
     payload_name: str = "memory",
 ) -> str:
     # bundle id 只依物理設定（不含執行環境與時間）/ the id depends on the physical setup only
@@ -430,24 +432,10 @@ def _save_bundle(
     (d / "qec" / f"{payload_name}.json").write_text(
         json.dumps(payload, indent=1, sort_keys=True), encoding="utf-8"
     )
-    # spec §21.1：provenance.jsonl 每行一個 ProvenanceTrace；記憶實驗本身是一個操作（近似鏈 physics → T2）
-    # one ProvenanceTrace per line; the memory experiment is the one operation (chain physics → T2)
-    op = str(manifest["experiment"]).split(":")[0]
-    label = manifest.get("resource") if payload_name == "memory" else manifest["experiment"].split(":")[-1]
-    t = ProvenanceTrace(
-        None,
-        op,
-        (),
-        f"{op}:{label}:d{manifest.get('d')}",
-        (),
-        (),
-        (),
-        (),
-        tuple(trace),
-        (),
-        device.twin_level,
-        dict(device.device.fidelity_levels()),
-    )
+    # spec §21.1：provenance.jsonl 每行一個 ProvenanceTrace；晶格模擬本身是一個操作（完整近似鏈
+    # physics → T0 → T1 → T2，SPEC-PROV-003）/ one ProvenanceTrace per line; the lattice simulation is
+    # the one operation (full chain physics → T0 → T1 → T2)
+    t = trace
     line = {"schema": "qcsope.provenance_trace/0.1", **t.to_json()}
     (d / "provenance.jsonl").write_text(json.dumps(line, ensure_ascii=False) + "\n", encoding="utf-8")
     return bid
@@ -476,6 +464,7 @@ def _bundle(
     fusion_kind: str,
     wall_time_s: float,
     layer_period_s: float,
+    instruments: Sequence[Instrument | PreparationInstrument],
 ) -> tuple[str, Estimate]:
     ps, ds = s.spatial()
     k = int(np.sum(ps | ds))
@@ -495,6 +484,7 @@ def _bundle(
         "shots_requested": s.shots,
         "shots_completed": s.shots,
         **literature_manifest_fields(device.device),
+        **validity_manifest_fields(device, DEFAULT_WAVELENGTH_M),  # spec §7.17
         "wall_time_s": wall_time_s,
         # 每個 shot 一層一個 pump 週期 / one pump period per layer per shot
         "simulated_machine_time_s": s.shots * lattice.rounds * layer_period_s,
@@ -508,7 +498,15 @@ def _bundle(
         "decoder_latency": s.latency.to_json(),
         "lattice": lattice.summary(),
     }
-    return _save_bundle(root, run_manifest(manifest), payload, s.lattice_model.trace, device), p_l
+    trace = lattice_trace(
+        device,
+        "fbqc_memory",
+        f"fbqc_memory:{lattice.resource}:d{lattice.d}",
+        instruments,
+        s.lattice_model.trace,
+        tuple(s.lattice_model.independence_assumptions),
+    )
+    return _save_bundle(root, run_manifest(manifest), payload, trace), p_l
 
 
 _BLOCK_STEP = ApproximationStep(
@@ -535,6 +533,8 @@ def _block_bundle(
     fusion_kind: str,
     wall_time_s: float,
     layer_period_s: float,
+    instruments: Sequence[Instrument | PreparationInstrument],
+    lattice_steps: Sequence[ApproximationStep],
 ) -> str:
     """邏輯區塊 T2 模擬的 run bundle / run bundle of a logical-block simulation."""
     manifest = {
@@ -550,6 +550,7 @@ def _block_bundle(
         "shots_requested": shots,
         "shots_completed": shots,
         **literature_manifest_fields(device.device),
+        **validity_manifest_fields(device, DEFAULT_WAVELENGTH_M),  # spec §7.17
         "wall_time_s": wall_time_s,
         "simulated_machine_time_s": shots * block.layers * layer_period_s,
     }
@@ -566,7 +567,14 @@ def _block_bundle(
             "shots": shots,
         },
     }
-    return _save_bundle(root, run_manifest(manifest), payload, (_BLOCK_STEP,), device, "block")
+    trace = lattice_trace(
+        device,
+        "fbqc_logical_block",
+        f"fbqc_logical_block:{block.name}:d{block.d}",
+        instruments,
+        (*lattice_steps, _BLOCK_STEP),
+    )
+    return _save_bundle(root, run_manifest(manifest), payload, trace, "block")
 
 
 # ------------------------------------------------------------------------------ build
@@ -633,7 +641,7 @@ def _trace(
         f"fbqc_logical:{key}:" + ",".join(bundles),
         tuple(params),
         check_effects(effects),  # 未登錄詞彙報錯，不靜默過濾 / undefined terms raise (§27.H)
-        (),
+        excluded_effects(device, comps, effects),
         tuple(hashes),
         (*first, *lattice_trace, step),
         ("logical errors independent between operations and patches",),
@@ -682,8 +690,10 @@ def build_logical_error_model(
     w1 = time.perf_counter() - t0
     s2 = logical_failure_samples(lat2, mdl, dec, shots, rng)
     w2 = time.perf_counter() - t0 - w1
-    b1, pl1 = _bundle(root, device, s1, lat, dec, seed, fusion_kind, w1, mdl.layer_period_s)
-    b2, pl2 = _bundle(root, device, s2, lat2, dec, seed, fusion_kind, w2, mdl.layer_period_s)
+    fusion = mi.fusion(fusion_kind)
+    prep = mi.preparation("ghz3")
+    b1, pl1 = _bundle(root, device, s1, lat, dec, seed, fusion_kind, w1, mdl.layer_period_s, (fusion, prep))
+    b2, pl2 = _bundle(root, device, s2, lat2, dec, seed, fusion_kind, w2, mdl.layer_period_s, (fusion, prep))
     pe, pf = s1.lattice_model.marginals()
     verdict = threshold_verdict({d: pl1, d + 2: pl2}, float(pe.mean()), (d, d + 2))
 
@@ -706,7 +716,18 @@ def build_logical_error_model(
         wb = time.perf_counter() - t0
         block_ch[key] = PauliChannel.from_errors(len(blk.inputs), err)
         block_ids[key] = _block_bundle(
-            root, device, blk, err, shots, dec, seed, fusion_kind, wb, mdl.layer_period_s
+            root,
+            device,
+            blk,
+            err,
+            shots,
+            dec,
+            seed,
+            fusion_kind,
+            wb,
+            mdl.layer_period_s,
+            (fusion, prep),
+            tuple(s1.lattice_model.trace),
         )
     p_flip_layer = 1.0 - (1.0 - (r["p_x"] + r["p_y"])) ** (1.0 / d)
     measure = PauliChannel.from_xyz(p_flip_layer, 0.0, 0.0)
@@ -718,8 +739,6 @@ def build_logical_error_model(
     per_op = {"idle": idle, **block_ch, "t": t, "measure": measure}
     cycle = d * mdl.layer_period_s
 
-    fusion = mi.fusion(fusion_kind)
-    prep = mi.preparation("ghz3")
     ltrace = tuple(s1.lattice_model.trace)
     bundles = (b1,)
     sources = {k: ((block_ids[k],) if k in block_ids else bundles) for k in OP_KEYS}

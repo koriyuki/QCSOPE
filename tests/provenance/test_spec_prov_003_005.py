@@ -58,7 +58,7 @@ def test_spec_prov_003_t0_single_qubit_traces_and_round_trip(tmp_path: Path) -> 
     assert t0.params
     assert {p.source_layer for p in t0.params} >= {"design"}
     _check_chain(t0, "T0")
-    assert res.trace_summary()["components"]
+    assert res.trace_summary().components
     # program.trace 使用編譯模型 / program.trace uses the compile model
     pt = prog.trace(0)
     assert pt.components == t0.components

@@ -51,7 +51,11 @@ from qcsope.physics.electronics import FeedForwardTiming, device_feedforward
 from qcsope.physics.env_model import EnvironmentModel, with_crosstalk
 from qcsope.physics.environment import OUProcess, StaticGaussianProcess
 
-__all__ = ["FBQCInventory", "ModuleInstruments", "inventory"]
+__all__ = ["DEFAULT_WAVELENGTH_M", "FBQCInventory", "ModuleInstruments", "inventory"]
+
+#: FBQC 模組萃取 instrument 的預設工作波長（QD 光源的典型值）/ default working wavelength of the FBQC
+#: module instruments (typical QD source)
+DEFAULT_WAVELENGTH_M = 925e-9
 
 C_LIGHT = 299_792_458.0
 #: 跨實例的萃取快取（鍵含裝置雜湊）/ cross-instance extraction cache keyed by the device hash.
@@ -249,7 +253,7 @@ class ModuleInstruments:
         self,
         rd: RealizedDevice,
         known: RealizedDevice | None = None,
-        wavelength_m: float = 925e-9,
+        wavelength_m: float = DEFAULT_WAVELENGTH_M,
         env_points: int = 5,
         overrides: Mapping[str, Mapping[str, float]] | None = None,
         cache_dir: CacheDir = None,
