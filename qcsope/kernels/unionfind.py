@@ -27,22 +27,23 @@ from numpy.typing import NDArray
 __all__ = ["uf_decode"]
 
 
-def _find(parent: list[int], v: int) -> int:
-    root = v
-    while parent[root] != root:
-        root = parent[root]
-    while parent[v] != root:  # 路徑壓縮 / path compression
-        parent[v], v = root, parent[v]
-    return root
-
-
-def _labels(nv: int, edges: NDArray[np.int64], full: NDArray[np.bool_]) -> list[int]:
-    parent = list(range(nv))
-    for k in np.flatnonzero(full):
-        a, b = _find(parent, int(edges[k, 0])), _find(parent, int(edges[k, 1]))
-        if a != b:
-            parent[max(a, b)] = min(a, b)
-    return [_find(parent, v) for v in range(nv)]
+def _labels(nv: int, edges: NDArray[np.int64], full: NDArray[np.bool_]) -> NDArray[np.int64]:
+    """每個頂點所在連通分量的最小頂點編號（向量化的標籤傳播加指標跳躍）/ the smallest vertex id of
+    each vertex's component (vectorized label propagation with pointer jumping)."""
+    lab = np.arange(nv, dtype=np.int64)
+    sel = np.flatnonzero(full)
+    a, b = edges[sel, 0], edges[sel, 1]
+    if sel.size == 0:
+        return lab
+    while True:
+        m = np.minimum(lab[a], lab[b])
+        new = lab.copy()
+        np.minimum.at(new, a, m)
+        np.minimum.at(new, b, m)
+        new = new[new]  # 指標跳躍 / pointer jumping
+        if np.array_equal(new, lab):
+            return lab
+        lab = new
 
 
 def uf_decode(
@@ -69,7 +70,7 @@ def uf_decode(
     full = support >= 2
     a, b = edges[:, 0], edges[:, 1]
     for _ in range(4 * nv + 4):
-        lab = np.asarray(_labels(nv, edges, full), dtype=np.int64)
+        lab = _labels(nv, edges, full)
         par = np.bincount(lab, weights=defect.astype(np.float64), minlength=nv).astype(np.int64) % 2
         has_b = np.bincount(lab, weights=bnd.astype(np.float64), minlength=nv) > 0
         odd_root = (par == 1) & ~has_b

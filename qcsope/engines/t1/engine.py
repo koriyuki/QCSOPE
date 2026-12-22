@@ -29,6 +29,7 @@ import numpy as np
 from numpy.typing import NDArray
 
 from qcsope.errors import SimulationError
+from qcsope.kernels import kernel
 from qcsope.rng import make_generator
 
 __all__ = [
@@ -488,10 +489,13 @@ class T1Engine:
         """依 Kraus 機率抽樣並作用 / sample and apply an instrument.
 
         破壞性 instrument（Kraus (1, 2^n)）移除輸入 qubit；非破壞性（Kraus (2^m, 2^n)）把結果態放回
-        前 m 個 qubit id（排在活著的 qubit 最後）。erasure 結果的輸出 qubit 標為 erased。
+        前 m 個 qubit id（1→1、2→2 留在原位置，其餘排在活著的 qubit 最後）。erasure 結果的輸出 qubit 標為
+        erased。1 個 qubit 的破壞性量測與 1→1、2→2 經由狀態向量 kernel（spec §8.6）。
         A destructive instrument (Kraus (1, 2^n)) removes its inputs; a non-destructive one
-        (Kraus (2^m, 2^n)) puts the post-measurement state back on the first m qubit ids (appended
-        after the other live qubits). Output qubits of an erasure outcome are flagged erased.
+        (Kraus (2^m, 2^n)) puts the post-measurement state back on the first m qubit ids (in place for
+        1→1 and 2→2, otherwise appended after the other live qubits). Output qubits of an erasure
+        outcome are flagged erased. Single-qubit destructive readouts and 1→1 / 2→2 instruments go
+        through the state-vector kernels (spec §8.6).
 
         ``allow`` 給定時只在允許的結果中抽樣，``Outcome.weight`` 為允許結果的總機率（重要性抽樣，
         對任何輸入態都無偏）。``credit`` 給定時權重改為 ``credit`` 結果的總機率（反事實：把
@@ -535,19 +539,48 @@ class T1Engine:
         label = labels[idx]
         p = float(probs[idx])
         prob = float(sum(ps[j] for j in range(len(ps)) if labels[j] == label)) / total
-        post = kstack[idx] @ mat  # (d_out, rest)
-        p = float(np.vdot(post, post).real)
-        d_out = post.shape[0]
+        k_sel = kstack[idx]
+        d_out = k_sel.shape[0]
         n_out = round(math.log2(d_out))
         outs = tuple(int(q) for q in qubits[:n_out])
-        rest_labels = tuple(lab for i, lab in enumerate(st.labels) if i not in axes)
         erased = label in instr.erasure_outcomes or label == "invalid"
-        self.state = TrajectoryState(
-            np.asarray(np.ascontiguousarray(post.T).reshape(-1) / math.sqrt(p), dtype=np.complex128),
-            (*rest_labels, *outs),
-            st.erased | frozenset(outs) if erased else st.erased,
-            st.frame,
-        )
+        new_erased = st.erased | frozenset(outs) if erased else st.erased
+        if n == 1 and d_out == 1:
+            # 破壞性單光子量測：秩 1 的 |0⟩⟨k| 經 sv_measure_project 移除 qubit（spec §8.6）/ destructive
+            # single-photon readout: the rank-1 |0⟩⟨k| removes the qubit via sv_measure_project
+            k2 = np.zeros((2, 2), dtype=np.complex128)
+            k2[0] = k_sel[0]
+            rest, _p = kernel("sv_measure_project")(st.psi, axes[0], k2)
+            # kernel 回傳 w·ψ，w = u†K 帶有 u 的相位；乘回去使後態 = Kψ/‖Kψ‖ / the kernel's w = u†K carries
+            # u's phase; restore it so the post-state equals Kψ/‖Kψ‖
+            kc = k_sel[0, 0] if abs(k_sel[0, 0]) >= abs(k_sel[0, 1]) else k_sel[0, 1]
+            self.state = TrajectoryState(
+                np.asarray(rest, dtype=np.complex128) * (kc / abs(kc)),
+                tuple(lab for i, lab in enumerate(st.labels) if i not in axes),
+                new_erased,
+                st.frame,
+            )
+        elif (n, d_out) in ((1, 2), (2, 4)):
+            # 非破壞性 1→1、2→2：sv_apply_1q / sv_apply_2q 原地作用，qubit 保持原位置 / non-destructive
+            # 1→1 and 2→2 act in place via the state-vector kernels; the qubits keep their positions
+            kk = np.ascontiguousarray(k_sel, dtype=np.complex128)
+            if n == 1:
+                out = kernel("sv_apply_1q")(st.psi, axes[0], kk)
+            else:
+                out = kernel("sv_apply_2q")(st.psi, axes[0], axes[1], kk)
+            out = np.asarray(out, dtype=np.complex128)
+            p = float(np.vdot(out, out).real)
+            self.state = TrajectoryState(out / math.sqrt(p), st.labels, new_erased, st.frame)
+        else:
+            post = k_sel @ mat  # (d_out, rest)
+            p = float(np.vdot(post, post).real)
+            rest_labels = tuple(lab for i, lab in enumerate(st.labels) if i not in axes)
+            self.state = TrajectoryState(
+                np.asarray(np.ascontiguousarray(post.T).reshape(-1) / math.sqrt(p), dtype=np.complex128),
+                (*rest_labels, *outs),
+                new_erased,
+                st.frame,
+            )
         return Outcome(label, tuple(instr.classical_bits.get(label, ())), prob, erased, weight)
 
     def _drop(self, q: int) -> None:
@@ -559,10 +592,11 @@ class T1Engine:
         t = st.tensor()
         p1 = float(np.sum(np.abs(np.take(t, 1, axis=i)) ** 2))
         b = int(self.rng.random() < p1)
-        sl = np.ascontiguousarray(np.take(t, b, axis=i)).reshape(-1)
-        nrm = math.sqrt(p1 if b else 1.0 - p1)
+        proj = np.zeros((2, 2), dtype=np.complex128)
+        proj[b, b] = 1.0
+        rest, _p = kernel("sv_measure_project")(st.psi, i, proj)  # 正規化的剩餘態 / normalized rest
         self.state = TrajectoryState(
-            np.asarray(sl / nrm if nrm > 0 else sl, dtype=np.complex128),
+            np.asarray(rest, dtype=np.complex128),
             st.labels[:i] + st.labels[i + 1 :],
             st.erased,
             st.frame,
