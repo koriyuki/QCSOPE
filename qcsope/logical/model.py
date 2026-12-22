@@ -88,6 +88,7 @@ from qcsope.qec.experiment import (
     threshold_verdict,
 )
 from qcsope.qec.lattice import FBQCLattice, Resource, build_fbqc_lattice
+from qcsope.results.bundle import save_document_run
 from qcsope.results.resources import LogicalResourceReport
 from qcsope.results.result import Estimate
 from qcsope.rng import make_generator
@@ -473,28 +474,31 @@ def _save_bundle(
     payload: Mapping[str, Any],
     trace: ProvenanceTrace,
     payload_name: str = "memory",
+    realized: RealizedDevice | None = None,
 ) -> str:
+    """以 §21.1 Run Bundle 配置寫出 T2 模擬（與 ``Result.save`` 同一套檔案，外加 ``qec/<名稱>.json``）
+    / write a T2 simulation in the §21.1 run-bundle layout (the same files as ``Result.save`` plus
+    ``qec/<name>.json``)."""
     # bundle id 只依物理設定（不含執行環境與時間）/ the id depends on the physical setup only
     volatile = {"wall_time_s", "git_commit", "python", "numpy", "platform"}
     key = json.dumps(
         {k: manifest[k] for k in sorted(manifest) if k not in volatile}, sort_keys=True, default=str
     )
     bid = "qec-" + hashlib.sha256(key.encode("utf-8")).hexdigest()[:16]
-    d = root / bid
-    (d / "qec").mkdir(parents=True, exist_ok=True)
-    (d / "manifest.json").write_text(
-        json.dumps({**manifest, "id": bid}, indent=1, sort_keys=True, ensure_ascii=False, default=str),
-        encoding="utf-8",
-    )
-    (d / "qec" / f"{payload_name}.json").write_text(
-        json.dumps(payload, indent=1, sort_keys=True), encoding="utf-8"
-    )
+    man = json.loads(json.dumps({**manifest, "id": bid, "run_id": bid, "kind": "qec"}, default=str))
+    body = {k: v for k, v in payload.items() if k != "schema"}
     # spec §21.1：provenance.jsonl 每行一個 ProvenanceTrace；晶格模擬本身是一個操作（完整近似鏈
     # physics → T0 → T1 → T2，SPEC-PROV-003）/ one ProvenanceTrace per line; the lattice simulation is
     # the one operation (full chain physics → T0 → T1 → T2)
-    t = trace
-    line = {"schema": "qcsope.provenance_trace/0.1", **t.to_json()}
-    (d / "provenance.jsonl").write_text(json.dumps(line, ensure_ascii=False) + "\n", encoding="utf-8")
+    save_document_run(
+        root / bid,
+        man,
+        {"experiment": payload_name, "payload_schema": payload.get("schema"), **body},
+        realized=realized,
+        traces=(trace,),
+        documents={f"qec/{payload_name}.json": json.loads(json.dumps(payload))},
+        log=({"event": "done", "experiment": payload_name, "run_id": bid},),
+    )
     return bid
 
 
@@ -563,7 +567,7 @@ def _bundle(
         s.lattice_model.trace,
         tuple(s.lattice_model.independence_assumptions),
     )
-    return _save_bundle(root, run_manifest(manifest), payload, trace), p_l
+    return _save_bundle(root, run_manifest(manifest), payload, trace, realized=device), p_l
 
 
 _BLOCK_STEP = ApproximationStep(
@@ -631,7 +635,7 @@ def _block_bundle(
         instruments,
         (*lattice_steps, _BLOCK_STEP),
     )
-    return _save_bundle(root, run_manifest(manifest), payload, trace, "block")
+    return _save_bundle(root, run_manifest(manifest), payload, trace, "block", realized=device)
 
 
 # ------------------------------------------------------------------------------ build

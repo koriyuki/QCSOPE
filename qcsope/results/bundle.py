@@ -58,6 +58,7 @@ __all__ = [
     "log_entry",
     "migrate_bundle",
     "read_provenance",
+    "save_document_run",
     "save_result",
 ]
 
@@ -295,6 +296,50 @@ def save_result(
     with (d / BUNDLE_LAYOUT["log"]).open("w", encoding="utf-8") as fh:
         for rec in (*_log(result), *log):
             fh.write(json.dumps(_clean(rec), ensure_ascii=False, sort_keys=True, allow_nan=False) + "\n")
+    return d
+
+
+def save_document_run(
+    path: str | Path,
+    manifest: Mapping[str, Any],
+    results: Mapping[str, Any],
+    *,
+    realized: RealizedDevice | None = None,
+    traces: Iterable[ProvenanceTrace] = (),
+    documents: Mapping[str, Mapping[str, Any]] | None = None,
+    log: Iterable[Mapping[str, Any]] = (),
+) -> Path:
+    """沒有 ``Result`` 的執行（QEC 記憶實驗、邏輯區塊…）依同一個 §21.1 配置寫出 bundle：manifest、
+    裝置文件與實體、``results.json``、``provenance.jsonl``、``progress.json``、``log.jsonl``，外加
+    ``documents``（相對路徑 → JSON 文件，例如 ``qec/memory.json``）/ write a run without a ``Result``
+    (QEC memory experiments, logical blocks…) in the same §21.1 layout, plus ``documents`` (relative
+    path → JSON document, e.g. ``qec/memory.json``)."""
+    d = Path(path)
+    d.mkdir(parents=True, exist_ok=True)
+    _dump(d / BUNDLE_LAYOUT["manifest"], {"schema": RUN_MANIFEST_SCHEMA, **manifest})
+    if realized is not None:
+        (d / BUNDLE_LAYOUT["device"]).write_text(
+            yaml.safe_dump(_bundled_device_doc(realized.device, d), sort_keys=False, allow_unicode=True),
+            encoding="utf-8",
+        )
+        _dump(d / BUNDLE_LAYOUT["realized_device"], {**realized.to_json(), "role": "instance"})
+    _dump(d / BUNDLE_LAYOUT["results"], {"schema": SCHEMA["results"], **results})
+    with (d / BUNDLE_LAYOUT["provenance"]).open("w", encoding="utf-8") as fh:
+        for t in traces:
+            line = _clean({"schema": SCHEMA["provenance"], **t.to_json()})
+            fh.write(json.dumps(line, ensure_ascii=False, allow_nan=False) + "\n")
+    shots = manifest.get("shots_completed")
+    _dump(
+        d / BUNDLE_LAYOUT["progress"],
+        {"schema": SCHEMA["progress"], "status": "done", "shots_completed": shots},
+    )
+    with (d / BUNDLE_LAYOUT["log"]).open("w", encoding="utf-8") as fh:
+        for rec in log:
+            fh.write(json.dumps(_clean(rec), ensure_ascii=False, sort_keys=True, allow_nan=False) + "\n")
+    for rel, doc in (documents or {}).items():
+        target = d / rel
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(json.dumps(doc, indent=1, sort_keys=True, ensure_ascii=False), encoding="utf-8")
     return d
 
 
