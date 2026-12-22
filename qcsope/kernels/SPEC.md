@@ -29,8 +29,8 @@ f = get_kernel("uf_decode", backend="cpp")
 | Kernel | Signature | 加入於 Added | 後端 Backends | 容差 Tolerance | 邊界 Edge cases |
 |---|---|---|---|---|---|
 | `permanent_glynn` | `(A: c128[n,n]) -> c128` | CP5 / C++ CP16 | numpy, cpp | 1e-10 × max(1, \|perm\|) | n = 0 (→ 1), n = 1, 2；全 1 矩陣 → n! |
-| `permanent_ryser` | `(A: c128[n,n]) -> c128` | CP5 | numpy | 1e-10 × max(1, \|perm\|) | n = 0, 1 |
-| `permanent_glynn_batch` | `(A: c128[N,n,n]) -> c128[N]` | CP6 | numpy | 1e-10 × max(1, \|perm\|) | N = 0；n = 0, 1, 2 |
+| `permanent_ryser` | `(A: c128[n,n]) -> c128` | CP5 | numpy, cpp | 1e-10 × max(1, \|perm\|) | n = 0, 1 |
+| `permanent_glynn_batch` | `(A: c128[N,n,n]) -> c128[N]` | CP6 | numpy, cpp | 1e-10 × max(1, \|perm\|) | N = 0；n = 0, 1, 2 |
 | `sv_apply_1q` | `(psi: c128[2^n], q: i64, K: c128[2,2]) -> c128[2^n]` | CP16 | numpy, cpp | 1e-12 絕對 / abs | n = 1；K 不必么正 / K need not be unitary |
 | `sv_apply_2q` | `(psi: c128[2^n], q0: i64, q1: i64, K: c128[4,4]) -> c128[2^n]` | CP16 | numpy, cpp | 1e-12 | q0 > q1；q0 = q1 → ValueError |
 | `sv_measure_project` | `(psi: c128[2^n], q: i64, P: c128[2,2]) -> (c128[2^(n−1)], f64)` | CP16 | numpy, cpp | 1e-12 | P 必須為秩 1（投影算符或 Kraus 算符 s\|u⟩⟨v\|）；作用 P 後 qubit q 處於 \|u⟩，移除它並回傳正規化的剩餘態 w·ψ（w = u†P）與機率 ‖(P⊗I)ψ‖²；秩 2 → ValueError；機率 0 → 零向量；n = 1 → 長度 1 / P must have rank 1 (projector or Kraus s\|u⟩⟨v\|); after P qubit q is \|u⟩, which is removed; returns the normalized rest w·ψ (w = u†P) and ‖(P⊗I)ψ‖²; rank 2 → ValueError; probability 0 → zeros (EDR DEF-PHYS-010.5) |
@@ -38,10 +38,10 @@ f = get_kernel("uf_decode", backend="cpp")
 | `frame_inject` | `(X, Z, E: u64[n,w], probs: f64[n,4], rand: u64[n,w,4]) -> None` | CP16；§8.6 簽章 EDR | numpy, cpp | 完全相同 / exact | probs = (p_x, p_y, p_z, p_e)；`rand` 是每個 (qubit, 字, 通道) 的 64 位元鍵，字內 shot 位元 b 的均勻數 u = (splitmix64(key + (b+1)·0x9E3779B97F4A7C15) >> 11)·2⁻⁵³（計數器式，kernel 不抽亂數）；u0 選 Pauli、u1 < p_e 抹除並以 u2、u3 < ½ 加 X、Z / per-(qubit, word, channel) keys, per-shot uniforms from counter-based SplitMix64 |
 | `uf_decode` | `(edges: i64[e,2], erased: bool[e], syndrome: bool[v], boundary: bool[v]) -> bool[e]` | CP16 | numpy, cpp | 完全相同 / exact | 空 syndrome → 全 False；無邊界的環；無法中和的奇叢集 → ValueError。演算法步驟見 `unionfind.py`（確定性的成長與 BFS peeling）/ deterministic growth and BFS peeling, see `unionfind.py` |
 | `lindblad_rhs` | `(rho: c128[d,d], H: c128[d,d], L: c128[k,d,d]) -> c128[d,d]` | CP16 | numpy, cpp | 1e-12 × max(1, max\|·\|) | d = 1；k = 0 |
-| `sellmeier_n` | `(lam_um: f64[k], B: f64[j], C: f64[j]) -> f64[k]` | EDR（SPEC-ENG-002） | numpy | 1e-12 × max(1, n) | j = 0 → 1；n² ≤ 0 → NaN（呼叫端判斷範圍）；A = 1、D = 0 的 Sellmeier（`physics.materials` 另含 A、D 與 pole 形式）/ n² ≤ 0 → NaN; plain Sellmeier with A = 1, D = 0 |
-| `dilate_lossy` | `(S: c128[m,m]) -> c128[2m,2m]` | EDR（SPEC-ENG-002） | numpy | 1e-12 | U = [[S, W D W†], [V D V†, −S†]]（SVD，D = √(1 − Σ²)，σ 夾到 [0, 1]）；m = 1；么正 S → D = 0；`physics.linear.dilate` 檢查 σ_max 後呼叫 / called by `physics.linear.dilate` after its σ_max check |
-| `fock_amplitudes` | `(U: c128[M,M], s: i64[M], outs: i64[r,M]) -> c128[r]` | EDR（SPEC-ENG-002） | numpy | 1e-12 | ⟨t\|U\|s⟩ = Perm(U[t,s]) / √(Π s! Π t!)（欄 = 輸入模式）；光子數不同 → 0；負佔據 → ValueError |
-| `tableau_h` / `tableau_s` / `tableau_cz` | `(xs: u64[rows,w], zs: u64[rows,w], r: u64[rows], q...) -> None` | EDR（SPEC-ENG-002） | numpy | 完全相同 / exact | Aaronson–Gottesman：H r ^= x z、交換；S r ^= x z、z ^= x；CZ r ^= x_a x_b (z_a ⊕ z_b)、z_a ^= x_b、z_b ^= x_a；`engines.t2.tableau.Tableau` 使用它們；a = b → ValueError |
+| `sellmeier_n` | `(lam_um: f64[k], B: f64[j], C: f64[j]) -> f64[k]` | EDR（SPEC-ENG-002） | numpy, cpp | 1e-12 × max(1, n) | j = 0 → 1；n² ≤ 0 → NaN（呼叫端判斷範圍）；A = 1、D = 0 的 Sellmeier（`physics.materials` 另含 A、D 與 pole 形式）/ n² ≤ 0 → NaN; plain Sellmeier with A = 1, D = 0 |
+| `dilate_lossy` | `(S: c128[m,m]) -> c128[2m,2m]` | EDR（SPEC-ENG-002） | numpy, cpp | 1e-12 | U = [[S, W D W†], [V D V†, −S†]]（SVD，D = √(1 − Σ²)，σ 夾到 [0, 1]）；m = 1；么正 S → D = 0；`physics.linear.dilate` 檢查 σ_max 後呼叫 / called by `physics.linear.dilate` after its σ_max check |
+| `fock_amplitudes` | `(U: c128[M,M], s: i64[M], outs: i64[r,M]) -> c128[r]` | EDR（SPEC-ENG-002） | numpy, cpp | 1e-12 | ⟨t\|U\|s⟩ = Perm(U[t,s]) / √(Π s! Π t!)（欄 = 輸入模式）；光子數不同 → 0；負佔據 → ValueError |
+| `tableau_h` / `tableau_s` / `tableau_cz` | `(xs: u64[rows,w], zs: u64[rows,w], r: u64[rows], q...) -> None` | EDR（SPEC-ENG-002） | numpy, cpp | 完全相同 / exact | Aaronson–Gottesman：H r ^= x z、交換；S r ^= x z、z ^= x；CZ r ^= x_a x_b (z_a ⊕ z_b)、z_a ^= x_b、z_b ^= x_a；`engines.t2.tableau.Tableau` 使用它們；a = b → ValueError |
 
-**[中]** §8.6 的全部 kernel 都有 NumPy 參考與 conformance 向量；`sellmeier_n`、`dilate_lossy`、`fock_amplitudes`、`tableau_*` 目前只有 NumPy 後端（不是效能瓶頸，CP16 bench 報告），C++／Mojo 版本以同一套向量驗證。
-**[EN]** Every §8.6 kernel has a NumPy reference and conformance vectors; `sellmeier_n`, `dilate_lossy`, `fock_amplitudes` and `tableau_*` have only the NumPy backend for now (not bottlenecks per the CP16 bench); C++/Mojo ports are checked against the same vectors.
+**[中]** §8.6 的全部 kernel 都有 NumPy 參考、C++ 實作（`cpp/src/kernels.cpp`）與 conformance 向量；Mojo 版本以同一套向量驗證。
+**[EN]** Every §8.6 kernel has a NumPy reference, a C++ implementation (`cpp/src/kernels.cpp`) and conformance vectors; Mojo ports are checked against the same vectors.

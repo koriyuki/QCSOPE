@@ -138,3 +138,10 @@ def test_spec_qec_011_compile_logical_keeps_compile_model() -> None:
     assert isinstance(prog, LogicalProgram)
     assert prog.model is not None
     assert prog.model.instance_id != rd.instance_id  # 已知模型，不是實體 / the known model
+
+
+def test_spec_api_018_t3_circuit_run_records_backend_qec() -> None:
+    be = t3_backend()
+    res = be.run(_circuit(), 20, seed=1).result()
+    assert res.manifest["compile_options"]["qec"]["d"] == be.qec.d  # type: ignore[union-attr]
+    assert res.manifest["compile_options"]["qec"]["shots"] == SHOTS

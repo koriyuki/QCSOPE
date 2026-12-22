@@ -324,6 +324,10 @@ def build_fusion_network(
         a: int, b: int, kind: FusionKind, rot: Literal["XX_ZZ", "XZ_ZX"], purpose: Any, nodes: tuple[int, ...]
     ) -> int:
         fid = len(fusions)
+        # 只有同一節點兩塊新組件之間的 merge 能重試：edge fusion 的兩邊都已與晶格其他部分糾纏，失敗會
+        # 破壞它們，無法換一塊重來（spec §10.5）/ only merges between fresh pieces of one node can
+        # retry: both sides of an edge fusion are already entangled with the rest of the lattice, so a
+        # failure destroys them and there is no fresh piece to retry with
         r = max(1, int(node_retries.get(nodes[0], 1))) if purpose == "merge" else 1
         fusions.append(FusionSlot(fid, (a, b), kind, rot, r, FUSION_PRIMITIVE[kind], purpose, nodes))
         tab.measure(Pauli.of([(a, "Z"), (b, "Z")]), f"f{fid}z")

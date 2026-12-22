@@ -19,8 +19,10 @@ jobs:
     if: github.event_name == 'workflow_dispatch' || github.event_name == 'schedule' || contains(github.event.head_commit.message, '[bench full]')
     name: full bench ${{ matrix.key }}
     runs-on: ubuntu-latest
-    # GitHub 主機 runner 的上限是 6 小時；最大預算（QEC d = 5）也是 6 小時
-    # GitHub-hosted runners stop at 6 h; the largest budget (QEC d = 5) is 6 h as well
+    # GitHub 主機 runner 的上限是 6 小時，但 Shor-15（T1）的預算是 10 小時：以 --time-limit-s 讓超過上限的
+    # 工作負載只跑可完成的比例並標為外推（報告中註明），不被 runner 中途砍掉
+    # GitHub-hosted runners stop at 6 h but Shor-15 (T1) has a 10 h budget: --time-limit-s runs the
+    # share that fits and reports it as an extrapolation (noted in the report) instead of being killed
     timeout-minutes: 360
     strategy:
       fail-fast: false
@@ -46,7 +48,7 @@ jobs:
       - name: Install (with C++ kernels)
         run: python -m pip install --upgrade pip && pip install -e ".[dev]" && pip install ./cpp
       - name: qcsope bench --mode full --only ${{ matrix.key }}
-        run: qcsope bench --mode full --only ${{ matrix.key }} --out bench-full-${{ matrix.key }}.json
+        run: qcsope bench --mode full --time-limit-s 21600 --only ${{ matrix.key }} --out bench-full-${{ matrix.key }}.json
       - name: Upload report
         if: always()
         uses: actions/upload-artifact@v4

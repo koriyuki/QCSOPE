@@ -315,21 +315,24 @@ class LookupDecoder(Decoder):
 
     def __init__(self) -> None:
         super().__init__()
-        self._tables: dict[int, tuple[NDArray[np.bool_], NDArray[np.int64]]] = {}
+        # 快取保留圖的強參考：只用 id() 當鍵時，圖被回收後位址可能被新圖重用而拿到錯的表 / the cache
+        # keeps a strong reference to the graph: with a bare id() key a collected graph's address could
+        # be reused by a new graph and hit the wrong table
+        self._tables: dict[int, tuple[SyndromeGraph, NDArray[np.bool_], NDArray[np.int64]]] = {}
 
     def _table(self, graph: SyndromeGraph) -> tuple[NDArray[np.bool_], NDArray[np.int64]]:
         key = id(graph)
-        if key not in self._tables:
-            e = graph.n_edges
-            if e > self.max_edges:
-                raise ValueError(
-                    f"LookupDecoder 只支援 E ≤ {self.max_edges} / only for tiny graphs (E = {e})"
-                )
-            subsets = ((np.arange(2**e)[:, None] >> np.arange(e)) & 1).astype(bool)
-            syn = graph.syndrome(subsets)
-            code = (syn.astype(np.int64) << np.arange(graph.n_nodes)).sum(axis=1)
-            self._tables[key] = (subsets, code)
-        return self._tables[key]
+        hit = self._tables.get(key)
+        if hit is not None and hit[0] is graph:
+            return hit[1], hit[2]
+        e = graph.n_edges
+        if e > self.max_edges:
+            raise ValueError(f"LookupDecoder 只支援 E ≤ {self.max_edges} / only for tiny graphs (E = {e})")
+        subsets = ((np.arange(2**e)[:, None] >> np.arange(e)) & 1).astype(bool)
+        syn = graph.syndrome(subsets)
+        code = (syn.astype(np.int64) << np.arange(graph.n_nodes)).sum(axis=1)
+        self._tables[key] = (graph, subsets, code)
+        return subsets, code
 
     def decode(
         self,

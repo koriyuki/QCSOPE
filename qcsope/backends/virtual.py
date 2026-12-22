@@ -219,7 +219,7 @@ class VirtualBackend(QuantumBackend):
         self._model_calibration: tuple[Overlay, ...] = ()
         self._device: Device | None = None
         self._realized: RealizedDevice | None = None
-        self._mods: tuple[str, Any] | None = None
+        self._mods: tuple[tuple[str, int], Any] | None = None
         if device is not None:
             self.configure(device, preset)
 
@@ -446,9 +446,11 @@ class VirtualBackend(QuantumBackend):
         from qcsope.compiler.modules import ModuleInstruments
 
         rd = self.realized
-        key = rd.hash()
+        # 控制量由控制系統的模型反解，含 calibrate() 的結果（spec §12.5）/ controls are inverted with
+        # the control system's model, calibrate() results included
+        key = (rd.hash(), len(self._model_calibration))
         if self._mods is None or self._mods[0] != key:
-            self._mods = (key, ModuleInstruments(rd, known=rd.known(), cache_dir=self.cache_dir))
+            self._mods = (key, ModuleInstruments(rd, known=self.model, cache_dir=self.cache_dir))
         return self._mods[1]
 
     def sampling_mode(self, prog: MBQCProgram, shots: int) -> Literal["direct", "fusions"]:
@@ -492,7 +494,7 @@ class VirtualBackend(QuantumBackend):
             )
         rd = self.realized
         mi = (
-            ModuleInstruments(rd, known=rd.known(), overrides=settings.overrides, cache_dir=self.cache_dir)
+            ModuleInstruments(rd, known=self.model, overrides=settings.overrides, cache_dir=self.cache_dir)
             if settings.overrides
             else self.module_instruments()
         )
@@ -501,7 +503,7 @@ class VirtualBackend(QuantumBackend):
         from qcsope.backends.longrun import run_chunked
 
         res = run_chunked(exe, int(shots), run_seed, mode)
-        out = self.mbqc_result(prog, res, run_seed, shots, mode, t0)
+        out = self.mbqc_result(prog, res, run_seed, shots, mode, t0, mi)
         man = dict(out.manifest)
         man["execution_settings"] = {
             "overrides": {c: dict(v) for c, v in settings.overrides.items()},
@@ -510,7 +512,7 @@ class VirtualBackend(QuantumBackend):
         return Job(dataclasses.replace(out, manifest=man))
 
     def mbqc_result(
-        self, prog: MBQCProgram, res: Any, run_seed: int, shots: int, mode: str, t0: float
+        self, prog: MBQCProgram, res: Any, run_seed: int, shots: int, mode: str, t0: float, mods: Any = None
     ) -> Result:
         """T1 結果 → ``Result``（含 manifest）；續跑（``longrun``）也用它 / T1 result → ``Result`` with
         its manifest; also used by resumable runs."""
@@ -563,9 +565,10 @@ class VirtualBackend(QuantumBackend):
             sq = res.weights_sq or {}
             weights = {k: (float(w), float(sq.get(k, 0.0))) for k, w in res.weights.items()}
         used: dict[str, Any] = {}
-        traces = op_traces(
-            prog, rd, mods=self.module_instruments(), independence_assumptions=ind, instruments=used
-        )
+        # trace 引用實際執行用的 instrument（含 settings 的 overrides）/ traces cite the instruments that
+        # actually ran (settings overrides included)
+        mi = mods if mods is not None else self.module_instruments()
+        traces = op_traces(prog, rd, mods=mi, independence_assumptions=ind, instruments=used)
         return Result(
             decoded,
             run_manifest(manifest),
@@ -709,7 +712,12 @@ class VirtualBackend(QuantumBackend):
         # the compile options actually used: compiled programs carry theirs; circuits use the defaults
         opts = getattr(program, "options", None)
         if opts is None and isinstance(program, QuantumCircuit | LogicalIR):
-            opts = CompileOptions()
+            # T3 後端執行電路時，實際用的是後端的 QEC 選項 / a T3 backend runs circuits with its QEC options
+            opts = (
+                CompileOptions(qec=self.qec or QECOptions())
+                if self.architecture == "photonic" and self.tier == "T3"
+                else CompileOptions()
+            )
         if isinstance(opts, CompileOptions) and not res.manifest.get("compile_options"):
             res = dataclasses.replace(res, manifest={**res.manifest, "compile_options": opts.to_json()})
         return Job(dataclasses.replace(res, origin=origin))

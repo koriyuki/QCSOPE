@@ -679,6 +679,13 @@ class T1Engine:
                 top = max(logs, default=0.0)
                 log_pre = top
                 presurvival = math.exp(top)
+                if not math.isfinite(top):
+                    # 沒有任何軌跡能被預告：全部中止，不讓 −inf − (−inf) = NaN 進入權重 / no trajectory
+                    # can be heralded: all abort, instead of NaN (−inf − −inf) entering the weights
+                    aborts["herald_environment"] = len(envs)
+                    envs = []
+                    logs = []
+                    presurvival = 0.0
                 log_thin = [ls - top for ls in logs]
                 if not condition_on_fusions:
                     keep = [self.rng.random() < math.exp(lt) for lt in log_thin]

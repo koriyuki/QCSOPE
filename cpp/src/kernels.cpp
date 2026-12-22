@@ -542,8 +542,8 @@ CArr fock_amplitudes(const CArr &u_in, const IArr &s_in, const IArr &outs_in) {
   if (u_in.ndim() != 2 || u_in.shape(0) != u_in.shape(1)) throw py::value_error("U must be square");
   const py::ssize_t m = u_in.shape(0);
   if (s_in.size() != m) throw py::value_error("s must have M entries");
-  if (outs_in.size() % (m ? m : 1) != 0) throw py::value_error("outs must be i64[r, M]");
-  const py::ssize_t r = m ? outs_in.size() / m : 0;
+  if (outs_in.ndim() != 2 || outs_in.shape(1) != m) throw py::value_error("outs must be i64[r, M]");
+  const py::ssize_t r = outs_in.shape(0);
   const cd *u = u_in.data();
   const std::int64_t *s = s_in.data(), *outs = outs_in.data();
   std::vector<py::ssize_t> cols;

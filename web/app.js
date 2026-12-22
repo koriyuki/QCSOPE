@@ -59,6 +59,16 @@ async function renderNoise(run) {
   }
   $("#noise-note").textContent = (nb.platform_label ? `⚠ ${nb.platform_label} · ` : "") + `※ ${nb.note}`;
   const groups = Object.keys(nb.contributions);
+  if (nb.method === "sensitivity") {
+    // ∂metric/∂ln(param) 是各自獨立的導數，不會累加成 full → ideal，所以畫成橫向長條而非瀑布圖 /
+    // independent derivatives that do not add up from full to ideal: a bar chart, not a waterfall
+    const d = groups.map((g) => nb.contributions[g].value);
+    plot("chart-waterfall", [{ type: "bar", orientation: "h", y: groups, x: d,
+      marker: { color: d.map((v) => (v >= 0 ? css("--good") : css("--bad"))) },
+      error_x: { type: "data", array: groups.map((g) => nb.contributions[g].std_error), visible: true },
+      hovertemplate: "%{y}: %{x:.4g}<extra></extra>" }],
+      layout(`∂${nb.metric}/∂ln(param)（sensitivity）· 敏感度`, { showlegend: false }));
+  } else {
   const x = ["完整 full", ...groups, "理想 ideal"];
   const base = [0]; const y = [nb.total.value]; const colors = [css("--accent")];
   let level = nb.total.value;
@@ -73,6 +83,7 @@ async function renderNoise(run) {
     error_y: { type: "data", array: errs, visible: true },
     hovertemplate: "%{x}: %{y:.4f}<extra></extra>" }],
     layout(`${nb.metric}（${nb.method}）瀑布圖 · waterfall`, { showlegend: false, xaxis: { tickangle: -40 } }));
+  }
   const acc = nb.accepted || {};
   const ak = Object.keys(acc);
   if (ak.length) {

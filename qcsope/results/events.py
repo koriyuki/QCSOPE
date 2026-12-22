@@ -50,9 +50,17 @@ class EventBatch:
             raise ValueError("no batches")
         offset = 0
         shots, dets, ts, causes = [], [], [], []
+        # 各批的偵測器表可以不同（例如實驗室 FBQC 執行依點擊動態建表），所以取聯集並重新編號 /
+        # tables may differ between batches (e.g. the lab's FBQC runs build theirs from the clicks), so
+        # take the union and re-index
+        table: list[str] = list(batches[0].detector_table)
+        for b in batches[1:]:
+            table += [d for d in b.detector_table if d not in table]
+        col = {d: i for i, d in enumerate(table)}
         for b in batches:
+            remap = np.array([col[d] for d in b.detector_table], dtype=np.int32)
             shots.append(b.shot + offset)
-            dets.append(b.detector)
+            dets.append(remap[b.detector] if b.detector.size else b.detector)
             ts.append(b.t_click_s + offset * b.slot_s)
             causes.append(b.true_cause)
             offset += b.n_shots
@@ -61,7 +69,7 @@ class EventBatch:
             np.concatenate(dets).astype(np.int32),
             np.concatenate(ts),
             np.concatenate(causes).astype(np.int8),
-            batches[0].detector_table,
+            tuple(table),
             offset,
             batches[0].slot_s,
         )

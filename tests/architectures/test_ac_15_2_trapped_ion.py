@@ -152,3 +152,25 @@ def test_ac_15_2_literature_bell_is_imperfect_and_hotter_traps_are_worse() -> No
         f"trapped_ion:{t}" for t in ("spin_dephasing", "motional_heating", "debye_waller", "detection_error")
     } <= effects
     assert res.manifest["populations"]["trap.mean_phonons_final"] > 0.05
+
+
+def test_spec_api_018_l2_required_params_checked_when_model_is_built() -> None:
+    """L2 選填參數缺少時，建立模型就給 PHYS-E001（以前要等模擬中途）；L1 不需要它們。
+    A missing L2-only parameter fails with PHYS-E001 when the model is built; L1 does not need it."""
+    import copy
+
+    from qcsope.errors import PhysicsError
+    from qcsope.hardware import device_from_mapping
+    from qcsope.physics.models import build_component
+
+    doc = copy.deepcopy(load_device(ION)._base_doc)
+    for c in doc["components"]:
+        if c["id"] == "laser":
+            c["design"].pop("light_shift_per_rabi")
+    l2 = device_from_mapping(copy.deepcopy(doc), preset="l2", base_dir=ION.parent).realize(0)
+    with pytest.raises(PhysicsError) as ei:
+        build_component(l2, "laser")
+    assert ei.value.code == "PHYS-E001"
+    assert "light_shift_per_rabi" in str(ei.value)
+    l1 = device_from_mapping(copy.deepcopy(doc), preset="literature_2026", base_dir=ION.parent).realize(0)
+    assert build_component(l1, "laser").fidelity == "L1"

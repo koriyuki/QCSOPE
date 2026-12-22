@@ -39,6 +39,7 @@ the stabilizer algebra, with no geometric rules assumed:
 from __future__ import annotations
 
 import itertools
+import math
 from collections import Counter
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
@@ -698,6 +699,32 @@ class BlockErrorModel:
     single: tuple[float, float]
     groups: tuple[tuple[float, str, float, int, bool], ...] = ()
     joint_long: NDArray[np.float64] | None = None
+    #: 每個群組在 ``Outcome.long`` fusion 上的條件機率（依 ``long_lem`` 的群組；None = 與 ``groups``
+    #: 相同）/ each group's conditional probability on the ``Outcome.long`` fusions (from the
+    #: ``long_lem`` groups; None = as ``groups``).
+    groups_long_conditional: tuple[float, ...] | None = None
+
+    def edge_weights(self, block: LogicalBlock) -> NDArray[np.float64]:
+        """非抹除邊的 log-likelihood 權重 log((1−p)/p)（p = 該結果未抹除時的翻轉率；長程 fusion 用
+        ``joint_long``）/ log-likelihood weights of non-erased edges (``joint_long`` for long fusions)."""
+
+        def flip_rate(j: NDArray[np.float64], color: int) -> float:
+            m = j.sum(axis=1) if color != 1 else j.sum(axis=0)
+            return float(m[FLIP] / max(1e-300, m[0] + m[FLIP]))
+
+        jl = self.joint if self.joint_long is None else self.joint_long
+        out = []
+        for k in block.edge_outcome:
+            o = block.net.outcomes[k]
+            if o.kind == "fusion":
+                p = flip_rate(jl if o.long else self.joint, o.color)
+            elif o.kind == "single":
+                p = self.single[1]
+            else:
+                p = 0.0  # port：虛擬的完美結果 / ports: virtual perfect outcomes
+            p = min(max(p, 1e-12), 0.5 - 1e-12)
+            out.append(math.log((1.0 - p) / p))
+        return np.asarray(out, dtype=np.float64)
 
 
 def block_error_model(lem: object, long_lem: object | None = None) -> BlockErrorModel:
@@ -738,7 +765,17 @@ def block_error_model(lem: object, long_lem: object | None = None) -> BlockError
         # 逐 fusion 的條件機率對 fusion 平均（與 joint 一致）/ per-fusion values averaged like the joint
         c = float(np.mean(g.unit_conditional()))
         groups.append((float(g.p_event), str(g.effect), c, col, g.units is not None))
-    return BlockErrorModel(j, (pe, pf), tuple(groups), j_long)
+    long_c: tuple[float, ...] | None = None
+    if isinstance(long_lem, LatticeErrorModel):
+        # 緩衝較久的光子：同一群組（依原因與效應配對）的條件機率取自 long_lem / photons buffered
+        # longer: each group's conditional probability comes from long_lem (matched by cause/effect)
+        by_key = {
+            (str(g.cause), str(g.effect)): float(np.mean(g.unit_conditional())) for g in long_lem.groups
+        }
+        long_c = tuple(
+            by_key.get((str(g.cause), str(g.effect)), c[2]) for g, c in zip(lem.groups, groups, strict=True)
+        )
+    return BlockErrorModel(j, (pe, pf), tuple(groups), j_long, long_c)
 
 
 def _sample_outcomes(
@@ -783,17 +820,22 @@ def _sample_outcomes(
         flips[:, sg] = (~er) & (rng.random((shots, len(sg))) < pf)
     colors = np.asarray([o.color for o in outs])
     unit_id = np.asarray([o.unit if o.kind == "fusion" else -1 - o.unit for o in outs])
-    for p_event, effect, p_cond, col, by_unit in model.groups:
+    out_long = np.asarray([o.kind == "fusion" and bool(o.long) for o in outs], dtype=bool)
+    long_c = model.groups_long_conditional
+    for gi, (p_event, effect, p_cond, col, by_unit) in enumerate(model.groups):
         fire = rng.random(shots) < p_event
         if not fire.any():
             continue
         sel = np.flatnonzero((colors == col) | (col == -1))
         rows = np.flatnonzero(fire)
+        pc = np.where(out_long[sel], p_cond if long_c is None else long_c[gi], p_cond)
         if by_unit:
             uu, inv = np.unique(unit_id[sel], return_inverse=True)
-            hit = (rng.random((len(rows), len(uu))) < p_cond)[:, inv]
+            pu = np.zeros(len(uu))
+            np.maximum.at(pu, inv, pc)
+            hit = (rng.random((len(rows), len(uu))) < pu[None, :])[:, inv]
         else:
-            hit = rng.random((len(rows), len(sel))) < p_cond
+            hit = rng.random((len(rows), len(sel))) < pc[None, :]
         if effect == "erase":
             erased[np.ix_(rows, sel)] |= hit
         elif effect == "flip":
@@ -820,7 +862,8 @@ def sample_block_channel(
     if not isinstance(decoder, Decoder):
         raise TypeError("decoder must be a Decoder")
     erased, flips = _sample_outcomes(block, model, shots, rng)
-    flipped, _ = decode_batch(decoder, block.graph, flips, erased)
+    # log-likelihood 權重（MWPM 使用；UF 忽略）/ log-likelihood weights (used by MWPM, ignored by UF)
+    flipped, _ = decode_batch(decoder, block.graph, flips, erased, model.edge_weights(block))
     err = block.output_error(flipped)
     labels = ["".join(_PAULIS[int(x)] for x in row) for row in err]
     cnt = Counter(labels)
