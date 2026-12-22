@@ -79,7 +79,7 @@ jobs:
           cache: pip
           cache-dependency-path: pyproject.toml
       - name: Install (AC-00.1)
-        run: python -m pip install --upgrade pip && pip install -e ".[dev,dashboard]"
+        run: python -m pip install --upgrade pip && pip install -e ".[dev,dashboard,reference]"
       - name: Install architecture plug-ins (CP15, AC-15.5)
         run: pip install -e plugins/qcsope-superconducting -e plugins/qcsope-trapped-ion
       - name: Build C++ kernels (CP16, AC-16.1)
