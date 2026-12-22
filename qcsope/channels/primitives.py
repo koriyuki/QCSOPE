@@ -1440,6 +1440,9 @@ class InstrumentFamily:
     #: 各結果在網格上的 Choi 矩陣 [G, d, d]（:meth:`build` 預先計算）/ per-outcome Choi stacks on the
     #: grid, precomputed by :meth:`build`
     chois: Mapping[str, ComplexArray] = field(default_factory=dict, compare=False, repr=False)
+    #: 網格上每個 instrument 都已確認 CP-TNI／TP（:meth:`build`）/ every grid instrument was checked
+    #: CP-TNI/TP by :meth:`build`
+    grid_checked: bool = field(default=False, compare=False, repr=False)
 
     @classmethod
     def build(
@@ -1451,7 +1454,11 @@ class InstrumentFamily:
     ) -> InstrumentFamily:
         """建立 family 並預先計算每個結果的 Choi 堆疊 / build a family with every outcome's Choi stack."""
         chois = {m: np.stack([g.choi(m) for g in grid]) for m in grid[0].outcomes} if grid else {}
-        return cls(axes, grid, interpolation_error, base_env, chois)
+        checked = all(
+            g.tp_error() <= 1e-9 and all(g.max_effect_eigenvalue(m) <= 1 + 1e-9 for m in g.outcomes)
+            for g in grid
+        )
+        return cls(axes, grid, interpolation_error, base_env, chois, checked)
 
     def _choi_stack(self, m: str) -> ComplexArray:
         """各網格點的 Choi 矩陣 [G, d, d] / Choi matrices of every grid point."""
@@ -1485,6 +1492,13 @@ class InstrumentFamily:
             ),
         )
         out = replace(ref, outcomes=outcomes, approximations=steps, probabilities_by_input={})
+        # 權重非負且總和為 1（環境值夾在網格內）且網格已在 build() 檢查過：CP-TNI／TP instrument 的凸組合
+        # 必然也是，不必每次做特徵值檢查；否則完整檢查 / with non-negative weights summing to one (the
+        # environment is clamped to the grid) and a grid checked by build(), a convex combination of
+        # CP-TNI/TP instruments is CP-TNI/TP by construction; otherwise run the full check
+        convex = all(w >= 0.0 for _, w in ws) and abs(math.fsum(w for _, w in ws) - 1.0) <= 1e-12
+        if convex and self.grid_checked:
+            return out
         if out.tp_error() > 1e-9 or any(out.max_effect_eigenvalue(m) > 1 + 1e-9 for m in outcomes):
             raise SimulationError(
                 "SIM-E004",

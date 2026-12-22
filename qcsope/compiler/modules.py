@@ -315,6 +315,9 @@ class ModuleInstruments:
         self._ctrl_res: dict[tuple[str, int, float], float] = {}
         self._xsyn: dict[str, Any] = {}
         self._ff: dict[str, FeedForwardTiming] = {}
+        # 每個 family 最近一次的 (環境樣本, 結果)：同一條軌跡內重複的模組不重算 / the last (environment
+        # sample, result) per family: repeated modules within one trajectory are not recomputed
+        self._at_last: dict[tuple[Any, ...], tuple[EnvironmentSample, Any]] = {}
 
     # -- inventory helpers -------------------------------------------------------------------------
     def module_prefix(self, kind: str, copy: int = 0) -> str:
@@ -368,8 +371,18 @@ class ModuleInstruments:
         if env is not None:
             fam = self.preparation_family(kind)
             if fam is not None:
-                return fam.at(env)
+                return self._at(("prep", kind), fam, env)
         return self._nominal_preparation(kind)
+
+    def _at(self, key: tuple[Any, ...], fam: Any, env: EnvironmentSample) -> Any:
+        """``fam.at(env)``，同一個環境樣本物件（一條軌跡）重複使用上次的結果 / ``fam.at(env)``, reusing the
+        last result for the same environment-sample object (one trajectory)."""
+        last = self._at_last.get(key)
+        if last is not None and last[0] is env:
+            return last[1]
+        out = fam.at(env)
+        self._at_last[key] = (env, out)
+        return out
 
     def preparation_family(self, kind: str) -> PreparationFamily | None:
         """環境過程網格上的製備 family；可忽略的軸（±4σ 端點與名義值之差 ≤ ``ENV_AXIS_TOL``）不展開，
@@ -582,7 +595,7 @@ class ModuleInstruments:
         environment process acting on the fusion module's components (§9.6), else nominal."""
         fam = self.fusion_family(kind) if env is not None else None
         if fam is not None:
-            return fam.at(env)
+            return self._at(("fusion", kind), fam, env)
         if kind not in self._fus:
             prim = self.inv.fusion[kind][0]
             self._fus[kind] = _shared(
@@ -833,7 +846,7 @@ class ModuleInstruments:
             )
             self._fam[key] = replace(tf, interpolation_error=err)
         tfam: InstrumentFamily = self._fam[key]
-        return tfam.at(env)
+        return self._at(("meas", *key), tfam, env)
 
     def rotation(self, kind: str, angle: float, copy: int = 0) -> Instrument:
         """量測模組的靜態旋轉 ``dr_rotate``（spec §9.4）：與 :meth:`measurement` 同樣的控制量，但光子停在
