@@ -24,7 +24,7 @@ import itertools
 import math
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field, replace
-from typing import Any
+from typing import Any, Protocol, TypeVar, cast
 
 import numpy as np
 
@@ -103,6 +103,16 @@ def _prep_family(
     base: EnvironmentSample,
 ) -> PreparationFamily:
     return PreparationFamily(axes, grid, err, base)
+
+
+_T = TypeVar("_T")
+_T_co = TypeVar("_T_co", covariant=True)
+
+
+class _Evaluable(Protocol[_T_co]):
+    """有 ``at(env)`` 的環境 family / an environment family with ``at(env)``."""
+
+    def at(self, env: EnvironmentSample) -> _T_co: ...
 
 
 @dataclass(frozen=True, slots=True)
@@ -374,12 +384,12 @@ class ModuleInstruments:
                 return self._at(("prep", kind), fam, env)
         return self._nominal_preparation(kind)
 
-    def _at(self, key: tuple[Any, ...], fam: Any, env: EnvironmentSample) -> Any:
+    def _at(self, key: tuple[Any, ...], fam: _Evaluable[_T], env: EnvironmentSample) -> _T:
         """``fam.at(env)``，同一個環境樣本物件（一條軌跡）重複使用上次的結果 / ``fam.at(env)``, reusing the
         last result for the same environment-sample object (one trajectory)."""
         last = self._at_last.get(key)
         if last is not None and last[0] is env:
-            return last[1]
+            return cast(_T, last[1])
         out = fam.at(env)
         self._at_last[key] = (env, out)
         return out
