@@ -636,7 +636,7 @@ def _injection_error(
     + the GHZ-3 qubit Pauli rates."""
     kind = next((k for k in ("mx_eo", "mx_static") if k in mi.inv.measurement), None)
     if kind is None:
-        return min(0.5, sum(prep_pauli)), 1.0, None
+        return min(0.5, max(0.0, sum(prep_pauli))), 1.0, None
     rot = mi.rotation(kind, math.pi / 4)
     wrong, erased = [], []
     for s in (0, 1):
@@ -649,7 +649,10 @@ def _injection_error(
         wrong.append(float(out[1 - s]) / max(p_ok, 1e-300))
         erased.append(1.0 - p_ok)
     attempts = 1.0 / max(1e-12, 1.0 - float(np.mean(erased)))
-    return min(0.5, float(np.mean(wrong)) + float(sum(prep_pauli))), attempts, rot
+    # 數值萃取的 Pauli 機率可能有 ~1e-17 的負值；機率夾到 [0, 0.5] / numerically extracted Pauli
+    # probabilities can be ~1e-17 negative; clamp the probability to [0, 0.5]
+    p = float(np.mean(wrong)) + float(sum(prep_pauli))
+    return min(0.5, max(0.0, p)), attempts, rot
 
 
 def _trace(
