@@ -192,7 +192,11 @@ def _ports_from(rd: RealizedDevice, port: str) -> list[str]:
     return [c.dst.split(".", 1)[0] for c in rd.device.connections if c.src == port]
 
 
-def build_system(rd: RealizedDevice, env: EnvironmentSample | None = None) -> TransmonSystem:
+def build_system(
+    rd: RealizedDevice,
+    env: EnvironmentSample | None = None,
+    overrides: Mapping[str, Mapping[str, float]] | None = None,
+) -> TransmonSystem:
     """由裝置與環境樣本建立系統模型 / build the system model from a device and an environment sample.
 
     ``env`` 為 None 時用裝置環境的名義值 / ``env`` None means the device environment's nominal values.
@@ -206,19 +210,25 @@ def build_system(rd: RealizedDevice, env: EnvironmentSample | None = None) -> Tr
             continue
         model = build_component(rd, cid)
         assert isinstance(model, Transmon)
-        p = component_params(rd, cid)
+        p = component_params(rd, cid, overrides=overrides)
         g1, gphi = model.rates(p)
         flux = _ports_to(rd, f"{cid}.flux")
         ctrl = _ports_to(rd, f"{cid}.drive")
         res = [r for r in _ports_from(rd, f"{cid}.readout") if comps[r].type == "readout_resonator"]
-        max_flux = float(component_params(rd, flux[0])["max_flux"].value_si) if flux else 0.0
-        max_rabi = float(component_params(rd, ctrl[0])["max_rabi_frequency"].value_si) if ctrl else 0.0
+        max_flux = (
+            float(component_params(rd, flux[0], overrides=overrides)["max_flux"].value_si) if flux else 0.0
+        )
+        max_rabi = (
+            float(component_params(rd, ctrl[0], overrides=overrides)["max_rabi_frequency"].value_si)
+            if ctrl
+            else 0.0
+        )
         t1 = 1.0 / g1 if g1 > 0 else math.inf
         assign = (0.0, 0.0)
         if res:
             rm = build_component(rd, res[0])
             assert isinstance(rm, ReadoutResonator)
-            assign = rm.assignment(component_params(rd, res[0]), t1)
+            assign = rm.assignment(component_params(rd, res[0], overrides=overrides), t1)
         qubits.append(
             QubitInfo(
                 cid,
@@ -247,7 +257,7 @@ def build_system(rd: RealizedDevice, env: EnvironmentSample | None = None) -> Tr
             continue
         cm = build_component(rd, cid)
         assert isinstance(cm, TunableCoupler)
-        cp = component_params(rd, cid)
+        cp = component_params(rd, cid, overrides=overrides)
         design = comp.layer("design")
         i, j = sys_.index(str(design["qubit_a"].text)), sys_.index(str(design["qubit_b"].text))
         couplers.append(
@@ -383,10 +393,15 @@ def propagator(system: TransmonSystem, pulses: Sequence[Pulse], t0: float, t1: f
     return evolve_unitary(steps(system, pulses, t0, t1), system.dim)
 
 
-def pair_hamiltonian(rd: RealizedDevice, env: EnvironmentSample | None = None) -> TransmonSystem:
+def pair_hamiltonian(
+    rd: RealizedDevice,
+    env: EnvironmentSample | None = None,
+    overrides: Mapping[str, Mapping[str, float]] | None = None,
+) -> TransmonSystem:
     """``qcsope.physics_models`` entry point：裝置在環境樣本下的 transmon 系統模型。
 
     The device's transmon system model under an environment sample (the compiler and the channel
-    extractor both obtain the system through this entry point).
+    extractor both obtain the system through this entry point). ``overrides`` are the per-run parameter
+    overrides of the plug-in override channel (spec §5.5).
     """
-    return build_system(rd, env)
+    return build_system(rd, env, overrides)

@@ -44,6 +44,7 @@ def test_ac_15_5_plugin_suite(arch: str) -> None:
         "probabilities",
         "ideal",
         "imperfect",
+        "overrides",  # plugin override 通道（spec §5.5）/ plug-in override channel
     }
 
 
