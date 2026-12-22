@@ -45,7 +45,7 @@ from qcsope.compiler.layout import _DETECTOR_TYPES as DETECTOR_TYPES
 from qcsope.compiler.layout import _SOURCE_TYPES
 from qcsope.compiler.synthesis import synthesize_eo_pm, synthesize_mzi
 from qcsope.errors import CompileError, PhysicsError
-from qcsope.hardware import RealizedDevice
+from qcsope.hardware import RealizedDevice, RuntimeState
 from qcsope.jsontypes import JSONObject
 from qcsope.physics import NOMINAL_ENVIRONMENT, EnvironmentSample, build_component, component_params
 from qcsope.physics.base import ModeTransfer
@@ -288,9 +288,13 @@ class ModuleInstruments:
         env_points: int = 5,
         overrides: Mapping[str, Mapping[str, float]] | None = None,
         cache_dir: CacheDir = None,
+        held_controls: Mapping[str, float] | None = None,
     ) -> None:
         self.rd = rd
         self.cache_dir = cache_dir
+        # 其他模組加熱器的控制量（跨模組熱串擾，§7.4）；None = 各模組停在角度 0 的偏壓
+        # other modules' heater settings (cross-module thermal crosstalk); None = each at its angle-0 bias
+        self.held_controls = None if held_controls is None else dict(held_controls)
         if int(env_points) < 2:
             # 環境 family 需要至少 2 個格點才能內插並估內插誤差 / an environment family needs at least
             # two grid points to interpolate and estimate the interpolation error
@@ -745,10 +749,11 @@ class ModuleInstruments:
     def _extract(self, kind: str, copy: int, angle: float, env: EnvironmentSample) -> Instrument:
         prefix = self.module_prefix(kind, copy)
         ports, dets = self._ports(kind, prefix)
-        rt = self.rd.device.runtime_state()
+        rt = self._held_runtime(prefix)
         for k, v in self.controls(kind, angle, copy).items():
             rt.set(k, v, 0.0)
-        # 熱串擾（§7.4、§7.16）：此模組加熱器造成的鄰近溫升 / thermal crosstalk from this module's heaters
+        # 熱串擾（§7.4、§7.16）：此模組與其他模組加熱器造成的溫升 / thermal crosstalk from this
+        # module's heaters and from the other modules' held heaters
         env = with_crosstalk(self.rd, rt, env)
         return extract_measurement(
             self.rd,
@@ -760,6 +765,37 @@ class ModuleInstruments:
             overrides=self.overrides or None,
             cache_dir=self.cache_dir,
         )
+
+    def _held_runtime(self, prefix: str) -> RuntimeState:
+        """萃取 ``prefix`` 模組時的裝置 runtime：其他模組的加熱器維持通電（跨模組熱串擾，spec §7.4、
+        §7.16）。Device runtime used when extracting module ``prefix``: the other modules' heaters stay
+        powered (cross-module thermal crosstalk).
+
+        給了 ``held_controls`` 就用它；否則只對 ``thermal`` 區塊列為加熱器的模組，取其角度 0 的控制量
+        （``mx_static`` 的 MZI 內部加熱功率與角度無關；相移器取角度 0 是近似）。
+        Uses ``held_controls`` when given; otherwise each module that owns a ``thermal`` heater is held
+        at its angle-0 controls (the ``mx_static`` MZI heater power does not depend on the angle; the
+        angle-0 shifter setting is an approximation).
+        """
+        rt = self.rd.device.runtime_state()
+        links = self.rd.crosstalk_links()
+        if not links:
+            return rt
+        if self.held_controls is not None:
+            for k, v in self.held_controls.items():
+                if not k.startswith(f"{prefix}_"):
+                    rt.set(k, v, 0.0)
+            return rt
+        heated = {ln.heater.split(".")[0] for ln in links}
+        seen = {prefix}
+        for kind, (mods, _n) in sorted(self.inv.measurement.items()):
+            for copy, other in enumerate(mods):
+                if other in seen or not any(h.startswith(f"{other}_") for h in heated):
+                    continue
+                seen.add(other)
+                for k, v in self.controls(kind, 0.0, copy).items():
+                    rt.set(k, v, 0.0)
+        return rt
 
     def _temperature_dependent(self, kind: str, copy: int) -> bool:
         if kind == "mz":
@@ -813,7 +849,7 @@ class ModuleInstruments:
         if key not in self._meas:
             prefix = self.module_prefix(kind, copy)
             ports, _ = self._ports(kind, prefix)
-            rt = self.rd.device.runtime_state()
+            rt = self._held_runtime(prefix)
             for k, v in self.controls(kind, a, copy).items():
                 rt.set(k, v, 0.0)
             env = with_crosstalk(self.rd, rt, self._env_nominal)

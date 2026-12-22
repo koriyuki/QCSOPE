@@ -79,6 +79,56 @@ def test_spec_env_009_crosstalk_reaches_standalone_shifter_and_measurement() -> 
     assert p1["erased"] == pytest.approx(p0["erased"], abs=1e-12)  # 損耗不變 / loss unchanged
 
 
+def _cross(doc: dict[str, Any]) -> None:
+    # 另一個模組（mxt1）的 MZI 加熱器 → mxt0 的相移器 / another module's heater → mxt0's shifter
+    doc["thermal"] = {
+        "crosstalk": [
+            {"heater": "mxt1_mzi.internal_phase", "target": "mxt0_ps", "r_th": {"value": R_TH, "unit": "K/W"}}
+        ]
+    }
+
+
+def test_spec_env_009_crosstalk_from_another_module() -> None:
+    """跨模組熱串擾：萃取 mxt0 時，mxt1 的 MZI 加熱器維持在 X 基底偏壓並加熱 mxt0 的相移器。
+    Cross-module crosstalk: while mxt0 is extracted, mxt1's MZI heater stays at its X-basis bias and
+    heats mxt0's shifter."""
+    base = p2_device("ideal", overrides=L2)
+    hot = p2_device("ideal", edit=_cross, overrides=L2)
+    mi = ModuleInstruments(hot)
+    power = mi.controls("mx_static", 0.0, 1)["mxt1_mzi.internal_phase.power"]
+    assert power > 1e-3
+    rt = mi._held_runtime("mxt0")
+    assert rt.get("mxt1_mzi.internal_phase.power") == pytest.approx(power, rel=1e-12)
+    env = with_crosstalk(hot, rt, mi._env_nominal)
+    assert float(np.ravel(env.values["mxt0_ps.crosstalk_delta_T"])[0]) == pytest.approx(
+        R_TH * power, rel=1e-9
+    )
+    # mxt1 的 X 基底功率（約 4 mW）比 mxt0 的小，溫升 ≈ 2.4 K：P(1) 小幅上升 / mxt1's X-basis power
+    # is small (≈ 4 mW), so the rise is ≈ 2.4 K and P(1) goes up slightly
+    p0, p1 = _probs(base), _probs(hot)
+    assert p0["1"] < 0.03
+    assert p1["1"] - p0["1"] > 1e-3
+    # mxt1 自己不受影響（串擾單向）/ mxt1 itself is not a target
+    plus = np.array([1.0, 1.0]) / np.sqrt(2.0)
+    own = ModuleInstruments(hot).measurement("mx_static", 0.0, copy=1)
+    p_own = sum(float(np.linalg.norm(K.reshape(K.shape[0], -1) @ plus) ** 2) for K in own.outcomes["1"])
+    assert p_own < 0.03
+    # 明確給定其他模組的控制量（例如排程已知）：加熱器關掉就沒有串擾 / explicit held controls
+    cold = ModuleInstruments(hot, held_controls={"mxt1_mzi.internal_phase.power": 0.0})
+    inst = cold.measurement("mx_static", 0.0)
+    p_cold = sum(float(np.linalg.norm(K.reshape(K.shape[0], -1) @ plus) ** 2) for K in inst.outcomes["1"])
+    assert p_cold == pytest.approx(p0["1"], abs=1e-9)
+    # 同樣的溫升不論來自哪個模組，結果相同 / the same temperature rise gives the same result whichever
+    # module it comes from
+    own_power = mi.controls("mx_static", 0.0, 0)["mxt0_mzi.internal_phase.power"]
+    same = _probs(p2_device("ideal", edit=_thermal("mxt0_ps"), overrides=L2))
+    held = ModuleInstruments(hot, held_controls={"mxt1_mzi.internal_phase.power": own_power})
+    inst = held.measurement("mx_static", 0.0)
+    p_held = sum(float(np.linalg.norm(K.reshape(K.shape[0], -1) @ plus) ** 2) for K in inst.outcomes["1"])
+    assert same["1"] > 0.10
+    assert p_held == pytest.approx(same["1"], rel=1e-9)
+
+
 def test_spec_env_009_crosstalk_target_must_exist() -> None:
     rd = p2_device("ideal", edit=_thermal("no_such_ps"), overrides=L2)
     with pytest.raises(QHDLError) as exc:
