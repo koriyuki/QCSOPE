@@ -40,6 +40,7 @@ import numpy as np
 from numpy.typing import NDArray
 
 from qcsope.channels.primitives import PreparationInstrument, twirl_to_pauli_erasure
+from qcsope.engines.t2.frame import FrameSimulator
 from qcsope.provenance.trace import ApproximationStep
 
 if TYPE_CHECKING:
@@ -693,38 +694,28 @@ class LatticeErrorModel:
         lat = self.lattice
         ep = lat.primal.n_edges
         e_tot = ep + lat.dual.n_edges
+        # 每條邊是 T2 frame 模擬器的一個 qubit；X 分量 = 翻轉、erasure 遮罩 = 抹除（被抹除的邊帶均勻
+        # 隨機的 Pauli，所以翻轉機率 1/2）。相關錯誤群組由 frame 模擬器逐群組抽樣（spec §14.2）。
+        # Each edge is one qubit of the T2 frame simulator: the X component is the flip and the erasure
+        # mask the erasure (erased edges carry a uniformly random Pauli, so they flip with prob. 1/2).
+        # Correlated groups are sampled group by group by the frame simulator (spec §14.2).
+        sim = FrameSimulator(e_tot, shots)
+        edges = np.arange(e_tot, dtype=np.int64)
         if self.iid:
             pe, pf = self.marginals()
-            erased = rng.random((shots, e_tot)) < pe
-            flips = rng.random((shots, e_tot)) < pf
+            sim.inject(edges, np.stack([pf, np.zeros(e_tot), np.zeros(e_tot), pe], axis=1), rng)
         else:
             f = self.joint.shape[0]
-            cdf = np.cumsum(self.joint.reshape(f, 9), axis=1)
-            cdf[:, -1] = 1.0
-            u = rng.random((shots, f, 1))
-            cat = (u > cdf[None, :, :]).sum(axis=2)  # [shots, F]
-            sa, sb = cat // 3, cat % 3
-            st = np.concatenate([sa[:, lat.primal_fusion], sb[:, lat.dual_fusion]], axis=1)
-            erased = st == ERASE
-            flips = st == FLIP
+            qa = np.full(f, -1, dtype=np.int64)
+            qb = np.full(f, -1, dtype=np.int64)
+            qa[lat.primal_fusion] = np.arange(ep)
+            qb[lat.dual_fusion] = ep + np.arange(lat.dual.n_edges)
+            sim.inject_joint(qa, qb, self.joint, rng)
             for g in self.groups:
-                fire = rng.random(shots) < g.p_event
-                if not fire.any():
-                    continue
-                uid, nu = g.unit_ids()
-                hit_u = rng.random((int(fire.sum()), nu)) < g.unit_conditional()[None, :]
-                hit = hit_u[:, uid]
-                rows = np.flatnonzero(fire)
-                if g.effect == "erase":
-                    erased[np.ix_(rows, g.edges)] |= hit
-                elif g.effect == "flip":
-                    flips[np.ix_(rows, g.edges)] ^= hit
-                else:
-                    which = (rng.random(hit_u.shape) < 0.5)[:, uid]
-                    erased[np.ix_(rows, g.edges)] |= hit & which
-                    flips[np.ix_(rows, g.edges)] ^= hit & ~which
-        rnd = rng.random((shots, e_tot)) < 0.5
-        flips = np.where(erased, rnd, flips)
+                uid, _ = g.unit_ids()
+                sim.inject_group(np.asarray(g.edges), g.p_event, uid, g.unit_conditional(), g.effect, rng)
+        erased = sim.erased_mask(edges).T
+        flips = sim.measure(edges, "Z").T
         return erased[:, :ep], flips[:, :ep], erased[:, ep:], flips[:, ep:]
 
 

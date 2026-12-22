@@ -62,9 +62,11 @@ __all__ = [
     "fusion_network",
     "hadamard_block",
     "identity_block",
+    "measure_block",
     "nearest_links",
     "phase_block",
     "sample_block_channel",
+    "sample_block_readout",
 ]
 
 Vertex = tuple[int, int, int]
@@ -551,6 +553,35 @@ def identity_block(d: int, layers: int | None = None) -> LogicalBlock:
     return build_block("identity", d, net, ("in",), ("out",), t)
 
 
+def measure_block(d: int, basis: str = "Z", layers: int = 1) -> LogicalBlock:
+    """邏輯量測：d × d patch 從輸入 port 走 ``layers`` 層後以時間方向的開放邊界結束（最後一層的 qubit
+    逐一單 qubit 量測，保留 ``basis`` 對應的顏色）；唯一的 membrane 就是被量測的邏輯算符，其值由實際
+    結果讀出，解碼後的翻轉就是讀出錯誤。d < 3 時層數至少 3（單位立方體視窗）。
+    Logical measurement: a d × d patch from the input port through ``layers`` layers, ended by a
+    time-like open boundary (the last layer's qubits measured one by one, keeping the colour of
+    ``basis``); its single membrane is the measured logical operator, read from real outcomes, and a
+    flip after decoding is a readout error. For d < 3 at least 3 layers (the unit-cube window).
+    """
+    if basis not in ("X", "Z"):
+        raise ValueError("basis must be 'X' or 'Z'")
+    t = max(1, layers) if d >= 3 else max(3, layers)
+    color = 0 if basis == "X" else 1  # X̄ = 顏色 0 的 membrane / X̄ is the colour-0 membrane
+    verts = [(x, y, z) for x in range(t) for y in range(d) for z in range(d)]
+
+    def rule(v: Vertex, i: int) -> tuple[str, object]:
+        if i == 3:
+            return ("port", "in")
+        if i == 0:
+            return ("keep", color)
+        return _standard_faces(v, i)
+
+    net = fusion_network(verts, nearest_links(verts), rule)
+    blk = build_block(f"measure_{basis.lower()}", d, net, ("in",), (), t)
+    if [c.get("in") for c in blk.correlators] != [basis]:
+        raise RuntimeError(f"measure block reads {blk.correlators}, expected {basis}")
+    return blk
+
+
 def cnot_block(d: int) -> LogicalBlock:
     """Lattice-surgery CNOT（控制 C、目標 T、輔助 A；2d 層）/ lattice-surgery CNOT over 2d layers.
 
@@ -846,6 +877,27 @@ def _sample_outcomes(
             flips[np.ix_(rows, sel)] ^= hit & ~which
     flips = np.where(erased, rng.random((shots, e)) < 0.5, flips)
     return erased, flips
+
+
+def sample_block_readout(
+    block: LogicalBlock,
+    model: BlockErrorModel,
+    decoder: object,
+    shots: int,
+    rng: np.random.Generator,
+) -> tuple[float, int]:
+    """量測區塊（無輸出 port）：抽樣、解碼，回傳被量測的邏輯值翻轉的機率與 shot 數 / for a measurement
+    block (no outputs): sample, decode and return the probability that the measured logical value
+    flips."""
+    from qcsope.qec.decoders import Decoder, decode_batch
+
+    if not isinstance(decoder, Decoder):
+        raise TypeError("decoder must be a Decoder")
+    if block.outputs or len(block.correlators) != 1:
+        raise ValueError("a readout block has no outputs and one membrane / 讀出區塊須無輸出、一個 membrane")
+    erased, flips = _sample_outcomes(block, model, shots, rng)
+    flipped, _ = decode_batch(decoder, block.graph, flips, erased, model.edge_weights(block))
+    return float(np.asarray(flipped)[:, 0].mean()), shots
 
 
 def sample_block_channel(

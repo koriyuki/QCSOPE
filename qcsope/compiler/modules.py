@@ -27,7 +27,7 @@ from typing import Any
 
 import numpy as np
 
-from qcsope.channels.extraction import CacheDir, Instrument, extract_measurement
+from qcsope.channels.extraction import CacheDir, Instrument, extract_measurement, extract_rotation
 from qcsope.channels.generators import resource_state
 from qcsope.channels.primitives import (
     P1_PRIMITIVES,
@@ -634,6 +634,36 @@ class ModuleInstruments:
             self._fam[key] = replace(tf, interpolation_error=err)
         tfam: InstrumentFamily = self._fam[key]
         return tfam.at(env)
+
+    def rotation(self, kind: str, angle: float, copy: int = 0) -> Instrument:
+        """量測模組的靜態旋轉 ``dr_rotate``（spec §9.4）：與 :meth:`measurement` 同樣的控制量，但光子停在
+        MZI 的兩個輸出軌（不偵測）；把 (|0⟩ + e^{iθ}|1⟩)/√2 轉到 |0⟩。用於 magic state 注入。
+        The static rotation ``dr_rotate`` of a measurement module: the same controls as
+        :meth:`measurement`, but the photon stays in the MZI's two output rails (no detection); it
+        maps (|0⟩ + e^{iθ}|1⟩)/√2 to |0⟩. Used for magic-state injection.
+        """
+        if kind not in ("mx_static", "mx_eo"):
+            raise ValueError(f"no static rotation in a {kind!r} module / 此模組沒有靜態旋轉")
+        a = round(float(angle) % (2 * math.pi), 12)
+        key = (f"rot:{kind}", copy, a)
+        if key not in self._meas:
+            prefix = self.module_prefix(kind, copy)
+            ports, _ = self._ports(kind, prefix)
+            rt = self.rd.device.runtime_state()
+            for k, v in self.controls(kind, a, copy).items():
+                rt.set(k, v, 0.0)
+            env = with_crosstalk(self.rd, rt, self._env_nominal)
+            self._meas[key] = extract_rotation(
+                self.rd,
+                ports,
+                (f"{prefix}_mzi.out0", f"{prefix}_mzi.out1"),
+                rt,
+                env,
+                self.wavelength_m,
+                overrides=self.overrides or None,
+                cache_dir=self.cache_dir,
+            )
+        return self._meas[key]
 
     # -- passive transmissions and latencies ----------------------------------------------------------
     def switch_transmission(self) -> float:

@@ -149,6 +149,91 @@ class FrameSimulator:
         np.bitwise_xor.at(self.fx, qubits, pack_bits(np.asarray(x, dtype=bool)))
         np.bitwise_xor.at(self.fz, qubits, pack_bits(np.asarray(z, dtype=bool)))
 
+    def erase_mask(self, qubits: np.ndarray, mask: np.ndarray, rng: np.random.Generator) -> None:
+        """抹除給定的 (qubit, shot)：設定 erasure 遮罩並套用均勻隨機的 Pauli（與 :meth:`inject_erasure`
+        相同的語意，但事件由呼叫端決定）。
+        Erase the given (qubit, shot) entries: set the mask and apply a uniformly random Pauli (the
+        semantics of :meth:`inject_erasure`, with the events chosen by the caller).
+
+        Args:
+            qubits: int64[k]（可重複）/ int64[k] (may repeat).
+            mask: bool[k, shots].
+        """
+        qubits = np.asarray(qubits, dtype=np.int64).reshape(-1)
+        m = np.asarray(mask, dtype=bool).reshape(qubits.size, self.shots)
+        if not m.any():
+            return
+        words = pack_bits(m)
+        np.bitwise_or.at(self.erased, qubits, words)
+        np.bitwise_xor.at(self.fx, qubits, pack_bits(m & (rng.random(m.shape) < 0.5)))
+        np.bitwise_xor.at(self.fz, qubits, pack_bits(m & (rng.random(m.shape) < 0.5)))
+
+    def inject_joint(
+        self, qa: np.ndarray, qb: np.ndarray, joint: np.ndarray, rng: np.random.Generator
+    ) -> None:
+        """成對的相關錯誤（例如一個 fusion 的 primal 與 dual 邊）：第 k 對每個 shot 由 ``joint[k]``
+        （3×3，結果 0 = 無、1 = X、2 = erasure）抽一個聯合結果，套到 qubit ``qa[k]``、``qb[k]``；
+        −1 表示該側沒有 qubit。
+        Correlated pair errors (e.g. the primal and dual edge of one fusion): pair k draws one joint
+        outcome per shot from ``joint[k]`` (3×3; 0 = none, 1 = X, 2 = erasure) and applies it to qubits
+        ``qa[k]`` and ``qb[k]``; −1 means no qubit on that side.
+        """
+        qa = np.asarray(qa, dtype=np.int64).reshape(-1)
+        qb = np.asarray(qb, dtype=np.int64).reshape(-1)
+        k = qa.size
+        cdf = np.cumsum(np.asarray(joint, dtype=float).reshape(k, 9), axis=1)
+        cdf[:, -1] = 1.0
+        u = rng.random((self.shots, k, 1))
+        cat = (u > cdf[None, :, :]).sum(axis=2)  # [shots, k]
+        for q, side in ((qa, cat // 3), (qb, cat % 3)):
+            sel = q >= 0
+            if not sel.any():
+                continue
+            st = side[:, sel].T  # [m, shots]
+            self.inject_pauli_mask(q[sel], st == 1, np.zeros(st.shape, dtype=bool))
+            self.erase_mask(q[sel], st == 2, rng)
+
+    def inject_group(
+        self,
+        qubits: np.ndarray,
+        p_event: float,
+        unit_of: np.ndarray,
+        p_unit: np.ndarray,
+        effect: str,
+        rng: np.random.Generator,
+    ) -> None:
+        """共同原因的相關錯誤群組（spec §14.2 ``CorrelatedErrorGroup``）：每個 shot 以 ``p_event`` 觸發，
+        觸發時單元 u 以 ``p_unit[u]`` 被擊中，擊中單元的所有 qubit 一起受 ``effect``（``erase``、
+        ``flip`` = X，或 ``erase_or_flip`` 各 ½）。
+        A shared-cause correlated group (spec §14.2): fires per shot with ``p_event``; when it fires,
+        unit u is hit with ``p_unit[u]`` and every qubit of a hit unit takes ``effect``.
+
+        Args:
+            qubits: int64[k]；unit_of: 每個 qubit 的單元 int64[k] / each qubit's unit.
+        """
+        qubits = np.asarray(qubits, dtype=np.int64).reshape(-1)
+        unit_of = np.asarray(unit_of, dtype=np.int64).reshape(-1)
+        pu = np.asarray(p_unit, dtype=float).reshape(-1)
+        fire = rng.random(self.shots) < p_event
+        if not fire.any():
+            return
+        rows = np.flatnonzero(fire)
+        hit_u = rng.random((rows.size, pu.size)) < pu[None, :]
+        full = np.zeros((qubits.size, self.shots), dtype=bool)
+        full[:, rows] = hit_u[:, unit_of].T
+        none = np.zeros(full.shape, dtype=bool)
+        if effect == "erase":
+            self.erase_mask(qubits, full, rng)
+        elif effect == "flip":
+            self.inject_pauli_mask(qubits, full, none)
+        elif effect == "erase_or_flip":
+            which = np.zeros(full.shape, dtype=bool)
+            which[:, rows] = (rng.random(hit_u.shape) < 0.5)[:, unit_of].T
+            self.erase_mask(qubits, full & which, rng)
+            self.inject_pauli_mask(qubits, full & ~which, none)
+        else:
+            raise ValueError(f"unknown group effect {effect!r} / 未知的群組效應")
+
     # -- measurement ---------------------------------------------------------------------------
     def measure(
         self, qubits: np.ndarray, basis: np.ndarray | str = "Z", rng: np.random.Generator | None = None

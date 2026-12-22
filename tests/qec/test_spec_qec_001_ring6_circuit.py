@@ -2,10 +2,10 @@
 
 d = 2、3 的週期 6-ring fusion 網路以 T2 完整模擬（ring 製備 → Pauli → CZ → 光子遺失 → XX/ZZ fusion）；
 邏輯錯誤率與 ``build_fbqc_lattice(d, d, "ring6")`` 上的 syndrome 圖模型在 3σ 內一致；完整 tableau
-shot 與 frame 模擬也在 3σ 內一致；無雜訊時每個 FCC 檢查節點的實際結果奇偶為定值（網路 → 圖的對應）。
+shot 與 frame 模擬在 d = 2、3 都在 3σ 內一致；無雜訊時每個 FCC 檢查節點的實際結果奇偶為定值（網路 → 圖的對應）。
 The periodic 6-ring fusion network at d = 2, 3 is simulated explicitly with T2; its logical error rate
-agrees with the syndrome-graph model on the ``ring6`` lattice within 3σ, full tableau shots agree with
-the frame simulation, and in the noiseless network every FCC check parity of the raw outcomes is
+agrees with the syndrome-graph model on the ``ring6`` lattice within 3σ, full noisy tableau shots agree
+with the frame simulation at d = 2 and 3, and in the noiseless network every FCC check parity of the raw outcomes is
 deterministic (the network → graph mapping).
 """
 
@@ -77,10 +77,18 @@ def test_spec_qec_001_circuit_vs_syndrome_model(d: int) -> None:
     assert abs(pc - pm) < 3 * np.hypot(sc, sm), (pc, pm)
 
 
-def test_spec_qec_001_tableau_vs_frame() -> None:
-    """完整 tableau shot（每個 shot 隨機結果）與 frame 模擬的邏輯錯誤率一致 / full tableau shots."""
-    net = ring6_network(2)
-    rng = np.random.default_rng(21)
-    pt, st = _p_logical(net, ring6_tableau_samples(net, *NOISE, 300, rng))
-    pf, sf = _p_logical(net, ring6_frame_samples(net, *NOISE, 3000, rng))
+@pytest.mark.parametrize(
+    ("d", "tableau_shots", "seed"),
+    [(2, 300, 21), pytest.param(3, 400, 31, marks=pytest.mark.slow)],
+)
+def test_spec_qec_001_tableau_vs_frame(d: int, tableau_shots: int, seed: int) -> None:
+    """完整含噪 tableau shot（每個 shot 隨機結果）與 frame 模擬的邏輯錯誤率一致；d = 3 約 60 s
+    （每 shot 0.15 s），標為 slow / full noisy tableau shots agree with the frame simulation; d = 3
+    takes about 60 s, so it is marked slow."""
+    net = ring6_network(d)
+    rng = np.random.default_rng(seed)
+    pt, st = _p_logical(net, ring6_tableau_samples(net, *NOISE, tableau_shots, rng))
+    pf, sf = _p_logical(net, ring6_frame_samples(net, *NOISE, 5000, rng))
+    assert pt > 0.0  # 有雜訊效應 / noise is visible
+    assert pf > 0.0
     assert abs(pt - pf) < 3 * np.hypot(st, sf), (pt, pf)

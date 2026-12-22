@@ -157,7 +157,8 @@ def run_t3(
     low, origin = lowered(ir, clifford_t)
     run = t3_engine(make_generator(int(seed), (12,))).run(low, int(shots), model.noise(low))
     decoded = DecodedShots(np.zeros(int(shots), dtype=np.int8), run.bits)
-    res = model.total_resources(low)
+    res = model.logical_resources(low)
+    hw = model.total_resources(low)
     manifest: dict[str, Any] = {
         **rd.manifest_fields(),
         "qcsope_version": qcsope_version(),
@@ -179,6 +180,7 @@ def run_t3(
         **validity_manifest_fields(rd, DEFAULT_WAVELENGTH_M),
         "resources": res.to_json(),
         "resources_kind": "logical",
+        "hardware_resources": hw.as_dict(),
         "synthesis": (
             {
                 "method": "solovay_kitaev",

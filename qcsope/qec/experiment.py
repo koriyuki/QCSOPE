@@ -638,8 +638,16 @@ def _decode_both(
 
 
 def _stats(
-    lattice: FBQCLattice, model: DeviceQECModel, latency: DecoderLatencyModel, b: _Decoded, wall: float = 0.0
+    lattice: FBQCLattice,
+    model: DeviceQECModel,
+    latency: DecoderLatencyModel,
+    b: _Decoded,
+    queue_seed: int,
+    wall: float = 0.0,
 ) -> LatencyStats:
+    """延遲統計；佇列的每層服務時間以 ``queue_seed`` 抽樣，定點迭代各輪共用同一亂數（common random
+    numbers）/ latency stats; the queue's per-layer services use ``queue_seed`` so every fixed-point
+    iteration shares the same random numbers."""
     r = lattice.rounds
     return latency_stats(
         latency,
@@ -652,6 +660,7 @@ def _stats(
         wall,
         work_per_layer=b.work / r,
         layers=r,
+        rng=make_generator(queue_seed),
     )
 
 
@@ -681,10 +690,13 @@ def _self_consistent(
     n_pilot = max(1, min(shots, pilot_shots))
     # 每層一個 Δt_k（§7.16 佇列）；未過載時各層相同 / one Δt_k per layer; equal when not overloaded
     buf, n_iter = np.zeros(lattice.rounds), 0
+    qseed = int(rng.integers(0, 2**62))
     for it in range(1, _FP_MAX_ITER + 1):
         n_iter = it
         lem = lattice_model(lattice, model, buf, correlated=correlated)
-        est = _stats(lattice, model, latency, _decode_both(lattice, lem, decoder, n_pilot, rng, True, cuts))
+        est = _stats(
+            lattice, model, latency, _decode_both(lattice, lem, decoder, n_pilot, rng, True, cuts), qseed
+        )
         new = np.asarray(est.buffer_time_per_layer_s, dtype=float)
         if np.all(np.abs(new - buf) <= _FP_ATOL + _FP_RTOL * np.maximum(buf, new)):
             buf = new
@@ -700,12 +712,13 @@ def _self_consistent(
         justification=(
             f"self-consistent per-layer buffering Δt_k (mean {float(buf.mean()):.4g} s, spread {spread:.3g} s) "
             f"after {n_iter} iteration(s) on {n_pilot} pilot shots; Lindley queue waits averaged over shots "
-            "within each layer and applied to that layer's dependent photons"
+            "within each layer (stochastic Lindley recursion, per-layer service drawn from the decoded "
+            "shots) and applied to that layer's dependent photons"
         ),
     )
     lem = replace(lem, trace=(*lem.trace, step), _marg=lem._marg.copy())
     b = _decode_both(lattice, lem, decoder, shots, rng, True, cuts)
-    lat = _stats(lattice, model, latency, b, b.wall).with_buffer(
+    lat = _stats(lattice, model, latency, b, qseed, b.wall).with_buffer(
         [float(x) for x in buf], model.alpha_db_per_m, model.group_index, n_iter
     )
     return lem, b, lat
