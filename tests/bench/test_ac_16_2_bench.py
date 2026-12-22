@@ -77,6 +77,29 @@ def test_ac_16_2_fast_workloads_within_budget(tmp_path: Path) -> None:
     assert doc["preset"] == "literature_2026"
 
 
+def test_spec_api_005_ci_bench_job_runs_every_workload() -> None:
+    """SPEC-API-005：每次 push 的 CI bench job 以 quick 模式跑全部 10 個工作負載（不用 ``--only``），
+    報告必須涵蓋每個工作負載；本檔的 perf 測試只是其中三個快的完整量測 / the per-push CI bench job runs
+    all ten workloads in quick mode (no ``--only``) and its report covers every workload; the perf test
+    here only adds full measurements of the three fast ones."""
+    import yaml
+
+    wf = Path(__file__).resolve().parents[2] / ".github/workflows/ci.yml"
+    job = yaml.safe_load(wf.read_text(encoding="utf-8"))["jobs"]["bench"]
+    runs = [str(s.get("run", "")) for s in job["steps"] if "qcsope bench" in str(s.get("run", ""))]
+    assert len(runs) == 1
+    assert "--mode quick" in runs[0]
+    assert "--only" not in runs[0]
+    assert set(bench.RUNNERS) == {w.key for w in bench.WORKLOADS} == set(SPEC_24_6)
+
+
+def test_spec_api_005_quick_units_allow_an_extrapolation() -> None:
+    """quick 模式每個工作負載至少跑 20 個單位（shor15_t1 從 4 個條件 shot 提高），外推不只靠極少數樣本 /
+    quick mode runs at least 20 units per workload (shor15_t1 raised from 4 conditioned shots)."""
+    for w in bench.WORKLOADS:
+        assert w.quick_units >= min(20, w.full_units), w.key
+
+
 def test_edr_bench_never_uses_the_ideal_preset() -> None:
     """EDR DEF-PHYS-003：bench 原始碼不得出現 ideal 預設 / the bench never selects the ideal preset."""
     import inspect

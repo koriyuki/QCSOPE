@@ -112,7 +112,7 @@ WORKLOADS: tuple[Workload, ...] = (
     Workload("grover2_t1", "Grover-2（T1）", "Grover-2 (T1)", 600.0, 10_000, 1_000, "shots"),
     Workload("grover3_t1", "Grover-3（T1）", "Grover-3 (T1)", 3600.0, 10_000, 200, "shots"),
     Workload(
-        "shor15_t1", "Shor-15 iterative（T1）", "Shor-15 iterative (T1)", 36_000.0, 1_000, 4, "accepted shots"
+        "shor15_t1", "Shor-15 iterative（T1）", "Shor-15 iterative (T1)", 36_000.0, 1_000, 20, "accepted shots"
     ),
     Workload("qec_d3", "QEC d = 3 記憶（T2）", "QEC d = 3 memory (T2)", 3600.0, 1_000_000, 2_000, "shots"),
     Workload("qec_d5", "QEC d = 5 記憶（T2）", "QEC d = 5 memory (T2)", 21_600.0, 1_000_000, 500, "shots"),
