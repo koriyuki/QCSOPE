@@ -273,6 +273,46 @@ def test_ac_10_5_iterative_reports(preset: str) -> None:
     _report(preset, "iterative", 20, None)
 
 
+@pytest.mark.parametrize("preset", ["literature_2026", "projected_10x"])
+def test_ac_10_5_report_noise_budget_includes_fusion_failure(preset: str) -> None:
+    """AC-10.5 報告的 noise budget 走一般的 ``Result.noise_budget()``：FBQC 路線上 ``fusion_failure``
+    （固有群組）有計算、不被排除（SPEC-EXP-001）。只取這一組以控制時間；完整預設群組見 nightly。
+    The AC-10.5 report's noise budget goes through ``Result.noise_budget()``: on the FBQC route the
+    intrinsic ``fusion_failure`` group is computed, not excluded (SPEC-EXP-001). One group bounds the
+    time; the full default set runs nightly."""
+    vb = _backend(preset)
+    prog = _program(preset, "compiled")
+    keys = shor_success_keys()
+    res = vb.run(prog, 12, 7).result()
+    nb = res.noise_budget(
+        metric=lambda r: sum(p for k, p in r.probabilities(include_rejected=True).items() if k in keys),
+        metric_name="P(r correct)",
+        groups=("fusion_failure",),
+    )
+    assert "fusion_failure" not in nb.excluded
+    assert set(nb.contributions) == {"fusion_failure"}
+    assert nb.ideal.value >= nb.total.value
+    # 固有的 fusion 失敗是 Shor 每次嘗試失敗的主因之一：理想化後指標上升 / idealizing the intrinsic
+    # fusion failure raises the per-attempt metric
+    assert nb.contributions["fusion_failure"].value > 0.0
+    assert "P(r correct)" in nb.summary()
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize("preset", ["literature_2026", "projected_10x"])
+def test_ac_10_5_report_full_default_noise_budget(preset: str) -> None:
+    """（nightly）AC-10.5 報告的完整預設群組 noise budget（含 fusion_failure）/ the full default-group
+    noise budget of the AC-10.5 report, fusion_failure included."""
+    keys = shor_success_keys()
+    res = _backend(preset).run(_program(preset, "compiled"), 24, 7).result()
+    nb = res.noise_budget(
+        metric=lambda r: sum(p for k, p in r.probabilities(include_rejected=True).items() if k in keys),
+        metric_name="P(r correct)",
+    )
+    assert "fusion_failure" in nb.contributions
+    assert nb.ideal.value >= nb.total.value
+
+
 def test_ac_10_5_projected_10x_improves_loss() -> None:
     """projected_10x 的預估接受率高於 literature_2026（假設的元件改善）/ projected_10x predicts a higher
     accepted fraction than literature_2026."""

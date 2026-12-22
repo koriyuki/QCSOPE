@@ -140,6 +140,13 @@ def test_ac_12_3_measured_no_qec_success() -> None:
     per_attempt_upper = math.exp(t1.log_accepted_fraction())  # × P(r | accepted) ≤ 1
     p_qec = _shor_qec().success_probability(lambda k: k in SHOR_KEYS)
     assert p_qec.low > per_attempt_upper
+    # 實測的每次嘗試成功率 = P(r 正確 | accepted) × accepted_fraction（spec AC-12.3 的原文定義）
+    # the measured per-attempt success = P(r correct | accepted) × accepted_fraction (AC-12.3's wording)
+    res = b.run(prog, 4, 1).result()
+    p_given = sum(v for k, v in res.probabilities().items() if k in SHOR_KEYS)
+    per_attempt = p_given * res.accepted_fraction
+    assert per_attempt <= per_attempt_upper * (1 + 1e-9) + 1e-300
+    assert p_qec.low > per_attempt
 
 
 # ------------------------------------------------------------------------------------- AC-12.4
