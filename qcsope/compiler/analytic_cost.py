@@ -43,6 +43,7 @@ import numpy as np
 
 from qcsope.channels.primitives import P1_PRIMITIVES, PrimitiveRef
 from qcsope.engines.t0.network import NetworkBuilder, PortMode
+from qcsope.errors import CompileError
 from qcsope.hardware import RealizedDevice
 from qcsope.physics.base import DetectorPOVM, SourceEmission
 from qcsope.physics.env_model import EnvironmentModel
@@ -209,12 +210,31 @@ class AnalyticCostModel:
         fid, half = self._fidelity_bracket(n_ph, c.m)
         return p_h, 1.0 - present, fid, half
 
+    @staticmethod
+    def _primitive(name: str, what: str) -> PrimitiveRef:
+        """解析的 L1 鏈只認得 P1 基元；plug-in 產生器（``plugin:…``）沒有解析模型 / the analytic L1
+        chain knows the P1 primitives only; plug-in generators (``plugin:…``) have no analytic model.
+
+        Raises:
+            CompileError: COMP-E020。
+        """
+        prim = P1_PRIMITIVES.get(name)
+        if prim is None:
+            raise CompileError(
+                "COMP-E020",
+                f"解析成本模型沒有 {what}（{name}）的模型",
+                f"the analytic cost model has no model of {what} ({name})",
+                "使用 cost_model_tier='T0_extracted'",
+                "use cost_model_tier='T0_extracted'",
+            )
+        return prim
+
     # -- public qualities ---------------------------------------------------------------------------
     def preparation(self, kind: str) -> AnalyticQuality:
         """(預告機率, 假預告比例, 保真度)，與 ``preparation_quality`` 同義 / same meaning as T0's."""
         key = ("prep", kind)
         if key not in self._cache:
-            prim = P1_PRIMITIVES[self.inv.generators[kind][0]]
+            prim = self._primitive(self.inv.generators[kind][0], f"generator '{kind}'")
             nom = self._prep_values(prim, None)
             top = self._prep_values(prim, None, edge=True)
             self._cache[key] = self._propagate(
@@ -258,7 +278,7 @@ class AnalyticCostModel:
         """(成功機率, erasure 機率, 成功時解碼正確率)，與 ``fusion_quality`` 同義 / as ``fusion_quality``."""
         key = ("fusion", kind)
         if key not in self._cache:
-            prim = P1_PRIMITIVES[self.inv.fusion[kind][0]]
+            prim = self._primitive(self.inv.fusion[kind][0], f"fusion '{kind}'")
             comps = list(prim.components)
             if prim.ancilla_state is not None:
                 comps += list(P1_PRIMITIVES[prim.ancilla_state].components)

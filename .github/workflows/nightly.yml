@@ -43,7 +43,12 @@ jobs:
           pip install -e plugins/qcsope-superconducting -e plugins/qcsope-trapped-ion
           pip install ./cpp
       - name: pytest -m slow
+        # 與 ci.yml 相同：禁止理想閘、要求 C++ 核心（spec §24.3、§24.4）/ as in ci.yml: ideal gates
+        # forbidden, C++ kernels required
         # exit code 5 = no tests collected (no slow tests yet) / 尚無 slow 測試時視為通過
+        env:
+          QCSOPE_REQUIRE_CPP: "1"
+          QCSOPE_FORBID_IDEAL: "1"
         run: |
           set +e
           pytest -m slow -n auto

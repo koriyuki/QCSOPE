@@ -107,7 +107,7 @@ def write_demo_runs(root: str | Path, progress: Callable[[str], None] | None = N
         out,
         "cal-b1",
         "calibration",
-        {**model.as_mock().manifest_fields(), "tier": "T0"},
+        {**model.as_mock().manifest_fields(), "tier": "T0", "seed": 0, "lab_seed": 3},
         {"calibration": calibration_report(cal, model, reveal(lab).realized)},
         name="MockLab calibration b1",
     )

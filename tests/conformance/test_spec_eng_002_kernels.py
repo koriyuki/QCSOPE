@@ -126,3 +126,23 @@ def test_spec_eng_007_frame_inject_takes_u64_keys() -> None:
     assert abs(np.corrcoef(u[0, :-1, 0], u[0, 1:, 0])[0, 1]) < 0.03
     with pytest.raises(ValueError, match="u64"):
         frame_inject(x, z, e, np.zeros((n, 4)), keys[:, :, :3])
+
+
+@pytest.mark.parametrize("backend", ["numpy", "cpp"])
+def test_spec_eng_025_fock_amplitudes_shape_contract(backend: str) -> None:
+    """``outs`` 必須是 i64[r, M]；M = 0 時回傳 r 個振幅 1（真空 → 真空）/ ``outs`` must be i64[r, M];
+    with M = 0 there are r amplitudes of 1 (vacuum → vacuum) (SPEC-ENG-025)."""
+    from qcsope.kernels import available_backends, get_kernel
+
+    if backend not in available_backends():
+        pytest.skip(f"{backend} backend not installed")
+    f = get_kernel("fock_amplitudes", backend)  # type: ignore[arg-type]
+    u = np.eye(2, dtype=np.complex128)
+    with pytest.raises(ValueError, match=r"outs must be i64\[r, M\]"):
+        f(u, np.array([1, 0]), np.array([1, 0]))  # 1-D
+    with pytest.raises(ValueError, match=r"outs must be i64\[r, M\]"):
+        f(u, np.array([1, 0]), np.zeros((2, 3), dtype=np.int64))
+    out = f(
+        np.zeros((0, 0), dtype=np.complex128), np.zeros(0, dtype=np.int64), np.zeros((3, 0), dtype=np.int64)
+    )
+    assert np.allclose(out, np.ones(3))

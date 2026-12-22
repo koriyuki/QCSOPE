@@ -110,3 +110,17 @@ def test_ac_14_3_module_instruments_plugin(preset: str) -> None:
         assert 0.9 < f < 1.0
     # 其他產生器不受影響 / the other generators are unaffected
     assert ModuleInstruments(rd).preparation("ghz3").n_qubits == 3
+
+
+def test_spec_eng_025_analytic_cost_refuses_plugin_generator() -> None:
+    """解析成本模型沒有 plug-in 產生器的模型：明確的 COMP-E020，不是 KeyError（SPEC-ENG-025）。
+    The analytic cost model has no model of plug-in generators: an explicit COMP-E020, not KeyError."""
+    from qcsope.compiler.analytic_cost import AnalyticCostModel
+    from qcsope.errors import CompileError
+
+    rd = p2_device("ideal", edit=_with_plugin(3))
+    mods = ModuleInstruments(rd)
+    model = AnalyticCostModel(rd, mods.inv, mods.wavelength_m, None, None)
+    with pytest.raises(CompileError) as ei:
+        model.preparation("spin_cluster")
+    assert ei.value.code == "COMP-E020"

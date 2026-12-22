@@ -111,6 +111,9 @@ class IonTrap(PhysicalComponent):
 
     type_name: ClassVar[str] = "ion_trap"
     fidelity_levels: ClassVar[tuple[str, ...]] = ("L0", "L1", "L2")
+    #: L2 的溫度縮放需要 β（沒有通用值，Brownnutt 2015 的量測散布在 1–4）；L0/L1 不需要，所以 design 層
+    #: 選填 / L2's temperature scaling needs β (no universal value; measurements span 1–4); L0/L1 do not
+    required_by_level: ClassVar[dict[str, tuple[str, ...]]] = {"L2": ("heating_temperature_exponent",)}
     effects_by_level: ClassVar[dict[str, tuple[str, ...]]] = {
         "L0": (),
         "L1": ("trapped_ion:motional_heating", "trapped_ion:thermal_motion"),
@@ -181,6 +184,9 @@ class RamanLaser(PhysicalComponent):
 
     type_name: ClassVar[str] = "raman_laser"
     fidelity_levels: ClassVar[tuple[str, ...]] = ("L0", "L1", "L2")
+    #: L2 的差分 AC Stark 位移需要 κ = δ_AC/Ω（依雷射失諧而定，沒有通用值）/ L2's differential AC Stark
+    #: shift needs κ = δ_AC/Ω (detuning-dependent, no universal value)
+    required_by_level: ClassVar[dict[str, tuple[str, ...]]] = {"L2": ("light_shift_per_rabi",)}
     effects_by_level: ClassVar[dict[str, tuple[str, ...]]] = {
         "L0": (),
         "L1": ("trapped_ion:debye_waller", "trapped_ion:spontaneous_raman_scattering"),

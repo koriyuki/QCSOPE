@@ -311,6 +311,16 @@ def schedule_network(
                     tr *= mods.delay_transmission(d.component)
                 wait_t[early] = tr
                 wait_line[early] = tuple(d.component for d in chain)
+            retries = max(1, int(f.retries))
+            if retries > 1 and lines:
+                # 重試（spec §10.5）：每次失敗後，已組好的那一塊在最短的延遲線緩衝一個時槽，等新的一塊；
+                # 最壞情況下結果晚 (R−1) 個時槽，緩衝線在那些時槽被占用（損耗已在 plan 的 assembly_q）/
+                # retries: after each failure the assembled piece waits one slot in the shortest line
+                # for a fresh piece; the outcome is up to R−1 slots later and the buffer line is in use
+                # for those slots (its loss is already in the plan's assembly_q)
+                for j in range(retries - 1):
+                    occupy(lines[0], t_f + j * slot_s, f"retry buffer of fusion f{f.id}")
+                t_f += (retries - 1) * slot_s
             for s in (f"f{f.id}x", f"f{f.id}z"):
                 sig_t[s] = t_f
             fusion_t[f.id] = t_f
@@ -370,7 +380,7 @@ def schedule_network(
         used[comp] = max(used.get(comp, 0), n)
     per_line = {d.component: d.length_m for d in lines}
     length = sum(per_line[c] * n for c, n in used.items())
-    end = max([*time_s.values(), *birth.values(), 0.0])
+    end = max([*time_s.values(), *birth.values(), *fusion_t.values(), 0.0])
     duration = (int(end // slot_s) + 1) * slot_s
     return Schedule(
         slot_s,

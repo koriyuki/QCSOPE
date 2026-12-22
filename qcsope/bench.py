@@ -289,20 +289,37 @@ RUNNERS: dict[str, Callable[[int], tuple[float, float, str]]] = {
 
 
 def run_bench(
-    mode: Mode = "quick", keys: tuple[str, ...] | None = None, progress: Callable[[str], None] | None = None
+    mode: Mode = "quick",
+    keys: tuple[str, ...] | None = None,
+    progress: Callable[[str], None] | None = None,
+    time_limit_s: float | None = None,
 ) -> list[BenchResult]:
     """執行工作負載 / run the workloads.
 
     Args:
         mode: ``quick``（部分 shot 並外推）或 ``full`` / partial shots with extrapolation, or full.
         keys: 只跑這些工作負載 / run only these workloads.
+        time_limit_s: 執行環境的時間上限（例如 GitHub 主機 runner 的 6 小時）。``full`` 模式下預算超過它的
+            工作負載只跑能在上限內完成的比例，結果標為外推（未驗證，或外推已超標）並在 note 註明，而不是被
+            runner 中途砍掉 / the environment's time limit (e.g. 6 h on GitHub-hosted runners). In
+            ``full`` mode a workload whose budget exceeds it runs only the share that fits and is
+            reported as an extrapolation (unverified, or predicted over budget) with a note, instead
+            of being killed by the runner.
     """
     out: list[BenchResult] = []
     for w in WORKLOADS:
         if keys is not None and w.key not in keys:
             continue
         units = w.full_units if mode == "full" else w.quick_units
+        capped = ""
+        if mode == "full" and time_limit_s is not None and w.budget_s > time_limit_s:
+            units = max(w.quick_units, int(w.full_units * 0.9 * time_limit_s / w.budget_s))
+            capped = (
+                f"; capped at {units}/{w.full_units} units by the {time_limit_s:.0f} s runner limit "
+                f"(budget {w.budget_s:.0f} s)"
+            )
         setup, run, note = RUNNERS[w.key](units)
+        note += capped
         est = setup + run * (w.full_units / units)
         extrapolated = units < w.full_units
         res = BenchResult(
@@ -355,7 +372,9 @@ def write_report(results: list[BenchResult], path: str | Path, mode: Mode) -> Pa
         "preset": PRESET,
         "verified": not any(r.extrapolated for r in results),
         "all_within_budget": all(r.within_budget is True for r in results),
-        "any_over_budget": any(r.within_budget is False for r in results),
+        # 外推估計已超標也算超標（與 CLI 結束碼一致，SPEC-API-011）/ an extrapolation already over
+        # budget counts too (matching the CLI exit code)
+        "any_over_budget": any(r.within_budget is False or r.predicted_over_budget for r in results),
         "results": [r.to_json() for r in results],
     }
     p = Path(path)

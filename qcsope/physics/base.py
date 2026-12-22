@@ -411,6 +411,11 @@ class PhysicalComponent(ABC):
     validity_domains: ClassVar[Mapping[str, ValidityDomain]] = {}
     effects_by_level: ClassVar[Mapping[str, tuple[str, ...]]] = {}
     failure_modes_: ClassVar[tuple[str, ...]] = ()
+    #: 精度層級 → 該層模型必需、但 design 層選填（低層級不需要）的參數；建立模型時檢查，缺少即
+    #: PHYS-E001，而不是在模擬中途才失敗 / fidelity level → parameters that level's model needs but
+    #: that are optional in the design layer (lower levels do without them); checked when the model is
+    #: built, so a missing one fails with PHYS-E001 up front rather than mid-simulation.
+    required_by_level: ClassVar[Mapping[str, tuple[str, ...]]] = {}
 
     def __init__(
         self, component_id: str, fidelity: str = "L1", settings: Mapping[str, str] | None = None

@@ -75,7 +75,11 @@ def fock_amplitudes(
     uu = np.asarray(u, dtype=np.complex128)
     m = uu.shape[0]
     occ_in = np.asarray(s, dtype=np.int64).reshape(m)
-    rows_out = np.asarray(outs, dtype=np.int64).reshape(-1, m)
+    rows_out = np.asarray(outs, dtype=np.int64)
+    if rows_out.ndim != 2 or rows_out.shape[1] != m:
+        # 與 C++ 後端相同的邊界（M = 0 時仍有 r 列）/ the same contract as the C++ backend (r rows
+        # even when M = 0)
+        raise ValueError("outs must be i64[r, M] / outs 須為 i64[r, M]")
     if np.any(occ_in < 0) or np.any(rows_out < 0):
         raise ValueError("occupations must be ≥ 0 / 佔據數須 ≥ 0")
     cols = np.repeat(np.arange(m), occ_in)

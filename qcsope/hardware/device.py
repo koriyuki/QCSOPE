@@ -646,6 +646,9 @@ class RealizedDevice:
             "instance_id": self.instance_id,
             "realize_seed": self.seed,
             "preset": self.device.preset,
+            # 驗證平台（B1 等）：儀表板與報告依此顯示平台警示（spec §5.3.1、§20.2）/ the validation
+            # platform (B1, ...): dashboards and reports show the platform banner from it
+            "device_platform": str((self.device.raw.get("device") or {}).get("platform", "")),
             "twin_level": self.twin_level,
             "fidelity_levels": dict(self.device.fidelity_levels()),
             "calibration_sources": list(self.calibration_sources),

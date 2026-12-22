@@ -138,7 +138,7 @@ def _cmd_bench(args: argparse.Namespace) -> int:
     if unknown:
         print(f"未知的工作負載 / unknown workloads: {', '.join(sorted(unknown))}")
         return 2
-    results = run_bench(args.mode, keys, progress=print)
+    results = run_bench(args.mode, keys, progress=print, time_limit_s=args.time_limit_s)
     path = write_report(results, args.out, args.mode)
     # 外推（quick）不是達標證明，但外推估計超標時也失敗（SPEC-API-011）/ an extrapolation proves no
     # pass, but an extrapolated estimate over budget fails as well
@@ -273,6 +273,7 @@ def _cmd_qec(args: argparse.Namespace) -> int:
             "tier": "T2",
             "abstraction_level": "syndrome",
             "shots": shots,
+            "seed": int(args.seed),
         },
         {"qec": doc},
         name=f"qec memory d={args.d}",
@@ -336,7 +337,12 @@ def _cmd_calibrate(args: argparse.Namespace) -> int:
         root,
         rid,
         "calibration",
-        {**model.as_mock().manifest_fields(), "tier": "T0"},
+        {
+            **model.as_mock().manifest_fields(),
+            "tier": "T0",
+            "seed": int(args.seed),
+            "lab_seed": int(args.lab_seed),
+        },
         {"calibration": calibration_report(cal, model, reveal(lab).realized)},
         name=f"MockLab calibration {dev.id}",
     )
@@ -429,6 +435,13 @@ def main(argv: Sequence[str] | None = None) -> int:
     p_bench.add_argument("--mode", choices=("quick", "full"), default="quick")
     p_bench.add_argument("--only", default="", help="逗號分隔的工作負載 / comma-separated workload keys")
     p_bench.add_argument("--out", default="bench-report.json")
+    p_bench.add_argument(
+        "--time-limit-s",
+        type=float,
+        default=None,
+        help="執行環境的時間上限；預算更長的工作負載只跑可完成的比例並標為外推 / the environment's time "
+        "limit; workloads with longer budgets run the share that fits and are reported as extrapolations",
+    )
     p_bench.set_defaults(func=_cmd_bench)
     args = parser.parse_args(argv)
     if getattr(args, "func", None) is None:

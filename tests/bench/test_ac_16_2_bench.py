@@ -129,6 +129,42 @@ def test_spec_api_011_quick_extrapolation_over_budget_fails(
     doc = json.loads(out.read_text(encoding="utf-8"))
     assert doc["results"][0]["verdict"] == "predicted_over_budget"
     assert doc["results"][0]["within_budget"] is None
+    # 報告的總結與結束碼一致（SPEC-API-018）/ the report summary agrees with the exit code
+    assert doc["any_over_budget"] is True
+
+
+def test_spec_api_018_full_bench_respects_runner_time_limit(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """預算超過 runner 上限的工作負載只跑可完成的比例並標為外推，不被中途砍掉；workflow 的上限與
+    job timeout 一致 / a workload whose budget exceeds the runner limit runs the share that fits and is
+    reported as extrapolated; the workflow's limit matches its job timeout."""
+    import yaml
+
+    seen: list[int] = []
+    w = bench.Workload("long", "長", "long", 36_000.0, 1000, 10, "shots")
+    short = bench.Workload("short", "短", "short", 100.0, 50, 5, "shots")
+    monkeypatch.setattr(bench, "WORKLOADS", (w, short))
+
+    def runner(units: int) -> tuple[float, float, str]:
+        seen.append(units)
+        return 0.0, units * 1.0, "note"
+
+    monkeypatch.setattr(bench, "RUNNERS", {"long": runner, "short": runner})
+    out = tmp_path / "b.json"
+    cli_main(["bench", "--mode", "full", "--time-limit-s", "21600", "--out", str(out)])
+    doc = json.loads(out.read_text(encoding="utf-8"))
+    long_r, short_r = doc["results"]
+    assert seen == [540, 50]  # 0.9 × 21600 / 36000 × 1000；短的照跑完整 / the short one runs fully
+    assert long_r["extrapolated"] is True
+    assert long_r["within_budget"] is None
+    assert "runner limit" in long_r["note"]
+    assert short_r["within_budget"] is True
+    wf_path = Path(__file__).resolve().parents[2] / ".github/workflows/bench.yml"
+    wf = yaml.safe_load(wf_path.read_text(encoding="utf-8"))
+    job = wf["jobs"]["workload"]
+    step = next(s for s in job["steps"] if "qcsope bench" in str(s.get("run", "")))
+    assert f"--time-limit-s {job['timeout-minutes'] * 60}" in step["run"]
 
 
 def test_spec_api_011_bench_workflow_runs_weekly() -> None:

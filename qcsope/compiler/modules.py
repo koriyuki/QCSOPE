@@ -254,6 +254,10 @@ class ModuleInstruments:
     ) -> None:
         self.rd = rd
         self.cache_dir = cache_dir
+        if int(env_points) < 2:
+            # 環境 family 需要至少 2 個格點才能內插並估內插誤差 / an environment family needs at least
+            # two grid points to interpolate and estimate the interpolation error
+            raise ValueError(f"env_points must be ≥ 2 (got {env_points}) / env_points 至少為 2")
         self.overrides = {c: dict(v) for c, v in (overrides or {}).items()}
         self._ov_key = repr(sorted((c, sorted(v.items())) for c, v in self.overrides.items()))
         self.known = known if known is not None else rd.known()
@@ -341,6 +345,7 @@ class ModuleInstruments:
                     env=self.pump_env(f),
                     wavelength_m=self.wavelength_m,
                     overrides=self.overrides or None,
+                    cache_dir=self.cache_dir,
                 )
 
             axis = np.linspace(max(1e-3, 1.0 - 4 * sd), 1.0 + 4 * sd, 2 * self.env_points - 1)
@@ -372,6 +377,7 @@ class ModuleInstruments:
                     env=self._env_nominal,
                     wavelength_m=self.wavelength_m,
                     overrides=self.overrides or None,
+                    cache_dir=self.cache_dir,
                 ),
             )
         return self._prep[kind]

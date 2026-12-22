@@ -211,6 +211,18 @@ def build_component(rd: RealizedDevice, component_id: str) -> PhysicalComponent:
     templates = {head: tmpl.type for head, _, tmpl in _walk_templates(rd, comp.layer("design"), "", 1)}
     model.bind(lambda: component_params(rd, component_id), templates)
     model.carried = cls.find_carried(rd.device.components, component_id)
+    need = cls.required_by_level.get(comp.fidelity, ())
+    if need:
+        have = component_params(rd, component_id)
+        missing = [p for p in need if p not in have]
+        if missing:
+            raise PhysicsError(
+                "PHYS-E001",
+                f"{comp.type} '{component_id}' 的 {comp.fidelity} 模型需要參數 {', '.join(missing)}",
+                f"the {comp.fidelity} {comp.type} model of '{component_id}' needs {', '.join(missing)}",
+                "在 QHDL 的 design / calibration 中提供，或改用較低精度層級",
+                "provide them in the QHDL design / calibration, or use a lower fidelity level",
+            )
     return model
 
 

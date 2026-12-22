@@ -330,6 +330,9 @@ def _overlay_json(ov: Overlay) -> dict[str, Any]:
         "lot": ov.lot,
         "source": ov.source,
         "extra": dict(ov.extra),
+        # 來源決定 twin level（V3／V3-mock），續跑不得降級 / the origin sets the twin level (V3 /
+        # V3-mock), so a resumed run must not downgrade it
+        "origin": ov.origin,
     }
 
 
