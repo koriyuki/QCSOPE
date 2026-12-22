@@ -41,6 +41,7 @@ from qcsope.qec.errors import (
     CorrelatedErrorGroup,
     FusionOutcomeModel,
     LatticeErrorModel,
+    _MarginalMemo,
     fusion_outcome_model,
     ghz_qubit_pauli_rates,
     lattice_error_model,
@@ -386,7 +387,7 @@ def lattice_model(
         joint=b,
         groups=(grp,),
         trace=(*base.trace, step),
-        _marg={},
+        _marg=_MarginalMemo(),
     )
     lem = _flip_drift_groups(lattice, model, buffer_time_s, lem)
     return lem if correlated else lem.iid_model()
@@ -470,7 +471,7 @@ def _flip_drift_groups(
         ("environment_fast_fluctuations_averaged",),
         justification="; ".join(notes) + "; primal and dual groups fire independently",
     )
-    return replace(lem, joint=joint, groups=tuple(groups), trace=(*lem.trace, step), _marg={})
+    return replace(lem, joint=joint, groups=tuple(groups), trace=(*lem.trace, step), _marg=_MarginalMemo())
 
 
 def _const_fusion(instr: KrausInstrument) -> Callable[[str, Any], KrausInstrument]:
@@ -687,7 +688,7 @@ def _self_consistent(
             "within each layer and applied to that layer's dependent photons"
         ),
     )
-    lem = replace(lem, trace=(*lem.trace, step), _marg=dict(lem._marg))
+    lem = replace(lem, trace=(*lem.trace, step), _marg=lem._marg.copy())
     b = _decode_both(lattice, lem, decoder, shots, rng, True, cuts)
     lat = _stats(lattice, model, latency, b, b.wall).with_buffer(
         [float(x) for x in buf], model.alpha_db_per_m, model.group_index, n_iter

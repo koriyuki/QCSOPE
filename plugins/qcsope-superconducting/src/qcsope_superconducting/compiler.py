@@ -27,10 +27,11 @@ from scipy.optimize import least_squares
 from qcsope.compiler.angles import Rotation
 from qcsope.compiler.dialects import ArchitecturePathGenerator, ArchitectureProgram, DialectPIR
 from qcsope.compiler.gate_model import lower_rotation_cz
-from qcsope.compiler.paths import ZERO_COST, CandidatePath, CostVector, select_path
+from qcsope.compiler.paths import ZERO_COST, ArchitectureChoice, CandidatePath, CostVector, select_path
 from qcsope.errors import CompileError
 from qcsope.frontend import LogicalIR
 from qcsope.hardware import RealizedDevice
+from qcsope.jsontypes import JSONValue
 from qcsope.physics.env_model import EnvironmentModel
 from qcsope.physics.models import physics_model
 from qcsope_superconducting.physics import Pulse, TransmonSystem, gaussian, propagator
@@ -65,7 +66,7 @@ class CompileSettings:
 
 
 @dataclass(frozen=True)
-class PulseCalibration:
+class PulseCalibration(ArchitectureChoice):
     """θ 角 DRAG 脈衝的已知模型校正 / known-model calibration of a θ DRAG pulse."""
 
     theta: float
@@ -79,7 +80,7 @@ class PulseCalibration:
 
 
 @dataclass(frozen=True)
-class CZCalibration:
+class CZCalibration(ArchitectureChoice):
     """CZ 的已知模型校正 / known-model CZ calibration."""
 
     tunable: str
@@ -428,7 +429,8 @@ def _compile(
             if path.choice is None:
                 frames[k] += al + ga
                 continue
-            cal: PulseCalibration = path.choice
+            cal = path.choice
+            assert isinstance(cal, PulseCalibration)
             phase = (math.pi / 2.0 - ga - frames[k]) % TWO_PI
             frames[k] += al + ga
             instr.append(
@@ -453,7 +455,9 @@ def _compile(
         emit_segment(seg)
         if s < len(czs):
             i, j = czs[s]
-            cal: CZCalibration = choose(NativeOp(s, "cz", (i, j))).choice
+            cal_cz = choose(NativeOp(s, "cz", (i, j))).choice
+            assert isinstance(cal_cz, CZCalibration)
+            cal = cal_cz
             ti, tj = (i, j) if cal.tunable == qids[i] else (j, i)
             instr.append(
                 {
@@ -499,7 +503,7 @@ def _compile(
         diags.append(
             f"COMP-W070: 已知模型的 CZ 殘餘不保真度 {worst_cz:.2e} / known-model CZ residual infidelity {worst_cz:.2e}"
         )
-    doc = {
+    doc: dict[str, JSONValue] = {
         "schema": "qcsope.pir.superconducting/0.1",
         "dialect": "superconducting",
         "device_hash": known.device.hash(),

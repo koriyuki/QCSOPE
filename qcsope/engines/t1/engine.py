@@ -30,6 +30,7 @@ from numpy.typing import NDArray
 
 from qcsope.errors import SimulationError
 from qcsope.kernels import kernel
+from qcsope.physics.environment import EnvironmentSample
 from qcsope.rng import make_generator
 
 __all__ = [
@@ -201,9 +202,51 @@ class MeasStep:
     c_terms: tuple[tuple[int, float], ...] = ()
 
 
-InstrumentProvider = Callable[[str, float, Any, int], KrausInstrument]
-PrepProvider = Callable[[str, Any], Preparation]
-FusionProvider = Callable[[str, Any], KrausInstrument]
+class InstrumentProvider(Protocol):
+    """量測 instrument：(模組, 角度, 環境樣本, 副本) → instrument / measurement instruments."""
+
+    def __call__(
+        self, module: str, angle: float, env: EnvironmentSample | None, copy: int, /
+    ) -> KrausInstrument: ...
+
+
+class PrepProvider(Protocol):
+    """製備：(種類, 環境樣本) → preparation / preparations."""
+
+    def __call__(self, kind: str, env: EnvironmentSample | None, /) -> Preparation: ...
+
+
+class FusionProvider(Protocol):
+    """fusion instrument：(種類, 環境樣本) → instrument / fusion instruments."""
+
+    def __call__(self, kind: str, env: EnvironmentSample | None, /) -> KrausInstrument: ...
+
+
+class EnvSampler(Protocol):
+    """每條軌跡的環境樣本 / one environment draw per trajectory."""
+
+    def __call__(self, rng: np.random.Generator, /) -> EnvironmentSample: ...
+
+
+@dataclass(frozen=True, slots=True)
+class TrajectoryRecord:
+    """一條被模擬軌跡的紀錄（``record=True``）/ the record of one simulated trajectory.
+
+    Attributes:
+        env: 環境樣本（None = 名義）/ the environment draw (None = nominal).
+        measurements: signal → (模組, 副本, 角度, instrument) / signal → (module, copy, angle, instrument).
+        frame: 結束時的 Pauli frame / the final Pauli frame.
+        log_weight: ln w（重要性抽樣）/ ln of the importance weight.
+    """
+
+    env: EnvironmentSample | None
+    measurements: Mapping[str, tuple[str, int, float, KrausInstrument]]
+    frame: PauliFrame | None
+    log_weight: float = 0.0
+
+    @property
+    def weight(self) -> float:
+        return math.exp(self.log_weight)
 
 
 @dataclass(frozen=True, slots=True)
@@ -226,7 +269,7 @@ class ExecutablePattern:
     preparation: PrepProvider
     fusion: FusionProvider
     measurement: InstrumentProvider
-    sample_env: Callable[[np.random.Generator], Any] | None = None
+    sample_env: EnvSampler | None = None
     independence_assumption: bool = False
     name: str = "pattern"
 
@@ -248,7 +291,7 @@ class T1Result:
     shots: int
     aborts: Mapping[str, int]
     max_live: int
-    records: tuple[Mapping[str, Any], ...] = ()
+    records: tuple[TrajectoryRecord, ...] = ()
     presurvival: float = 1.0
     #: 重要性權重（``condition_on_fusions``）：位元字串 → Σw；None 表示每條軌跡權重 1 /
     #: importance weights (``condition_on_fusions``): key → Σw; None means unit weights.
@@ -357,7 +400,12 @@ class _Abort(Exception):  # noqa: N818
         self.reason = reason
 
 
-_LAZY_ENV = object()  # 軌跡開始時再抽環境 / draw the environment when the trajectory starts
+@dataclass(frozen=True, slots=True)
+class _LazyEnv:
+    """記號：軌跡開始時再抽環境 / marker: draw the environment when the trajectory starts."""
+
+
+_LAZY_ENV = _LazyEnv()
 
 
 # ------------------------------------------------------------------------------------- engine
@@ -752,7 +800,7 @@ class T1Engine:
             log_thin = [0.0] * len(envs)
         counts: dict[str, int] = {}
         log_ws: list[tuple[str, float]] = []
-        records: list[dict[str, Any]] = []
+        records: list[TrajectoryRecord] = []
         for env, lt in zip(envs, log_thin, strict=True):
             try:
                 bits, rec = self._trajectory(pattern, record, condition_on_fusions, ideal_fusion, env, lt)
@@ -762,7 +810,7 @@ class T1Engine:
             key = "".join(str(b) for b in bits)
             counts[key] = counts.get(key, 0) + 1
             if condition_on_fusions:
-                log_ws.append((key, float(rec["log_weight"])))
+                log_ws.append((key, rec.log_weight))
             if record:
                 records.append(rec)
         # 權重以最大的 ln w 為單位 / weights in units of the largest ln w
@@ -790,14 +838,17 @@ class T1Engine:
         record: bool,
         conditioned: bool = False,
         ideal_fusion: bool = False,
-        env: Any = None,
+        env_in: EnvironmentSample | _LazyEnv | None = None,
         log_weight0: float = 0.0,
-    ) -> tuple[list[int], dict[str, Any]]:
+    ) -> tuple[list[int], TrajectoryRecord]:
         self.reset()
-        if env is _LAZY_ENV:
+        env: EnvironmentSample | None
+        if isinstance(env_in, _LazyEnv):
             env = pattern.sample_env(self.rng) if pattern.sample_env is not None else None
+        else:
+            env = env_in
 
-        def env_for() -> Any:
+        def env_for() -> EnvironmentSample | None:
             if pattern.independence_assumption and pattern.sample_env is not None:
                 return pattern.sample_env(self.rng)
             return env
@@ -829,7 +880,7 @@ class T1Engine:
 
         bits = [0] * pattern.n_clbits
         known: set[int] = set()
-        rec: dict[str, Any] = {"env": env, "measurements": {}}
+        measurements: dict[str, tuple[str, int, float, KrausInstrument]] = {}
 
         def assemble(a: AssemblyStep) -> float:
             """執行一個組裝；回傳加到 ln w 的量 / run one assembly; returns its ln-weight term."""
@@ -937,7 +988,7 @@ class T1Engine:
                 raw[s.signal] = out.bits[0]
                 note_frame()
                 if record:
-                    rec["measurements"][s.signal] = (s.module, s.copy, angle, instr)
+                    measurements[s.signal] = (s.module, s.copy, angle, instr)
                 if s.clbit is not None:
                     if s.basis == "Z":
                         b = out.bits[0]
@@ -947,11 +998,7 @@ class T1Engine:
                         b = value(s.signal)
                     bits[s.clbit] = b
                     known.add(s.clbit)
-        if record:
-            rec["frame"] = self.state.frame
-        rec["log_weight"] = log_weight
-        rec["weight"] = math.exp(log_weight)
-        return bits, rec
+        return bits, TrajectoryRecord(env, measurements, self.state.frame if record else None, log_weight)
 
 
 def assembly_probability(q: float, retries: int) -> float:

@@ -172,6 +172,10 @@ def load_model_plugins() -> None:
         plugin = obj() if callable(obj) else obj
         if isinstance(plugin, ComponentPlugin):
             for name, cls in plugin.models.items():
+                if not (isinstance(cls, type) and issubclass(cls, PhysicalComponent)):
+                    raise TypeError(
+                        f"plug-in model {name!r} is not a PhysicalComponent subclass / 不是 PhysicalComponent"
+                    )
                 MODEL_REGISTRY.setdefault(name, cls)
     for name, fn in plugin_objects("qcsope.physics_models").items():
         PHYSICS_MODELS.setdefault(name, fn)

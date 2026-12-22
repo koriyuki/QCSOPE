@@ -2,18 +2,19 @@
 
 AC-16.3: Mojo / C++ readiness audit — automatic AST checks of spec §23.5 rules 1–7.
 
-範圍：Mojo 核心 = ``qcsope/`` 去掉邊界層（``cli.py``、``dashboard/``、``integration/``、``testing/``；§12.6 明定
-integration 不受此規則約束）。Scope: the Mojo core is ``qcsope/`` minus the boundary layers.
+範圍：Mojo 核心 = ``qcsope/`` 去掉 ``integration/``（§12.6 明定整合層不受 §23.5 約束）；沒有其他豁免。
+Scope: the Mojo core is ``qcsope/`` minus ``integration/`` (§12.6 puts it outside §23.5); no other
+exemptions.
 
 | 規則 Rule | 檢查 Check |
 |---|---|
 | R1 | ``qcsope/kernels`` 只匯入 numpy、標準數值模組、自身與 C++ 後端 ``qcsope_cpp``；全核心不匯入 numba／cython／jax |
-| R2 | 核心的 dataclass 都是 ``slots=True`` 且 ``frozen=True``（spec §23.5 規則 2，無豁免）|
-| R3 | 繼承最多一層（例外類別除外）；無 metaclass、``eval``／``exec``／``compile``、``setattr``、非常數的 ``getattr`` |
+| R2 | 核心的 dataclass 都是 ``slots=True`` 且 ``frozen=True``；欄位型別明確：不得含 ``Any``、``object``、可變容器 ``list``／``dict``／``set``，或 ``Callable``（spec §23.5 規則 2，無豁免）|
+| R3 | 繼承最多一層（例外類別除外）；無 metaclass、``eval``／``exec``／``compile``、``setattr``／``delattr``、``object.__setattr__``、``getattr``（常數名稱亦同）、``hasattr``、``vars``、``__dict__`` |
 | R4 | 不匯入 pickle／marshal／shelve／dill；``np.load`` 必須 ``allow_pickle=False`` |
-| R5 | kernel 內不產生亂數（不使用 ``np.random``、``random``、``default_rng``）|
-| R6 | ``kernels/registry.py`` 提供 ``get_kernel(name, backend)`` 與 numpy/cpp/mojo 後端；每個 numpy kernel 有 conformance 向量 |
-| R7 | 每個登錄的 kernel 都寫在 ``qcsope/kernels/SPEC.md`` |
+| R5 | kernel 內不產生亂數（不使用 ``np.random``、``random``、``default_rng``）；``default_rng`` 只在 ``qcsope/rng.py`` |
+| R6 | ``kernels/registry.py`` 提供 ``get_kernel(name, backend)`` 與 numpy/cpp/mojo 後端；spec §8.6 表的每個 kernel 都已登錄，且有 conformance 向量，其標頭（``n_cases``、每個案例的輸入個數與 dtype）符合 §8.6 簽章 |
+| R7 | 每個登錄的 kernel 都寫在 ``qcsope/kernels/SPEC.md``，§8.6 的 kernel 參數個數與 SPEC.md 一致 |
 
 例外類別（``Exception`` 的子類別）不計入 R3：Mojo 以帶錯誤碼的 ``Error`` 值表示，不移植成 struct 階層。
 Exception subclasses are exempt from R3: Mojo represents them as ``Error`` values carrying codes.
@@ -30,9 +31,11 @@ from collections.abc import Iterator
 from dataclasses import dataclass
 from pathlib import Path
 
+import numpy as np
+
 ROOT = Path(__file__).resolve().parents[1]
 PKG = ROOT / "qcsope"
-BOUNDARY = frozenset({"cli.py", "dashboard", "integration", "testing", "__main__.py"})
+BOUNDARY = frozenset({"integration"})  # spec §12.6
 KERNEL_IMPORTS = frozenset(
     {
         "__future__",
@@ -50,6 +53,14 @@ KERNEL_IMPORTS = frozenset(
         "qcsope_cpp",
     }
 )
+#: 動態語言功能（spec §23.5 規則 3）/ dynamic features
+DYNAMIC_CALLS = frozenset(
+    {"eval", "exec", "compile", "setattr", "delattr", "getattr", "hasattr", "vars", "__import__"}
+)
+#: 欄位型別中不明確或可變的型別（spec §23.5 規則 2）/ non-explicit or mutable field types
+DYNAMIC_FIELD = re.compile(r"\b(Any|object|Callable|list|dict|set)\b")
+#: §8.6 簽章 dtype → NumPy dtype / signature dtypes
+SIG_DTYPES = {"c128": "complex128", "f64": "float64", "i64": "int64", "u64": "uint64", "bool": "bool"}
 FORBIDDEN_ACCEL = frozenset({"numba", "cython", "Cython", "jax", "pythran"})
 FORBIDDEN_SERIAL = frozenset({"pickle", "cPickle", "marshal", "shelve", "dill", "cloudpickle", "joblib"})
 ROOT_BASES = frozenset(
@@ -149,23 +160,43 @@ def audit(pkg: Path = PKG, root: Path = ROOT) -> list[Violation]:
                                 f"dataclass {n.name} is not frozen",
                             )
                         )
+                    for field in n.body:
+                        if not isinstance(field, ast.AnnAssign):
+                            continue
+                        ann = ast.unparse(field.annotation)
+                        if "ClassVar" in ann:
+                            continue
+                        bad = sorted(set(DYNAMIC_FIELD.findall(ann)))
+                        if bad:
+                            out.append(
+                                Violation(
+                                    "R2",
+                                    rel,
+                                    field.lineno,
+                                    f"field {n.name}.{ast.unparse(field.target)}: {ann} uses {', '.join(bad)} "
+                                    "(explicit field types only)",
+                                )
+                            )
             elif isinstance(n, ast.Call):
                 f = n.func
                 name = f.id if isinstance(f, ast.Name) else (f.attr if isinstance(f, ast.Attribute) else "")
-                if isinstance(f, ast.Name) and name in ("eval", "exec", "compile", "setattr", "__import__"):
+                if isinstance(f, ast.Name) and name in DYNAMIC_CALLS:
                     out.append(Violation("R3", rel, n.lineno, f"dynamic '{name}()'"))
-                if (
-                    isinstance(f, ast.Name)
-                    and name == "getattr"
-                    and not (
-                        len(n.args) >= 2
-                        and isinstance(n.args[1], ast.Constant)
-                        and isinstance(n.args[1].value, str)
-                    )
+                if isinstance(f, ast.Attribute) and ast.unparse(f) in (
+                    "object.__setattr__",
+                    "object.__delattr__",
                 ):
                     out.append(
-                        Violation("R3", rel, n.lineno, "getattr with a non-constant name (dynamic dispatch)")
+                        Violation("R3", rel, n.lineno, f"'{ast.unparse(f)}' (monkeypatching a frozen value)")
                     )
+                if isinstance(f, ast.Name) and name == "default_rng" and rel != "qcsope/rng.py":
+                    out.append(Violation("R5", rel, n.lineno, "default_rng outside qcsope/rng.py"))
+                if (
+                    isinstance(f, ast.Attribute)
+                    and ast.unparse(f) in ("np.random.default_rng", "numpy.random.default_rng")
+                    and rel != "qcsope/rng.py"
+                ):
+                    out.append(Violation("R5", rel, n.lineno, "default_rng outside qcsope/rng.py"))
                 if (
                     name == "load"
                     and isinstance(f, ast.Attribute)
@@ -177,12 +208,11 @@ def audit(pkg: Path = PKG, root: Path = ROOT) -> list[Violation]:
                         out.append(Violation("R4", rel, n.lineno, "np.load without allow_pickle=False"))
                 if in_kernels and name in ("default_rng", "RandomState", "seed"):
                     out.append(Violation("R5", rel, n.lineno, f"kernel draws randomness ('{name}')"))
-            elif (
-                isinstance(n, ast.Attribute)
-                and in_kernels
-                and ast.unparse(n) in ("np.random", "numpy.random")
-            ):
-                out.append(Violation("R5", rel, n.lineno, "kernel uses np.random"))
+            elif isinstance(n, ast.Attribute):
+                if in_kernels and ast.unparse(n) in ("np.random", "numpy.random"):
+                    out.append(Violation("R5", rel, n.lineno, "kernel uses np.random"))
+                if n.attr == "__dict__":
+                    out.append(Violation("R3", rel, n.lineno, "'__dict__' access (dynamic attributes)"))
 
     def is_exception(name: str, seen: frozenset[str] = frozenset()) -> bool:
         if name in EXCEPTION_ROOTS or (
@@ -233,6 +263,129 @@ def audit(pkg: Path = PKG, root: Path = ROOT) -> list[Violation]:
             out.append(Violation("R6", "tests/conformance", 1, f"no conformance vectors for kernel '{k}'"))
         if f"`{k}`" not in spec:
             out.append(Violation("R7", "qcsope/kernels/SPEC.md", 1, f"kernel '{k}' is not specified"))
+    out.extend(_audit_abi(root, set(names), spec))
+    return out
+
+
+def _split_args(sig: str) -> list[str]:
+    """簽章括號內以頂層逗號分開的參數 / the top-level comma-separated arguments of a signature."""
+    inner = sig[sig.index("(") + 1 : sig.index("->")].rsplit(")", 1)[0]
+    args: list[str] = []
+    depth = 0
+    cur = ""
+    for ch in inner:
+        if ch == "[":
+            depth += 1
+        elif ch == "]":
+            depth -= 1
+        if ch == "," and depth == 0:
+            args.append(cur.strip())
+            cur = ""
+        else:
+            cur += ch
+    if cur.strip():
+        args.append(cur.strip())
+    return args
+
+
+def _arg_dtypes(sig: str) -> list[str | None] | None:
+    """每個參數的 NumPy dtype（未標型別者沿用後面的型別，``X, Z, E: u64[n,w]``）；可變參數（``...``）回傳
+    None / per-argument dtypes (untyped names share the next type); None for variadic signatures."""
+    args = _split_args(sig)
+    if any("..." in a for a in args):
+        return None
+    out: list[str | None] = [None] * len(args)
+    pending: list[int] = []
+    for i, a in enumerate(args):
+        if ":" not in a:
+            pending.append(i)
+            continue
+        tok = a.split(":", 1)[1].strip().split("[")[0]
+        dt = SIG_DTYPES.get(tok)
+        for j in (*pending, i):
+            out[j] = dt
+        pending = []
+    return out
+
+
+def spec_kernel_table(root: Path = ROOT) -> dict[str, str]:
+    """spec §8.6 Kernel ABI 表：kernel 名稱 → 簽章 / the spec's §8.6 table: kernel → signature."""
+    path = root / "spec.md"
+    if not path.is_file():
+        return {}
+    text = path.read_text(encoding="utf-8")
+    start = text.find("### 8.6 Kernel ABI")
+    if start < 0:
+        return {}
+    sec = text[start:]
+    end = sec.find("\n## ")
+    sec = sec if end < 0 else sec[:end]
+    table: dict[str, str] = {}
+    for line in sec.splitlines():
+        m = re.match(r"\|\s*`([^`]+)`\s*\|\s*`([^`]+)`\s*\|", line)
+        if m:
+            for name in m.group(1).split("/"):
+                table[name.strip()] = m.group(2)
+    return table
+
+
+def _audit_abi(root: Path, registered: set[str], kernel_spec: str) -> list[Violation]:
+    """R6／R7：spec §8.6 的每列 kernel 都登錄、有符合簽章的 conformance 標頭，並寫在 SPEC.md /
+    every §8.6 kernel is registered, has conformance headers matching its signature, and is in SPEC.md."""
+    out: list[Violation] = []
+    table = spec_kernel_table(root)
+    if not table:
+        return [Violation("R6", "spec.md", 1, "§8.6 Kernel ABI table not found")]
+    for name, sig in sorted(table.items()):
+        if name not in registered:
+            out.append(
+                Violation("R6", "qcsope/kernels/__init__.py", 1, f"§8.6 kernel '{name}' is not registered")
+            )
+            continue
+        row_sig = sig
+        row = re.search(rf"\|\s*`{re.escape(name)}`[^|]*\|\s*`([^`]+)`", kernel_spec) or re.search(
+            rf"`{re.escape(name)}`[^|\n]*\|\s*`([^`]+)`", kernel_spec
+        )
+        if row is None:
+            out.append(
+                Violation("R7", "qcsope/kernels/SPEC.md", 1, f"no signature row for §8.6 kernel '{name}'")
+            )
+        elif "..." not in sig and len(_split_args(row.group(1))) != len(_split_args(sig)):
+            out.append(
+                Violation("R7", "qcsope/kernels/SPEC.md", 1, f"'{name}' arity differs from §8.6 ({sig})")
+            )
+        else:
+            row_sig = row.group(1)  # SPEC.md 的簽章逐一標 dtype / SPEC.md types every argument
+        path = root / "tests" / "conformance" / f"{name}.npz"
+        if not path.is_file():
+            continue
+        rel = f"tests/conformance/{name}.npz"
+        with np.load(path, allow_pickle=False) as z:
+            files = set(z.files)
+            if "n_cases" not in files:
+                out.append(Violation("R6", rel, 1, "header lacks 'n_cases'"))
+                continue
+            n_cases = int(z["n_cases"])
+            dts = _arg_dtypes(row_sig)
+            for c in range(n_cases):
+                ins = sorted((int(f.split(".")[2]), f) for f in files if f.startswith(f"c{c}.in."))
+                if not ins or not any(f.startswith(f"c{c}.out.") for f in files):
+                    out.append(Violation("R6", rel, 1, f"case {c} lacks inputs or outputs"))
+                    continue
+                if [k for k, _ in ins] != list(range(len(ins))):
+                    out.append(Violation("R6", rel, 1, f"case {c} input positions are not 0..k-1"))
+                if dts is None:
+                    continue
+                if len(ins) != len(dts):
+                    out.append(
+                        Violation("R6", rel, 1, f"case {c} has {len(ins)} inputs, §8.6 has {len(dts)}")
+                    )
+                    continue
+                for (k, f), dt in zip(ins, dts, strict=True):
+                    if dt is not None and str(z[f].dtype) != dt:
+                        out.append(
+                            Violation("R6", rel, 1, f"case {c} input {k} is {z[f].dtype}, §8.6 says {dt}")
+                        )
     return out
 
 

@@ -34,6 +34,7 @@ import yaml
 
 from qcsope.hardware.diagnostics import DiagnosticList
 from qcsope.hardware.yamlio import safe_load
+from qcsope.jsontypes import JSONObject
 
 __all__ = [
     "CalibrationOverlay",
@@ -70,13 +71,13 @@ class Overlay:
     """
 
     layer: OverlayLayer
-    entries: Mapping[str, Any]
+    entries: JSONObject
     design_hash: str | None = None
     applies_to_instance: str | None = None
     instance_id: str | None = None
     lot: str | None = None
     source: str = ""
-    extra: Mapping[str, Any] = field(default_factory=dict)
+    extra: JSONObject = field(default_factory=dict)
     origin: str = "file"
 
 

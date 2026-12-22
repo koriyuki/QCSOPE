@@ -35,6 +35,7 @@ from qcsope.compiler.linear_optics import PostselectedProgram, gate_model_layout
 from qcsope.compiler.mbqc import MBQCProgram
 from qcsope.compiler.modules import ModuleInstruments
 from qcsope.compiler.native import expand_macros
+from qcsope.compiler.plan import photonic_choice
 from qcsope.errors import PhysicsError
 from qcsope.hardware import RealizedDevice, ResolvedParam
 from qcsope.physics.models import build_component, component_params
@@ -217,11 +218,14 @@ def _mbqc(
             continue
         instruments: list[Instrument | PreparationInstrument] = []
         for prim in path.primitives:
+            if isinstance(prim, str):
+                continue
             if prim.name in _GENERATOR_KIND:
                 instruments.append(mi.preparation(_GENERATOR_KIND[prim.name]))
             elif prim.name in _FUSION_KIND:
                 instruments.append(mi.fusion(_FUSION_KIND[prim.name]))
-        modules = (path.choice.ff_module, path.choice.static_module)
+        ch = photonic_choice(path)
+        modules = (ch.ff_module, ch.static_module)
         comps = (*path.components, *(c for c in modules if c in rd.device.components))
         out.append(_trace(rd, i, op.name, comps, path.id, instruments, independence, sink))
     return out

@@ -31,6 +31,7 @@ import math
 import os
 import time
 from collections.abc import Callable, Mapping, Sequence
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
@@ -41,6 +42,7 @@ from qcsope.errors import BackendError
 from qcsope.frontend import LogicalIR, QuantumCircuit
 from qcsope.hardware import device_from_mapping
 from qcsope.hardware.overlays import Overlay
+from qcsope.jsontypes import JSONValue
 from qcsope.results import Result
 from qcsope.rng import make_generator
 
@@ -250,16 +252,16 @@ def _run_chunks(
     if where:
         save("done")
     res = backend.mbqc_result(prog, merge_t1_results(parts), seed, shots, mode, t0)
+    extra: dict[str, JSONValue] = {
+        "resumable": True,
+        "chunk_shots": chunk,
+        "chunks": n_chunks,
+        "seed_sequence_spawn_key": list(_SPAWN),
+        "resumed": bool(progress.get("resumed", False)),
+    }
     if where:
-        res.manifest["checkpoint_bundle"] = str(where[0])
-    res.manifest.update(
-        resumable=True,
-        chunk_shots=chunk,
-        chunks=n_chunks,
-        seed_sequence_spawn_key=list(_SPAWN),
-        resumed=bool(progress.get("resumed", False)),
-    )
-    return res  # type: ignore[no-any-return]
+        extra["checkpoint_bundle"] = str(where[0])
+    return replace(res, manifest={**res.manifest, **extra})  # type: ignore[no-any-return]
 
 
 def run_resumable(

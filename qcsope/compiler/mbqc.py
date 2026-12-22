@@ -39,6 +39,7 @@ from qcsope.compiler.plan import (
     PhysicalPlan,
     combine_costs,
     op_parts,
+    photonic_choice,
 )
 from qcsope.compiler.schedule import Schedule, schedule_network
 from qcsope.errors import CompileError
@@ -209,7 +210,7 @@ def compile_mbqc(
         m, _ = solve_multiplexing(parts, plan.chosen, ctx, model, target)
         ctx = replace(ctx, multiplexing=m)
     # -- P4 --------------------------------------------------------------------------------------
-    choice = {p.logical_op_index: p.choice for p in plan.chosen}
+    choice = {p.logical_op_index: photonic_choice(p) for p in plan.chosen}
     by_op = {op.index: op for op in parts}
     node_op: dict[int, int] = {}
     for op in parts:

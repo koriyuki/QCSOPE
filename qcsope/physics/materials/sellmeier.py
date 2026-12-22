@@ -18,6 +18,7 @@ functions without randomness, portable to C++/Mojo.
 from __future__ import annotations
 
 import math
+from collections.abc import Mapping
 from dataclasses import dataclass
 from functools import cache
 from pathlib import Path
@@ -109,7 +110,7 @@ class Material:
     name: str
     description: str
     reference: str
-    axes: dict[str, DispersionAxis]
+    axes: Mapping[str, DispersionAxis]
     #: Rayleigh 散射係數 A（dB/km·µm⁴），0 = 未知 / Rayleigh coefficient A (dB/km·µm⁴), 0 = unknown
     rayleigh_db_km_um4: float = 0.0
 

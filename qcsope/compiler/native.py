@@ -24,7 +24,7 @@ from __future__ import annotations
 
 import math
 import re
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from functools import lru_cache
 from pathlib import Path
@@ -116,7 +116,7 @@ class NativeLogicalIR:
     name: str
     prepare_zero: bool
     logical_ir: LogicalIR
-    rules_applied: dict[str, int] = field(default_factory=dict)
+    rules_applied: Mapping[str, int] = field(default_factory=dict)
 
     def count(self, kind: str) -> int:
         return sum(1 for op in self.ops if op.kind == kind)

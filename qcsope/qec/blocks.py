@@ -148,7 +148,7 @@ class FusionNetwork:
     outcomes: tuple[Outcome, ...]
     n_fusions: int
     n_singles: int
-    _vid: dict[Vertex, int] = field(default_factory=dict, repr=False, compare=False)
+    _vid: Mapping[Vertex, int] = field(default_factory=dict, repr=False, compare=False)
 
     @property
     def n_qubits(self) -> int:

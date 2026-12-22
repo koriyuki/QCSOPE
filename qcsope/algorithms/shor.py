@@ -33,6 +33,8 @@ from typing import Any, Literal
 
 from qcsope.algorithms.revsynth import append_mct, modmul_permutation, tbs
 from qcsope.frontend import QuantumCircuit
+from qcsope.jsontypes import JSONObject, as_float
+from qcsope.results import Result
 from qcsope.rng import make_generator
 from qcsope.validation.ideal import ideal_distribution
 
@@ -295,7 +297,7 @@ class FactorReport:
     tvd_to_ideal: float | None = None
     abstraction_level: str | None = None
     tier: str | None = None
-    resources: Mapping[str, Any] = field(default_factory=dict)
+    resources: JSONObject = field(default_factory=dict)
     threshold_verdict: str | None = None
     warnings: tuple[str, ...] = ()
 
@@ -327,14 +329,14 @@ class FactorReport:
         }
 
 
-def _log10_acceptance(res: Any, shots: int) -> float:
+def _log10_acceptance(res: Result, shots: int) -> float:
     """一次執行的 log10 接受率：manifest 的值優先（可能下溢），否則以接受的 shot 數計算。
     log10 acceptance of one run: the manifest's value first (it may underflow), else accepted / shots."""
-    manifest = getattr(res, "manifest", {}) or {}
+    manifest = res.manifest
     if "log10_accepted_fraction" in manifest:
-        return float(manifest["log10_accepted_fraction"])
+        return as_float(manifest["log10_accepted_fraction"])
     if "accepted_fraction" in manifest:
-        acc = float(manifest["accepted_fraction"])
+        acc = as_float(manifest["accepted_fraction"])
     else:
         acc = sum(res.counts.values()) / shots
     return math.log10(acc) if acc > 0 else -math.inf
@@ -453,7 +455,7 @@ def shor_factor(
 
     for run in range(1, max_runs + 1):
         res = backend.run(prog, shots_per_run, seed + run).result()
-        manifest = getattr(res, "manifest", {}) or {}
+        manifest = res.manifest
         manifests.append(manifest)
         conditioned = conditioned or manifest.get("sampling") == "fusions"
         log_acc.append(_log10_acceptance(res, shots_per_run))

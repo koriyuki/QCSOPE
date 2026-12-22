@@ -108,7 +108,7 @@ def _phase_errors(res: T1Result) -> NDArray[np.float64]:
     rows = []
     sig: list[str] | None = None
     for rec in res.records:
-        ms = rec["measurements"]
+        ms = rec.measurements
         if sig is None:
             sig = sorted(s for s, v in ms.items() if v[0] == "mx_static")
         if not all(s in ms for s in sig):
@@ -139,7 +139,7 @@ def test_ac_08_9_chip_temperature_correlates_mzi_errors() -> None:
         a = _phase_errors(res)
         assert a.shape[0] > 40
         assert a.shape[1] >= 2
-        copies = {s: v[1] for s, v in res.records[0]["measurements"].items() if v[0] == "mx_static"}
+        copies = {s: v[1] for s, v in res.records[0].measurements.items() if v[0] == "mx_static"}
         assert len(set(copies.values())) >= 2  # 兩個不同的 MZI 原型 / two distinct MZI prototypes
         assert np.all(a.std(axis=0) > 0)
         c = np.corrcoef(a.T)

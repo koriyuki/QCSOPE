@@ -17,9 +17,9 @@ from __future__ import annotations
 import hashlib
 import json
 from abc import abstractmethod
-from collections.abc import Callable, Mapping
+from collections.abc import Mapping
 from dataclasses import dataclass, field
-from typing import Any
+from typing import Any, Protocol
 
 import jsonschema
 
@@ -29,6 +29,7 @@ from qcsope.errors import CompileError, PIRError
 from qcsope.frontend import LogicalIR
 from qcsope.hardware import RealizedDevice
 from qcsope.hardware.registry.plugins import plugin_objects
+from qcsope.jsontypes import JSONObject, as_list, as_object
 from qcsope.provenance.trace import ProvenanceTrace
 
 __all__ = [
@@ -42,6 +43,12 @@ __all__ = [
     "path_generator",
     "pir_dialect",
 ]
+
+
+class QubitCount(Protocol):
+    """方言在已知模型上可用的 qubit 數 / the qubit count a dialect offers on a known model."""
+
+    def __call__(self, known: RealizedDevice, /) -> int: ...
 
 
 @dataclass(frozen=True, slots=True)
@@ -58,12 +65,12 @@ class PIRDialect:
 
     name: str
     architecture: str
-    schema: Mapping[str, Any]
+    schema: JSONObject
     operations: tuple[str, ...]
     description_zh: str = ""
     description_en: str = ""
     encoding: str = ""
-    n_qubits: Callable[[Any], int] | None = None
+    n_qubits: QubitCount | None = None
 
     def validate(self, doc: Mapping[str, Any]) -> None:
         """以方言的 schema 驗證 / validate against the dialect schema.
@@ -86,7 +93,7 @@ class DialectPIR:
     """某個方言的 Physical IR 文件 / a Physical IR document in some dialect."""
 
     dialect: str
-    doc: Mapping[str, Any]
+    doc: JSONObject
 
     def to_json(self) -> dict[str, Any]:
         return json.loads(json.dumps(self.doc))  # type: ignore[no-any-return]
@@ -98,8 +105,8 @@ class DialectPIR:
         return hashlib.sha256(self.dumps().encode("utf-8")).hexdigest()
 
     @property
-    def instructions(self) -> tuple[Mapping[str, Any], ...]:
-        return tuple(self.doc.get("instructions") or ())
+    def instructions(self) -> tuple[JSONObject, ...]:
+        return tuple(as_object(i) for i in as_list(self.doc.get("instructions")))
 
 
 @dataclass(frozen=True, slots=True)
@@ -120,8 +127,8 @@ class ArchitectureProgram:
     logical_ir: LogicalIR
     physical_ir: DialectPIR
     diagnostics: tuple[str, ...] = ()
-    metadata: Mapping[str, Any] = field(default_factory=dict)
-    plan: Mapping[str, Any] = field(default_factory=dict)
+    metadata: JSONObject = field(default_factory=dict)
+    plan: JSONObject = field(default_factory=dict)
     #: 編譯時使用的控制系統模型（:meth:`trace` 用）/ the control model the program was compiled
     #: against (used by :meth:`trace`).
     model: RealizedDevice | None = field(default=None, repr=False, compare=False)

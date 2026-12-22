@@ -43,7 +43,7 @@ from qcsope.compiler import (
 )
 from qcsope.compiler import compile as compile_program
 from qcsope.compiler.compile import COMPILER_VERSION
-from qcsope.compiler.entry import AnyProgram
+from qcsope.compiler.entry import AnyProgram, program_options
 from qcsope.compiler.linear_optics import actuator_power
 from qcsope.compiler.pir import PhysicalIR, StaticSetting
 from qcsope.compiler.provenance import op_traces
@@ -119,6 +119,12 @@ class RealBackend(QuantumBackend):
         self._last_pir = None
 
     # -- model -----------------------------------------------------------------------------------
+    @property
+    def realized(self) -> None:
+        """真實機器的實體參數未知（只有控制模型）；run bundle 不寫 ``realized_device.json`` / the real
+        machine's instance parameters are unknown, so run bundles carry no realized device."""
+        return None
+
     @property
     def calibration(self) -> tuple[Overlay, ...]:
         """目前的 calibration overlay（依套用順序）/ calibration overlays in application order."""
@@ -337,7 +343,7 @@ class RealBackend(QuantumBackend):
             "wall_time_s": time.perf_counter() - t0,
             "simulated_machine_time_s": int(shots) * shot_period(pir),
         }
-        opts = getattr(prog, "options", None)
+        opts = program_options(prog)
         if isinstance(opts, CompileOptions):  # SPEC-API-009
             manifest["compile_options"] = opts.to_json()
         # 實驗室結果的 trace 依控制系統的模型（真實機器的參數未知）/ lab traces use the control model

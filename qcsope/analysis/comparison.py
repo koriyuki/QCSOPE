@@ -37,6 +37,7 @@ from qcsope.compiler.compile import CompileOptions
 from qcsope.compiler.linear_optics import PostselectedProgram, compile_postselected, gate_model_layout
 from qcsope.engines.t0.network import NetworkBuilder
 from qcsope.frontend import LogicalIR, QuantumCircuit
+from qcsope.jsontypes import JSONObject
 from qcsope.physics.base import DetectorPOVM, SourceEmission
 from qcsope.physics.env_model import EnvironmentModel
 from qcsope.validation.ideal import ideal_distribution
@@ -134,7 +135,7 @@ class RouteRun:
     ideal: Mapping[str, float]
     heralded: bool
     exact: bool
-    resources: Mapping[str, Any]
+    resources: JSONObject
     notes: tuple[str, ...] = ()
 
     def to_json(self) -> dict[str, Any]:

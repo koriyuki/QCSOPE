@@ -28,6 +28,7 @@ from qcsope.backends import ExecutionSettings, VirtualBackend
 from qcsope.compiler.compile import CompileOptions
 from qcsope.frontend import LogicalIR, QuantumCircuit
 from qcsope.hardware import RealizedDevice, load_device
+from qcsope.jsontypes import JSONObject, as_int
 from qcsope.results import Estimate
 
 __all__ = ["KNOBS", "BundleRun", "Knob", "bundle_knobs", "bundle_what_if", "load_bundle_run"]
@@ -74,7 +75,7 @@ class BundleRun:
 
     backend: VirtualBackend
     circuit: QuantumCircuit
-    manifest: Mapping[str, Any]
+    manifest: JSONObject
     counts: Mapping[str, int]
     #: manifest 記錄的編譯選項（沒有記錄時為 None，用預設選項）/ the compile options the manifest
     #: recorded (None when none were: defaults)
@@ -229,7 +230,7 @@ def bundle_what_if(
         for cid in _targets(rd, knob):
             overrides.setdefault(cid, {})[knob.param] = val
     key = _metric_key(run, metric_key)
-    seed = int(run.manifest.get("seed", 0))
+    seed = as_int(run.manifest.get("seed", 0))
     eb = run.backend.env_batches
     base = _evaluate(run, ExecutionSettings(env_batches=eb), key, shots, seed)
     what = _evaluate(run, ExecutionSettings(overrides=overrides, env_batches=eb), key, shots, seed)

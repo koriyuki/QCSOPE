@@ -30,7 +30,7 @@ from __future__ import annotations
 import math
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
-from typing import Any
+from typing import Any, TypeAlias
 
 import numpy as np
 from numpy.typing import NDArray
@@ -42,6 +42,7 @@ from qcsope.engines.t0.detection import capture_probability, click_pattern_distr
 from qcsope.errors import QCSOPEError
 from qcsope.hardware import RealizedDevice
 from qcsope.hardware.thermal import CrosstalkLink
+from qcsope.jsontypes import JSONValue
 from qcsope.physics.base import DetectorPOVM, SourceEmission, overrides_model
 from qcsope.physics.env_model import EnvironmentModel
 
@@ -79,6 +80,13 @@ class Parameter:
     unit: str | None = None
 
 
+#: 校正常式的原始資料：量測陣列或 JSON 值（spec §23.5 規則 2）/ a routine's raw data: measured arrays
+#: or JSON values
+RoutineData: TypeAlias = (
+    "Mapping[str, NDArray[np.float64] | NDArray[np.int64] | NDArray[np.complex128] | JSONValue]"
+)
+
+
 @dataclass(frozen=True, slots=True)
 class RoutineResult:
     """一次校正流程的結果 / the result of one routine run.
@@ -101,7 +109,7 @@ class RoutineResult:
     thermal: tuple[CrosstalkLink, ...] = ()
     chi2_red: float = 0.0
     shots: int = 0
-    data: Mapping[str, Any] = field(default_factory=dict)
+    data: RoutineData = field(default_factory=dict)
     dof: int = 0
 
 

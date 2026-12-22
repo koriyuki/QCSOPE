@@ -76,6 +76,16 @@ class PatternNode:
         return normalize_angle((-self.angle if sx else self.angle) + (math.pi if sz else 0.0))
 
 
+class _AdjacencyMemo:
+    """鄰接表的備忘槽：明確型別的單一欄位（spec §23.5 規則 2）/ the adjacency memo: one explicitly
+    typed slot (spec §23.5 rule 2)."""
+
+    __slots__ = ("adjacency",)
+
+    def __init__(self) -> None:
+        self.adjacency: Mapping[int, frozenset[int]] | None = None
+
+
 @dataclass(frozen=True, slots=True)
 class MeasurementPattern:
     """MBQC 量測圖樣（spec §10.4）/ MBQC measurement pattern.
@@ -97,23 +107,28 @@ class MeasurementPattern:
     name: str = "pattern"
     native: NativeLogicalIR | None = field(default=None, compare=False, repr=False)
     edge_source: Mapping[tuple[int, int], int] = field(default_factory=dict, compare=False)
-    #: 鄰接表快取（slots dataclass 不能用 cached_property）/ adjacency cache (no cached_property with slots)
-    _adj_cache: dict[int, frozenset[int]] = field(default_factory=dict, init=False, compare=False, repr=False)
+    #: 鄰接表的備忘槽（slots dataclass 不能用 cached_property）/ adjacency memo slot (no cached_property
+    #: with slots)
+    _adj_memo: _AdjacencyMemo = field(
+        default_factory=lambda: _AdjacencyMemo(), init=False, compare=False, repr=False
+    )
 
     @property
     def inputs(self) -> tuple[int, ...]:
         return tuple(sorted(i for i, n in self.nodes.items() if n.is_input))
 
     @property
-    def _adjacency(self) -> dict[int, frozenset[int]]:
-        if self._adj_cache or not self.nodes:
-            return self._adj_cache
+    def _adjacency(self) -> Mapping[int, frozenset[int]]:
+        hit = self._adj_memo.adjacency
+        if hit is not None:
+            return hit
         adj: dict[int, set[int]] = {v: set() for v in self.nodes}
         for a, b in self.edges:
             adj[a].add(b)
             adj[b].add(a)
-        self._adj_cache.update({v: frozenset(s) for v, s in adj.items()})
-        return self._adj_cache
+        out = {v: frozenset(s) for v, s in adj.items()}
+        self._adj_memo.adjacency = out
+        return out
 
     def neighbours(self, v: int) -> frozenset[int]:
         return self._adjacency.get(v, frozenset())

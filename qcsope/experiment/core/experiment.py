@@ -18,7 +18,7 @@ edits a result field.
 from __future__ import annotations
 
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING, Any, Generic, Literal, Protocol, Self, TypeVar
 
 import numpy as np
@@ -33,6 +33,7 @@ from qcsope.experiment.core.effects import (
 )
 from qcsope.hardware import RealizedDevice
 from qcsope.hardware.registry import get_spec
+from qcsope.jsontypes import JSONValue
 from qcsope.physics.env_model import EnvironmentModel
 from qcsope.units import parse_quantity, si_unit
 
@@ -350,12 +351,12 @@ class Experiment(Generic[B]):
         b = self.backend_for(extra)
         program = b.compile(circuit, compile_options) if compile_options is not None else circuit
         res = b.run(program, shots, seed).result()
-        res.manifest["experiment"] = {
+        experiment: dict[str, JSONValue] = {
             "injections": [i.to_json() for i in (*self._steps, *extra)],
             "param_changes": [c.to_json() for c in self.changes(extra)],
             "base_realized_hash": self._base.hash(),
         }
-        return res
+        return replace(res, manifest={**res.manifest, "experiment": experiment})
 
     # -- internals -------------------------------------------------------------------------------------
     @staticmethod

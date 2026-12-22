@@ -32,6 +32,7 @@ from __future__ import annotations
 
 import argparse
 import contextlib
+import io
 import runpy
 import sys
 from collections.abc import Sequence
@@ -40,6 +41,7 @@ from typing import TYPE_CHECKING, Any
 
 from qcsope import __version__
 from qcsope.errors import QCSOPEError
+from qcsope.jsontypes import as_int
 
 if TYPE_CHECKING:
     from qcsope.frontend import QuantumCircuit
@@ -50,10 +52,9 @@ __all__ = ["main"]
 def _safe_stdout() -> None:
     """Windows 主控台可能無法編碼中文；以替代字元輸出而不是崩潰。
     The Windows console may not encode Chinese; replace characters instead of crashing."""
-    reconfigure = getattr(sys.stdout, "reconfigure", None)
-    if reconfigure is not None:
+    if isinstance(sys.stdout, io.TextIOWrapper):
         with contextlib.suppress(OSError, ValueError):  # 已關閉或不支援 / closed or unsupported
-            reconfigure(errors="replace")
+            sys.stdout.reconfigure(errors="replace")
 
 
 def _cmd_validate(args: argparse.Namespace) -> int:
@@ -206,11 +207,12 @@ def _bundle_target(out: str) -> tuple[Path, str]:
 
 def _cmd_compile(args: argparse.Namespace) -> int:
     from qcsope.backends import VirtualBackend
+    from qcsope.compiler.entry import program_physical_ir
 
     qc = load_circuit(args.circuit)
     backend = VirtualBackend(_device(args.device, args.preset), tier=args.tier, seed=args.seed)
     prog = backend.compile(qc)
-    pir = getattr(prog, "physical_ir", None)
+    pir = program_physical_ir(prog)
     if pir is None:
         raise _UsageError(
             f"tier {backend.tier} 不產生 Physical IR（T3 執行邏輯電路）/ tier {backend.tier} has no "
@@ -302,9 +304,9 @@ def _cmd_budget(args: argparse.Namespace) -> int:
     def metric(r: Any) -> float:
         return float(r.probabilities(include_rejected=True).get(key, 0.0))
 
-    shots = None if args.exact else int(args.shots or man.get("shots", 10_000))
+    shots = None if args.exact else int(args.shots or as_int(man.get("shots", 10_000)))
     nb = noise_budget(
-        backend, qc, metric, args.method, shots, seed=int(man.get("seed", 0)), metric_name=f"P({key})"
+        backend, qc, metric, args.method, shots, seed=as_int(man.get("seed", 0)), metric_name=f"P({key})"
     )
     path = write_bundle_document(bundle, "noise_budget", nb.to_json())
     print(f"✓ {path}: {args.method}, P({key}) = {nb.total.value:.4g} (ideal {nb.ideal.value:.4g})")
@@ -444,7 +446,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     )
     p_bench.set_defaults(func=_cmd_bench)
     args = parser.parse_args(argv)
-    if getattr(args, "func", None) is None:
+    if "func" not in args:
         parser.print_help()
         return 0
     try:

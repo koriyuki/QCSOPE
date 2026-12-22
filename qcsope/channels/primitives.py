@@ -446,13 +446,13 @@ class _Simulation:
     d_out: int
     # 探測器光子數樣式 → (codespace Choi (d_out·n_in)², 非 codespace effect n_in²) /
     # detector photon-number pattern → (codespace Choi, non-codespace effect)
-    patterns: dict[tuple[int, ...], tuple[ComplexArray, ComplexArray]]
-    rmats: list[NDArray[np.float64]]
+    patterns: Mapping[tuple[int, ...], tuple[ComplexArray, ComplexArray]]
+    rmats: tuple[NDArray[np.float64], ...]
     truncated_weight: float
     network_components: tuple[str, ...]
     params: tuple[ResolvedParam, ...]
-    fidelity: dict[str, str]
-    model_versions: dict[str, str]
+    fidelity: Mapping[str, str]
+    model_versions: Mapping[str, str]
     effects: tuple[str, ...]
     multiphoton_bound: float
     # 額外丟棄的資訊（§27.H），例如糾纏輔助態以預告後的約化態注入 / extra discarded information, e.g.
@@ -652,7 +652,7 @@ def _simulate(
         len(inputs),
         d_out,
         patterns,
-        rmats,
+        tuple(rmats),
         truncated,
         comps,
         tuple(params),
@@ -1376,15 +1376,26 @@ class InstrumentFamily:
     grid: tuple[Instrument, ...]
     interpolation_error: float
     base_env: EnvironmentSample = NOMINAL_ENVIRONMENT
-    _chois: dict[str, ComplexArray] = field(default_factory=dict, compare=False, repr=False)
+    #: 各結果在網格上的 Choi 矩陣 [G, d, d]（:meth:`build` 預先計算）/ per-outcome Choi stacks on the
+    #: grid, precomputed by :meth:`build`
+    chois: Mapping[str, ComplexArray] = field(default_factory=dict, compare=False, repr=False)
+
+    @classmethod
+    def build(
+        cls,
+        axes: Mapping[str, NDArray[np.float64]],
+        grid: tuple[Instrument, ...],
+        interpolation_error: float,
+        base_env: EnvironmentSample = NOMINAL_ENVIRONMENT,
+    ) -> InstrumentFamily:
+        """建立 family 並預先計算每個結果的 Choi 堆疊 / build a family with every outcome's Choi stack."""
+        chois = {m: np.stack([g.choi(m) for g in grid]) for m in grid[0].outcomes} if grid else {}
+        return cls(axes, grid, interpolation_error, base_env, chois)
 
     def _choi_stack(self, m: str) -> ComplexArray:
-        """各網格點的 Choi 矩陣（快取，[G, d, d]）/ Choi matrices of every grid point (cached)."""
-        hit = self._chois.get(m)
-        if hit is None:
-            hit = np.stack([g.choi(m) for g in self.grid])
-            self._chois[m] = hit
-        return hit
+        """各網格點的 Choi 矩陣 [G, d, d] / Choi matrices of every grid point."""
+        hit = self.chois.get(m)
+        return hit if hit is not None else np.stack([g.choi(m) for g in self.grid])
 
     def _weights(self, env: EnvironmentSample) -> list[tuple[int, float]]:
         return _grid_weights(self.axes, self.base_env, env)
@@ -1554,7 +1565,7 @@ def extract_instrument_family(
         grid.append(
             extractor(rd, primitive, control, env=env_at(dict(zip(names, combo, strict=True))), **kwargs)
         )
-    fam = InstrumentFamily(axes, tuple(grid), 0.0, base_env)
+    fam = InstrumentFamily.build(axes, tuple(grid), 0.0, base_env)
     err = 0.0
     for a, name in enumerate(names):
         xs = axes[name]
@@ -1565,7 +1576,7 @@ def extract_instrument_family(
             e = env_at(vals)
             direct = extractor(rd, primitive, control, env=e, **kwargs)
             err = max(err, instrument_interpolation_error(fam, direct, e))
-    return InstrumentFamily(axes, tuple(grid), err, base_env)
+    return InstrumentFamily.build(axes, tuple(grid), err, base_env)
 
 
 # ------------------------------------------------------------------------------------- caching

@@ -529,7 +529,7 @@ Logical error models and magic states (spec §15, CP12).
 | `LogicalResourceReport(…)` | class | 有 QEC 執行的硬體資源（spec §16.2、AC-12.5）/ hardware resources of a run with QEC. |
 | `OpCost(…)` | class | 一個降階後操作的錯誤來源 / what a lowered op costs. |
 | `PatchCost(…)` | class | 一個邏輯 patch 在一個週期（d 層）內的硬體用量 / hardware use of one patch for one cycle. |
-| `PauliChannel(…)` | class | n qubit Pauli 通道 / an n-qubit Pauli channel. |
+| `PauliChannel(n_qubits: 'int', probs: 'NDArray[np.float64]') -> None` | class | n qubit Pauli 通道 / an n-qubit Pauli channel. |
 | `build_logical_error_model(…)` | function | 由裝置推導邏輯錯誤模型（spec §15）/ derive the logical error model from a device. |
 | `distill_15to1(p_in: 'float') -> 'tuple[float, float]'` | function | 15-to-1 蒸餾（Bravyi & Kitaev, PRA 71, 022316 (2005)）→ (p_out, 接受率) / (p_out, acceptance). |
 | `lower_ir(ir: 'LogicalIR') -> 'tuple[LogicalIR, tuple[int, ...]]'` | function | 降階 / lower a circuit. |

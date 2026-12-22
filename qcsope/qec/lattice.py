@@ -28,7 +28,7 @@ from typing import Literal
 import numpy as np
 from numpy.typing import NDArray
 
-from qcsope.qec.graph import SyndromeGraph, cubic_graph, ring6_graph
+from qcsope.qec.graph import SyndromeGraph, _GraphMemo, cubic_graph, ring6_graph
 
 __all__ = ["FBQCLattice", "Resource", "build_fbqc_lattice"]
 
@@ -132,9 +132,11 @@ def build_fbqc_lattice(d: int, rounds: int, resource: Resource = "ring6") -> FBQ
         p_node = np.ravel_multi_index(tuple(((coords + shift) % shp).T), g.shape)
         fusion_of_dual = p_type * n + p_node
         primal = replace(
-            g, edge_fusion=np.arange(g.n_edges, dtype=np.int64), name=f"{g.name}.primal", _cache={}
+            g, edge_fusion=np.arange(g.n_edges, dtype=np.int64), name=f"{g.name}.primal", _memo=_GraphMemo()
         )
-        dual = replace(g, edge_fusion=fusion_of_dual.astype(np.int64), name=f"{g.name}.dual", _cache={})
+        dual = replace(
+            g, edge_fusion=fusion_of_dual.astype(np.int64), name=f"{g.name}.dual", _memo=_GraphMemo()
+        )
         per = 8 if resource == "ring6_encoded22" else 2
         return FBQCLattice(
             d,
@@ -150,8 +152,8 @@ def build_fbqc_lattice(d: int, rounds: int, resource: Resource = "ring6") -> FBQ
         )
     if resource == "rhg":
         g = cubic_graph(d, rounds)
-        primal = replace(g, name=f"{g.name}.primal", _cache={})
-        dual = replace(g, edge_fusion=g.edge_fusion + g.n_edges, name=f"{g.name}.dual", _cache={})
+        primal = replace(g, name=f"{g.name}.primal", _memo=_GraphMemo())
+        dual = replace(g, edge_fusion=g.edge_fusion + g.n_edges, name=f"{g.name}.dual", _memo=_GraphMemo())
         return FBQCLattice(
             d,
             rounds,

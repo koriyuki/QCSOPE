@@ -27,10 +27,12 @@ import math
 import re
 from collections.abc import Callable, Iterable, Mapping
 from pathlib import Path
-from typing import Any
+from typing import Any, Protocol, runtime_checkable
 
 import numpy as np
 
+from qcsope.analysis.noise_budget import NoiseBudget
+from qcsope.compiler.mbqc import MBQCProgram
 from qcsope.provenance.manifest import run_manifest
 from qcsope.results import Result
 
@@ -78,6 +80,13 @@ def valid_run_id(run_id: str) -> bool:
     return bool(_ID.match(run_id)) and ".." not in run_id
 
 
+@runtime_checkable
+class JSONSerializable(Protocol):
+    """有 ``to_json()`` 的物件 / an object with a ``to_json()`` method."""
+
+    def to_json(self) -> Any: ...
+
+
 def jsonable(x: Any) -> Any:
     """轉成可寫入 JSON 的物件 / convert to a JSON-serializable object."""
     if isinstance(x, Mapping):
@@ -95,9 +104,8 @@ def jsonable(x: Any) -> Any:
         return bool(x)
     if x is None or isinstance(x, str | int | bool):
         return x
-    to_json = getattr(x, "to_json", None)
-    if callable(to_json):
-        return jsonable(to_json())
+    if isinstance(x, JSONSerializable):
+        return jsonable(x.to_json())
     return str(x)
 
 
@@ -154,7 +162,7 @@ def write_run_bundle(
     run_id: str | None = None,
     ideal: Mapping[str, float] | None = None,
     success_keys: Iterable[str] | None = None,
-    noise_budget: Any = None,
+    noise_budget: NoiseBudget | Mapping[str, Any] | None = None,
     failure_rates: Mapping[str, Any] | None = None,
     model_uncertainty: Any = None,
     extra: Mapping[str, Mapping[str, Any]] | None = None,
@@ -203,7 +211,7 @@ def write_run_bundle(
         results_extra=jsonable(_results_doc(result, ideal, success_keys, model_uncertainty)),
     )
     if noise_budget is not None:
-        nb = noise_budget.to_json() if hasattr(noise_budget, "to_json") else dict(noise_budget)
+        nb = noise_budget.to_json() if isinstance(noise_budget, NoiseBudget) else dict(noise_budget)
         _write(out / BUNDLE_FILES["noise_budget"], SCHEMAS["noise_budget"], nb)
     if failure_rates is not None:
         fr = {**failure_rates, "abort_budget": result.manifest.get("abort_budget", {})}
@@ -220,10 +228,9 @@ def ir_views_doc(program: Any) -> dict[str, Any] | None:
     """Run 頁的 IR 檢視：MBQC 圖樣（SVG）與 fusion 網路；其他程式回傳 None（電路與 PIR 另有檔案）。
     IR views for the Run page: the MBQC pattern (SVG) and the fusion network; None for other programs
     (the circuit and PIR have their own files)."""
-    pattern = getattr(program, "pattern", None)
-    network = getattr(program, "network", None)
-    if pattern is None or network is None:
+    if not isinstance(program, MBQCProgram):
         return None
+    pattern, network = program.pattern, program.network
     return {
         "pattern_svg": pattern.draw(),
         "pattern": {"nodes": len(pattern.nodes), "edges": len(pattern.edges)},

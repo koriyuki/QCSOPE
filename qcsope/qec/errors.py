@@ -205,7 +205,7 @@ def fusion_outcome_model(
     )
     return FusionOutcomeModel(
         j,
-        name=getattr(instr, "name", "") or "fusion",
+        name=instr.name or "fusion",
         trace=steps,
         instrument=instr,
         randomize_failure_basis=randomize_failure_basis,
@@ -464,7 +464,7 @@ def encoded_fusion_22(
             states = nxt
         for rec, val in states.items():
             p0[(i, *rec)] = max(float(np.real(val)), 0.0)
-    return EncodedFusion22(p0, f"encoded_fusion_22({getattr(instr, 'name', '') or 'fusion'})")
+    return EncodedFusion22(p0, f"encoded_fusion_22({instr.name or 'fusion'})")
 
 
 # ------------------------------------------------------------------------------- edge-level models
@@ -537,6 +537,20 @@ class EdgeErrorModel:
         return np.asarray(np.log((1 - p) / p), dtype=np.float64)
 
 
+class _MarginalMemo:
+    """邊際機率的備忘槽（明確型別，spec §23.5 規則 2）/ the marginals memo slot (explicitly typed)."""
+
+    __slots__ = ("marginals",)
+
+    def __init__(self) -> None:
+        self.marginals: tuple[NDArray[np.float64], NDArray[np.float64]] | None = None
+
+    def copy(self) -> _MarginalMemo:
+        out = _MarginalMemo()
+        out.marginals = self.marginals
+        return out
+
+
 @dataclass(frozen=True, slots=True)
 class LatticeErrorModel:
     """整個晶格的錯誤模型：每個 fusion 的聯合分佈 + 相關群組（抽樣用）/ lattice-wide sampling model.
@@ -556,7 +570,7 @@ class LatticeErrorModel:
     iid: bool = False
     trace: tuple[ApproximationStep, ...] = ()
     independence_assumptions: tuple[str, ...] = ()
-    _marg: dict[str, object] = field(default_factory=dict, repr=False, compare=False)
+    _marg: _MarginalMemo = field(default_factory=lambda: _MarginalMemo(), repr=False, compare=False)
 
     # -- marginals ------------------------------------------------------------------------------
     def _edge_base(self) -> tuple[NDArray[np.float64], NDArray[np.float64]]:
@@ -571,7 +585,8 @@ class LatticeErrorModel:
 
     def marginals(self) -> tuple[NDArray[np.float64], NDArray[np.float64]]:
         """含群組的串接邊際 (p_erase, p_flip | 未抹除) / marginals including the groups."""
-        if "m" not in self._marg:
+        out = self._marg.marginals
+        if out is None:
             pe, pf = self._edge_base()
             keep = 1.0 - pe
             pf = pf.copy()
@@ -585,9 +600,8 @@ class LatticeErrorModel:
                     keep[g.edges] *= 1.0 - hit / 2
                     q = hit / 2
                     pf[g.edges] = pf[g.edges] + q - 2 * pf[g.edges] * q
-            self._marg["m"] = (1.0 - keep, pf)
-        out = self._marg["m"]
-        assert isinstance(out, tuple)
+            out = (1.0 - keep, pf)
+            self._marg.marginals = out
         return out
 
     def edge_models(self) -> tuple[EdgeErrorModel, EdgeErrorModel]:
@@ -651,7 +665,7 @@ class LatticeErrorModel:
                 f"'{cause}' CorrelatedErrorGroup(s) (unit = fusion); exact re-parametrization"
             ),
         )
-        return replace(self, joint=j, groups=tuple(groups), trace=(*self.trace, step), _marg={})
+        return replace(self, joint=j, groups=tuple(groups), trace=(*self.trace, step), _marg=_MarginalMemo())
 
     def iid_model(self) -> LatticeErrorModel:
         """邊獨立、邊際相同的模型（§7.16 測試 (c) 的對照組）/ the i.i.d. model with equal marginals."""
@@ -667,7 +681,7 @@ class LatticeErrorModel:
             iid=True,
             groups=self.groups,
             independence_assumptions=(*self.independence_assumptions, note),
-            _marg=dict(self._marg),
+            _marg=self._marg.copy(),
         )
 
     # -- sampling -------------------------------------------------------------------------------

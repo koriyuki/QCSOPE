@@ -287,7 +287,9 @@ class SimulatedLab:
 
         shots, dets, ts = [], [], []
         for i, rec in enumerate(res.records):
-            raw = rec["frame"].raw
+            if rec.frame is None:  # record=True 時一定有 / always present with record=True
+                raise AssertionError("trajectory record without a frame / 軌跡紀錄缺少 frame")
+            raw = rec.frame.raw
             for m in meas:
                 d = str(m["detectors"][int(raw[str(m["signal"])])])
                 shots.append(i)

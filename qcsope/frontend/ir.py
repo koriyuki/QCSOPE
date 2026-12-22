@@ -11,6 +11,8 @@ from collections.abc import Mapping
 from dataclasses import dataclass, field
 from typing import Any, Literal
 
+from qcsope.jsontypes import JSONObject
+
 __all__ = ["GATE_ARITY", "ClassicalCondition", "LogicalIR", "LogicalOp", "OpName"]
 
 OpName = Literal[
@@ -74,7 +76,7 @@ class LogicalIR:
     ops: tuple[LogicalOp, ...] = field(default_factory=tuple)
     name: str = "circuit"
     #: 電路的中繼資料（例如 ``compiled_with_known_answer``）/ circuit metadata.
-    metadata: Mapping[str, Any] = field(default_factory=dict, compare=False)
+    metadata: JSONObject = field(default_factory=dict, compare=False)
 
     def to_json(self) -> dict[str, Any]:
         """JSON 表示（run bundle 的 circuit.json）/ JSON form (run-bundle ``circuit.json``)."""

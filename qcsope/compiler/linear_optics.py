@@ -31,7 +31,7 @@ from __future__ import annotations
 import math
 from collections.abc import Mapping
 from dataclasses import dataclass, field, replace
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import numpy as np
 from numpy.typing import NDArray
@@ -45,6 +45,7 @@ from qcsope.engines.t0.network import NetworkBuilder, PortMode
 from qcsope.errors import CompileError
 from qcsope.frontend import LogicalIR, QuantumCircuit
 from qcsope.hardware import RealizedDevice
+from qcsope.jsontypes import JSONObject, JSONValue, as_int
 from qcsope.physics import build_component, component_params
 from qcsope.physics.base import DetectorPOVM, ModeTransfer, SourceEmission
 from qcsope.physics.env_model import EnvironmentModel
@@ -68,6 +69,9 @@ COMPILER_ROUTE = "postselected_cz"
 _MAX_ROTATION_INFIDELITY = 1e-6
 ComplexArray = NDArray[np.complex128]
 
+if TYPE_CHECKING:
+    from qcsope.compiler.compile import CompileOptions
+
 
 # ------------------------------------------------------------------------------------- layout
 @dataclass(frozen=True, slots=True)
@@ -85,7 +89,7 @@ class GateModelLayout:
     sources: tuple[str, ...]
     heralds: tuple[str, ...]
     detectors: tuple[tuple[str, str], ...]
-    layers: tuple[tuple[str, tuple[Mapping[str, Any], ...]], ...]
+    layers: tuple[tuple[str, tuple[JSONObject, ...]], ...]
 
     @property
     def n_qubits(self) -> int:
@@ -183,7 +187,7 @@ def lower_gate_model(
             operations after measurement, reset or classical control.
     """
     g = lower_rotation_cz(circuit, route="postselected CZ")
-    return g.ir, list(g.segments), list(g.czs), g.measured
+    return g.ir, list(g.segments), list(g.czs), dict(g.measured)
 
 
 # ----------------------------------------------------------------------------------- matrices
@@ -394,12 +398,12 @@ class PostselectedProgram:
     layers: tuple[LayerPlan, ...]
     n_cz: int
     diagnostics: tuple[str, ...] = ()
-    metadata: dict[str, Any] = field(default_factory=dict)
+    metadata: JSONObject = field(default_factory=dict)
     #: 編譯時使用的控制系統模型（:meth:`trace` 用）/ the control model the program was compiled
     #: against (used by :meth:`trace`).
     model: RealizedDevice | None = field(default=None, repr=False, compare=False)
     #: 編譯選項（RunManifest ``compile_options``）/ the compile options (RunManifest).
-    options: Any = field(default=None, compare=False)
+    options: CompileOptions | None = field(default=None, compare=False)
 
     def trace(self, op_index: int) -> ProvenanceTrace:
         """第 ``op_index`` 個邏輯操作的 provenance trace（spec §9.5；參數取自編譯模型）。
@@ -467,7 +471,7 @@ def compile_postselected(
             "simplify the circuit or use the FBQC route",
         )
     for (a, b), cell in zip(czs, cz_cells, strict=False):
-        if (a, b) != (int(cell["control"]), int(cell["target"])):
+        if (a, b) != (as_int(cell["control"]), as_int(cell["target"])):
             raise CompileError(
                 "COMP-E020",
                 f"CZ({a},{b}) 不在晶片的 CZ 格 ({cell['control']},{cell['target']})",
@@ -518,7 +522,7 @@ def compile_postselected(
                 controls[f"{cid}.external_phase.power"] = 0.0
                 mats[role] = m
             d = _cz_diagonal(mats["attenuator_c"], mats["attenuator_t"], mats["coupler"])
-            c, t = int(cell["control"]), int(cell["target"])
+            c, t = as_int(cell["control"]), as_int(cell["target"])
             frame[c] += float(np.angle(d[2] / d[0]))
             frame[t] += float(np.angle(d[1] / d[0]))
             chi = float(np.angle(d[3] * d[0] / (d[1] * d[2])))
@@ -541,7 +545,7 @@ def compile_postselected(
             "guarantees the gates succeeded"
         )
     pir = _schedule(known, lay, controls, measured, n, ir, env, lam)
-    meta = {
+    meta: dict[str, JSONValue] = {
         "route": COMPILER_ROUTE,
         "n_cz": len(czs),
         "rotation_infidelity_max": max((x for p in plans for x in p.infidelity), default=0.0),

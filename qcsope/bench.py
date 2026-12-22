@@ -28,6 +28,7 @@ from typing import Any, Literal
 
 import numpy as np
 
+from qcsope.jsontypes import as_list, as_str
 from qcsope.rng import make_generator
 
 __all__ = ["WORKLOADS", "BenchResult", "Workload", "run_bench", "write_report"]
@@ -264,7 +265,7 @@ def _shor_t3(units: int) -> tuple[float, float, str]:
     res = vb.run(_shor(), units).result()
     warn = (
         "; QEC-W001 above threshold"
-        if any(w.startswith("QEC-W001") for w in res.manifest["warnings"])
+        if any(as_str(w).startswith("QEC-W001") for w in as_list(res.manifest["warnings"]))
         else ""
     )
     return (

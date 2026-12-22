@@ -9,6 +9,7 @@ trapped-ion Mølmer–Sørensen) all start here and map the rotations and CZs to
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from dataclasses import dataclass
 
 from qcsope.compiler.angles import Rotation, rotation_of
@@ -34,7 +35,7 @@ class GateModelProgram:
     ir: LogicalIR
     segments: tuple[tuple[Rotation, ...], ...]
     czs: tuple[tuple[int, int], ...]
-    measured: dict[int, int]
+    measured: Mapping[int, int]
 
 
 def lower_rotation_cz(circuit: QuantumCircuit | LogicalIR, route: str = "gate-model") -> GateModelProgram:
