@@ -25,9 +25,9 @@ from dataclasses import dataclass
 import numpy as np
 from numpy.typing import NDArray
 from scipy.sparse import coo_matrix, csr_matrix
-from scipy.sparse.csgraph import breadth_first_order, connected_components, dijkstra, minimum_spanning_tree
+from scipy.sparse.csgraph import connected_components, dijkstra
 
-from qcsope.kernels import kernel, preferred_backend
+from qcsope.kernels import kernel
 from qcsope.qec.blossom import min_weight_perfect_matching
 from qcsope.qec.graph import SyndromeGraph
 from qcsope.qec.latency import DecoderLatencyModel, mwpm_work
@@ -103,74 +103,6 @@ def _components(nv: int, edges: NDArray[np.int64]) -> NDArray[np.int64]:
     return np.asarray(lab, dtype=np.int64)
 
 
-def peel(
-    graph: SyndromeGraph,
-    syndrome: NDArray[np.bool_],
-    support: NDArray[np.bool_],
-) -> NDArray[np.bool_]:
-    """在 ``support`` 子圖上 peeling（每個 cluster 必須為偶或含邊界）/ peeling decoder on a subgraph.
-
-    建一個生成森林（含邊界的樹以邊界為根），由葉往根：若葉節點有 defect，修正其父邊並把 defect 移到
-    父節點。Build a spanning forest (trees containing the boundary are rooted there) and peel leaves:
-    a leaf with a defect flips its parent edge and passes the defect up.
-    """
-    nv = graph.n_vertices
-    d = _vertex_syndrome(graph, syndrome)
-    corr = np.zeros(graph.n_edges, dtype=bool)
-    idx = np.flatnonzero(support)
-    if idx.size == 0 or not d.any():
-        return corr
-    e = graph.edges[idx]
-    keep = e[:, 0] != e[:, 1]
-    idx, e = idx[keep], e[keep]
-    # 平行邊只留一條（森林用）/ one edge per vertex pair
-    pair = np.minimum(e[:, 0], e[:, 1]) * nv + np.maximum(e[:, 0], e[:, 1])
-    _, first = np.unique(pair, return_index=True)
-    idx, e = idx[first], e[first]
-    w = csr_matrix((idx.astype(np.float64) + 1.0, (e[:, 0], e[:, 1])), shape=(nv, nv))
-    t = minimum_spanning_tree(w).tocoo()
-    tr, tc, tid = t.row.astype(np.int64), t.col.astype(np.int64), (t.data - 1.0).astype(np.int64)
-    lab = _components(nv, np.stack([tr, tc], axis=1))
-    in_tree = np.zeros(nv, dtype=bool)
-    in_tree[tr] = True
-    in_tree[tc] = True
-    # 每個樹一個根：含邊界者以邊界為根 / one root per tree, the boundary when present
-    roots: dict[int, int] = {}
-    if graph.has_boundary and in_tree[graph.n_nodes]:
-        roots[int(lab[graph.n_nodes])] = graph.n_nodes
-    for v in np.flatnonzero(in_tree):
-        roots.setdefault(int(lab[v]), int(v))
-    r = nv  # 虛擬根 / virtual super-root
-    rv = np.asarray(list(roots.values()), dtype=np.int64)
-    rows = np.concatenate([tr, tc, np.full(rv.size, r), rv])
-    cols = np.concatenate([tc, tr, rv, np.full(rv.size, r)])
-    eid = np.concatenate([tid, tid, np.full(rv.size, -1), np.full(rv.size, -1)])
-    g = csr_matrix((eid.astype(np.float64) + 2.0, (rows, cols)), shape=(nv + 1, nv + 1))
-    order, pred = breadth_first_order(g, r, directed=False, return_predecessors=True)
-    # 葉→根的 peeling 等價於：邊 (u, parent) 在修正中 ⇔ u 的子樹含奇數個 defect。依 BFS 深度由深到淺
-    # 累加子樹奇偶（向量化）/ peeling leaf→root is equivalent to: edge (u, parent) is in the correction
-    # iff u's subtree holds an odd number of defects; accumulate subtree parity level by level.
-    order = order[1:]  # 去掉虛擬根 / drop the super-root
-    par = pred[order]
-    depth = np.zeros(nv + 1, dtype=np.int64)
-    for lo in range(0, order.size, 4096):  # BFS 順序保證父節點先出現 / parents come first in BFS order
-        sl = slice(lo, lo + 4096)
-        for u, p in zip(order[sl], par[sl], strict=True):
-            depth[u] = depth[p] + 1
-    cnt = np.zeros(nv + 1, dtype=np.int64)
-    cnt[:nv] = d
-    dep = depth[order]
-    for lev in range(int(dep.max()), 1, -1):
-        sel = dep == lev
-        np.add.at(cnt, par[sel], cnt[order[sel]])
-    child = order[dep >= 2]
-    odd = (cnt[child] % 2).astype(bool)
-    if odd.any():
-        ids = np.asarray(g[child[odd], pred[child[odd]]]).ravel().astype(np.int64) - 2
-        np.logical_xor.at(corr, ids, True)
-    return corr
-
-
 class UnionFindDecoder(Decoder):
     """Union-find 解碼器（erasure 優先 + peeling）/ union-find decoder with erasure-first peeling."""
 
@@ -212,19 +144,17 @@ class UnionFindDecoder(Decoder):
         touched[b[full]] = True
         touched |= d
         clusters = int(np.unique(lab[touched]).size)
+        # 上面的迴圈只計算延遲模型用的統計（成長步數、叢集數）；修正本身由 uf_decode kernel 從原始
+        # erasure 成長並 peeling（spec §8.6；C++ 或 NumPy 參考實作）/ the loop above only counts the
+        # statistics of the latency model; the correction itself comes from the uf_decode kernel, which
+        # grows from the raw erasures and peels (spec §8.6; C++ or the NumPy reference)
         self.last_stats = DecodeStats(steps, clusters, n_def)
-        if preferred_backend("uf_decode") == "cpp":
-            # 已長好的 support 當作 erasure 交給 uf_decode kernel（不再成長，只做 peeling）/ hand the grown
-            # support to the uf_decode kernel as erasures (no further growth, peeling only)
-            bnd = np.zeros(nv, dtype=bool)
-            if graph.has_boundary:
-                bnd[graph.n_nodes] = True
-            return np.asarray(
-                kernel("uf_decode")(np.asarray(graph.edges, dtype=np.int64), full, d, bnd), dtype=bool
-            )
-        # NumPy 參考 kernel 是逐點迴圈；向量化的 SciPy peeling 給出同樣合法的修正 / the NumPy reference
-        # kernel loops per vertex; the vectorized SciPy peeling gives an equally valid correction
-        return peel(graph, syndrome, full)
+        bnd = np.zeros(nv, dtype=bool)
+        if graph.has_boundary:
+            bnd[graph.n_nodes] = True
+        return np.asarray(
+            kernel("uf_decode")(np.asarray(graph.edges, dtype=np.int64), er, d, bnd), dtype=bool
+        )
 
 
 class MWPMDecoder(Decoder):

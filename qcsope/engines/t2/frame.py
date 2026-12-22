@@ -92,6 +92,35 @@ class FrameSimulator:
             raise ValueError(f"未支援的閘 / unsupported gate: {name}")
 
     # -- noise ---------------------------------------------------------------------------------
+    def inject(self, qubits: np.ndarray, probs: np.ndarray, rng: np.random.Generator) -> None:
+        """每個 qubit、每個 shot 以 ``probs[k] = (p_x, p_y, p_z, p_e)`` 注入 Pauli 與 erasure（經由
+        ``frame_inject`` kernel；亂數鍵由 ``rng`` 給定，spec §8.6、§23.5 規則 5）。
+        Inject a Pauli and an erasure per qubit and shot with ``probs[k] = (p_x, p_y, p_z, p_e)``
+        through the ``frame_inject`` kernel (random keys from ``rng``).
+
+        重複的 qubit 依序分批注入（等同逐一 XOR）/ repeated qubits are injected in successive passes.
+        """
+        qubits = np.asarray(qubits, dtype=np.int64).reshape(-1)
+        pr = np.ascontiguousarray(np.broadcast_to(np.asarray(probs, dtype=np.float64), (qubits.size, 4)))
+        inject = kernel("frame_inject")
+        todo = np.arange(qubits.size)
+        while todo.size:
+            _, first = np.unique(qubits[todo], return_index=True)
+            sel = todo[np.sort(first)]
+            qs = qubits[sel]
+            x = np.ascontiguousarray(self.fx[qs])
+            z = np.ascontiguousarray(self.fz[qs])
+            e = np.ascontiguousarray(self.erased[qs])
+            keys = rng.integers(
+                0, np.iinfo(np.uint64).max, size=(qs.size, self.words, 4), dtype=np.uint64, endpoint=True
+            )
+            inject(x, z, e, np.ascontiguousarray(pr[sel]), keys)
+            # 最後一個字中不存在的 shot 位元保持 0 / bits beyond ``shots`` stay 0
+            self.fx[qs] = x & self._valid
+            self.fz[qs] = z & self._valid
+            self.erased[qs] = e & self._valid
+            todo = np.setdiff1d(todo, sel, assume_unique=True)
+
     def inject_pauli(
         self,
         qubits: np.ndarray,
@@ -104,26 +133,15 @@ class FrameSimulator:
         and shot."""
         qubits = np.asarray(qubits, dtype=np.int64)
         px, py, pz = (np.broadcast_to(np.asarray(v, dtype=float), qubits.shape) for v in (p_x, p_y, p_z))
-        u = rng.random((len(qubits), self.shots))
-        is_x = u < px[:, None]
-        is_y = (u >= px[:, None]) & (u < (px + py)[:, None])
-        is_z = (u >= (px + py)[:, None]) & (u < (px + py + pz)[:, None])
-        mx = pack_bits(is_x | is_y)
-        mz = pack_bits(is_z | is_y)
-        np.bitwise_xor.at(self.fx, qubits, mx)
-        np.bitwise_xor.at(self.fz, qubits, mz)
+        self.inject(qubits, np.stack([px, py, pz, np.zeros(qubits.shape)], axis=-1), rng)
 
     def inject_erasure(self, qubits: np.ndarray, p_e: np.ndarray, rng: np.random.Generator) -> None:
         """以 p_e 抹除：設定 erasure 遮罩並套用均勻隨機的 Pauli（I、X、Y、Z 各 1/4）/ erase with
         probability p_e: set the mask and apply a uniformly random Pauli."""
         qubits = np.asarray(qubits, dtype=np.int64)
         pe = np.broadcast_to(np.asarray(p_e, dtype=float), qubits.shape)
-        hit = rng.random((len(qubits), self.shots)) < pe[:, None]
-        rx = rng.random((len(qubits), self.shots)) < 0.5
-        rz = rng.random((len(qubits), self.shots)) < 0.5
-        np.bitwise_or.at(self.erased, qubits, pack_bits(hit))
-        np.bitwise_xor.at(self.fx, qubits, pack_bits(hit & rx))
-        np.bitwise_xor.at(self.fz, qubits, pack_bits(hit & rz))
+        z = np.zeros(qubits.shape)
+        self.inject(qubits, np.stack([z, z, z, pe], axis=-1), rng)
 
     def inject_pauli_mask(self, qubits: np.ndarray, x: np.ndarray, z: np.ndarray) -> None:
         """依給定的 bool[k, shots] 遮罩套用 X / Z（相關錯誤群組用）/ apply given X / Z masks."""

@@ -14,7 +14,7 @@ callers MUST record ``abstraction_level = "logical"``.
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from typing import Any
 
@@ -25,11 +25,19 @@ from qcsope.engines.t3.entry import NoiseFn, register_t3_engine
 from qcsope.frontend.conditions import lower_conditions
 from qcsope.frontend.ir import LogicalIR, LogicalOp
 from qcsope.gatedefs import gate_matrix
+from qcsope.kernels import kernel
 
 __all__ = ["NoiseFn", "T3Engine", "T3Run"]
 
 _SINGLE = {"h", "x", "y", "z", "s", "sdg", "t", "tdg", "rx", "ry", "rz", "u"}
 _BEFORE = {"measure", "reset"}
+#: 2-qubit 閘的 4×4 矩陣，基底 |b_q0 b_q1⟩（q0 為 qubits[0]，高位）/ 4×4 matrices in the basis
+#: |b_q0 b_q1⟩ with q0 = qubits[0] the high bit
+_TWO_QUBIT: dict[str, NDArray[np.complex128]] = {
+    "cx": np.array([[1, 0, 0, 0], [0, 1, 0, 0], [0, 0, 0, 1], [0, 0, 1, 0]], dtype=np.complex128),
+    "cz": np.diag([1, 1, 1, -1]).astype(np.complex128),
+    "swap": np.array([[1, 0, 0, 0], [0, 0, 1, 0], [0, 1, 0, 0], [0, 0, 0, 1]], dtype=np.complex128),
+}
 
 
 @dataclass(frozen=True, slots=True)
@@ -60,9 +68,44 @@ class T3Engine:
         return tuple(idx)
 
     @staticmethod
-    def _apply_1q(psi: NDArray[np.complex128], q: int, u: NDArray[np.complex128]) -> NDArray[np.complex128]:
-        out = np.tensordot(u, psi, axes=([1], [q + 1]))
-        return np.moveaxis(out, 0, q + 1)
+    def _batched(
+        psi: NDArray[np.complex128], fn: Callable[[NDArray[np.complex128], int], NDArray[np.complex128]]
+    ) -> NDArray[np.complex128]:
+        """把 shot 軸當成高位 qubit，分成 2 的冪次大小的區塊交給狀態向量 kernel；``fn(flat, k)`` 的 k 是
+        區塊的 shot 位元數（kernel 的 qubit 索引要加 k）/ treat the shot axis as high-order qubits and
+        hand power-of-two blocks to the state-vector kernels; ``k`` is the block's number of shot bits
+        (kernel qubit indices are offset by ``k``)."""
+        psi = np.ascontiguousarray(psi)
+        s = psi.shape[0]
+        flat = psi.reshape(s, -1)
+        start = 0
+        for k in range(s.bit_length() - 1, -1, -1):
+            size = 1 << k
+            if not s & size:
+                continue
+            blk = flat[start : start + size].reshape(-1)
+            flat[start : start + size] = fn(blk, k).reshape(size, -1)
+            start += size
+        return psi
+
+    @classmethod
+    def _apply_1q(
+        cls, psi: NDArray[np.complex128], q: int, u: NDArray[np.complex128]
+    ) -> NDArray[np.complex128]:
+        """經由 ``sv_apply_1q`` kernel 套用 2×2 算符（spec §8.6）/ apply a 2×2 operator via ``sv_apply_1q``."""
+        f = kernel("sv_apply_1q")
+        uu = np.ascontiguousarray(u, dtype=np.complex128)
+        return cls._batched(psi, lambda flat, k: f(flat, q + k, uu))
+
+    @classmethod
+    def _apply_2q(
+        cls, psi: NDArray[np.complex128], q0: int, q1: int, u: NDArray[np.complex128]
+    ) -> NDArray[np.complex128]:
+        """經由 ``sv_apply_2q`` kernel 套用 4×4 算符（基底 |b_q0 b_q1⟩）/ apply a 4×4 operator via
+        ``sv_apply_2q`` (basis |b_q0 b_q1⟩)."""
+        f = kernel("sv_apply_2q")
+        uu = np.ascontiguousarray(u, dtype=np.complex128)
+        return cls._batched(psi, lambda flat, k: f(flat, q0 + k, q1 + k, uu))
 
     def _controlled_x(self, psi: NDArray[np.complex128], controls: Sequence[int], target: int) -> None:
         n = psi.ndim - 1
@@ -148,13 +191,12 @@ class T3Engine:
                 if on.any():
                     sub = self._apply_1q(psi[on], op.qubits[0], gate_matrix("rz", (float(op.params[0]),)))
                     psi[on] = sub
-            elif name in ("cx", "ccx"):
+            elif name in _TWO_QUBIT:
+                psi = self._apply_2q(psi, op.qubits[0], op.qubits[1], _TWO_QUBIT[name])
+            elif name == "ccx":
                 self._controlled_x(psi, op.qubits[:-1], op.qubits[-1])
-            elif name in ("cz", "ccz"):
+            elif name == "ccz":
                 self._controlled_z(psi, op.qubits)
-            elif name == "swap":
-                a, b = op.qubits
-                psi = np.swapaxes(psi, a + 1, b + 1).copy()
             elif name == "cswap":
                 c, a, b = op.qubits
                 self._controlled_x(psi, (c, a), b)
