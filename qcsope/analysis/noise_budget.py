@@ -24,6 +24,7 @@ from qcsope.compiler.mbqc import MBQCProgram
 from qcsope.engines.t0.network import FIBER_CONNECTIONS
 from qcsope.frontend import LogicalIR, QuantumCircuit
 from qcsope.hardware import RealizedDevice
+from qcsope.hardware.registry.plugins import plugin_noise_groups
 from qcsope.physics import component_params
 from qcsope.physics.env_model import EnvironmentModel
 from qcsope.results import B1_LABEL_EN, B1_LABEL_ZH, Estimate, Result
@@ -39,6 +40,7 @@ __all__ = [
     "NoiseBudget",
     "applicable_groups",
     "derivative",
+    "device_groups",
     "excluded_groups",
     "group_overrides",
     "ideal_settings",
@@ -162,10 +164,26 @@ def probability_metric(fn: Callable[[Mapping[str, float]], float]) -> Metric:
     return metric
 
 
+def device_groups(rd: RealizedDevice) -> tuple[str, ...]:
+    """此裝置可用的群組：§17 的預設群組，加上該架構 plugin 登錄的命名空間群組（spec §5.5）/ the groups
+    available on this device: the §17 defaults plus the namespaced groups of the architecture's
+    plug-in."""
+    arch = rd.device.architecture
+    extra = tuple(plugin_noise_groups(arch)) if arch != "photonic" else ()
+    return DEFAULT_GROUPS + extra
+
+
+def _rules(rd: RealizedDevice, group: str) -> tuple[tuple[str, str, object], ...]:
+    if group in _RULES:
+        return _RULES[group]
+    arch = rd.device.architecture
+    return plugin_noise_groups(arch).get(group, ()) if arch != "photonic" else ()
+
+
 def group_overrides(rd: RealizedDevice, group: str) -> dict[str, dict[str, float]]:
     """群組理想化的參數覆蓋 / parameter overrides that idealize a group."""
     out: dict[str, dict[str, float]] = {}
-    rules = _RULES.get(group, ())
+    rules = _rules(rd, group)
     if not rules:
         return out
     if group == "delay_loss" and any(e.medium == "fiber" and e.length_m for e in rd.device.connections):
@@ -188,7 +206,7 @@ def group_overrides(rd: RealizedDevice, group: str) -> dict[str, dict[str, float
 
 
 def excluded_groups(
-    rd: RealizedDevice, groups: Iterable[str] = DEFAULT_GROUPS, *, fusions: bool = False
+    rd: RealizedDevice, groups: Iterable[str] | None = None, *, fusions: bool = False
 ) -> dict[str, str]:
     """對此裝置（路線）沒有作用的群組與原因；不會被靜默略過 / groups with no effect on this device
     (route) and why; they are reported, never dropped silently.
@@ -197,10 +215,11 @@ def excluded_groups(
         ValueError: 未知的群組 / unknown group.
     """
     model = EnvironmentModel.from_device(rd)
+    known = device_groups(rd)
     out: dict[str, str] = {}
-    for g in groups:
-        if g not in DEFAULT_GROUPS:
-            raise ValueError(f"未知的誤差群組 / unknown error group {g!r} (one of {DEFAULT_GROUPS})")
+    for g in groups if groups is not None else known:
+        if g not in known:
+            raise ValueError(f"未知的誤差群組 / unknown error group {g!r} (one of {known})")
         if g == "environment_drift":
             if not model.stochastic:
                 out[g] = "裝置沒有隨機環境過程 / the device has no stochastic environment process"
@@ -217,13 +236,13 @@ def excluded_groups(
 
 
 def applicable_groups(
-    rd: RealizedDevice, groups: Iterable[str] = DEFAULT_GROUPS, *, fusions: bool = False
+    rd: RealizedDevice, groups: Iterable[str] | None = None, *, fusions: bool = False
 ) -> tuple[str, ...]:
     """對此裝置（路線）有作用的群組 / groups that act on this device (route).
 
     ``fusion_failure``（固有）只在有 fusion 的路線（``fusions=True``）上適用 / the intrinsic
     ``fusion_failure`` applies only on routes with fusions."""
-    gs = tuple(groups)
+    gs = tuple(groups) if groups is not None else device_groups(rd)
     skip = excluded_groups(rd, gs, fusions=fusions)
     return tuple(g for g in gs if g not in skip)
 
@@ -545,7 +564,7 @@ def noise_budget(
     if not (math.isfinite(step) and 0.0 < step < 1.0):
         raise ValueError(f"step must be in (0, 1), got {step!r}")
     rd = backend.realized
-    asked = tuple(groups) if groups is not None else DEFAULT_GROUPS
+    asked = tuple(groups) if groups is not None else device_groups(rd)
     # 先編譯一次：路線決定 fusion_failure 是否適用（FBQC 路線以 ideal_fusion 反事實計算；T0／postselected
     # 路線沒有 fusion，列為 excluded）/ compile once: the route decides whether fusion_failure applies
     # (the FBQC route uses the ideal_fusion counterfactual; T0 / post-selected routes have no fusions)

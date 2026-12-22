@@ -96,15 +96,7 @@ class NetworkBuilder:
 
     def params(self, cid: str) -> dict[str, ResolvedParam]:
         """有效參數（含 runtime 與 overrides）/ effective parameters incl. runtime and overrides."""
-        p = component_params(self.rd, cid, self.runtime)
-        for name, value in self.overrides.get(cid, {}).items():
-            base = p.get(name)
-            p[name] = (
-                replace(base, value_si=float(value), source_ref="override")
-                if base is not None
-                else ResolvedParam(f"{cid}.{name}", float(value), None, "runtime", "override")
-            )
-        return p
+        return component_params(self.rd, cid, self.runtime, self.overrides)
 
     def action(self, cid: str) -> ComponentAction:
         """元件作用（快取）/ component action (cached)."""

@@ -41,22 +41,52 @@ from qcsope.results import Result
 from qcsope.results.decode import DecodedShots
 from qcsope.rng import make_generator
 
-__all__ = ["architecture_of", "compile_architecture", "exact_architecture", "outcome", "run_architecture"]
+__all__ = [
+    "architecture_of",
+    "check_overrides",
+    "compile_architecture",
+    "exact_architecture",
+    "outcome",
+    "run_architecture",
+]
 
 #: 萃取器結果機率總和的容許誤差 / tolerance on the extractor's probability sum
 _SUM_TOL = 1e-6
 
 
+def check_overrides(rd: RealizedDevice, overrides: Mapping[str, Mapping[str, float]] | None) -> None:
+    """單次執行覆寫的元件須在裝置上（spec §5.5）/ per-run overrides must name components on the device.
+
+    Raises:
+        BackendError: BACK-E003，未知的元件 / unknown component.
+    """
+    unknown = sorted(c for c in (overrides or {}) if c not in rd.device.components)
+    if unknown:
+        raise BackendError(
+            "BACK-E003",
+            f"overrides 指向裝置上不存在的元件 {unknown}",
+            f"overrides name components that are not on the device: {unknown}",
+        )
+
+
 def outcome(
-    program: ArchitectureProgram, rd: RealizedDevice, env: EnvironmentSample | None = None
+    program: ArchitectureProgram,
+    rd: RealizedDevice,
+    env: EnvironmentSample | None = None,
+    overrides: Mapping[str, Mapping[str, float]] | None = None,
 ) -> ProgramOutcome:
     """以完整實體的物理模型求出精確結果 / exact outcome from the full instance's physics.
 
+    ``overrides`` 經萃取器 ``simulate(program, rd, env, overrides)`` 交給 plugin（spec §5.5）/ handed to
+    the plug-in through the extractor.
+
     Raises:
+        BackendError: BACK-E003，覆寫指向未知元件 / overrides name an unknown component.
         SimulationError: SIM-E011，機率總和不為 1 / probabilities do not sum to one.
     """
+    check_overrides(rd, overrides)
     env = env if env is not None else EnvironmentModel.from_device(rd).nominal()
-    out = channel_extractor(program.architecture)(program, rd, env)
+    out = channel_extractor(program.architecture)(program, rd, env, dict(overrides or {}))
     total = sum(out.probabilities.values())
     if (
         not math.isclose(total, 1.0, abs_tol=_SUM_TOL)
@@ -70,9 +100,15 @@ def outcome(
     return out
 
 
-def exact_architecture(program: ArchitectureProgram, rd: RealizedDevice) -> dict[str, float]:
+def exact_architecture(
+    program: ArchitectureProgram,
+    rd: RealizedDevice,
+    overrides: Mapping[str, Mapping[str, float]] | None = None,
+    env: EnvironmentSample | None = None,
+) -> dict[str, float]:
     """位元串 → 機率 / bitstring → probability."""
-    return {k: max(float(v), 0.0) for k, v in sorted(outcome(program, rd).probabilities.items())}
+    out = outcome(program, rd, env, overrides)
+    return {k: max(float(v), 0.0) for k, v in sorted(out.probabilities.items())}
 
 
 def run_architecture(
@@ -82,6 +118,7 @@ def run_architecture(
     seed: int,
     extra_manifest: Mapping[str, Any] | None = None,
     env: EnvironmentSample | None = None,
+    overrides: Mapping[str, Mapping[str, float]] | None = None,
 ) -> Result:
     """抽樣 shots 個結果 / sample ``shots`` outcomes (``env``: fixed environment, default nominal).
 
@@ -95,7 +132,7 @@ def run_architecture(
             f"shots must be a positive integer (got {shots!r})",
         )
     t0 = time.perf_counter()
-    out = outcome(program, rd, env)
+    out = outcome(program, rd, env, overrides)
     keys = sorted(out.probabilities)
     p = np.array([max(float(out.probabilities[k]), 0.0) for k in keys])
     p /= p.sum()

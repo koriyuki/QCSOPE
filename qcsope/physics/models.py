@@ -19,6 +19,7 @@ boundary, through :func:`load_model_plugins`.
 from __future__ import annotations
 
 from collections.abc import Callable, Iterable, Mapping
+from dataclasses import replace
 from typing import Any
 
 from qcsope.errors import PhysicsError, QHDLError
@@ -131,9 +132,31 @@ def component_settings(rd: RealizedDevice, component_id: str) -> dict[str, str]:
 
 
 def component_params(
-    rd: RealizedDevice, component_id: str, runtime: RuntimeState | None = None
+    rd: RealizedDevice,
+    component_id: str,
+    runtime: RuntimeState | None = None,
+    overrides: Mapping[str, Mapping[str, float]] | None = None,
 ) -> dict[str, ResolvedParam]:
-    """元件的全部有效數值參數（spec §6.3 優先序）/ all effective numeric parameters of a component."""
+    """元件的全部有效數值參數（spec §6.3 優先序）/ all effective numeric parameters of a component.
+
+    ``overrides``（元件 id → 參數 → SI 值）是單次執行的覆寫（noise budget 的理想化；spec §5.5、§17）：
+    被覆寫的參數取覆寫值（``source_ref="override"``），不寫回裝置 / per-run overrides (component id →
+    parameter → SI value): an overridden parameter takes the override value, never written back.
+    """
+    out = _component_params(rd, component_id, runtime)
+    for name, value in ((overrides or {}).get(component_id) or {}).items():
+        base = out.get(name)
+        out[name] = (
+            replace(base, value_si=float(value), source_ref="override")
+            if base is not None
+            else ResolvedParam(f"{component_id}.{name}", float(value), None, "runtime", "override")
+        )
+    return out
+
+
+def _component_params(
+    rd: RealizedDevice, component_id: str, runtime: RuntimeState | None
+) -> dict[str, ResolvedParam]:
     comp = rd.device.components[component_id]
     out: dict[str, ResolvedParam] = dict(rd.params(component_id))
     rt = runtime if runtime is not None else rd.device.runtime_state()

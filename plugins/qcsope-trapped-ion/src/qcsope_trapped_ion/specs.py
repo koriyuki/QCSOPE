@@ -191,8 +191,22 @@ REFERENCES: dict[str, str] = {
 }
 
 
+#: noise budget 誤差群組（spec §5.5、§17）：群組 → (元件型別, 參數, 理想值) / noise-budget error groups
+#: 光移（編譯器以已知模型補償）沒有可單獨理想化的參數，不列群組 / the light shift is compensated by
+#: the compiler's known model, so idealizing it alone would mis-compensate; no group
+NOISE_GROUPS: dict[str, tuple[tuple[str, str, float], ...]] = {
+    "trapped_ion:dephasing": (("trapped_ion", "t2", INF),),
+    "trapped_ion:raman_scattering": (("raman_laser", "scattering_per_rabi_cycle", 0.0),),
+    "trapped_ion:motional_heating": (("ion_trap", "heating_rate", 0.0), ("ion_trap", "mean_phonons", 0.0)),
+    "trapped_ion:detection_background": (
+        ("fluorescence_detector", "dark_count_rate", 0.0),
+        ("fluorescence_detector", "depumping_rate", 0.0),
+    ),
+}
+
+
 def component_plugin() -> ComponentPlugin:
     """``qcsope.components`` entry point."""
     from qcsope_trapped_ion.models import MODELS
 
-    return ComponentPlugin(SPECS, MODELS, EFFECTS, NAMESPACE)
+    return ComponentPlugin(SPECS, MODELS, EFFECTS, NAMESPACE, NOISE_GROUPS)

@@ -12,7 +12,7 @@ import math
 from qcsope.hardware.registry import ComponentSpec, FieldSpec, PortSpec, ValidityDomain
 from qcsope.hardware.registry.plugins import ComponentPlugin
 
-__all__ = ["EFFECTS", "NAMESPACE", "SPECS", "component_plugin"]
+__all__ = ["EFFECTS", "NAMESPACE", "NOISE_GROUPS", "SPECS", "component_plugin"]
 
 INF = math.inf
 
@@ -201,8 +201,19 @@ REFERENCES: dict[str, str] = {
 }
 
 
+#: noise budget 誤差群組（spec §5.5、§17）：群組 → (元件型別, 參數, 理想值) / noise-budget error groups
+#: 讀出（有限 SNR）與殘餘耦合（編譯器以已知模型補償）沒有可單獨理想化的參數，不列群組 /
+#: readout (finite SNR) and residual coupling (compensated by the compiler's known model) have no
+#: parameter that idealizes them alone, so they get no group
+NOISE_GROUPS: dict[str, tuple[tuple[str, str, float], ...]] = {
+    "superconducting:energy_relaxation": (("transmon", "t1", INF),),
+    "superconducting:pure_dephasing": (("transmon", "t2", INF),),
+    "superconducting:thermal_excitation": (("transmon", "effective_temperature", 0.0),),
+}
+
+
 def component_plugin() -> ComponentPlugin:
     """``qcsope.components`` entry point."""
     from qcsope_superconducting.models import MODELS
 
-    return ComponentPlugin(SPECS, MODELS, EFFECTS, NAMESPACE)
+    return ComponentPlugin(SPECS, MODELS, EFFECTS, NAMESPACE, NOISE_GROUPS)

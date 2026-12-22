@@ -36,7 +36,7 @@ def _x_measure(n: int = 1) -> QuantumCircuit:
 
 
 # -- EXP-006 (1)：plugin 的 settings / plug-in settings ------------------------------------------------
-def test_spec_exp_006_plugin_passes_environment_and_refuses_overrides(
+def test_spec_exp_006_plugin_passes_environment_and_overrides(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     pytest.importorskip("qcsope_trapped_ion")
@@ -59,9 +59,20 @@ def test_spec_exp_006_plugin_passes_environment_and_refuses_overrides(
     assert res.rerun is not None
     res.rerun(3)
     assert seen[-1] is env
-    # plugin 萃取器沒有參數覆寫通道：明確拒絕，不靜默丟棄 / no override channel: refused explicitly
+    # plugin override 通道（spec §5.5）：overrides 交給萃取器並改變物理 / the plug-in override channel
+    # hands overrides to the extractor and they change the physics
+    blind = ExecutionSettings(overrides={"pmt0": {"collection_efficiency": 1e-9}})
+    full = be.exact(_x_measure(2))
+    dim = be.exact(_x_measure(2), settings=blind)
+    assert full.get("10", 0.0) > 0.9  # X 後讀到 1 / reads 1 after X
+    assert dim.get("00", 0.0) > 0.99  # 幾乎收不到光 → 讀成 0 / almost no light → reads 0
+    res = be.run(_x_measure(2), 20, seed=1, settings=blind).result()
+    assert res.manifest["execution_settings"]["overrides"] == {"pmt0": {"collection_efficiency": 1e-9}}
+    assert res.counts.get("00", 0) == 20
+    assert be.exact(_x_measure(2)) == full  # 不寫回裝置 / never written back to the device
+    # 未知元件與不支援的欄位仍明確拒絕 / unknown components and unsupported fields still raise
     for bad in (
-        ExecutionSettings(overrides={"pmt0": {"collection_efficiency": 1e-9}}),
+        ExecutionSettings(overrides={"no_such": {"x": 1.0}}),
         ExecutionSettings(spectral_bins=3),
     ):
         with pytest.raises(BackendError) as ei:

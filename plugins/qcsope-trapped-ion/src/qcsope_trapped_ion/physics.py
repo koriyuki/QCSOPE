@@ -161,7 +161,11 @@ def _connected_to(rd: RealizedDevice, port: str) -> list[str]:
     return [c.src.split(".", 1)[0] for c in rd.device.connections if c.dst == port]
 
 
-def build_system(rd: RealizedDevice, env: EnvironmentSample | None = None) -> IonSystem:
+def build_system(
+    rd: RealizedDevice,
+    env: EnvironmentSample | None = None,
+    overrides: Mapping[str, Mapping[str, float]] | None = None,
+) -> IonSystem:
     """由裝置與環境樣本建立系統模型 / build the system model from a device and an environment sample.
 
     ``env`` 為 None 時用裝置環境的名義值 / ``env`` None means the device environment's nominal values.
@@ -175,7 +179,7 @@ def build_system(rd: RealizedDevice, env: EnvironmentSample | None = None) -> Io
         raise ValueError("an ion device needs ions and exactly one ion_trap / 需要離子與一個 ion_trap")
     trap = build_component(rd, traps[0])
     assert isinstance(trap, IonTrap)
-    tp = component_params(rd, traps[0])
+    tp = component_params(rd, traps[0], overrides=overrides)
     lasers = sorted(
         {src for i in ions for src in _connected_to(rd, f"{i}.beam") if comps[src].type == "raman_laser"}
     )
@@ -183,7 +187,7 @@ def build_system(rd: RealizedDevice, env: EnvironmentSample | None = None) -> Io
         raise ValueError("no raman_laser drives the ions / 沒有 Raman 雷射")
     laser = build_component(rd, lasers[0])
     assert isinstance(laser, RamanLaser)
-    lp = component_params(rd, lasers[0])
+    lp = component_params(rd, lasers[0], overrides=overrides)
     deph: list[float] = []
     assign: list[tuple[float, float]] = []
     dets: list[str | None] = []
@@ -192,7 +196,7 @@ def build_system(rd: RealizedDevice, env: EnvironmentSample | None = None) -> Io
     for i in ions:
         ion = build_component(rd, i)
         assert isinstance(ion, TrappedIon)
-        ip = component_params(rd, i)
+        ip = component_params(rd, i, overrides=overrides)
         mass = ion.mass_kg()
         deph.append(ion.dephasing_rate(ip))
         det = [
@@ -202,7 +206,7 @@ def build_system(rd: RealizedDevice, env: EnvironmentSample | None = None) -> Io
             dm = build_component(rd, det[0])
             assert isinstance(dm, FluorescenceDetector)
             rate = float(ip["scattering_rate"].value_si) if "scattering_rate" in ip else 1e7
-            dp = component_params(rd, det[0])
+            dp = component_params(rd, det[0], overrides=overrides)
             assign.append(dm.assignment(dp, rate))
             dets.append(det[0])
             tdet.append(float(dp["detection_time"].value_si))
@@ -305,10 +309,15 @@ def propagator(system: IonSystem, pulses: Sequence[Pulse], t0: float, t1: float)
     return u
 
 
-def chain_hamiltonian(rd: RealizedDevice, env: EnvironmentSample | None = None) -> IonSystem:
+def chain_hamiltonian(
+    rd: RealizedDevice,
+    env: EnvironmentSample | None = None,
+    overrides: Mapping[str, Mapping[str, float]] | None = None,
+) -> IonSystem:
     """``qcsope.physics_models`` entry point：裝置在環境樣本下的離子鏈系統模型。
 
     The device's ion-chain system model under an environment sample (the compiler and the channel
-    extractor both obtain the system through this entry point).
+    extractor both obtain the system through this entry point). ``overrides`` are the per-run parameter
+    overrides of the plug-in override channel (spec §5.5).
     """
-    return build_system(rd, env)
+    return build_system(rd, env, overrides)

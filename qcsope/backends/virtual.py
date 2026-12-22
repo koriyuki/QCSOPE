@@ -651,7 +651,12 @@ class VirtualBackend(QuantumBackend):
                     "需要電路或 ArchitectureProgram",
                     "a circuit or ArchitectureProgram is needed",
                 )
-            return exact_architecture(arch, self.realized)
+            # settings 不得靜默丟棄：overrides 與固定環境交給 plugin（spec §5.5）/ settings are never
+            # dropped: overrides and a fixed environment go to the plug-in
+            _reject_settings(settings, self.architecture, ("overrides", "environment"))
+            ov = dict(settings.overrides) if settings is not None else {}
+            fixed_env = env if env is not None else (settings.environment if settings is not None else None)
+            return exact_architecture(arch, self.realized, ov, fixed_env)
         prog = self._program(program)
         _reject_settings(
             settings, "T0", ("overrides", "fidelity", "environment", "max_photons", "max_source_occupation",
@@ -795,20 +800,25 @@ class VirtualBackend(QuantumBackend):
                 )
             prog = compile_architecture(program, self.model)
         run_seed = self.seed if seed is None else int(seed)
-        # plugin 萃取器直接讀裝置參數（spec §6.5），沒有覆寫通道，所以 overrides 明確拒絕；固定環境則
-        # 傳給萃取器 / plug-in extractors read device parameters directly (no override channel), so
-        # overrides are refused explicitly; a fixed environment is passed to the extractor
-        _reject_settings(settings, self.architecture, ("environment",))
+        # overrides 經 plugin override 通道（spec §5.5）交給萃取器；固定環境同樣傳入 / overrides reach the
+        # extractor through the plug-in override channel; a fixed environment is passed as well
+        _reject_settings(settings, self.architecture, ("overrides", "environment"))
         meta: dict[str, Any] = {"device_platform": self.platform}
         env = settings.environment if settings is not None else None
+        ov = {c: dict(v) for c, v in settings.overrides.items()} if settings is not None else {}
+        applied: dict[str, Any] = {}
         if env is not None:
-            meta["execution_settings"] = {"environment": repr(env)}
-        res = run_architecture(prog, self.realized, int(shots), run_seed, meta, env)
+            applied["environment"] = repr(env)
+        if ov:
+            applied["overrides"] = ov
+        if applied:
+            meta["execution_settings"] = applied
+        res = run_architecture(prog, self.realized, int(shots), run_seed, meta, env, ov)
         fixed = prog
 
         def rerun(k: int) -> Result:
             inst = self._instance(k)
-            return run_architecture(fixed, inst.realized, int(shots), run_seed, meta, env)
+            return run_architecture(fixed, inst.realized, int(shots), run_seed, meta, env, ov)
 
         return Job(dataclasses.replace(res, rerun=rerun))
 

@@ -170,6 +170,36 @@ def _check_dynamics(device: str | Path, arch: str) -> list[str]:
     return errs
 
 
+def _check_overrides(vb: Any, prog: Any, probs: Mapping[str, float]) -> list[str]:
+    """plugin override 通道（spec §5.5）：noise budget 群組的覆寫要真的到達物理模型，且不寫回裝置。
+    The plug-in override channel: the noise-budget group overrides reach the physics model and are
+    never written back to the device."""
+    from qcsope.analysis.noise_budget import device_groups, excluded_groups, ideal_settings
+    from qcsope.backends.executor import ExecutionSettings
+    from qcsope.hardware.registry.plugins import plugin_noise_groups
+
+    errs: list[str] = []
+    rd = vb.realized
+    try:
+        mine = [
+            g for g in plugin_noise_groups(vb.architecture) if g not in excluded_groups(rd, device_groups(rd))
+        ]
+    except ValueError as exc:
+        return [str(exc)]
+    if not mine:
+        return []
+    try:
+        ideal = dict(vb.exact(prog, settings=ideal_settings(rd, mine)))
+        after = dict(vb.exact(prog, settings=ExecutionSettings()))
+    except Exception as exc:
+        return [f"overrides: {type(exc).__name__}: {exc}"]
+    if ideal == dict(probs):
+        errs.append(f"idealizing {mine} did not change the outcome: the overrides do not reach the model")
+    if after != dict(probs):
+        errs.append("an overridden run changed later runs: overrides were written back")
+    return errs
+
+
 def _bell_quality(probs: dict[str, float]) -> tuple[float, float]:
     """(P(00)+P(11), |P(00) − P(11)|)."""
     p00, p11 = probs.get("00", 0.0), probs.get("11", 0.0)
@@ -206,6 +236,7 @@ def check_plugin(
     prob_errs: list[str] = []
     ideal_errs: list[str] = []
     imperfect_errs: list[str] = []
+    override_errs: list[str] = []
     for preset in ("ideal", "literature_2026"):
         try:
             vb = VirtualBackend(device, preset=preset, fabrication="known")
@@ -241,10 +272,13 @@ def check_plugin(
             ideal_errs.append(f"L0 Bell not ideal: P00+P11={both:.6f}, |P00−P11|={diff:.2e}")
         if preset == "literature_2026" and both >= 1.0 - 1e-12:
             imperfect_errs.append("the realistic preset gives a perfect Bell state")
+        if preset == "literature_2026":
+            override_errs.extend(_check_overrides(vb, prog, probs))
     record("pir", pir_errs)
     record("probabilities", prob_errs)
     record("ideal", ideal_errs)
     record("imperfect", imperfect_errs)
+    record("overrides", override_errs)
     return PluginReport(architecture, failures, tuple(passed), data)
 
 

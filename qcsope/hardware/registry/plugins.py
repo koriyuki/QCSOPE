@@ -65,12 +65,16 @@ class ComponentPlugin:
         effects: 此 plugin 的物理效應詞彙，皆為 ``<namespace>:<term>``（spec §5.5）/ the plug-in's
             physical-effect terms, all ``<namespace>:<term>`` (spec §5.5).
         namespace: 效應詞彙的命名空間 = plugin 的架構名 / effect namespace = the architecture name.
+        noise_groups: noise budget 誤差群組 ``<namespace>:<group>`` → (元件型別, 參數, 理想值) 規則
+            （spec §5.5、§17）/ noise-budget error groups ``<namespace>:<group>`` → rules of (component
+            type, parameter, ideal value).
     """
 
     specs: tuple[ComponentSpec, ...]
     models: Mapping[str, type[ComponentModel]] = field(default_factory=dict)
     effects: tuple[str, ...] = ()
     namespace: str = ""
+    noise_groups: Mapping[str, tuple[tuple[str, str, float], ...]] = field(default_factory=dict)
 
 
 _MANUAL: dict[str, dict[str, Any]] = {g: {} for g in ENTRY_POINT_GROUPS}
@@ -109,6 +113,28 @@ def plugin_objects(group: str) -> dict[str, Any]:
         found.update(_MANUAL[group])
         _CACHE[group] = found
     return dict(_CACHE[group])
+
+
+def plugin_noise_groups(architecture: str) -> dict[str, tuple[tuple[str, str, float], ...]]:
+    """此架構的 plugin 所登錄的 noise budget 群組（spec §5.5）/ the noise-budget groups registered by
+    the plug-ins of this architecture.
+
+    Raises:
+        ValueError: 群組名稱沒有該 plugin 的命名空間 / a group name without the plug-in's namespace.
+    """
+    out: dict[str, tuple[tuple[str, str, float], ...]] = {}
+    for obj in plugin_objects("qcsope.components").values():
+        plugin = obj() if callable(obj) else obj
+        if not isinstance(plugin, ComponentPlugin) or plugin.namespace != architecture:
+            continue
+        for name, rules in plugin.noise_groups.items():
+            if not name.startswith(f"{plugin.namespace}:"):
+                raise ValueError(
+                    f"noise group {name!r} must be namespaced {plugin.namespace!r}: (spec §5.5) / "
+                    "誤差群組須帶 plugin 的命名空間"
+                )
+            out[name] = tuple((str(t), str(q), float(v)) for t, q, v in rules)
+    return out
 
 
 def load_component_specs(registry: dict[str, ComponentSpec]) -> tuple[str, ...]:
