@@ -11,7 +11,7 @@ import re
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
-CODE = re.compile(r"\b([A-Z]+)-([EW])(\d{3})\b")
+CODE = re.compile(r"\b([A-Z]+)-([EWI])(\d{3})\b")
 
 
 def _section(text: str, start: str, end: str) -> str:

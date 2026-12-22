@@ -305,7 +305,7 @@ def compile_mbqc(
         )
     pir = _pir(known, ir, net, sched, mods, copies, m, cost.success_probability, control)
     return MBQCProgram(
-        ir, native, pattern, plan, net, sched, pir, opts, m, ("COMP-I080: fbqc route",), device, control
+        ir, native, pattern, plan, net, sched, pir, opts, m, ("route: fbqc (MBQC pattern on fusion-based modules)",), device, control
     )
 
 
