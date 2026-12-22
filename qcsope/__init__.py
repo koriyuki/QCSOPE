@@ -29,7 +29,11 @@ import qcsope.analysis  # isort: skip
 
 # T3 引擎在匯入時登錄到 qcsope.engines.t3.entry（後端不靜態匯入理想閘，spec §8.5、§19.1）
 # the T3 engine registers itself with qcsope.engines.t3.entry on import (spec §8.5, §19.1)
-import qcsope.engines.t3.engine  # noqa: F401  # isort: skip
+import qcsope.engines.t3.engine  # isort: skip
+
+# LogicalProgram.trace 的實作在 compiler 之上，由 qcsope.backends.t3 匯入時登錄 / the implementation of
+# LogicalProgram.trace sits above the compiler and registers when qcsope.backends.t3 is imported
+import qcsope.backends.t3  # noqa: F401  # isort: skip
 
 # spec §19.1：``qs.algorithms.shor_factor(...)`` / ``qs.algorithms`` per spec §19.1
 from qcsope import algorithms  # isort: skip

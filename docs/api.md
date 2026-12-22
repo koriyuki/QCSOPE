@@ -572,6 +572,7 @@ Event stream, decoding and the Result object (spec §13).
 - `qcsope.results.bundle` — Run bundle 檔案配置（spec §21.1）：``Result.save``／``Result.load`` 的實作。
 - `qcsope.results.decode` — 結果解碼（spec §13.2）：只使用探測器 id 與點擊時間，不讀取模擬的真實成因。
 - `qcsope.results.events` — 偵測事件串流（spec §13.1）/ detection event stream.
+- `qcsope.results.resources` — 有 QEC 執行的資源報告（spec §15、§16.2）；放在 results 層，``Result.resources`` 可直接讀回。
 - `qcsope.results.result` — Result 物件與統計估計（spec §13.3）/ the Result object and statistical estimates (spec §13.3).
 
 ## `qcsope.validation`

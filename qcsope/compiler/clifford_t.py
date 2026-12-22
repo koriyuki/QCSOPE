@@ -325,6 +325,9 @@ class CliffordTProgram:
         synthesis_error: 總誤差上界（各區塊誤差之和）/ total bound (sum of block errors).
         n_synthesized: 需要 SK 的區塊數 / blocks that needed SK.
         n_exact: 查表即精確的區塊數 / blocks that were exact.
+        origin: 每個輸出操作來自的原始操作索引（合併的單 qubit 旋轉歸給最後併入的那個）/ per output
+            op, the index of the source op it came from (a merged 1q rotation belongs to the last op
+            merged into it).
     """
 
     ir: LogicalIR
@@ -332,6 +335,7 @@ class CliffordTProgram:
     synthesis_error: float
     n_synthesized: int
     n_exact: int
+    origin: tuple[int, ...] = ()
 
     @property
     def t_count(self) -> int:
@@ -381,7 +385,10 @@ def decompose_clifford_t(circuit: QuantumCircuit | LogicalIR, epsilon: float = 1
     ir = circuit.to_ir() if isinstance(circuit, QuantumCircuit) else circuit
     n = ir.n_qubits
     pending = [Rotation() for _ in range(n)]
+    src = [0] * n
     out: list[LogicalOp] = []
+    origin: list[int] = []
+    cur = 0
     stats = {"error": 0.0, "sk": 0, "exact": 0}
 
     def emit(w: int, r: Rotation, condition: ClassicalCondition | None = None) -> None:
@@ -391,16 +398,18 @@ def decompose_clifford_t(circuit: QuantumCircuit | LogicalIR, epsilon: float = 1
         stats["error"] += syn.error
         stats["sk" if syn.depth > 0 else "exact"] += 1
         out.extend(LogicalOp(g, (w,), condition=condition) for g in syn.gates)
+        origin.extend([cur if condition is not None else src[w]] * len(syn.gates))
 
     def flush(w: int) -> None:
         emit(w, pending[w])
         pending[w] = Rotation()
 
-    for op in ir.ops:
+    for cur, op in enumerate(ir.ops):
         if op.name == "barrier":
             for w in op.qubits:
                 flush(w)
             out.append(op)
+            origin.append(cur)
             continue
         if op.name == "rz_if":
             w = op.qubits[0]
@@ -421,10 +430,12 @@ def decompose_clifford_t(circuit: QuantumCircuit | LogicalIR, epsilon: float = 1
         if op.name in _SINGLE:
             w = op.qubits[0]
             pending[w] = pending[w].then(rotation_of(op))
+            src[w] = cur
             continue
         if op.name in ("measure", "reset"):
             flush(op.qubits[0])
             out.append(op)
+            origin.append(cur)
             continue
         if op.name in ("cx", "cz", "swap", "ccx", "ccz", "cswap"):
             for low in _to_cx(op):
@@ -432,9 +443,11 @@ def decompose_clifford_t(circuit: QuantumCircuit | LogicalIR, epsilon: float = 1
                     for w in low.qubits:
                         flush(w)
                     out.append(low)
+                    origin.append(cur)
                 else:
                     w = low.qubits[0]
                     pending[w] = pending[w].then(rotation_of(low))
+                    src[w] = cur
             continue
         raise CompileError(
             "COMP-E001", f"未知或不支援的邏輯閘 '{op.name}'", f"unknown or unsupported gate '{op.name}'"
@@ -448,4 +461,5 @@ def decompose_clifford_t(circuit: QuantumCircuit | LogicalIR, epsilon: float = 1
         float(stats["error"]),
         int(stats["sk"]),
         int(stats["exact"]),
+        tuple(origin),
     )

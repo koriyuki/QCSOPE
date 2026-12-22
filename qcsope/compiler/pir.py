@@ -25,6 +25,7 @@ from qcsope.errors import BackendError, PIRError
 from qcsope.hardware import Device
 
 __all__ = [
+    "ASSEMBLY_HERALD",
     "Instruction",
     "LogicalBit",
     "PhysicalIR",
@@ -35,6 +36,13 @@ __all__ = [
 
 PIR_SCHEMA_ID = "qcsope.pir/0.1"
 PIR_VERSION = "0.1"
+
+
+#: FBQC 的資源態組裝預告通道：所有生成器與多工都成功的 shot 在此通道有一次點擊；FBQC 的 PIR 把它列在
+#: ``heralds``，沒有點擊的 shot 解碼為 ``aborted_herald``（spec §13.2）/ FBQC resource-assembly herald
+#: channel: one click per shot whose generators and multiplexing all succeeded; the FBQC PIR lists it
+#: in ``heralds``, so a shot without it decodes as ``aborted_herald``.
+ASSEMBLY_HERALD = "herald:assembly"
 
 
 @dataclass(frozen=True, slots=True)

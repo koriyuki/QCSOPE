@@ -56,6 +56,8 @@ from qcsope.compiler import (
     compile_circuit,
     validate_pir_against_device,
 )
+from qcsope.compiler import compile as compile_program
+from qcsope.compiler.clifford_t import CliffordTProgram
 from qcsope.compiler.compile import COMPILER_VERSION
 from qcsope.compiler.dialects import ArchitectureProgram
 from qcsope.compiler.linear_optics import PostselectedProgram, compile_postselected
@@ -105,6 +107,36 @@ def logical_circuit_of(program: Any) -> QuantumCircuit | LogicalIR | None:
         return program.ir
     ir = getattr(program, "logical_ir", None)
     return ir if isinstance(ir, LogicalIR) else None
+
+
+def _reject_settings(settings: ExecutionSettings | None, where: str, supported: tuple[str, ...]) -> None:
+    """不支援的 ExecutionSettings 欄位要明確拒絕，不得靜默丟棄（spec §3 P8、§17）/ unsupported
+    ExecutionSettings fields are rejected, never silently dropped.
+
+    Raises:
+        BackendError: BACK-E003。
+    """
+    if settings is None:
+        return
+    d = ExecutionSettings()
+    # env_batches 只是抽樣上限，沒有環境抽樣的層級不受影響 / env_batches only caps sampling, which
+    # these tiers do not do
+    given = {
+        "overrides": dict(settings.overrides) != dict(d.overrides),
+        "fidelity": dict(settings.fidelity) != dict(d.fidelity),
+        "environment": settings.environment is not None,
+        "max_photons": settings.max_photons != d.max_photons,
+        "max_source_occupation": settings.max_source_occupation is not None,
+        "spectral_bins": settings.spectral_bins != d.spectral_bins,
+    }
+    bad = [name for name, set_ in given.items() if set_ and name not in supported]
+    if bad:
+        raise BackendError(
+            "BACK-E003",
+            f"{where} 執行不支援 ExecutionSettings 的 {', '.join(bad)}（支援：{', '.join(supported)}）",
+            f"{where} execution does not support ExecutionSettings.{', '.join(bad)} "
+            f"(supported: {', '.join(supported)})",
+        )
 
 
 class VirtualBackend(QuantumBackend):
@@ -171,7 +203,7 @@ class VirtualBackend(QuantumBackend):
         self.qec = qec if qec is not None else (QECOptions() if tier == "T3" else None)
         self._logical_model = logical_error_model
         #: 編譯選項帶的其他 QEC 設定的模型 / models for other QEC options carried by compiled programs
-        self._qec_models: dict[QECOptions, Any] = {}
+        self._qec_models: dict[tuple[QECOptions, str], Any] = {}
         self.seed = int(seed)
         self.env_batches = int(env_batches)
         self.keep_events = keep_events
@@ -277,19 +309,24 @@ class VirtualBackend(QuantumBackend):
         )
 
     # -- QEC / T3 (CP12) ----------------------------------------------------------------------------
-    def logical_error_model(self, qec: QECOptions | None = None) -> Any:
+    def logical_error_model(
+        self, qec: QECOptions | None = None, overrides: Mapping[str, Mapping[str, float]] | None = None
+    ) -> Any:
         """T3 使用的 :class:`~qcsope.logical.LogicalErrorModel`（第一次呼叫時由模擬的裝置推導並快取）。
         The logical error model used by T3 (derived from the simulated device on first use, cached).
 
         ``qec`` 與後端的 QEC 選項不同時（``CompileOptions.qec`` 編譯的程式）另外推導並快取 / a ``qec``
         that differs from the backend's (a program compiled with ``CompileOptions.qec``) gets its own
-        cached model."""
-        if qec is not None and qec != (self.qec or QECOptions()):
-            if qec not in self._qec_models:
+        cached model. ``overrides``（``ExecutionSettings.overrides``）另外推導並快取 / overrides get
+        their own cached model too."""
+        if overrides or (qec is not None and qec != (self.qec or QECOptions())):
+            opts = qec if qec is not None else (self.qec or QECOptions())
+            key = (opts, repr(sorted((c, sorted(v.items())) for c, v in (overrides or {}).items())))
+            if key not in self._qec_models:
                 from qcsope.backends.t3 import logical_model_for
 
-                self._qec_models[qec] = logical_model_for(self.realized, qec)
-            return self._qec_models[qec]
+                self._qec_models[key] = logical_model_for(self.realized, opts, overrides)
+            return self._qec_models[key]
         if self._logical_model is None:
             from qcsope.backends.t3 import logical_model_for
 
@@ -297,7 +334,13 @@ class VirtualBackend(QuantumBackend):
         return self._logical_model
 
     def _run_t3(
-        self, circuit: QuantumCircuit | LogicalIR, shots: int, seed: int | None, qec: QECOptions | None = None
+        self,
+        circuit: QuantumCircuit | LogicalIR,
+        shots: int,
+        seed: int | None,
+        qec: QECOptions | None = None,
+        clifford_t: CliffordTProgram | None = None,
+        settings: ExecutionSettings | None = None,
     ) -> Job:
         from qcsope.backends.t3 import run_t3
 
@@ -309,8 +352,14 @@ class VirtualBackend(QuantumBackend):
             )
         run_seed = self.seed if seed is None else int(seed)
         opts = qec if qec is not None else (self.qec or QECOptions())
-        model = self.logical_error_model(opts)
-        return Job(run_t3(self.realized, model, circuit, int(shots), run_seed, opts, self.platform))
+        _reject_settings(settings, "T3", ("overrides",))
+        overrides = dict(settings.overrides) if settings is not None else {}
+        model = self.logical_error_model(opts, overrides)
+        applied = {"overrides": {c: dict(v) for c, v in overrides.items()}} if overrides else None
+        res = run_t3(
+            self.realized, model, circuit, int(shots), run_seed, opts, self.platform, clifford_t, applied
+        )
+        return Job(res)
 
     # -- compile & run ---------------------------------------------------------------------------
     def _use_mbqc(self, circuit: QuantumCircuit | LogicalIR, options: CompileOptions | None) -> bool:
@@ -345,11 +394,17 @@ class VirtualBackend(QuantumBackend):
             # T3 執行邏輯電路：編譯結果就是 LogicalIR，降階到 Clifford + T 在 run 內進行（spec §8.5）/
             # T3 runs logical circuits: the compiled program is the LogicalIR, lowered inside run
             return circuit.to_ir() if isinstance(circuit, QuantumCircuit) else circuit
-        if self._use_postselected(circuit, options):
-            return compile_postselected(circuit, self.model, options)
-        if self._use_mbqc(circuit, options):
-            return compile_mbqc(circuit, self.model, options)
-        return compile_circuit(circuit, self.model, options)
+        if self.requested_tier in ("T0", "T1"):
+            # 指定層級即指定路線：T1 只執行 MBQC，T0 只執行直接或 postselected 光路 / a requested tier
+            # fixes the route: T1 runs MBQC only, T0 the direct or post-selected circuit only
+            if self._use_postselected(circuit, options):
+                return compile_postselected(circuit, self.model, options)
+            if self._use_mbqc(circuit, options):
+                return compile_mbqc(circuit, self.model, options)
+            return compile_circuit(circuit, self.model, options)
+        # 其餘交給頂層路由（P4.5 單 qubit 路徑搜尋、多 qubit 路線比較，spec §10.1、§10.6）/ everything
+        # else goes through the top-level router (P4.5 and the multi-qubit route comparison)
+        return compile_program(circuit, self.model, options)
 
     def run_t1(
         self,
@@ -531,6 +586,9 @@ class VirtualBackend(QuantumBackend):
             rd = rd.with_calibration(cal, self.device.reference_time)
         other._realized = rd.known() if self.fabrication == "known" else rd
         other.seed = int(seed)
+        # 邏輯錯誤模型屬於實體，不得沿用名目實體的快取 / logical models belong to the instance
+        other._logical_model = None
+        other._qec_models = {}
         return other
 
     def with_realized(self, realized: RealizedDevice) -> VirtualBackend:
@@ -660,7 +718,7 @@ class VirtualBackend(QuantumBackend):
         self, program: Runnable, shots: int, seed: int | None, settings: ExecutionSettings | None
     ) -> Job:
         if self.architecture != "photonic":
-            return self._run_architecture(program, shots, seed)
+            return self._run_architecture(program, shots, seed, settings)
         if isinstance(program, LogicalProgram):
             if self.requested_tier not in ("auto", "T3"):
                 raise BackendError(
@@ -671,7 +729,13 @@ class VirtualBackend(QuantumBackend):
                     "使用 tier='auto' 或 'T3' 的後端",
                     "use a backend with tier='auto' or 'T3'",
                 )
-            return self._run_t3(program.ir, shots, seed, program.qec)
+            lp = program
+
+            def rerun_logical(k: int) -> Result:
+                return self._instance(k)._run_t3(lp.ir, shots, seed, lp.qec, lp.clifford_t, settings).result()
+
+            job = self._run_t3(program.ir, shots, seed, program.qec, program.clifford_t, settings)
+            return Job(dataclasses.replace(job.result(), rerun=rerun_logical))
         if self.tier == "T3":
             if not isinstance(program, QuantumCircuit | LogicalIR):
                 raise BackendError(
@@ -679,7 +743,13 @@ class VirtualBackend(QuantumBackend):
                     "T3 執行邏輯電路（QuantumCircuit 或 LogicalIR），不執行已編譯的物理程式",
                     "T3 runs logical circuits (QuantumCircuit or LogicalIR), not compiled physical programs",
                 )
-            return self._run_t3(program, shots, seed)
+            circ = program
+
+            def rerun_t3(k: int) -> Result:
+                return self._instance(k)._run_t3(circ, shots, seed, None, None, settings).result()
+
+            job = self._run_t3(program, shots, seed, None, None, settings)
+            return Job(dataclasses.replace(job.result(), rerun=rerun_t3))
         if isinstance(program, QuantumCircuit | LogicalIR):
             program = self.compile(program)
         job = self._run_impl(program, shots, seed, settings)
@@ -690,7 +760,9 @@ class VirtualBackend(QuantumBackend):
 
         return Job(dataclasses.replace(job.result(), rerun=rerun))
 
-    def _run_architecture(self, program: Runnable, shots: int, seed: int | None) -> Job:
+    def _run_architecture(
+        self, program: Runnable, shots: int, seed: int | None, settings: ExecutionSettings | None = None
+    ) -> Job:
         if self.requested_tier not in ("auto", "T0"):
             raise BackendError(
                 "BACK-E003",
@@ -708,14 +780,20 @@ class VirtualBackend(QuantumBackend):
                 )
             prog = compile_architecture(program, self.model)
         run_seed = self.seed if seed is None else int(seed)
-        res = run_architecture(prog, self.realized, int(shots), run_seed, {"device_platform": self.platform})
+        # plugin 萃取器直接讀裝置參數（spec §6.5），沒有覆寫通道，所以 overrides 明確拒絕；固定環境則
+        # 傳給萃取器 / plug-in extractors read device parameters directly (no override channel), so
+        # overrides are refused explicitly; a fixed environment is passed to the extractor
+        _reject_settings(settings, self.architecture, ("environment",))
+        meta: dict[str, Any] = {"device_platform": self.platform}
+        env = settings.environment if settings is not None else None
+        if env is not None:
+            meta["execution_settings"] = {"environment": repr(env)}
+        res = run_architecture(prog, self.realized, int(shots), run_seed, meta, env)
         fixed = prog
 
         def rerun(k: int) -> Result:
             inst = self._instance(k)
-            return run_architecture(
-                fixed, inst.realized, int(shots), run_seed, {"device_platform": self.platform}
-            )
+            return run_architecture(fixed, inst.realized, int(shots), run_seed, meta, env)
 
         return Job(dataclasses.replace(res, rerun=rerun))
 

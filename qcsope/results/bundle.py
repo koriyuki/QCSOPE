@@ -30,6 +30,7 @@ from __future__ import annotations
 
 import json
 import math
+import shutil
 from collections.abc import Iterable, Mapping
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -82,6 +83,34 @@ SCHEMA = {
     "progress": "qcsope.progress/0.1",
     "log": "qcsope.log/0.1",
 }
+
+
+def _bundled_device_doc(device: Any, d: Path) -> dict[str, Any]:
+    """裝置文件，所引用的 overlay 檔（製程、實體、校正）複製進 bundle 的 ``overlays/<種類>/``，讓
+    ``device.qhdl.yaml`` 讀回時不依賴原始目錄（spec §21.1）。
+    The device document with its referenced overlay files (fabrication, instance, calibration)
+    copied into the bundle's ``overlays/<kind>/``, so ``device.qhdl.yaml`` reloads without the
+    original directory."""
+    doc = dict(device.raw)
+    refs = doc.get("overlays")
+    src_dir = Path(device.path).parent if getattr(device, "path", None) else None
+    if not isinstance(refs, dict) or src_dir is None:
+        return doc
+    out: dict[str, Any] = {}
+    for kind, paths in refs.items():
+        if not isinstance(paths, list):
+            out[kind] = paths
+            continue
+        moved = []
+        for p in paths:
+            src = Path(p) if Path(p).is_absolute() else src_dir / p
+            rel = Path("overlays") / str(kind) / src.name
+            (d / rel).parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(src, d / rel)
+            moved.append(rel.as_posix())
+        out[kind] = moved
+    doc["overlays"] = out
+    return doc
 
 
 def _dump(path: Path, doc: Mapping[str, Any]) -> None:
@@ -203,7 +232,8 @@ def save_result(
     )
     if device is not None:
         (d / BUNDLE_LAYOUT["device"]).write_text(
-            yaml.safe_dump(dict(device.raw), sort_keys=False, allow_unicode=True), encoding="utf-8"
+            yaml.safe_dump(_bundled_device_doc(device, d), sort_keys=False, allow_unicode=True),
+            encoding="utf-8",
         )
     if realized is not None:
         _dump(d / BUNDLE_LAYOUT["realized_device"], realized.to_json())

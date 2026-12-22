@@ -25,6 +25,7 @@ from pathlib import Path
 from typing import Any
 
 from qcsope.backends import ExecutionSettings, VirtualBackend
+from qcsope.compiler.compile import CompileOptions
 from qcsope.frontend import LogicalIR, QuantumCircuit
 from qcsope.hardware import RealizedDevice, load_device
 from qcsope.results import Estimate
@@ -75,6 +76,18 @@ class BundleRun:
     circuit: QuantumCircuit
     manifest: Mapping[str, Any]
     counts: Mapping[str, int]
+    #: manifest 記錄的編譯選項（沒有記錄時為 None，用預設選項）/ the compile options the manifest
+    #: recorded (None when none were: defaults)
+    options: CompileOptions | None = None
+
+    @property
+    def program(self) -> Any:
+        """重跑時使用的程式：以原本的編譯選項重編譯（例如 §19.1 的 ``min_success_probability=1e-5``；
+        以預設值重編譯可能 COMP-E060 或得到另一個程式）/ what re-runs execute: recompiled with the
+        original options (defaults may raise COMP-E060 or give another program)."""
+        if self.options is None:
+            return self.circuit
+        return self.backend.compile(self.circuit, self.options)
 
 
 def _read(path: Path) -> dict[str, Any]:
@@ -114,6 +127,12 @@ def load_bundle_run(bundle: str | Path) -> BundleRun:
         env_batches=int(man.get("env_batches", 16)),
     )
     counts = {str(k): int(v) for k, v in (_read(d / "results.json").get("counts") or {}).items()}
+    opts = man.get("compile_options")
+    if isinstance(opts, Mapping):
+        # 用原本的編譯選項重編譯（例如 §19.1 的 min_success_probability=1e-5），否則以預設值重編譯可能
+        # 失敗（COMP-E060）或得到另一個程式 / recompile with the original options (e.g. §19.1's
+        # min_success_probability=1e-5); defaults may fail (COMP-E060) or give another program
+        return BundleRun(backend, qc, man, counts, CompileOptions.from_json(opts))
     return BundleRun(backend, qc, man, counts)
 
 
@@ -166,10 +185,10 @@ def _evaluate(
     run: BundleRun, settings: ExecutionSettings, key: str, shots: int | None, seed: int
 ) -> Estimate:
     if shots is None:
-        p = run.backend.exact(run.circuit, settings, settings.environment)
+        p = run.backend.exact(run.program, settings, settings.environment)
         v = float(p.get(key, 0.0))
         return Estimate(v, v, v, 0.0, 0, "exact")
-    res = run.backend.run(run.circuit, shots=shots, seed=seed, settings=settings).result()
+    res = run.backend.run(run.program, shots=shots, seed=seed, settings=settings).result()
     probs = res.probabilities(include_rejected=True)
     n = int(sum(res.shot_classes.values()))
     return Estimate.proportion(round(float(probs.get(key, 0.0)) * n), n)

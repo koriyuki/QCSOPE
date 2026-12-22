@@ -198,3 +198,73 @@ def test_spec_eng_016_decode_frame_xor() -> None:
     assert d.bits[0].tolist() == [1, 0]
     assert d.bits[1].tolist() == [1, 0]
     assert (d.bits[2:] == -1).all()
+
+
+def test_spec_eng_019_lab_fbqc_uses_controller_model_not_mocklab_truth(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """SPEC-ENG-019：未校正的 RealBackend 在 MockLab 上跑 FBQC 時，控制量由編譯時的控制系統模型反解，
+    MockLab 的隱藏校正（只在真值裡）不得洩漏 / an uncalibrated RealBackend running FBQC on a MockLab
+    inverts controls with its own compile model; the hidden calibration must not leak (spec §12.4)."""
+    import qcsope.compiler.modules as modules
+    from qcsope.backends.mocklab import MockLab, reveal
+
+    seen: list[tuple[object, object]] = []
+    real_init = modules.ModuleInstruments.__init__
+
+    def spy(self: modules.ModuleInstruments, rd: object, known: object = None, **k: object) -> None:
+        real_init(self, rd, known=known, **k)  # type: ignore[arg-type]
+        seen.append((rd, self.known))
+
+    lab = MockLab(_p2(), seed=4)
+    truth = reveal(lab).realized
+    assert "<mocklab:hidden>" in truth.calibration_sources
+    rb = RealBackend(_p2(), lab.drivers, preset=None, seed=3)
+    prog = rb.compile(_ry(), CompileOptions(multiplexing=M))
+    assert isinstance(prog, MBQCProgram)
+    assert prog.model is not None
+    assert "<mocklab:hidden>" not in prog.model.calibration_sources
+    monkeypatch.setattr(modules.ModuleInstruments, "__init__", spy)
+    rb.run(prog, 50).result()
+    lab_side = [known for rd, known in seen if rd is truth]
+    assert lab_side  # 實驗室確實以真值建了 instrument / the lab built instruments on the truth
+    for _rd, known in seen:
+        assert "<mocklab:hidden>" not in known.calibration_sources  # type: ignore[attr-defined]
+    assert all(known is prog.model for known in lab_side)
+
+
+def test_spec_eng_020_lab_fbqc_shot_classes_match_t1_aborts(monkeypatch: pytest.MonkeyPatch) -> None:
+    """RealBackend 的 FBQC shot 分類要與 T1 的中止原因一致：多工／生成器失敗 → aborted_herald，
+    光子遺失類 → erased（以前全部歸為 erased，因為 PIR 沒有宣告預告通道）。
+    RealBackend's FBQC shot classes must match T1's abort reasons: multiplexing/generator failure →
+    aborted_herald, photon-loss kinds → erased (previously everything was erased because the PIR
+    declared no herald channel)."""
+    from qcsope.backends.fbqc import ERASURE_ABORTS, t1_decoded
+    from qcsope.compiler.pir import ASSEMBLY_HERALD
+
+    seen: list[t1_engine.T1Result] = []
+    real_run = t1_engine.T1Engine.run_pattern
+
+    def spy(self: t1_engine.T1Engine, *a: object, **k: object) -> t1_engine.T1Result:
+        out = real_run(self, *a, **k)  # type: ignore[arg-type]
+        seen.append(out)
+        return out
+
+    lab = SimulatedLab(_p2().realize(1), seed=6)
+    rb = RealBackend(_p2(), lab.drivers, preset=None, seed=3)
+    # 低多工度：多數 shot 在組裝時被預告中止 / low multiplexing: most shots abort at assembly
+    prog = rb.compile(_ry(), CompileOptions(multiplexing=200, min_success_probability=1e-6))
+    assert isinstance(prog, MBQCProgram)
+    assert prog.physical_ir.heralds == (ASSEMBLY_HERALD,)
+    monkeypatch.setattr(t1_engine.T1Engine, "run_pattern", spy)
+    res = rb.run(prog, 400).result()
+    assert len(seen) == 1
+    t1 = seen[0]
+    heralded = sum(n for r, n in t1.aborts.items() if r not in ERASURE_ABORTS)
+    erased = sum(n for r, n in t1.aborts.items() if r in ERASURE_ABORTS)
+    assert heralded > 0
+    expect = np.bincount(t1_decoded(t1, 1).shot_class, minlength=len(SHOT_CLASSES))
+    got = res.shot_classes
+    assert got["aborted_herald"] == heralded == int(expect[1])
+    assert got["erased"] == erased == int(expect[2])
+    assert got["accepted"] == sum(t1.counts.values())
