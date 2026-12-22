@@ -34,6 +34,23 @@ def fbqc() -> tuple[VirtualBackend, Any]:
     return vb, vb.compile(grover(2, "11"), CompileOptions(multiplexing=64))
 
 
+def test_spec_eng_010_mbqc_chunks_do_not_depend_on_worker_count(fbqc: tuple[VirtualBackend, Any]) -> None:
+    """區塊在本程序或 spawn worker 執行結果逐位元相同：每個區塊都從新的環境串流開始（spec §12.2）。
+    Chunks give bit-identical results in-process and in spawned workers: every chunk starts a fresh
+    environment stream."""
+    vb, prog = fbqc
+    saved = vb.workers
+    try:
+        vb.workers = 1
+        one = vb.run(prog, 200, seed=5).result()
+        vb.workers = 2
+        two = vb.run(prog, 200, seed=5).result()
+    finally:
+        vb.workers = saved
+    assert one.probabilities() == two.probabilities()
+    assert one.accepted_fraction == two.accepted_fraction
+
+
 def test_spec_exp_004_mbqc_run_applies_execution_settings(fbqc: tuple[VirtualBackend, Any]) -> None:
     vb, prog = fbqc
     full = vb.run(prog, 200, seed=1).result()
@@ -100,3 +117,36 @@ def test_spec_eng_012_real_backend_results_have_an_origin(tmp_path: Path) -> Non
     out = res.save(tmp_path / "lab")
     assert (out / "circuit.json").is_file()
     assert json.loads((out / "results.json").read_text(encoding="utf-8"))["estimates"]
+    # 真實機器的實體未知：realized_device.json 寫數位分身的控制模型並標明角色 / the real machine's
+    # instance is unknown: realized_device.json holds the twin's control model, marked as such
+    rd_json = json.loads((out / "realized_device.json").read_text(encoding="utf-8"))
+    assert rd_json["role"] == "control_model"
+    assert rd_json["schema"] == "qcsope.realized_device/0.1"
+    # 精確 tomography 只有模擬器能做：明確報 BACK-E003，不是 AttributeError / exact tomography needs a
+    # simulator: a clear BACK-E003, not an AttributeError
+    with pytest.raises(BackendError) as e:
+        res.tomography("state", shots=None)
+    assert e.value.code == "BACK-E003"
+    assert res.tomography("state", shots=200) is not None
+
+
+def test_spec_eng_012_resumable_results_have_origin_and_rerun(tmp_path: Path) -> None:
+    from qcsope.backends.longrun import resume, run_resumable
+
+    vb = p2_backend("ideal", seed=2)
+    qc = grover(2, "11")
+    opts = CompileOptions(multiplexing=64)
+    out = tmp_path / "job"
+    assert run_resumable(vb, qc, 8, out, seed=1, options=opts, chunk_shots=4, stop_after_chunks=1) is None
+    res = resume(out)
+    assert res is not None
+    assert res.origin is not None
+    assert res.origin.circuit is not None
+    assert res.origin.shots == 8
+    assert res.rerun is not None
+    full = run_resumable(vb, qc, 4, tmp_path / "job2", seed=1, options=opts, chunk_shots=4)
+    assert full is not None
+    assert full.origin is not None
+    assert full.origin.backend is vb
+    saved = full.save(tmp_path / "bundle")
+    assert json.loads((saved / "realized_device.json").read_text(encoding="utf-8"))["role"] == "instance"

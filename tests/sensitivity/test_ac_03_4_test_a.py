@@ -67,8 +67,13 @@ def test_ac_03_4_hwp_angle_end_to_end(hwp_deg: float) -> None:
     p = prog.with_setting("hwp0", "fast_axis_angle", math.radians(hwp_deg)).with_setting(
         "qwp0", "fast_axis_angle", 0.0
     )
-    got = accepted_p1(b.exact(p))
+    # 解析 Jones 是中心波長的單色計算，所以比對單色光路（spectral_bins=0）/ the analytic Jones result is
+    # monochromatic at the centre wavelength, so compare the monochromatic network
+    got = accepted_p1(b.exact(p, settings=ExecutionSettings(spectral_bins=0)))
     assert got == pytest.approx(_analytic_p1(b, hwp_deg, 0.0), abs=1e-12)
+    # 預設（自動光譜）另含波片延遲在光源頻寬內的色散，只差極小量 / the default (automatic spectral
+    # mode) adds the retardance dispersion across the source band, a tiny correction
+    assert accepted_p1(b.exact(p)) == pytest.approx(got, abs=1e-6)
 
 
 @pytest.mark.platform_b1

@@ -261,6 +261,12 @@ def _static_phase(known: RealizedDevice, ps: str, env: EnvironmentSample, lam: f
     return float(np.angle(_transfer(known, ps, {"target_phase": 0.0}, env, lam)[0, 0]))
 
 
+#: actuator_power 細化的網格局部極小數 / grid-local minima refined by actuator_power
+_ACTUATOR_REFINE = 8
+#: 視為同樣好的相位殘差差距 / phase-residual gap treated as equally good
+_ACTUATOR_EQUIV_RAD = 1e-7
+
+
 def actuator_power(
     known: RealizedDevice, ps: str, command: float, env: EnvironmentSample, lam: float
 ) -> tuple[float, float]:
@@ -296,11 +302,20 @@ def actuator_power(
     fv = known.device.components[ps].layer("design").get("power")
     lo, hi = fv.range_si if fv is not None and fv.range_si is not None else (0.0, 0.1)
     grid = np.linspace(lo, hi, 801)
-    i = int(np.argmin([err(float(x)) for x in grid]))
-    a, b = float(grid[max(i - 1, 0)]), float(grid[min(i + 1, len(grid) - 1)])
-    res = minimize_scalar(err, bounds=(a, b), method="bounded", options={"xatol": 1e-13})
-    pw = float(res.x) if err(float(res.x)) <= err(float(grid[i])) else float(grid[i])
-    return pw, err(pw)
+    errs = np.array([err(float(x)) for x in grid])
+    # 每個網格局部極小都要細化：相位差的零點可能落在兩格之間，而另一個盆地的網格點（例如範圍邊界）
+    # 誤差較小卻不是零 / refine every grid-local minimum: the zero can fall between grid points while a
+    # point of another basin (e.g. the range end) has a smaller but non-zero error
+    n = len(grid)
+    minima = [i for i in range(n) if errs[i] <= errs[max(i - 1, 0)] and errs[i] <= errs[min(i + 1, n - 1)]]
+    cands = [(float(grid[int(np.argmin(errs))]), float(errs.min()))]
+    for i in sorted(minima, key=lambda k: errs[k])[:_ACTUATOR_REFINE]:
+        a, b = float(grid[max(i - 1, 0)]), float(grid[min(i + 1, n - 1)])
+        res = minimize_scalar(err, bounds=(a, b), method="bounded", options={"xatol": 1e-13})
+        cands.append((float(res.x), err(float(res.x))))
+    # 等效的解中取最小功率（最少加熱、最少串擾）/ among equivalent solutions take the lowest power
+    best = min(e for _p, e in cands)
+    return min((p, e) for p, e in cands if e <= best + _ACTUATOR_EQUIV_RAD)
 
 
 def _fidelity(u: ComplexArray, m: ComplexArray) -> float:

@@ -28,6 +28,7 @@ import datetime as _dt
 import hashlib
 import json
 import math
+import multiprocessing
 import os
 import time
 from collections.abc import Callable, Mapping, Sequence
@@ -35,6 +36,9 @@ from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
+import numpy as np
+
+from qcsope.backends.executor import ExecutionSettings, resolve_workers
 from qcsope.compiler.compile import CompileOptions
 from qcsope.compiler.mbqc import MBQCProgram
 from qcsope.engines.t1 import T1Engine, T1Result
@@ -43,7 +47,9 @@ from qcsope.frontend import LogicalIR, QuantumCircuit
 from qcsope.hardware import device_from_mapping
 from qcsope.hardware.overlays import Overlay
 from qcsope.jsontypes import JSONValue
+from qcsope.physics.environment import EnvironmentSample
 from qcsope.results import Result
+from qcsope.results.result import RunOrigin
 from qcsope.rng import make_generator
 
 __all__ = [
@@ -55,7 +61,6 @@ __all__ = [
     "read_progress",
     "resume",
     "run_checkpointed",
-    "run_chunked",
     "run_resumable",
     "runs_dir",
     "t1_from_json",
@@ -186,6 +191,37 @@ def _chunk_seed_rng(seed: int, c: int) -> Any:
     return make_generator(seed, (*_SPAWN, c))
 
 
+def _module_instruments(
+    rd: Any, known: Any, cache_dir: Any, overrides: Mapping[str, Mapping[str, float]], backend: Any
+) -> Any:
+    """後端快取的模組 instrument；有 overrides 時另建 / the backend's cached module instruments, or new
+    ones under overrides."""
+    from qcsope.compiler.modules import ModuleInstruments
+
+    if not overrides:
+        return backend.module_instruments()
+    return ModuleInstruments(rd, known=known, overrides=overrides, cache_dir=cache_dir)
+
+
+def _t1_chunk(job: tuple[Any, ...]) -> T1Result:
+    """一個區塊（模組頂層，供 spawn 的 worker 使用）：在 worker 內重建模組 instrument 與可執行程式，
+    以該區塊自己的 SeedSequence 子串流執行 / one chunk, module level for spawned workers: rebuild
+    the module instruments and the executable in the worker and run on the chunk's own child stream."""
+    from qcsope.backends.fbqc import executable_pattern
+    from qcsope.compiler.modules import ModuleInstruments
+
+    rd, known, cache_dir, prog, max_live, seed, c, n, mode, overrides, environment, ideal_fusion = job
+    mods = ModuleInstruments(rd, known=known, overrides=overrides, cache_dir=cache_dir)
+    exe, _ = executable_pattern(prog, rd, mods, environment=environment)
+    return T1Engine(int(max_live), _chunk_seed_rng(int(seed), int(c))).run_pattern(
+        exe,
+        int(n),
+        condition_on_heralds=mode == "fusions",
+        condition_on_fusions=mode == "fusions",
+        ideal_fusion=ideal_fusion,
+    )
+
+
 def _run_chunks(
     backend: Any,
     prog: MBQCProgram,
@@ -206,7 +242,11 @@ def _run_chunks(
     shots, chunk, seed, mode = int(job["shots"]), int(job["chunk_shots"]), int(job["seed"]), job["mode"]
     n_chunks = math.ceil(shots / chunk)
     parts = [t1_from_json(p) for p in progress["parts"]]
-    exe, _ = executable_pattern(prog, backend.realized, backend.module_instruments())
+    settings = settings_from_json(job.get("settings"))
+    overrides = settings.overrides if settings is not None else {}
+    environment = settings.environment if settings is not None else None
+    ideal_fusion = bool(settings is not None and settings.ideal_fusion)
+    mods = _module_instruments(backend.realized, backend.model, backend.cache_dir, overrides, backend)
     last_save = time.monotonic()
     ran = 0
     where: list[Path] = [bundle] if bundle is not None else []
@@ -226,32 +266,79 @@ def _run_chunks(
         )
         _write_atomic(where[0] / "progress.json", progress)
 
+    def run_one(c: int) -> T1Result:
+        n = min(chunk, shots - c * chunk)
+        # 每個區塊從新的環境串流開始，與 spawn worker 的區塊相同：結果與 worker 數無關（spec §12.2）
+        # each chunk starts a fresh environment stream, as a spawned worker's chunk does, so the
+        # result does not depend on the number of workers
+        exe, _ = executable_pattern(prog, backend.realized, mods, environment=environment)
+        eng = T1Engine(int(job["max_live"]), _chunk_seed_rng(seed, c))
+        return eng.run_pattern(
+            exe,
+            n,
+            condition_on_heralds=mode == "fusions",
+            condition_on_fusions=mode == "fusions",
+            ideal_fusion=ideal_fusion,
+        )
+
+    def done(part: T1Result) -> None:
+        nonlocal last_save, ran
+        parts.append(part)
+        ran += 1
+        if time.monotonic() - last_save >= checkpoint_every_s:
+            save("running")
+            last_save = time.monotonic()
+
     try:
-        while len(parts) < n_chunks:
-            if stop_after_chunks is not None and ran >= stop_after_chunks:
-                save("interrupted")
-                return None
-            c = len(parts)
-            n = min(chunk, shots - c * chunk)
-            eng = T1Engine(int(job["max_live"]), _chunk_seed_rng(seed, c))
-            parts.append(
-                eng.run_pattern(
-                    exe,
-                    n,
-                    condition_on_heralds=mode == "fusions",
-                    condition_on_fusions=mode == "fusions",
+        # 第一個區塊在本程序執行並計時；夠慢時其餘區塊交給 spawn worker（每個區塊有自己的子串流，
+        # 結果與 worker 數無關，spec §12.2）/ the first chunk runs here and is timed; when slow enough
+        # the rest go to spawned workers (each chunk has its own child stream, so the result does not
+        # depend on the number of workers)
+        if len(parts) < n_chunks and (stop_after_chunks is None or ran < stop_after_chunks):
+            t_first = time.perf_counter()
+            done(run_one(len(parts)))
+            first_s = time.perf_counter() - t_first
+        else:
+            first_s = 0.0
+        todo = list(range(len(parts), n_chunks))
+        if stop_after_chunks is not None:
+            todo = todo[: max(0, stop_after_chunks - ran)]
+        n_workers = resolve_workers(backend.workers, len(todo), first_s) if todo else 1
+        if n_workers > 1:
+            jobs = [
+                (
+                    backend.realized,
+                    backend.model,
+                    backend.cache_dir,
+                    prog,
+                    int(job["max_live"]),
+                    seed,
+                    c,
+                    min(chunk, shots - c * chunk),
+                    mode,
+                    overrides,
+                    environment,
+                    ideal_fusion,
                 )
-            )
-            ran += 1
-            if time.monotonic() - last_save >= checkpoint_every_s:
-                save("running")
-                last_save = time.monotonic()
+                for c in todo
+            ]
+            with multiprocessing.get_context("spawn").Pool(n_workers) as pool:
+                for part in pool.imap(
+                    _t1_chunk, jobs
+                ):  # 依序回收：存檔總是前綴 / in order: saves are prefixes
+                    done(part)
+        else:
+            for c in todo:
+                done(run_one(c))
+        if len(parts) < n_chunks:
+            save("interrupted")
+            return None
     except KeyboardInterrupt:  # 存下已完成的區塊再離開 / keep finished chunks, then leave
         save("interrupted")
         raise
     if where:
         save("done")
-    res = backend.mbqc_result(prog, merge_t1_results(parts), seed, shots, mode, t0)
+    res = backend.mbqc_result(prog, merge_t1_results(parts), seed, shots, mode, t0, mods)
     extra: dict[str, JSONValue] = {
         "resumable": True,
         "chunk_shots": chunk,
@@ -261,7 +348,21 @@ def _run_chunks(
     }
     if where:
         extra["checkpoint_bundle"] = str(where[0])
-    return replace(res, manifest={**res.manifest, **extra})  # type: ignore[no-any-return]
+    if settings is not None:
+        extra["execution_settings"] = {
+            "overrides": {c: dict(v) for c, v in settings.overrides.items()},
+            "fixed_environment": settings.environment is not None,
+            "ideal_fusion": settings.ideal_fusion,
+        }
+    # 與 VirtualBackend.run 相同：結果帶 origin（重跑類分析、run bundle）與 rerun（其他裝置實體），
+    # 續跑的結果也一樣（SPEC-ENG-012）/ as VirtualBackend.run: the result carries origin and rerun,
+    # resumed runs included
+    origin = RunOrigin(backend, LogicalIR.from_json(job["circuit"]), shots, seed, prog)
+
+    def rerun(k: int) -> Result:
+        return backend._instance(k)._run_impl(prog, shots, seed, settings).result()  # type: ignore[no-any-return]
+
+    return replace(res, manifest={**res.manifest, **extra}, origin=origin, rerun=rerun)  # type: ignore[no-any-return]
 
 
 def run_resumable(
@@ -276,6 +377,7 @@ def run_resumable(
     checkpoint_every_s: float | None = None,
     stop_after_chunks: int | None = None,
     max_live: int = 24,
+    settings: ExecutionSettings | None = None,
 ) -> Result | None:
     """在 T1 上以可續跑的方式執行，進度寫入 ``bundle/progress.json`` / run resumably on T1.
 
@@ -285,6 +387,8 @@ def run_resumable(
         checkpoint_every_s: 存檔間隔（預設取 backend 的 ``checkpoint_every_s``）/ checkpoint interval.
         stop_after_chunks: 執行這麼多區塊後停下（模擬中斷，測試用）/ stop after this many chunks
             (simulated interruption, for tests).
+        settings: ``ExecutionSettings``（overrides、固定環境；記在 job.json，續跑沿用）/ execution
+            settings, recorded in job.json and kept on resume.
     Returns:
         完成時的 ``Result``；被停下時 None / the result, or None when stopped early.
     Raises:
@@ -305,7 +409,7 @@ def run_resumable(
     out = Path(bundle)
     out.mkdir(parents=True, exist_ok=True)
     run_seed = backend.seed if seed is None else int(seed)
-    job = job_document(backend, prog, int(shots), run_seed, int(chunk_shots), int(max_live))
+    job = job_document(backend, prog, int(shots), run_seed, int(chunk_shots), int(max_live), settings)
     _write_atomic(out / "job.json", job)
     progress = _new_progress(job)
     _write_atomic(out / "progress.json", progress)
@@ -342,8 +446,54 @@ def _overlay_from_json(doc: Mapping[str, Any]) -> Overlay:
     return Overlay(**doc)
 
 
+def settings_to_json(settings: ExecutionSettings | None) -> dict[str, Any] | None:
+    """``ExecutionSettings`` 中 T1 會用到的部分（overrides 與固定環境）寫進 job.json；續跑時以
+    :func:`settings_from_json` 還原（spec §12.2）。
+    The parts of ``ExecutionSettings`` T1 uses (overrides and the fixed environment), for job.json;
+    :func:`settings_from_json` restores them on resume."""
+    if settings is None:
+        return None
+    env = settings.environment
+    return {
+        "overrides": {c: {k: float(v) for k, v in p.items()} for c, p in settings.overrides.items()},
+        "environment": None
+        if env is None
+        else {
+            "values": {k: np.asarray(v, dtype=float).tolist() for k, v in env.values.items()},
+            "seed_key": list(env.seed_key),
+        },
+        "ideal_fusion": bool(settings.ideal_fusion),
+    }
+
+
+def settings_from_json(doc: Mapping[str, Any] | None) -> ExecutionSettings | None:
+    """:func:`settings_to_json` 的反函數 / inverse of :func:`settings_to_json`."""
+    if doc is None:
+        return None
+    env_doc = doc.get("environment")
+    env = (
+        None
+        if env_doc is None
+        else EnvironmentSample(
+            {k: np.asarray(v, dtype=np.float64) for k, v in env_doc["values"].items()},
+            tuple(int(x) for x in env_doc["seed_key"]),
+        )
+    )
+    return ExecutionSettings(
+        overrides={c: {k: float(v) for k, v in p.items()} for c, p in doc["overrides"].items()},
+        environment=env,
+        ideal_fusion=bool(doc.get("ideal_fusion", False)),
+    )
+
+
 def job_document(
-    backend: Any, prog: MBQCProgram, shots: int, seed: int, chunk_shots: int, max_live: int = 24
+    backend: Any,
+    prog: MBQCProgram,
+    shots: int,
+    seed: int,
+    chunk_shots: int,
+    max_live: int = 24,
+    settings: ExecutionSettings | None = None,
 ) -> dict[str, Any]:
     """``job.json``：重建工作所需的一切（含 calibration overlay）/ everything needed to rebuild the job
     (calibration overlays included)."""
@@ -370,8 +520,12 @@ def job_document(
         "shots": int(shots),
         "seed": int(seed),
         "chunk_shots": int(chunk_shots),
-        "mode": backend.sampling_mode(prog, int(shots)),
+        # ideal_fusion 需要 fusion 條件化抽樣 / ideal_fusion needs fusion-conditioned sampling
+        "mode": "fusions"
+        if settings is not None and settings.ideal_fusion
+        else backend.sampling_mode(prog, int(shots)),
         "max_live": int(max_live),
+        "settings": settings_to_json(settings),
         "pir_sha256": hashlib.sha256(prog.physical_ir.dumps().encode("utf-8")).hexdigest(),
         "created": _now(),
     }
@@ -398,24 +552,14 @@ def runs_dir() -> Path:
 RUN_CHUNK_SHOTS = 64
 
 
-def run_chunked(exe: Any, shots: int, seed: int, mode: str, max_live: int = 24) -> T1Result:
-    """不存檔的區塊執行（與 :func:`run_checkpointed` 相同的串流；``ExecutionSettings`` 的執行用）。
-    Chunked execution without checkpoints (the streams of :func:`run_checkpointed`; used for runs with
-    ``ExecutionSettings``)."""
-    parts = []
-    for c in range(math.ceil(int(shots) / RUN_CHUNK_SHOTS)):
-        n = min(RUN_CHUNK_SHOTS, int(shots) - c * RUN_CHUNK_SHOTS)
-        eng = T1Engine(int(max_live), _chunk_seed_rng(int(seed), c))
-        parts.append(
-            eng.run_pattern(
-                exe, n, condition_on_heralds=mode == "fusions", condition_on_fusions=mode == "fusions"
-            )
-        )
-    return merge_t1_results(parts)
-
-
 def run_checkpointed(
-    backend: Any, prog: MBQCProgram, shots: int, seed: int, t0: float, max_live: int = 24
+    backend: Any,
+    prog: MBQCProgram,
+    shots: int,
+    seed: int,
+    t0: float,
+    max_live: int = 24,
+    settings: ExecutionSettings | None = None,
 ) -> Result:
     """``VirtualBackend.run()`` 的 T1 執行：與 :func:`run_resumable` 相同的區塊串流；執行超過
     ``checkpoint_every_s`` 時才在 :func:`runs_dir` 建立 bundle 並每隔 ``checkpoint_every_s`` 存檔，
@@ -423,7 +567,7 @@ def run_checkpointed(
     T1 execution of ``VirtualBackend.run()``: the chunk streams of :func:`run_resumable`; once the run
     outlasts ``checkpoint_every_s`` a bundle is created under :func:`runs_dir` and written every
     ``checkpoint_every_s``, so an interrupted run can be resumed (spec §12.2)."""
-    job = job_document(backend, prog, shots, seed, RUN_CHUNK_SHOTS, max_live)
+    job = job_document(backend, prog, shots, seed, RUN_CHUNK_SHOTS, max_live, settings)
     key = hashlib.sha256(
         json.dumps({k: v for k, v in job.items() if k != "created"}, sort_keys=True, default=str).encode()
     ).hexdigest()[:16]

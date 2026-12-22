@@ -22,7 +22,7 @@ from qcsope.compiler.layout import QubitLayout, find_layout
 from qcsope.compiler.passes import CompileContext, CompilerPass, run_passes
 from qcsope.compiler.paths import constraint_violations
 from qcsope.compiler.pir import Instruction, LogicalBit, PhysicalIR, StaticSetting
-from qcsope.compiler.plan import CostVector
+from qcsope.compiler.plan import CostVector, PhysicalPlan, route_plan
 from qcsope.compiler.synthesis import (
     MAX_RESIDUAL,
     TOLERANCE,
@@ -180,6 +180,8 @@ class CompiledProgram:
     options: CompileOptions | None = field(default=None, compare=False)
     #: 直接路徑的 CostVector（P4.5 單 qubit 路線比較，spec §10.6）/ the direct path's CostVector.
     cost: CostVector | None = field(default=None, compare=False)
+    #: P4.5 的路徑選擇（spec §10.6；``plan.pareto_front``、``plan.explain(i)``）/ the P4.5 path choice.
+    plan: PhysicalPlan | None = field(default=None, compare=False)
 
     def trace(self, op_index: int) -> ProvenanceTrace:
         """第 ``op_index`` 個邏輯操作的 provenance trace（spec §9.5；參數取自編譯模型）。
@@ -473,6 +475,7 @@ class SchedulePass(CompilerPass):
             ctx.device,
             ctx.options,
             cost,
+            route_plan("direct", cost, opts.optimization_objective),
         )
 
 

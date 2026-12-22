@@ -42,6 +42,7 @@ from scipy.linalg import expm
 
 from qcsope.errors import SimulationError
 from qcsope.kernels import kernel
+from qcsope.physics.master import register_propagator
 
 __all__ = [
     "MAX_STEPS",
@@ -94,18 +95,39 @@ def evolve_unitary(steps: Iterable[Step], dim: int) -> ComplexArray:
     return u
 
 
-def liouvillian(h: ComplexArray, c_ops: Sequence[ComplexArray]) -> ComplexArray:
-    """列堆疊 vec(ρ) 的 Liouvillian / the Liouvillian for column-stacked vec(ρ).
-
-    vec(AρB) = (Bᵀ ⊗ A) vec(ρ).
+def liouvillian(
+    h: ComplexArray, c_ops: Sequence[ComplexArray], order: Literal["F", "C"] = "F"
+) -> ComplexArray:
+    """Liouvillian；``order="F"`` 作用在列堆疊 vec(ρ)（vec(AρB) = (Bᵀ ⊗ A) vec(ρ)），``"C"`` 作用在列優先
+    展平的 ρ（vec(AρB) = (A ⊗ Bᵀ) vec(ρ)）/ the Liouvillian for the column-stacked (``"F"``) or the
+    row-major (``"C"``) vec(ρ).
     """
     d = h.shape[0]
     eye = np.eye(d, dtype=np.complex128)
-    out = -1j * (np.kron(eye, h) - np.kron(h.T, eye))
+
+    def sup(a: ComplexArray, b: ComplexArray) -> ComplexArray:  # vec(a ρ b)
+        return np.asarray(np.kron(b.T, a) if order == "F" else np.kron(a, b.T), dtype=np.complex128)
+
+    out = -1j * (sup(h, eye) - sup(eye, h))
     for c in c_ops:
         cdc = c.conj().T @ c
-        out += np.kron(c.conj(), c) - 0.5 * np.kron(eye, cdc) - 0.5 * np.kron(cdc.T, eye)
+        out += sup(c, c.conj().T) - 0.5 * sup(cdc, eye) - 0.5 * sup(eye, cdc)
     return np.asarray(out, dtype=np.complex128)
+
+
+def segment_propagator(h: ComplexArray, c_ops: Sequence[ComplexArray], dt: float) -> ComplexArray:
+    """常數 H 一段 Δt 的傳播子 exp(L Δt)，作用在列優先（C 順序）展平的 ρ 上（物理模型經
+    :mod:`qcsope.physics.master` 使用）/ the propagator of one constant-H segment on the row-major
+    flattened ρ (used by physics models through :mod:`qcsope.physics.master`).
+
+    """
+    lc = liouvillian(
+        np.asarray(h, dtype=np.complex128), [np.asarray(c, dtype=np.complex128) for c in c_ops], "C"
+    )
+    return np.asarray(expm(lc * float(dt)), dtype=np.complex128)
+
+
+register_propagator(segment_propagator)
 
 
 def _drho(rho: ComplexArray, h: ComplexArray, c_ops: ComplexArray) -> ComplexArray:
@@ -350,7 +372,31 @@ def mesolve(
     cs = np.asarray(list(c_ops), dtype=np.complex128).reshape(-1, *r0.shape)
     t = np.asarray(t_eval, dtype=np.float64)
     _check_inputs(r0, cs, t)
-    return _propagate(H, r0, cs, t, method, rtol, atol)
+    out = _propagate(H, r0, cs, t, method, rtol, atol)
+    _check_output(out, r0, rtol, atol)
+    return out
+
+
+def _check_output(out: ComplexArray, rho0: ComplexArray, rtol: float, atol: float) -> None:
+    """輸出檢查（spec §8.2）：trace 保持、Hermitian、正定（最小特徵值 ≥ −容差），否則 SIM-E002。容差
+    隨積分容差放大（預設 rtol 1e-8 → 1e-6）。
+    Output check: trace preserved, Hermitian and positive (min eigenvalue ≥ −tol), else SIM-E002; the
+    tolerance scales with the integration tolerances (1e-6 at the default rtol 1e-8)."""
+    tol = max(1e-6, 100.0 * rtol, 100.0 * atol)
+    tr0 = complex(np.trace(rho0))
+    tr = np.trace(out, axis1=1, axis2=2)
+    dev = float(np.max(np.abs(tr - tr0))) if tr.size else 0.0
+    herm = float(np.max(np.abs(out - np.conj(np.swapaxes(out, 1, 2))))) if out.size else 0.0
+    lam = (
+        float(np.min(np.linalg.eigvalsh(0.5 * (out + np.conj(np.swapaxes(out, 1, 2)))))) if out.size else 0.0
+    )
+    scale = max(1.0, abs(tr0))
+    if dev > tol * scale or herm > tol * scale or lam < -tol * scale:
+        raise _fail(
+            f"輸出 ρ(t) 不是密度矩陣（trace 偏差 {dev:.3g}、非 Hermitian {herm:.3g}、最小特徵值 {lam:.3g}）",
+            f"output rho(t) is not a density matrix (trace deviation {dev:.3g}, non-Hermitian {herm:.3g}, "
+            f"min eigenvalue {lam:.3g})",
+        )
 
 
 def correlation_2op(

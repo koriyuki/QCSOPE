@@ -132,3 +132,39 @@ def test_spec_eng_015_type_ii_block_correlation_is_kept() -> None:
     j = encoded_fusion_22(instr).joint()
     np.testing.assert_allclose(lem.joint[0], 0.5 * (j + j.T), atol=1e-12)
     assert lem.joint[0][2].sum() < encoded22(fm.symmetrized()).symmetrized().joint[2].sum() - 0.1
+
+
+@pytest.mark.parametrize("name", ["fusion_II", "fusion_II_boosted"])
+def test_spec_eng_015_encoded_fusion_is_an_instrument(name: str) -> None:
+    """spec §9.4：``encoded_fusion_22`` 是 Instrument(2→0)（composed, T1）；CP-TNI 且 TP，邏輯 Bell 態
+    上的讀值分佈與記錄表 ``p0`` 一致 / the encoded fusion is an Instrument(2→0) consistent with p0."""
+    instr = _fusion(name)
+    pp = (0.002, 0.001, 0.003)
+    comp = encoded_fusion_22(instr, pp)
+    ins = comp.instrument()
+    assert (ins.n_qubits_in, ins.n_qubits_out) == (2, 0)
+    assert ins.tp_error() < 1e-9
+    assert all(ins.max_effect_eigenvalue(m) <= 1 + 1e-9 for m in ins.outcomes)
+    assert ins.approximations[-1].method == "instrument_composition"
+    # 邏輯空間的基底是 |ab⟩（a, b = 邏輯 0/1），_bell 給同一基底的 Bell 態 / logical basis |ab⟩
+    for i, (bx, bz) in enumerate(itertools.product((0, 1), repeat=2)):
+        v = _bell(bx, bz)
+        rho = np.outer(v, v.conj())
+        # 讀值正確（= (bx, bz)）的機率 = 記錄表中邏輯讀值無錯的機率 / probability of reading (bx, bz)
+        p_ok = ins.probability(f"XX={bx},ZZ={bz}", rho)
+        p_any = sum(ins.probability(m, rho) for m in ins.outcomes)
+        assert p_any == pytest.approx(1.0, abs=1e-9)
+        assert comp.p0[i].sum() == pytest.approx(1.0, abs=1e-9)
+        assert 0.0 < p_ok <= 1.0
+    # 平均後的 (OK/FLIP/ERASE) 聯合分佈與 joint() 一致 / averaged joint agrees with joint()
+    j = comp.joint()
+    avg = np.zeros((3, 3))
+    for bx, bz in itertools.product((0, 1), repeat=2):
+        v = _bell(bx, bz)
+        rho = np.outer(v, v.conj())
+        for m in ins.outcomes:
+            xs, zs = m[3], m[-1]
+            sx = 2 if xs == "e" else int(xs) ^ bx
+            sz = 2 if zs == "e" else int(zs) ^ bz
+            avg[sx, sz] += 0.25 * ins.probability(m, rho)
+    np.testing.assert_allclose(avg, j, atol=1e-9)

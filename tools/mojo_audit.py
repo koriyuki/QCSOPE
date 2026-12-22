@@ -13,7 +13,7 @@ exemptions.
 | R3 | 繼承最多一層（例外類別除外）；無 metaclass、``eval``／``exec``／``compile``、``setattr``／``delattr``、``object.__setattr__``、``getattr``（常數名稱亦同）、``hasattr``、``vars``、``__dict__`` |
 | R4 | 不匯入 pickle／marshal／shelve／dill；``np.load`` 必須 ``allow_pickle=False`` |
 | R5 | kernel 內不產生亂數（不使用 ``np.random``、``random``、``default_rng``）；``default_rng`` 只在 ``qcsope/rng.py`` |
-| R6 | ``kernels/registry.py`` 提供 ``get_kernel(name, backend)`` 與 numpy/cpp/mojo 後端；spec §8.6 表的每個 kernel 都已登錄，且有 conformance 向量，其標頭（``n_cases``、每個案例的輸入個數與 dtype）符合 §8.6 簽章 |
+| R6 | ``kernels/registry.py`` 提供 ``get_kernel(name, backend)`` 與 numpy/cpp/mojo 後端；spec §8.6 表的每個 kernel 都已登錄，且有 conformance 向量，其標頭（``schema``／``version``／``kernel``（§27.D）、``n_cases``、每個案例的輸入個數與 dtype）符合 §8.6 簽章 |
 | R7 | 每個登錄的 kernel 都寫在 ``qcsope/kernels/SPEC.md``，§8.6 的 kernel 參數個數與 SPEC.md 一致 |
 
 例外類別（``Exception`` 的子類別）不計入 R3：Mojo 以帶錯誤碼的 ``Error`` 值表示，不移植成 struct 階層。
@@ -61,6 +61,8 @@ DYNAMIC_CALLS = frozenset(
 DYNAMIC_FIELD = re.compile(r"\b(Any|object|Callable|list|dict|set)\b")
 #: §8.6 簽章 dtype → NumPy dtype / signature dtypes
 SIG_DTYPES = {"c128": "complex128", "f64": "float64", "i64": "int64", "u64": "uint64", "bool": "bool"}
+#: conformance 向量的 schema 名稱（與 tools/gen_conformance.SCHEMA 相同，spec §27.D）/ the vectors' schema
+CONFORMANCE_SCHEMA = "qcsope.kernel_conformance"
 FORBIDDEN_ACCEL = frozenset({"numba", "cython", "Cython", "jax", "pythran"})
 FORBIDDEN_SERIAL = frozenset({"pickle", "cPickle", "marshal", "shelve", "dill", "cloudpickle", "joblib"})
 ROOT_BASES = frozenset(
@@ -365,6 +367,14 @@ def _audit_abi(root: Path, registered: set[str], kernel_spec: str) -> list[Viola
             if "n_cases" not in files:
                 out.append(Violation("R6", rel, 1, "header lacks 'n_cases'"))
                 continue
+            # spec §27.D：交換格式有 schema 與版本 / exchange formats carry a schema and version
+            for key, want in (("schema", CONFORMANCE_SCHEMA), ("version", None), ("kernel", name)):
+                if key not in files:
+                    out.append(Violation("R6", rel, 1, f"header lacks '{key}' (§27.D)"))
+                elif want is not None and str(z[key]) != want:
+                    out.append(
+                        Violation("R6", rel, 1, f"header '{key}' is {str(z[key])!r}, expected {want!r}")
+                    )
             n_cases = int(z["n_cases"])
             dts = _arg_dtypes(row_sig)
             for c in range(n_cases):

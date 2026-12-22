@@ -272,20 +272,45 @@ class FockEngine:
     def output_distribution(
         self,
         net: LinearOpticalNetwork,
+        inputs: Sequence[MixedInput] | Sequence[ComplexArray],
+        gram: ComplexArray | None = None,
+        internal: ComplexArray | None = None,
+    ) -> dict[tuple[int, ...], float]:
+        """系統輸出佔據分布（遺失的光子已 trace out，內部模式已求和）；spec §8.1 的簽章。
+        System output occupation distribution (lost photons traced out, internal modes summed); the
+        spec §8.1 signature.
+
+        Args:
+            net: 光路 / network.
+            inputs: ``Sequence[MixedInput]``（加權組態的混合，spec §8.1；權重低於 ``w_min`` 的組態
+                截斷，機率總和 = 1 − 截斷權重），或每個光子在輸入模式上的振幅向量（單一純組態）/
+                weighted configurations (configurations below ``w_min`` are truncated, so the
+                probabilities sum to 1 − the truncated weight), or each photon's amplitude vector
+                (one pure configuration).
+            gram: 內部態 Gram 矩陣 ⟨ξ_i|ξ_j⟩；None = 全部相同（只用於振幅向量輸入）/ internal Gram
+                matrix (amplitude-vector input only).
+            internal: complex128[K, n] 明確內部態（與 ``gram`` 擇一）/ explicit internal states.
+        """
+        items = list(inputs)
+        if items and all(isinstance(x, MixedInput) for x in items):
+            if gram is not None or internal is not None:
+                raise ValueError("MixedInput carries its own internal states / MixedInput 自帶內部態")
+            mixed = [x for x in items if isinstance(x, MixedInput)]
+            dist, _ = self.mixed_output_distribution(net, mixed)
+            return dist
+        if any(isinstance(x, MixedInput) for x in items):
+            raise ValueError("do not mix MixedInput and amplitude vectors / 不可混用 MixedInput 與振幅向量")
+        photons = [np.asarray(x, dtype=np.complex128) for x in items if not isinstance(x, MixedInput)]
+        return self._configuration_output(net, photons, gram, internal)
+
+    def _configuration_output(
+        self,
+        net: LinearOpticalNetwork,
         photons: Sequence[ComplexArray],
         gram: ComplexArray | None = None,
         internal: ComplexArray | None = None,
     ) -> dict[tuple[int, ...], float]:
-        """固定光子輸入的系統輸出佔據分布（遺失的光子已 trace out，內部模式已求和）。
-        System output occupation distribution for a fixed photon input (lost photons traced out,
-        internal modes summed).
-
-        Args:
-            net: 光路 / network.
-            photons: 每個光子在輸入模式上的振幅向量 / amplitude vector of each photon.
-            gram: 內部態 Gram 矩陣 ⟨ξ_i|ξ_j⟩；None = 全部相同 / internal Gram matrix.
-            internal: complex128[K, n] 明確內部態（與 ``gram`` 擇一）/ explicit internal states.
-        """
+        """單一純組態的輸出分布 / the output distribution of one pure configuration."""
         n = len(photons)
         m_out = net.S.shape[0]
         if n == 0:
@@ -434,7 +459,7 @@ class FockEngine:
             vecs = [np.asarray(photons[k], dtype=np.complex128).reshape(-1)[cols] for k in ph]
             g = None if gram is None else np.asarray(gram)[np.ix_(ph, ph)]
             xi = None if internal is None else np.asarray(internal)[:, ph]
-            part = self.output_distribution(sub, vecs, g, xi)
+            part = self._configuration_output(sub, vecs, g, xi)
             nxt: dict[tuple[int, ...], float] = {}
             for occ, p in total.items():
                 for socc, sp in part.items():
@@ -456,7 +481,7 @@ class FockEngine:
             if inp.weight < self.w_min:
                 truncated += inp.weight
                 continue
-            for occ, p in self.output_distribution(net, inp.photons, inp.gram, inp.internal).items():
+            for occ, p in self._configuration_output(net, inp.photons, inp.gram, inp.internal).items():
                 total[occ] = total.get(occ, 0.0) + inp.weight * p
         return total, truncated
 

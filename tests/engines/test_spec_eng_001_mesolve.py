@@ -105,3 +105,40 @@ def test_spec_eng_001_rejects_bad_inputs() -> None:
         mesolve(SX, G, [], np.array([1.0, 0.0]))
     with pytest.raises(ValueError, match="method"):
         mesolve(SX, G, [], np.array([0.0, 1.0]), method="euler")  # type: ignore[arg-type]
+
+
+def test_spec_eng_001_output_is_checked_for_trace_and_positivity() -> None:
+    """spec §8.2：mesolve 檢查輸出 ρ(t) 的 trace、Hermitian 與正定性，違反時 SIM-E002（例如非 Hermitian
+    的 H 讓演化不是 CPTP）/ mesolve checks the output's trace, Hermiticity and positivity."""
+    rho0 = np.diag([1.0, 0.0]).astype(np.complex128)
+    bad_h = np.array([[0.0, 1.0], [0.0, 0.0]], dtype=np.complex128)  # 非 Hermitian / not Hermitian
+    with pytest.raises(SimulationError, match="SIM-E002"):
+        mesolve(bad_h, rho0, [], np.linspace(0.0, 1.0, 5))
+
+
+def test_spec_eng_001_qd_master_uses_the_engine_propagator(monkeypatch: pytest.MonkeyPatch) -> None:
+    """QD 的 L2 主方程式經 physics.master 使用引擎的傳播子（不自帶求解器）/ the QD L2 master equations
+    use the engine's propagator through physics.master."""
+    from qcsope.engines import lindblad
+    from qcsope.physics import master
+    from qcsope.physics.sources import qd_master
+
+    calls: list[int] = []
+
+    def spy(h, c_ops, dt):  # type: ignore[no-untyped-def]
+        calls.append(1)
+        return lindblad.segment_propagator(h, c_ops, dt)
+
+    monkeypatch.setattr(master, "_SOLVER", [spy])
+    r = qd_master.solve_pulsed_two_level(1e-9, 0.0, np.pi, 5e-12)
+    assert calls
+    assert 0.9 < r.emission_probability < 1.2
+    # 列優先傳播子 = exp(L_C Δt)：與 F 順序在轉置下一致 / row-major propagator consistent with F order
+    rng = np.random.default_rng(1)
+    h = rng.normal(size=(3, 3)) + 1j * rng.normal(size=(3, 3))
+    h = h + h.conj().T
+    c = [0.3 * (rng.normal(size=(3, 3)) + 1j * rng.normal(size=(3, 3)))]
+    rho = np.diag([0.5, 0.3, 0.2]).astype(np.complex128)
+    pc = lindblad.segment_propagator(h, c, 0.7)
+    want = mesolve(h, rho, c, np.array([0.0, 0.7]), method="expm_piecewise")[-1]
+    assert np.allclose((pc @ rho.ravel()).reshape(3, 3), want, atol=1e-10)

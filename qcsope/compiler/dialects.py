@@ -18,15 +18,15 @@ import hashlib
 import json
 from abc import abstractmethod
 from collections.abc import Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any, Protocol
 
 import jsonschema
 
 from qcsope.compiler.paths import PathGenerator
 from qcsope.compiler.pir import pir_schema
-from qcsope.errors import CompileError, PIRError
-from qcsope.frontend import LogicalIR
+from qcsope.errors import BackendError, CompileError, PIRError
+from qcsope.frontend import LogicalIR, QuantumCircuit, lower_conditions
 from qcsope.hardware import RealizedDevice
 from qcsope.hardware.registry.plugins import plugin_objects
 from qcsope.jsontypes import JSONObject, as_list, as_object
@@ -234,3 +234,27 @@ def path_generator(architecture: str) -> ArchitecturePathGenerator:
             f"install the plug-in package, e.g. pip install -e plugins/qcsope-{architecture.replace('_', '-')}",
         )
     return PATH_GENERATORS[architecture]
+
+
+def architecture_of(rd: RealizedDevice) -> str:
+    """QHDL ``device.architecture`` / the device architecture."""
+    return str((rd.device.raw.get("device") or {}).get("architecture", "photonic"))
+
+
+def compile_architecture(
+    circuit: QuantumCircuit | LogicalIR, known: RealizedDevice, options: Any = None
+) -> ArchitectureProgram:
+    """以架構的路徑產生器編譯並驗證 PIR（非光量子架構；``qcsope.compiler.compile`` 與後端共用）。
+    Compile with the architecture's path generator and validate the PIR (non-photonic architectures;
+    shared by ``qcsope.compiler.compile`` and the backends)."""
+    ir = lower_conditions(circuit.to_ir() if isinstance(circuit, QuantumCircuit) else circuit)
+    arch = architecture_of(known)
+    prog = path_generator(arch)(ir, known, options)
+    if not isinstance(prog, ArchitectureProgram):
+        raise BackendError(
+            "BACK-E003",
+            f"{arch} 的路徑產生器沒有回傳 ArchitectureProgram",
+            f"the {arch} path generator did not return an ArchitectureProgram",
+        )
+    pir_dialect(prog.physical_ir.dialect).validate(prog.physical_ir.doc)
+    return prog if prog.model is not None else replace(prog, model=known)

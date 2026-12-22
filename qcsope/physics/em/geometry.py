@@ -16,6 +16,8 @@ Channel-waveguide geometry and effective-index calculations (spec §7.2, §7.3).
 
 from __future__ import annotations
 
+import math
+from collections.abc import Callable
 from dataclasses import dataclass
 from functools import lru_cache
 
@@ -31,6 +33,7 @@ __all__ = [
     "ChannelGeometry",
     "coupler_supermodes",
     "coupler_supermodes_fd",
+    "dispersion_numeric",
     "eim_neff",
     "fd_neff",
     "group_index_numeric",
@@ -221,3 +224,18 @@ def group_index_numeric(neff_of_lambda: object, wavelength_m: float, rel_step: f
     n0 = float(f(wavelength_m))
     dn = (float(f(wavelength_m + d)) - float(f(wavelength_m - d))) / (2 * d)
     return n0 - wavelength_m * dn
+
+
+def dispersion_numeric(
+    neff_of_lambda: Callable[[float], float], wavelength_m: float, rel_step: float = 1e-3
+) -> tuple[float, float]:
+    """(n_g, β₂)，以三點中央差分：n_g = n − λ n′，β₂ = λ³ n″ / (2π c²)（s²/m）。
+    Group index and group-velocity dispersion β₂ = λ³ n″/(2πc²) from a three-point central difference;
+    a length L then has group-delay dispersion GDD = dτ_g/dω = β₂ L."""
+    d = wavelength_m * rel_step
+    n0 = float(neff_of_lambda(wavelength_m))
+    n_p, n_m = float(neff_of_lambda(wavelength_m + d)), float(neff_of_lambda(wavelength_m - d))
+    dn = (n_p - n_m) / (2 * d)
+    d2n = (n_p - 2.0 * n0 + n_m) / (d * d)
+    c = 299_792_458.0
+    return n0 - wavelength_m * dn, wavelength_m**3 * d2n / (2.0 * math.pi * c * c)

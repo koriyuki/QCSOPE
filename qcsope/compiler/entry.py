@@ -26,12 +26,16 @@ from collections.abc import Mapping
 from typing import Any
 
 from qcsope.compiler.compile import CompiledProgram, CompileOptions, compile_circuit
-from qcsope.compiler.dialects import ArchitectureProgram, DialectPIR
+from qcsope.compiler.dialects import (
+    ArchitectureProgram,
+    DialectPIR,
+    compile_architecture,
+)
 from qcsope.compiler.linear_optics import PostselectedProgram, compile_postselected
 from qcsope.compiler.logical_route import LogicalProgram, compile_logical
 from qcsope.compiler.mbqc import MBQCProgram, compile_mbqc
 from qcsope.compiler.pir import PhysicalIR
-from qcsope.compiler.plan import CostVector, objective_score
+from qcsope.compiler.plan import ZERO_COST, CostVector, objective_score, pareto_costs, route_plan
 from qcsope.errors import CompileError
 from qcsope.frontend import LogicalIR, QuantumCircuit
 from qcsope.hardware import RealizedDevice
@@ -47,7 +51,7 @@ __all__ = [
     "select_single_qubit_route",
 ]
 
-AnyProgram = CompiledProgram | MBQCProgram | PostselectedProgram | LogicalProgram
+AnyProgram = CompiledProgram | MBQCProgram | PostselectedProgram | LogicalProgram | ArchitectureProgram
 
 #: 多 qubit 閘 / multi-qubit gates
 _MULTI = frozenset({"cx", "cz", "ccx", "ccz", "swap", "cswap"})
@@ -137,12 +141,32 @@ def select_single_qubit_route(
         done.append((name, prog, score))
     if not done:
         raise errors[0][1]
-    name, best, _ = min(done, key=lambda t: t[2])
+    name, best, score = min(done, key=lambda t: t[2])
     if len(builds) == 1:
         return best
     parts = [f"{n}: {opts.optimization_objective}={s:.4g}" for n, _p, s in done]
     parts += [f"{n}: infeasible ({e.code})" for n, e in errors]
     note = f"P4.5 single-qubit route search: {'; '.join(parts)} -> {name}"
+    # 比較結果也寫進 plan（pareto_front／explain）/ the comparison also goes into the plan
+    others = [(n, c) for n, p, _s in done if n != name and (c := route_cost(p)) is not None]
+    rejected = [(n, f"{e.code}: {e.message_en}") for n, e in errors]
+    rejected += [
+        (n, f"{opts.optimization_objective} {s:.4g} > {score:.4g} of route {name}")
+        for n, _p, s in done
+        if n != name
+    ]
+    cost = route_cost(best)
+    if isinstance(best, CompiledProgram) and cost is not None:
+        plan = route_plan(name, cost, opts.optimization_objective, others, rejected)
+        return dataclasses.replace(best, diagnostics=(*best.diagnostics, note), plan=plan)
+    if isinstance(best, MBQCProgram):
+        extra = route_plan(name, cost or ZERO_COST, others=(), rejected=rejected).rejected
+        plan = dataclasses.replace(
+            best.plan,
+            rejected=(*best.plan.rejected, *extra),
+            pareto_front=pareto_costs([*best.plan.pareto_front, *(c for _n, c in others)]),
+        )
+        return dataclasses.replace(best, diagnostics=(*best.diagnostics, note), plan=plan)
     return dataclasses.replace(best, diagnostics=(*best.diagnostics, note))
 
 
@@ -154,20 +178,16 @@ def compile(
     """編譯電路（只用 ``device`` 的已知模型）/ compile a circuit with the device's known model.
 
     Raises:
-        CompileError: COMP-E010（非光量子架構請用該架構的後端）、COMP-E020（沒有可行路線）及各路線的錯誤 /
-            non-photonic architecture, no feasible route, and each route's own errors.
+        CompileError: COMP-E020（沒有可行路線）及各路線（含非光量子架構的 plug-in）的錯誤 / no
+            feasible route, and each route's own errors (plug-in architectures included).
     """
     opts = options or CompileOptions()
     raw_dev = device.device.raw.get("device") or {}
     arch = str(raw_dev.get("architecture", "photonic"))
     if arch != "photonic":
-        raise CompileError(
-            "COMP-E010",
-            f"{arch} 架構由其 plugin 的路徑產生器編譯",
-            f"the {arch} architecture is compiled by its plug-in path generator",
-            "使用 VirtualBackend(device).compile(circuit)",
-            "use VirtualBackend(device).compile(circuit)",
-        )
+        # 其他架構由其 plug-in 的路徑產生器編譯（spec §10.6、§6.5）/ other architectures are compiled
+        # by their plug-in path generator
+        return compile_architecture(circuit, device.known(), options)
     known = device.known()
     ir = circuit.to_ir() if isinstance(circuit, QuantumCircuit) else circuit
     if opts.qec is not None:

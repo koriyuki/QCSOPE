@@ -220,3 +220,37 @@ def test_compile_keeps_every_ir_and_metadata() -> None:
     assert md["target_theta"] == pytest.approx(math.pi / 3, abs=1e-12)
     assert float(md["synthesis_residual"]) < 1e-6
     assert prog.logical_ir.ops[-1].name == "measure"
+
+
+@pytest.mark.platform_p1
+def test_spec_eng_004_validation_checks_targets_settings_and_heralds() -> None:
+    """裝置驗證也檢查：指令目標型別、value_expr 的 feed-forward 規則、波片角只給波片、Stark 調諧只給
+    量子點且需調諧係數、預告探測器存在。
+    Device validation also checks instruction target types, value_expr rules, waveplate angles only on
+    plates, Stark tuning only on dots with a tuning coefficient, and that herald detectors exist."""
+    from dataclasses import replace
+
+    from qcsope.compiler.pir import Instruction
+
+    b = backend("p1")
+    pir = b.compile(h_circuit()).physical_ir
+    dev = b.device
+    validate_pir_against_device(pir, dev)
+
+    def code(p: PhysicalIR) -> str:
+        with pytest.raises(PIRError) as e:
+            validate_pir_against_device(p, dev)
+        return e.value.code
+
+    trig = next(i for i in pir.instructions if i.op == "trigger_source")
+    det = next(i for i in pir.instructions if i.op == "detect_window")
+    wrong_op = replace(pir, instructions=(*pir.instructions, replace(det, target=trig.target)))
+    assert code(wrong_op) == "PIR-E002"  # 在光源上開偵測視窗 / a detection window on a source
+    eo = Instruction(1, 0.0, "set_eo_phase", "mzi_q0", None, "rad", None, "ff.nothing")
+    assert code(replace(pir, instructions=(*pir.instructions, eo))) == "PIR-E002"
+    assert code(pir.with_setting("mzi_q0", "fast_axis_angle", 0.3, "rad")) == "PIR-E002"
+    assert code(pir.with_setting(trig.target, "stark_voltage", 0.5, "V")) == "PIR-E003"
+    assert code(pir.with_setting("mzi_q0", "stark_voltage", 0.5, "V")) == "PIR-E002"
+    assert code(replace(pir, heralds=("no_such_detector",))) == "PIR-E002"
+    assert code(replace(pir, heralds=(trig.target,))) == "PIR-E002"
+    assert code(pir.with_setting("mzi_q0", "internal_phase.power", float("nan"))) == "PIR-E003"

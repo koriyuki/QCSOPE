@@ -3,7 +3,10 @@
 Generate the kernel conformance vectors ``tests/conformance/<kernel>.npz`` from the NumPy reference.
 
 格式（語言中立，只有 NPZ 陣列）/ format (language-neutral, plain NPZ arrays):
-``n_cases``；第 i 個案例的輸入 ``c{i}.in.{k}.{name}``（k 為參數位置）、輸出 ``c{i}.out.{j}``。
+標頭 ``schema``（= ``SCHEMA``）、``version``（= ``VERSION``）、``kernel``（kernel 名稱）與 ``n_cases``
+（spec §27.D：交換格式有 schema 與版本）；第 i 個案例的輸入 ``c{i}.in.{k}.{name}``（k 為參數位置）、
+輸出 ``c{i}.out.{j}``。Header ``schema``, ``version``, ``kernel`` and ``n_cases`` (§27.D: versioned
+schemas); case i's inputs ``c{i}.in.{k}.{name}`` and outputs ``c{i}.out.{j}``.
 就地 kernel（frame_*）的輸出是更新後的陣列 / in-place kernels output the updated arrays.
 
 用法 / usage: ``python tools/gen_conformance.py``（固定種子，可重現 / fixed seeds, reproducible）。
@@ -23,6 +26,9 @@ ROOT = Path(__file__).resolve().parents[1]
 OUT = ROOT / "tests" / "conformance"
 
 Case = list[tuple[str, Any]]
+#: conformance 向量的 schema 名稱與版本（spec §27.D）/ schema name and version of the vectors
+SCHEMA = "qcsope.kernel_conformance"
+VERSION = "1"
 
 
 def _crand(rng: np.random.Generator, *shape: int) -> np.ndarray:
@@ -309,7 +315,12 @@ def main() -> None:
     for k, (name, gen) in enumerate(GENERATORS.items()):
         rng = np.random.default_rng(1600 + k)
         cases = gen(rng)
-        data: dict[str, Any] = {"n_cases": np.int64(len(cases))}
+        data: dict[str, Any] = {
+            "schema": np.array(SCHEMA),
+            "version": np.array(VERSION),
+            "kernel": np.array(name),
+            "n_cases": np.int64(len(cases)),
+        }
         for i, case in enumerate(cases):
             for j, (arg, val) in enumerate(case):
                 data[f"c{i}.in.{j}.{arg}"] = np.asarray(val)

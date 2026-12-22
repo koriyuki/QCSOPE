@@ -5,7 +5,7 @@
   "description": "元件控制量、時序、偵測視窗、feed-forward 與解碼；不含量子態或矩陣 / controls, timing, windows, feed-forward and decoding; never states or matrices (spec §11).",
   "type": "object",
   "additionalProperties": false,
-  "required": ["schema", "pir_version", "device_hash", "clock", "static_settings", "instructions", "feedforward", "decoding", "metadata"],
+  "required": ["pir_version", "device_hash", "clock", "static_settings", "instructions", "decoding", "metadata"],
   "properties": {
     "schema": {"const": "qcsope.pir/0.1"},
     "pir_version": {"const": "0.1"},
@@ -57,7 +57,13 @@
         "properties": {
           "id": {"type": "string"},
           "inputs": {"type": "array", "items": {"type": "string"}},
-          "logic": {"type": "object", "additionalProperties": {"type": ["string", "number", "array"], "items": {"type": "string"}}},
+          "logic": {
+            "type": "object",
+            "additionalProperties": {
+              "type": ["string", "number", "array"],
+              "items": {"anyOf": [{"type": "string"}, {"type": "array", "items": {"type": "number"}, "minItems": 2, "maxItems": 2}]}
+            }
+          },
           "latency_budget_s": {"type": "number", "minimum": 0}
         }
       }
@@ -65,7 +71,7 @@
     "decoding": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["logical_bits", "heralds"],
+      "required": ["logical_bits"],
       "properties": {
         "logical_bits": {
           "type": "array",

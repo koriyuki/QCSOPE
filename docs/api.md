@@ -266,6 +266,7 @@ Physics models: materials, waveguides, components, sources, detectors, environme
 - `qcsope.physics.environment` — 環境樣本與共享隨機過程（spec §7.13、§7.14、§7.16）。
 - `qcsope.physics.linear` — 線性光學的共用運算：損耗擴張與么正性檢查（spec §7.9）。
 - `qcsope.physics.literature` — 文獻預設值與未查證常數（spec §0 ``[verify]``、§5.2、§22、§27.E/F）。
+- `qcsope.physics.master` — 主方程式傳播子的入口（spec §8.2）：物理模型經由這裡使用 :mod:`qcsope.engines.lindblad` 的求解器。
 - `qcsope.physics.materials` — 材料色散（spec §7.1）/ material dispersion (spec §7.1).
 - `qcsope.physics.models` — 元件型別 → 物理模型的明確註冊表，以及由 ``RealizedDevice`` 建立模型（spec §6.4、§23.5）。
 - `qcsope.physics.sources` — 光源模型：量子點、SPDC（spec §7.10、§7.11）/ source models: quantum dot, SPDC.
@@ -443,7 +444,7 @@ Analysis: tomography, noise budget and sensitivity (spec §13.3, §17); CP14 rou
 | `compare_routes(…)` | function | AC-14.2：每個電路在兩條路線上執行 / run every circuit on both routes. |
 | `compare_sources(…)` | function | AC-14.1：同一晶片上的量子點與 SPDC 光源 / QD vs SPDC sources on the same chip. |
 | `excluded_groups(…)` | function | 對此裝置（路線）沒有作用的群組與原因；不會被靜默略過 / groups with no effect on this device (route) and why; they are reported, never dropped silently. |
-| `fbqc_noise_budget(…)` | function | FBQC 路線的 ablation noise budget，指標為 P(success \| accepted)（AC-09.3）。 Ablation noise budget on the FBQC route; the metric is P(success \| accepted). |
+| `fbqc_noise_budget(…)` | function | FBQC 路線的 noise budget，指標為 P(success \| accepted)（AC-09.3、spec §17）。 Noise budget on the FBQC route; the metric is P(success \| accepted). |
 | `fbqc_report(…)` | function | 編譯（MBQC 路線）、在 T1 上執行並產生報告 / compile (MBQC route), run on T1 and report. |
 | `group_overrides(rd: 'RealizedDevice', group: 'str') -> 'dict[str, dict[str, float]]'` | function | 群組理想化的參數覆蓋 / parameter overrides that idealize a group. |
 | `ideal_settings(…)` | function | 把多個群組設為理想的執行設定 / execution settings with several groups idealized. |
@@ -564,6 +565,7 @@ Event stream, decoding and the Result object (spec §13).
 | `classical_fidelity(p: 'Mapping[str, float]', q: 'Mapping[str, float]') -> 'float'` | function | (Σ √(p q))²（Bhattacharyya）. |
 | `classify_clicks(…)` | function | 由點擊樣式分類 / classify from click patterns. |
 | `decode_events(…)` | function | 解碼事件 / decode events. |
+| `platform_label_for(device_platform: 'str \| None') -> 'str \| None'` | function | 裝置平台的結果標示：B1 為驗證平台（spec §5.3.1），其他平台 None。 The label results on a device platform carry: B1 is the validation bench (spec §5.3.1). |
 | `total_variation(p: 'Mapping[str, float]', q: 'Mapping[str, float]') -> 'float'` | function | ½ Σ \|p − q\|. |
 | `wilson_interval(k: 'int', n: 'int', z: 'float' = 1.959963984540054) -> 'tuple[float, float]'` | function | Wilson 分數區間 / Wilson score interval. |
 

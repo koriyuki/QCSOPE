@@ -133,3 +133,19 @@ def test_fock_disconnected_blocks_match_weakly_coupled_network() -> None:
     with pytest.raises(SimulationError) as e:
         small.output_distribution(_net(s), photons, gram)
     assert e.value.code == "SIM-E001"
+
+
+def test_spec_eng_008_output_distribution_accepts_mixed_inputs() -> None:
+    """spec §8.1：``output_distribution(net, inputs: Sequence[MixedInput])``；HOM 部分可區分時
+    P(1,1) = (1 − M)/2，機率總和 = 1 − 截斷權重 / the spec signature; HOM with overlap M."""
+    eye = np.eye(2, dtype=np.complex128)
+    m = 0.8
+    g = np.array([[1.0, math.sqrt(m)], [math.sqrt(m), 1.0]], dtype=np.complex128)
+    eng = FockEngine(w_min=1e-3)
+    mix = [MixedInput(0.9995, (eye[0], eye[1]), g), MixedInput(5e-4, (eye[0], eye[0]))]
+    dist = eng.output_distribution(_net(BS), mix)
+    assert dist[(1, 1)] == pytest.approx(0.9995 * (1 - m) / 2, abs=1e-12)
+    assert sum(dist.values()) == pytest.approx(1.0 - 5e-4, abs=1e-12)  # 1 − 截斷 / 1 − truncated
+    assert dist == eng.mixed_output_distribution(_net(BS), mix)[0]
+    with pytest.raises(ValueError, match="mix"):
+        eng.output_distribution(_net(BS), [mix[0], eye[0]])  # type: ignore[list-item]

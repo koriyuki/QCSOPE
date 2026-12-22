@@ -44,7 +44,7 @@ import itertools
 import json
 import math
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass, field, replace
+from dataclasses import astuple, dataclass, field, is_dataclass, replace
 from pathlib import Path
 from typing import Any, Literal
 
@@ -81,6 +81,7 @@ __all__ = [
     "PreparationInstrument",
     "PrimitiveRef",
     "choi_to_kraus",
+    "environment_changes_primitive",
     "extract_instrument",
     "extract_instrument_family",
     "extract_preparation",
@@ -1193,6 +1194,66 @@ def _heralded_state(
         p_herald += tr + float(np.trace(eff).real)
     state: ComplexArray = np.asarray(rho / p_code if p_code > 0 else rho, dtype=np.complex128)
     return state, p_herald, p_code, patterns
+
+
+def _same_value(a: object, b: object) -> bool:
+    """dataclass 欄位逐值相等（陣列逐元素、映射與序列遞迴）/ field-wise equality of nested values."""
+    if isinstance(a, np.ndarray) or isinstance(b, np.ndarray):
+        x, y = np.asarray(a), np.asarray(b)
+        return x.shape == y.shape and bool(np.array_equal(x, y))
+    if isinstance(a, Mapping) and isinstance(b, Mapping):
+        return a.keys() == b.keys() and all(_same_value(a[k], b[k]) for k in a)
+    if isinstance(a, tuple | list) and isinstance(b, tuple | list):
+        return len(a) == len(b) and all(_same_value(x, y) for x, y in zip(a, b, strict=True))
+    if is_dataclass(a) and is_dataclass(b) and not isinstance(a, type) and not isinstance(b, type):
+        return type(a) is type(b) and _same_value(astuple(a), astuple(b))
+    return bool(a == b)
+
+
+def _primitive_actions(
+    rd: RealizedDevice,
+    prim: PrimitiveRef,
+    control: Mapping[str, float] | None,
+    env: EnvironmentSample,
+    wavelength_m: float,
+    overrides: Mapping[str, Mapping[str, float]] | None,
+) -> dict[str, object]:
+    """萃取時會用到的每個元件動作（光路、光源、探測器，含糾纏輔助態的產生器）/ every component action
+    an extraction uses (network, source, detectors, and the entangled ancilla's generator)."""
+    nb = NetworkBuilder(rd, _runtime(rd, control), env, wavelength_m, overrides, None)
+    starts = [PortMode(p) for pair in prim.qubits_in for p in pair] + [PortMode(p) for p in prim.ancillas]
+    out_ports = [p for pair in prim.qubits_out for p in pair]
+    nb.network(
+        starts, [(d, "") for d in prim.detectors] + [(p, "") for p in out_ports], open_outputs=out_ports
+    )
+    for cid in (*((prim.source,) if prim.source else ()), *prim.detectors):
+        nb.action(cid)
+    out: dict[str, object] = dict(nb._actions)
+    if prim.ancilla_state is not None:
+        anc = _primitive_actions(rd, P1_PRIMITIVES[prim.ancilla_state], control, env, wavelength_m, overrides)
+        out.update({f"ancilla:{k}": v for k, v in anc.items()})
+    return out
+
+
+def environment_changes_primitive(
+    rd: RealizedDevice,
+    generator: PrimitiveRef | str,
+    env: EnvironmentSample,
+    *,
+    reference: EnvironmentSample = NOMINAL_ENVIRONMENT,
+    control: Mapping[str, float] | None = None,
+    wavelength_m: float = 925e-9,
+    overrides: Mapping[str, Mapping[str, float]] | None = None,
+) -> bool:
+    """``env`` 是否改變基元萃取用到的任何元件動作。萃取只經由這些動作讀取環境，所以 False 表示在兩個
+    環境下的萃取結果逐位元相同，不必真的萃取（環境網格的軸篩選用）/ whether ``env`` changes any
+    component action the primitive's extraction uses. Extractions read the environment only through
+    these actions, so False means the two extractions are bit-identical without running them (used to
+    screen environment-grid axes)."""
+    prim = P1_PRIMITIVES[generator] if isinstance(generator, str) else generator
+    a = _primitive_actions(rd, prim, control, env, wavelength_m, overrides)
+    b = _primitive_actions(rd, prim, control, reference, wavelength_m, overrides)
+    return a.keys() != b.keys() or not all(_same_value(a[k], b[k]) for k in a)
 
 
 def extract_preparation(

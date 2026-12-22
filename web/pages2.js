@@ -1,6 +1,6 @@
 // 儀表板 v2 的頁面（CP13）：Device 3D、QEC、Experiments、Calibration、Provenance、Twin。
 // Dashboard v2 pages (CP13).
-import { $, getDoc, getJSON, postJSON, waitJob, layout, plot, empty, fmt, cards, css, esc, table } from "./core.js";
+import { $, platformBanner, getDoc, getJSON, postJSON, waitJob, layout, plot, empty, fmt, cards, css, esc, table } from "./core.js";
 import { Scene3D, webglAvailable } from "./scene.js";
 
 export const DEVICES = new Map(); // hash → {id, file, preset, …}
@@ -52,6 +52,7 @@ export async function renderDevice(run) {
 }
 
 async function showDevice(hash) {
+  platformBanner((DEVICES.get(hash) || {}).platform_label);
   const lay = await getJSON(`/api/devices/${hash}/layout`);
   $("#device-note").textContent = lay.auto_layout
     ? "佈局由光路拓樸自動產生（QHDL 尚無幾何；CP17 加入版圖）/ auto layout from the optical topology"

@@ -7,7 +7,8 @@ Run-bundle layout (spec §21.1): the implementation behind ``Result.save`` / ``R
     runs/<id>/
     ├── manifest.json          RunManifest（schema qcsope.run_manifest/0.1）
     ├── device.qhdl.yaml       套用 preset／overrides 後的裝置（讀回得到同一 device_hash）
-    ├── realized_device.json   抽樣的製程實體（qcsope.realized_device/0.1）
+    ├── realized_device.json   抽樣的製程實體（qcsope.realized_device/0.1；``role`` = ``instance``，
+    │                          或真實機器時的 ``control_model``）
     ├── circuit.json           LogicalIR（qcsope.logical_ir/0.1）
     ├── program.pir.json       Physical IR（qcsope.pir/0.1）
     ├── channels/              萃取的 instrument（<hash>.npz）+ index.json（qcsope.channel_index/0.1）
@@ -225,11 +226,19 @@ def save_result(
     d = Path(path)
     d.mkdir(parents=True, exist_ok=True)
     origin = result.origin
+    role = "instance"
     if origin is not None:
         circuit = circuit if circuit is not None else origin.circuit
         backend = origin.backend
         device = device if device is not None else backend.device
-        realized = realized if realized is not None else backend.realized
+        if realized is None:
+            realized = backend.realized
+            if realized is None and origin.noise_backend is not None:
+                # 真實機器的實體參數未知：寫出控制系統所用的模型（數位分身：已知設計 + calibration
+                # overlay），並標明角色（SPEC-ENG-012）/ the real machine's instance is unknown: write the
+                # model the control system uses (the digital twin) and mark its role
+                realized = origin.noise_backend.realized
+                role = "control_model"
     _dump(
         d / BUNDLE_LAYOUT["manifest"],
         {"schema": RUN_MANIFEST_SCHEMA, **result.manifest, **dict(manifest_extra or {})},
@@ -240,7 +249,7 @@ def save_result(
             encoding="utf-8",
         )
     if realized is not None:
-        _dump(d / BUNDLE_LAYOUT["realized_device"], realized.to_json())
+        _dump(d / BUNDLE_LAYOUT["realized_device"], {**realized.to_json(), "role": role})
     if circuit is not None:
         ir = circuit.to_ir() if isinstance(circuit, QuantumCircuit) else circuit
         _dump(d / BUNDLE_LAYOUT["circuit"], ir.to_json())

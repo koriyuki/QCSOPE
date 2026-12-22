@@ -100,3 +100,20 @@ def test_spec_eng_016_route_choice_follows_objective(
     assert note[0].endswith(f"-> {want}")
     assert ("direct: " + opts.optimization_objective) in note[0]
     assert (getattr(got, "cost", None) is stub.cost) == (want == "direct")
+
+
+def test_spec_eng_016_compiled_program_has_plan() -> None:
+    """``CompiledProgram.plan``（spec §10.6 的 ``prog.plan.pareto_front``／``explain``）；路線比較也寫進
+    MBQC 程式的 plan / the direct program carries a plan, and the route comparison reaches the MBQC plan."""
+    rd = load_device(ROOT / "devices/photonic/p1_small.qhdl.yaml").realize(1)
+    prog = compile(_h(), rd)
+    assert isinstance(prog, CompiledProgram)
+    assert prog.plan is not None
+    assert prog.plan.program_cost is prog.cost
+    assert prog.plan.pareto_front == (prog.cost,)
+    assert prog.plan.explain(0).startswith("op 0: chosen route:direct")
+    mb = compile(_h(), p2_cached(), CompileOptions(multiplexing=4))
+    assert isinstance(mb, MBQCProgram)
+    rej = [r for r in mb.plan.to_json()["rejected"] if r["path"] == "route:direct"]
+    assert len(rej) == 1
+    assert rej[0]["reason"].startswith("COMP-E020")

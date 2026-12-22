@@ -2,7 +2,8 @@
 
 QCSOPE: physics-based quantum computer simulator (photonic first).
 
-權威規格見 / the authoritative specification is ``spec.md`` (v0.2.0).
+權威規格見 / the authoritative specification is ``spec.md``（版本見其標頭與 §27.G / version in its header
+and §27.G）。
 """
 
 from __future__ import annotations
@@ -30,6 +31,14 @@ import qcsope.analysis  # isort: skip
 # T3 引擎在匯入時登錄到 qcsope.engines.t3.entry（後端不靜態匯入理想閘，spec §8.5、§19.1）
 # the T3 engine registers itself with qcsope.engines.t3.entry on import (spec §8.5, §19.1)
 import qcsope.engines.t3.engine  # isort: skip
+
+# 主方程式引擎向 qcsope.physics.master 登錄傳播子（L2 量子點求解器用它，SPEC-ENG-001）/ the
+# master-equation engine registers its propagator with qcsope.physics.master (used by the L2 QD solvers)
+import qcsope.engines.lindblad  # isort: skip
+
+# NoiseBudget.show() 開啟儀表板：儀表板層登錄開啟函式（不需要 fastapi 才能匯入）/ the dashboard layer
+# registers the opener of NoiseBudget.show() (importing it does not need fastapi)
+import qcsope.dashboard.show  # isort: skip
 
 # LogicalProgram.trace 的實作在 compiler 之上，由 qcsope.backends.t3 匯入時登錄 / the implementation of
 # LogicalProgram.trace sits above the compiler and registers when qcsope.backends.t3 is imported

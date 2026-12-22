@@ -21,6 +21,8 @@ import tempfile  # noqa: E402
 # temporary directory during tests (workers share it; writes are atomic renames).
 os.environ.setdefault("QCSOPE_CACHE_DIR", tempfile.mkdtemp(prefix="qcsope-channel-cache-"))
 os.environ.setdefault("QCSOPE_RUNS_DIR", tempfile.mkdtemp(prefix="qcsope-runs-"))
+# NoiseBudget.show() 不在測試中開瀏覽器 / NoiseBudget.show() opens no browser in tests
+os.environ.setdefault("QCSOPE_DASHBOARD", "off")
 
 from pathlib import Path  # noqa: E402
 

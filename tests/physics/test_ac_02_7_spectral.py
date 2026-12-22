@@ -9,9 +9,10 @@ import numpy as np
 import pytest
 from phys_helpers import params
 
+from qcsope.engines.t0.fock import FockEngine, LinearOpticalNetwork, MixedInput
 from qcsope.errors import PhysicsError
 from qcsope.physics import NOMINAL_ENVIRONMENT
-from qcsope.physics.components.waveplate import HalfWavePlate, polarization_density
+from qcsope.physics.components.waveplate import HalfWavePlate
 from qcsope.physics.materials import get_material
 
 C = 299_792_458.0
@@ -33,12 +34,68 @@ def _gamma(omega: np.ndarray, d: float) -> np.ndarray:
     return 2 * math.pi * dn * d / lam
 
 
+def polarization_density(
+    plate: HalfWavePlate,
+    vals: dict,
+    env: object,
+    wavelengths_m: np.ndarray,
+    spectral_weights: np.ndarray,
+    jones_in: np.ndarray,
+) -> np.ndarray:
+    """參考式：ρ = Σ_k w_k J(λ_k)|ψ⟩⟨ψ|J(λ_k)† / Σ_k w_k（每個頻率分量用該波長推導的 Jones 矩陣）。
+    Reference: the frequency-traced polarization state, each component with its own Jones matrix."""
+    lam = np.asarray(wavelengths_m, dtype=float)
+    w = np.asarray(spectral_weights, dtype=float)
+    if lam.shape != w.shape or lam.ndim != 1 or (w < 0).any() or w.sum() <= 0.0:
+        raise PhysicsError("PHYS-E004", "波長與頻譜權重不符", "wavelengths and spectral weights do not match")
+    psi = np.asarray(jones_in, dtype=np.complex128).reshape(2)
+    rho = np.zeros((2, 2), dtype=np.complex128)
+    for lam_k, w_k in zip(lam, w, strict=True):
+        out = plate.derive_dynamics(vals, env, float(lam_k)).matrix @ psi  # type: ignore[arg-type]
+        rho += w_k * np.outer(out, out.conj())
+    return rho / w.sum()
+
+
+# 分析器：|+⟩ / |+i⟩ 投影到輸出模式 0 / analysers sending |+⟩ / |+i⟩ to output mode 0
+_ANALYSE_X = np.array([[1, 1], [1, -1]], dtype=np.complex128) / math.sqrt(2)
+_ANALYSE_Y = np.array([[1, -1j], [1, 1j]], dtype=np.complex128) / math.sqrt(2)
+
+
 def _model_rho_hv(d: float, sigma_w: float, n: int = 241) -> complex:
+    """T0 引擎的 ρ_HV：光子帶頻譜內部態，光路在每個頻率格點用該波長推導的波片 Jones 矩陣（spec §7.8：
+    偏振退相干由內部模式自動得到）/ ρ_HV from the T0 engine: the photon carries its spectrum as internal
+    state and the network uses the plate's Jones matrix derived at each grid frequency."""
     plate, vals = _plate(d)
     w = W0 + np.linspace(-6, 6, n) * sigma_w
-    weights = np.exp(-((w - W0) ** 2) / (2 * sigma_w**2))  # |f(ω)|²，等間距 Δω / uniform Δω
-    rho = polarization_density(plate, vals, NOMINAL_ENVIRONMENT, 2 * math.pi * C / w, weights, PLUS)
-    return complex(rho[0, 1])
+    xi = np.exp(-((w - W0) ** 2) / (4 * sigma_w**2)).astype(np.complex128)  # f(ω)，|f|² 高斯 / Gaussian
+    xi /= np.linalg.norm(xi)
+    jones = np.stack(
+        [plate.derive_dynamics(vals, NOMINAL_ENVIRONMENT, 2 * math.pi * C / x).matrix for x in w]
+    )
+    photon = MixedInput(1.0, (PLUS.astype(np.complex128),), internal=xi[:, None])
+    p0 = []
+    for analyser in (_ANALYSE_X, _ANALYSE_Y):
+        sp = np.einsum("ab,kbc->kac", analyser, jones)
+        net = LinearOpticalNetwork(sp[n // 2], ("H", "V"), ("a", "b"), spectral=sp)
+        p0.append(FockEngine(2).output_distribution(net, [photon]).get((1, 0), 0.0))
+    # ⟨+|ρ|+⟩ = ½ + Re ρ_HV，⟨+i|ρ|+i⟩ = ½ + Im ρ_HV / the two analysers give Re and Im of ρ_HV
+    return complex(p0[0] - 0.5, -(p0[1] - 0.5))
+
+
+def test_ac_02_7_engine_matches_frequency_traced_reference() -> None:
+    """T0 引擎與逐頻率 Jones 參考式一致 / the engine agrees with the per-frequency Jones reference."""
+    d, sigma_w, n = 2e-3, 1.5e13, 241
+    plate, vals = _plate(d)
+    w = W0 + np.linspace(-6, 6, n) * sigma_w
+    rho = polarization_density(
+        plate,
+        vals,
+        NOMINAL_ENVIRONMENT,
+        2 * math.pi * C / w,
+        np.exp(-((w - W0) ** 2) / (2 * sigma_w**2)),
+        PLUS,
+    )
+    assert abs(_model_rho_hv(d, sigma_w, n) - complex(rho[0, 1])) < 1e-12
 
 
 def _reference_rho_hv(d: float, sigma_w: float, n: int = 6001) -> complex:

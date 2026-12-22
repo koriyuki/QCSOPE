@@ -20,6 +20,7 @@ from pathlib import Path
 from typing import Any
 
 from qcsope.hardware import Device, RealizedDevice, load_device
+from qcsope.results import platform_label_for
 
 __all__ = ["DeviceNotFoundError", "DeviceStore", "device_layout", "device_twin"]
 
@@ -249,6 +250,8 @@ class DeviceStore:
                 "file": name,
                 "preset": dev.preset,
                 "platform": str((dev.raw.get("device") or {}).get("platform", "")),
+                # B1 驗證平台的標示（spec §5.3.1）/ the B1 validation-bench label
+                "platform_label": platform_label_for(str((dev.raw.get("device") or {}).get("platform", ""))),
                 "n_components": len(dev.components),
                 "twin_level": rd.twin_level,
             }

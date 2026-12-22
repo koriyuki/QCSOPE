@@ -239,10 +239,14 @@ class InstrumentCostModel(CostModel):
             )
         return self._analytic
 
-    def _shifted(self, q: AnalyticQuality) -> tuple[float, ...]:
+    def _shifted(self, q: AnalyticQuality, base: tuple[float, ...] | None = None) -> tuple[float, ...]:
+        """名義值（``base``，預設為解析值）加上正在評估之來源的 +1σ 變化（§7.17 規則 3 的線性傳遞）。
+        The nominal values (``base``, default the analytic ones) plus the +1σ change of the source being
+        evaluated: linear propagation through the analytic sensitivities (§7.17 rule 3)."""
+        vals = q.values if base is None else base
         if self._shift is None or self._shift not in q.deltas:
-            return q.values
-        return tuple(v + d for v, d in zip(q.values, q.deltas[self._shift], strict=True))
+            return vals
+        return tuple(min(1.0, max(0.0, v + d)) for v, d in zip(vals, q.deltas[self._shift], strict=True))
 
     def _prep(self, ctx: PathSearchContext, kind: str) -> tuple[float, float, float]:
         if self.tier == "analytic":
@@ -250,6 +254,8 @@ class InstrumentCostModel(CostModel):
         key = ("prep", kind)
         if key not in self._q:
             self._q[key] = preparation_quality(ctx.mods.preparation(kind))
+        if self._shift is not None:
+            return self._shifted(self.analytic(ctx).preparation(kind), self._q[key])  # type: ignore[return-value]
         return self._q[key]  # type: ignore[no-any-return]
 
     def _fusion(self, ctx: PathSearchContext, kind: str) -> tuple[float, float, float]:
@@ -258,6 +264,8 @@ class InstrumentCostModel(CostModel):
         key = ("fusion", kind)
         if key not in self._q:
             self._q[key] = fusion_quality(ctx.mods.fusion(kind))
+        if self._shift is not None:
+            return self._shifted(self.analytic(ctx).fusion(kind), self._q[key])  # type: ignore[return-value]
         return self._q[key]  # type: ignore[no-any-return]
 
     def _meas(self, ctx: PathSearchContext, kind: str, angle: float) -> tuple[float, float]:
@@ -271,6 +279,8 @@ class InstrumentCostModel(CostModel):
                 self._q[key] = (1.0 - p.get("0", 0.0) - p.get("1", 0.0), p.get("1", 0.0))
             else:
                 self._q[key] = xy_measurement_quality(ctx.mods.measurement(kind, angle), angle)
+        if self._shift is not None:
+            return self._shifted(self.analytic(ctx).measurement(kind, angle), self._q[key])  # type: ignore[return-value]
         return self._q[key]  # type: ignore[no-any-return]
 
     def retry_buffer(self, ctx: PathSearchContext, retries: int) -> float:
@@ -328,10 +338,11 @@ class InstrumentCostModel(CostModel):
         delay_transmission: Mapping[int, float] | None = None,
     ) -> CostVector:
         cost = self._evaluate(path, op, ctx, delay_transmission)
-        if self.tier != "analytic":
-            return cost
-        # 解析層：每個不確定度來源 +1σ 重算，變化的平方和開根（§7.17）/ analytic tier: re-evaluate at
-        # +1σ of every uncertainty source and take the root-sum-square of the changes
+        # 每個不確定度來源 +1σ 重算，變化的平方和開根（§7.17）。解析層直接平移 L1 式子；T0 萃取層把同一
+        # 來源的解析變化加在萃取值上（以敏感度線性傳遞，§7.17 規則 3）/ re-evaluate at +1σ of every
+        # uncertainty source and take the root-sum-square of the changes. The analytic tier shifts its L1
+        # formulas; the T0-extracted tier adds the same source's analytic change to the extracted values
+        # (linear propagation through sensitivities, §7.17 rule 3)
         sources = self._uncertainty_sources(ctx, path, op)
         keys = ("infidelity", "photon_loss", "failure_prob", "total_failure")
         nominal = (cost.infidelity, cost.photon_loss, cost.failure_prob, cost.total_failure)
@@ -445,9 +456,9 @@ class InstrumentCostModel(CostModel):
         slot = 1.0 / float(ctx.device.device.f_rep_hz or 80e6)
         duration = (math.ceil(latency / slot) + 1) * slot if latency > 0 else slot
         log_s = math.log(s_fail) + math.log(s_loss) if s_fail > 0 and s_loss > 0 else -math.inf
+        # 不確定度由 evaluate() 填入（§7.17）/ the uncertainty is filled in by evaluate() (§7.17)
         return CostVector.of(
-            1.0 - s_fid, 1.0 - s_loss, 1.0 - s_fail, latency, duration, res, boosted, {"total_failure": 0.0},
-            log_s,
+            1.0 - s_fid, 1.0 - s_loss, 1.0 - s_fail, latency, duration, res, boosted, {}, log_s,
         )  # fmt: skip
 
 
@@ -555,6 +566,30 @@ class PhysicalPlan:
         }
 
 
+def route_plan(
+    route: str,
+    cost: CostVector,
+    objective: str = "minimize_total_failure",
+    others: Sequence[tuple[str, CostVector]] = (),
+    rejected: Sequence[tuple[str, str]] = (),
+) -> PhysicalPlan:
+    """整條路線（例如單 qubit 直接路徑）作為一個候選的 :class:`PhysicalPlan`；``others`` 是 P4.5 比較過的
+    其他可行路線，``rejected`` 是不可行路線與理由（spec §10.6）。
+    A :class:`PhysicalPlan` whose candidates are whole routes (e.g. the single-qubit direct path);
+    ``others`` are the other feasible routes P4.5 compared and ``rejected`` the infeasible ones with
+    their reasons (spec §10.6)."""
+    chosen = CandidatePath(f"route:{route}", 0, (), (), (), cost)
+    alts = (chosen, *(CandidatePath(f"route:{n}", 0, (), (), (), c) for n, c in others))
+    return PhysicalPlan(
+        chosen=(chosen,),
+        rejected=tuple((CandidatePath(f"route:{n}", 0, (), (), (), ZERO_COST), why) for n, why in rejected),
+        program_cost=cost,
+        pareto_front=pareto_costs([a.cost for a in alts]),
+        alternatives={0: alts},
+        objective=objective,
+    )
+
+
 def _violations(c: CostVector, path: CandidatePath, opts: Any) -> list[str]:
     out = []
     if photonic_choice(path).ff_module == "mx_static" and path.feedforward:
@@ -565,7 +600,7 @@ def _violations(c: CostVector, path: CandidatePath, opts: Any) -> list[str]:
     return out
 
 
-def _pareto(costs: Sequence[CostVector]) -> tuple[CostVector, ...]:
+def pareto_costs(costs: Sequence[CostVector]) -> tuple[CostVector, ...]:
     def key(c: CostVector) -> tuple[float, float, float]:
         return (c.total_failure, c.latency_s, float(c.resource_total()))
 
@@ -662,7 +697,7 @@ class PathSelector:
                 )
             beam = good
         chosen, cost = beam[0]
-        front = _pareto([b[1] for b in beam])
+        front = pareto_costs([b[1] for b in beam])
         alts = {ok[0].logical_op_index: tuple(ok) for ok in feasible if ok}
         return PhysicalPlan(chosen, tuple(rejected), cost, front, alts, options.optimization_objective)
 

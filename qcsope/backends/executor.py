@@ -19,21 +19,25 @@ detection window); afterpulsing and temporal wavepackets arrive in CP5.
 
 from __future__ import annotations
 
+import ast
+import functools
 import itertools
 import math
 import multiprocessing
 import os
+import sys
 import time
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass, field
-from typing import Literal
+from dataclasses import dataclass, field, replace
+from pathlib import Path
+from typing import Any, Literal
 
 import numpy as np
 from numpy.typing import NDArray
 
 from qcsope.compiler.pir import PhysicalIR
 from qcsope.engines.t0.detection import capture_probability, click_pattern_distribution, detector_occupations
-from qcsope.engines.t0.fock import FockEngine, MixedInput
+from qcsope.engines.t0.fock import FockEngine, LinearOpticalNetwork, MixedInput
 from qcsope.engines.t0.network import NetworkBuilder, PortMode
 from qcsope.engines.t0.wavepacket import ExponentialWavepacket, GaussianWavepacket, Wavepacket, overlap
 from qcsope.errors import BackendError
@@ -42,7 +46,7 @@ from qcsope.physics.base import C_LIGHT, DetectorPOVM, SourceEmission
 from qcsope.physics.detectors.dynamics import apply_memory
 from qcsope.physics.env_model import EnvironmentModel, with_crosstalk
 from qcsope.physics.environment import EnvironmentSample
-from qcsope.results.decode import SHOT_CLASSES, classify_clicks
+from qcsope.results.decode import SHOT_CLASSES, DecodedShots, classify_clicks, decode_frame
 from qcsope.results.events import CAUSE_AFTERPULSE, CAUSE_DARK, CAUSE_MULTI, CAUSE_PHOTON, EventBatch
 
 __all__ = [
@@ -75,10 +79,18 @@ class ExecutionSettings:
         max_source_occupation: 每個光源輸出埠的光子數上限（None = 不限）；用於多光子 ablation，被丟棄
             的組態計入截斷權重並重新正規化 / cap on photons per source port (None = none), for
             multi-photon ablations; dropped configurations count as truncated and are renormalized.
-        spectral_bins: 0 = 單色光路（中心波長）；K > 0 時在 K 個頻率格點上重新推導每個元件作用，光子帶
-            光源頻譜的內部態（T0 光譜相位 φ(ω)，spec §7.2、§7.8、§8.1）/ 0 = monochromatic network at
-            the centre wavelength; K > 0 re-derives every component on a K-point frequency grid and
-            the photons carry their source spectrum as internal state (T0 spectral phase φ(ω)).
+        spectral_bins: None（預設）= 自動：光路在光源頻寬內有色散，或同一發射的光子走不同群延遲時用
+            ``AUTO_SPECTRAL_BINS`` 個頻率格點，否則單色（見 :func:`auto_spectral_mode`）；0 = 單色光路
+            （中心波長）；K > 0 時在 K 個頻率格點上重新推導每個元件作用，光子帶光源頻譜的內部態（T0 光譜
+            相位 φ(ω)，spec §7.2、§7.8、§8.1）/ None (default) = automatic: ``AUTO_SPECTRAL_BINS``
+            frequency points when the network disperses across the source band or photons of one
+            emission see different group delays, else monochromatic; 0 = monochromatic network at the
+            centre wavelength; K > 0 re-derives every component on a K-point frequency grid and the
+            photons carry their source spectrum as internal state (T0 spectral phase φ(ω)).
+        ideal_fusion: FBQC（T1）路線的 ``fusion_failure`` 反事實：fusion 的固有失敗當作成功，損耗與雜訊
+            不變（spec §17；以 fusion 條件化抽樣執行）；其他路線拒絕（BACK-E003）/ the FBQC (T1)
+            ``fusion_failure`` counterfactual: intrinsic fusion failures count as successes, loss and
+            noise unchanged (run with fusion-conditioned sampling); other routes refuse it.
     """
 
     overrides: Mapping[str, Mapping[str, float]] = field(default_factory=dict)
@@ -87,7 +99,8 @@ class ExecutionSettings:
     environment: EnvironmentSample | None = None
     max_photons: int = 8
     max_source_occupation: int | None = None
-    spectral_bins: int = 0
+    spectral_bins: int | None = None
+    ideal_fusion: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -178,12 +191,25 @@ def batch_physics(
         emissions.append(em)
         starts.extend(PortMode(f"{sid}.{m}", em.polarization.get(m, "")) for m in em.modes_out)
     windows = pir.windows()
-    grid = _spectral_grid(emissions, lam, opts.spectral_bins)
-    net = (
-        nb.network(starts)
-        if grid is None
-        else nb.spectral_network(starts, [float(x) for x in C_LIGHT / grid])
-    )
+    offsets = np.cumsum([0] + [len(e.modes_out) for e in emissions])
+    if opts.spectral_bins is None:
+        mode = auto_spectral_mode(nb, starts, emissions, lam)
+        bins = AUTO_SPECTRAL_BINS if mode != "monochromatic" else 0
+    else:
+        mode = "spectral" if opts.spectral_bins > 0 else "monochromatic"
+        bins = opts.spectral_bins
+    grid = _spectral_grid(emissions, lam, bins)
+    if grid is None:
+        net = nb.network(starts)
+    elif mode == "delay":
+        # 光路無色散：群延遲只依輸入模式而定，以 internal_phase 表示（一次建構）/ dispersion-free: the
+        # group delay depends on the input mode only and is carried as internal_phase (one build)
+        centre = nb.network(starts)
+        net = replace(centre, internal_phase=_delay_phases(centre.input_delays_s, grid - C_LIGHT / lam))
+    else:
+        net = nb.spectral_network(starts, [float(x) for x in C_LIGHT / grid])
+    if grid is not None and len(emissions) > 1:
+        net = _with_private_copies(net, len(emissions))
     responses: dict[str, DetectorPOVM] = {}
     for d in sorted({lab.split(":", 1)[0] for lab in net.modes_out} | set(windows)):
         r = nb.action(d)
@@ -194,7 +220,6 @@ def batch_physics(
     n_in = len(starts)
     eye = np.eye(n_in, dtype=np.complex128)
     inputs: list[MixedInput] = []
-    offsets = np.cumsum([0] + [len(e.modes_out) for e in emissions])
     in_delay = net.input_delays_s if net.input_delays_s.size == n_in else np.zeros(n_in)
     t_arrive = [float(np.mean(in_delay[offsets[k] : offsets[k + 1]])) for k in range(len(emissions))]
     for combo in itertools.product(*[sorted(e.distribution.items()) for e in emissions]):
@@ -213,7 +238,7 @@ def batch_physics(
                 origin.extend([k] * n_j)
         inp = MixedInput(w, tuple(photons))
         if grid is not None and photons:
-            inputs.append(_spectral_input(inp, origin, emissions, grid))
+            inputs.extend(_spectral_input(inp, origin, emissions, grid))
         elif len(set(origin)) >= 2:
             inputs.extend(_distinguishable(inp, origin, emissions, t_arrive))
         else:
@@ -294,24 +319,122 @@ def _spectral_grid(emissions: Sequence[SourceEmission], lam: float, bins: int) -
 
 def _spectral_input(
     inp: MixedInput, origin: Sequence[int], emissions: Sequence[SourceEmission], nu: NDArray[np.float64]
-) -> MixedInput:
+) -> list[MixedInput]:
     """頻譜模式的輸入組態：每個光子帶其光源的頻譜振幅 / photons carry their source's spectrum.
 
-    目前每個組態只能來自單一發射：不同光源光子的雜質分支（Gram 模型的 √M 私有模式）不在頻率格點上。
-    One emission per configuration for now: the impurity branch of photons from different sources
-    (the Gram model's private √M modes) does not live on the frequency grid.
+    多個發射時內部基底是 1 + E 份頻率格點（:func:`_with_private_copies`）：第 0 份是共同的頻譜模式，
+    第 k + 1 份是發射 k 的私有（雜質）模式。發射 k 以機率 x_k = √M_k 處於其頻譜，否則整個發射移到私有
+    份，與其他發射正交（與 Gram 模型 :func:`_distinguishable` 相同的分支）。
+    With several emissions the internal basis is 1 + E copies of the frequency grid: copy 0 is the
+    shared spectral mode, copy k + 1 emission k's private (impurity) mode. Emission k is in its
+    spectrum with probability x_k = √M_k, otherwise the whole emission moves to its private copy,
+    orthogonal to every other emission (the same branches as the Gram model).
     """
-    if len(set(origin)) > 1:
-        raise BackendError(
-            "BACK-E003",
-            "spectral_bins 目前只支援每個組態的光子來自同一個發射",
-            "spectral_bins supports photons from a single emission per configuration only",
-            "多光源干涉請用預設的 Gram 模型（spectral_bins=0）",
-            "use the default Gram model (spectral_bins=0) for multi-source interference",
-        )
-    xi = _source_spectrum(emissions[origin[0]], nu)
-    internal = np.repeat(xi[:, None], len(inp.photons), axis=1)
-    return MixedInput(inp.weight, inp.photons, internal=internal)
+    kinds = sorted(set(origin))
+    k_bins = len(nu)
+    if len(emissions) == 1:
+        xi = _source_spectrum(emissions[0], nu)
+        internal = np.repeat(xi[:, None], len(inp.photons), axis=1)
+        return [MixedInput(inp.weight, inp.photons, internal=internal)]
+    dim = k_bins * (1 + len(emissions))
+    spectra = {k: _source_spectrum(emissions[k], nu) for k in kinds}
+    purity = {k: math.sqrt(max(min(_indistinguishability(emissions[k]), 1.0), 0.0)) for k in kinds}
+    impure = [k for k in kinds if purity[k] < 1.0] if len(kinds) > 1 else []
+    out: list[MixedInput] = []
+    for mask in itertools.product((True, False), repeat=len(impure)):
+        private = {k for k, good in zip(impure, mask, strict=True) if not good}
+        w = inp.weight * math.prod(purity[k] if k not in private else 1.0 - purity[k] for k in impure)
+        if w <= 0.0:
+            continue
+        internal = np.zeros((dim, len(inp.photons)), dtype=np.complex128)
+        for col, k in enumerate(origin):
+            start = (k + 1) * k_bins if k in private else 0
+            internal[start : start + k_bins, col] = spectra[k]
+        out.append(MixedInput(w, inp.photons, internal=internal))
+    return out
+
+
+def _indistinguishability(em: SourceEmission) -> float:
+    return float(em.internal.get("indistinguishability", em.internal.get("purity", 1.0)))
+
+
+def _with_private_copies(net: LinearOpticalNetwork, n_emissions: int) -> LinearOpticalNetwork:
+    """把內部基底擴成 1 + E 份頻率格點：每份上的光路作用相同 / the internal basis as 1 + E copies of the
+    frequency grid, with the same network action on every copy."""
+    reps = 1 + int(n_emissions)
+    if net.spectral is not None:
+        return replace(net, spectral=np.tile(np.asarray(net.spectral), (reps, 1, 1)))
+    if net.internal_phase is not None:
+        return replace(net, internal_phase=np.tile(np.asarray(net.internal_phase), (1, reps)))
+    return net
+
+
+def _delay_phases(delays_s: NDArray[np.float64], dnu: NDArray[np.float64]) -> NDArray[np.complex128]:
+    """延遲 τ_c 在頻率格點上的相位 e^{iΔω_k τ_c}（[m_in, K]）/ delay phases on the frequency grid."""
+    out: NDArray[np.complex128] = np.exp(
+        2j * math.pi * np.outer(np.asarray(delays_s, dtype=float), np.asarray(dnu, dtype=float))
+    )
+    return out
+
+
+#: 自動模式使用的頻率格點數 / frequency points used by the automatic mode
+AUTO_SPECTRAL_BINS = 16
+#: 自動模式的容差：光路在頻寬邊緣與「中心矩陣 × 輸出相位 × 輸入延遲相位」的最大差（相對 max|S|），以及
+#: 同一發射的模式間延遲相位差 / tolerances of the automatic mode: the largest deviation at the band
+#: edges from "centre matrix × output phases × input delay phases" (relative to max|S|), and the delay
+#: phase difference between the modes of one emission
+AUTO_SPECTRAL_TOL = 1e-4
+
+
+def auto_spectral_mode(
+    nb: NetworkBuilder, starts: Sequence[PortMode], emissions: Sequence[SourceEmission], lam: float
+) -> Literal["monochromatic", "delay", "spectral"]:
+    """``spectral_bins=None`` 時選擇頻譜處理（spec §7.8、§8.1）/ how to treat the spectrum by default.
+
+    在光源頻帶邊緣（Gaussian ±2σ、Lorentzian ±FWHM）重新推導光路並與中心比較：
+    ``"spectral"``：去掉每個輸出模式的共同相位與每個輸入模式的群延遲相位後仍有差（色散：波片 Γ(λ)、
+    不等臂干涉儀…），用 :meth:`NetworkBuilder.spectral_network`；``"delay"``：只差群延遲，但同一發射的
+    兩個模式延遲不同（例如 SPDC 的信號/閒置臂），用 ``internal_phase``；``"monochromatic"``：都可忽略，
+    中心矩陣加 Gram 模型即精確。沒有頻譜資訊的光源一律單色。
+    Re-derive the network at the source band edges and compare with the centre: ``"spectral"`` when
+    a difference remains after removing a common phase per output mode and the group-delay phase per
+    input mode (dispersion); ``"delay"`` when only group delays differ but two modes of one emission
+    are delayed differently (e.g. SPDC signal/idler arms), carried as ``internal_phase``;
+    ``"monochromatic"`` when both are negligible, so the centre matrix plus the Gram model is exact.
+    Sources without a spectrum are always monochromatic.
+    """
+    half: list[float] = []
+    for em in emissions:
+        if "linewidth_hz" in em.internal:
+            half.append(float(em.internal["linewidth_hz"]))
+        elif "bandwidth_hz" in em.internal:
+            half.append(2.0 * float(em.internal["bandwidth_hz"]) / (2.0 * math.sqrt(2.0 * math.log(2.0))))
+        else:
+            return "monochromatic"
+    centre = nb.network(starts)
+    s0 = centre.S
+    scale = float(np.max(np.abs(s0))) if s0.size else 0.0
+    if scale == 0.0:
+        return "monochromatic"
+    nu0 = C_LIGHT / lam
+    keys = [
+        (lab.split(":", 1)[0], lab.split(":", 1)[1]) if ":" in lab else (lab, "") for lab in centre.modes_out
+    ]
+    dnu_max = max(half)
+    for dnu in (-dnu_max, dnu_max):
+        edge = NetworkBuilder(nb.rd, nb.runtime, nb.env, C_LIGHT / (nu0 + dnu), nb.overrides, nb.fidelity)
+        s_e = edge.network(starts, keys).S
+        t = s0 * _delay_phases(centre.input_delays_s, np.array([dnu]))[:, 0][None, :]
+        rows = np.sum(s_e * np.conj(t), axis=1)
+        r = np.where(np.abs(rows) > 0, rows / np.where(np.abs(rows) > 0, np.abs(rows), 1.0), 1.0)
+        if float(np.max(np.abs(s_e - r[:, None] * t))) > AUTO_SPECTRAL_TOL * scale:
+            return "spectral"
+    offsets = np.cumsum([0] + [len(e.modes_out) for e in emissions])
+    for k, h in enumerate(half):
+        tau = centre.input_delays_s[offsets[k] : offsets[k + 1]]
+        if tau.size > 1 and 2.0 * math.pi * h * float(np.ptp(tau)) > AUTO_SPECTRAL_TOL:
+            return "delay"
+    return "monochromatic"
 
 
 def _distinguishable(
@@ -384,13 +507,47 @@ def _packet(em: SourceEmission, tau: float, t0: float, omega: float) -> Wavepack
     return None
 
 
+def _decode_patterns_with_frame(
+    phys: BatchPhysics,
+    patterns: NDArray[np.bool_],
+    measurements: Sequence[Mapping[str, Any]],
+    heralds: Sequence[str],
+    n_clbits: int,
+) -> DecodedShots:
+    """點擊樣式 → 事件（每個樣式一個 shot，在該探測器的量測視窗內點擊）→ :func:`decode_frame`。
+    Click patterns as events (one shot per pattern, clicking inside each detector's measurement
+    window) decoded by :func:`decode_frame`."""
+    start = {str(d): float(m["t_s"]) for m in measurements for d in m["detectors"]}
+    shots, dets = np.nonzero(np.asarray(patterns, dtype=bool))
+    t = np.array(
+        [start.get(phys.detectors[d], phys.windows[phys.detectors[d]][0]) for d in dets], dtype=float
+    )
+    period = 1.0  # 樣式 k 的事件在 [k, k + 1) 秒 / pattern k's events lie in [k, k + 1) s
+    events = EventBatch(
+        shots.astype(np.int64),
+        dets.astype(np.int32),
+        shots * period + t,
+        np.zeros(len(shots), dtype=np.int8),
+        tuple(phys.detectors),
+        len(patterns),
+        period,
+    )
+    return decode_frame(events, measurements, heralds, n_clbits)
+
+
 def exact_outcomes(
     phys: BatchPhysics,
     logical_bits: Sequence[tuple[int, tuple[str, str]]],
     heralds: Sequence[str],
     n_clbits: int,
+    measurements: Sequence[Mapping[str, Any]] | None = None,
 ) -> dict[str, float]:
     """精確的結果機率（點擊樣式 → 解碼）/ exact outcome probabilities.
+
+    ``measurements``（PIR 的量測紀錄）給定時，每個點擊樣式以 :func:`decode_frame` 解碼（Pauli frame
+    XOR；每個樣式當成一個在視窗起點點擊的 shot）/ with the PIR's measurement records every click
+    pattern is decoded by :func:`decode_frame` (Pauli-frame XOR; each pattern is one shot clicking at
+    its windows' starts).
 
     Returns:
         位元串（accepted）與 ``aborted_herald``、``erased``、``invalid`` → 機率 / bitstrings and
@@ -405,7 +562,10 @@ def exact_outcomes(
     )
     p_dark = np.array([phys.responses[d].dark_probability(phys.windows[d][1]) for d in phys.detectors])
     patterns, probs = click_pattern_distribution(phys.occupations, phys.probabilities, eff, p_dark)
-    dec = classify_clicks(patterns, phys.detectors, logical_bits, heralds, n_clbits)
+    if measurements is not None:
+        dec = _decode_patterns_with_frame(phys, patterns, measurements, heralds, n_clbits)
+    else:
+        dec = classify_clicks(patterns, phys.detectors, logical_bits, heralds, n_clbits)
     out: dict[str, float] = {}
     for i in range(len(patterns)):
         c = int(dec.shot_class[i])
@@ -520,6 +680,41 @@ def _simulate_batch(
 AUTO_PARALLEL_MIN_BATCH_S = 2.0
 
 
+@functools.cache
+def _main_guarded(path: str) -> bool:
+    try:
+        tree = ast.parse(Path(path).read_text(encoding="utf-8"))
+    except (OSError, SyntaxError, UnicodeDecodeError):
+        return False
+    for node in tree.body:
+        if (
+            isinstance(node, ast.If)
+            and "__main__" in ast.unparse(node.test)
+            and "__name__" in ast.unparse(node.test)
+        ):
+            return True
+    return False
+
+
+def spawn_safe() -> bool:
+    """``"auto"`` 能否啟動 spawn worker：不在 worker 之內，且主程式是互動環境、模組（``python -m``、
+    pytest）或有 ``if __name__ == "__main__":`` 的腳本。沒有這個保護的腳本在每個 spawn worker 中會從頭
+    重跑，所以 ``"auto"`` 改為循序（明確給的 worker 數照用）。
+    Whether ``"auto"`` may start spawned workers: not inside a worker, and the main program is
+    interactive, a module (``python -m``, pytest) or a script with an ``if __name__ == "__main__":``
+    guard. An unguarded script would re-run from the top in every spawned worker, so ``"auto"`` stays
+    serial there (an explicit worker count is still honoured)."""
+    if multiprocessing.parent_process() is not None:
+        return False
+    main = sys.modules.get("__main__")
+    if main is None or main.__spec__ is not None:  # 互動或 python -m / interactive or python -m
+        return True
+    path = sys.argv[0] if sys.argv else ""
+    if not path or path == "-c" or not Path(path).is_file():
+        return True
+    return _main_guarded(path)
+
+
 def resolve_workers(workers: int | Literal["auto"], n_jobs: int, first_job_s: float) -> int:
     """實際使用的 worker 數 / the number of workers actually used.
 
@@ -527,7 +722,7 @@ def resolve_workers(workers: int | Literal["auto"], n_jobs: int, first_job_s: fl
         ValueError: ``workers`` 不是正整數或 ``"auto"`` / not a positive integer or ``"auto"``.
     """
     if workers == "auto":
-        if first_job_s < AUTO_PARALLEL_MIN_BATCH_S:
+        if first_job_s < AUTO_PARALLEL_MIN_BATCH_S or not spawn_safe():
             return 1
         return max(1, min(os.cpu_count() or 1, n_jobs))
     if isinstance(workers, bool) or not isinstance(workers, int | np.integer) or workers < 1:

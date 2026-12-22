@@ -14,8 +14,11 @@ from phys_helpers import params
 from qcsope.backends.executor import _packet
 from qcsope.engines.t0.wavepacket import ExponentialWavepacket, GaussianWavepacket, overlap
 from qcsope.errors import PhysicsError
+from qcsope.experiment.presets import device_path
+from qcsope.hardware import load_device
 from qcsope.physics.environment import EnvironmentSample
 from qcsope.physics.materials.sellmeier import get_material
+from qcsope.physics.models import build_component, component_params
 from qcsope.physics.sources.spdc import SPDCSource, phase_matching
 
 PPKTP_1550 = {"pump_wavelength": 775e-9, "crystal_length": 10e-3, "pump_bandwidth": 0.44 / 2e-12}
@@ -157,3 +160,49 @@ def test_spec_env_011_mixed_wavepacket_overlap() -> None:
     assert v == pytest.approx(grid, abs=1e-4)
     assert overlap(g, e) == pytest.approx(v.conjugate(), abs=1e-15)
     assert abs(v) < 1.0
+
+
+def test_spec_env_011_poling_period_sets_the_mismatch() -> None:
+    """極化週期 Λ 決定 QPM 失配：Δk₀ = k_p − k_s − k_i − 2π/Λ；Λ 等於自然週期時 η = 1，偏 1 % 時濾波後
+    η = sinc²(Δk₀L/2) ≪ 1，未濾波時改為頻移。
+    The poling period sets the QPM mismatch: matched Λ gives η = 1; a 1 % error collapses the filtered
+    rate to sinc²(Δk₀L/2) and, unfiltered, retunes the signal instead."""
+    _, _, dk_nat, _ = phase_matching("ppktp", "type_ii", 405e-9, 303.15, 303.15)
+    assert dk_nat == 0.0  # 無 Λ：視為在匹配溫度完全匹配 / no Λ: matched at the matched temperature
+    _, _, k_raw, _ = phase_matching("ppktp", "type_ii", 405e-9, 303.15, 303.15, None, 1e9)
+    k_raw += 2.0 * math.pi / 1e9  # 去掉極長週期的光柵向量 / remove the grating of the huge period
+    lam_nat = 2.0 * math.pi / k_raw  # 自然週期 / the natural period (≈ 10.12 µm, Kato 2002)
+    assert lam_nat == pytest.approx(10.12e-6, rel=2e-3)
+    src = _spdc("L1")
+    base = {"pump_wavelength": 405e-9, "crystal_length": 10e-3, "pump_power": 1e-3, "temperature": 303.15}
+    matched = params(**base, poling_period=lam_nat, filter_bandwidth=100e9)
+    assert src.phase_matching_efficiency(matched) == pytest.approx(1.0, abs=1e-9)
+    off = 0.99 * lam_nat
+    _, _, dk0, _ = phase_matching("ppktp", "type_ii", 405e-9, 303.15, 0.0, None, off)
+    assert dk0 == pytest.approx(k_raw - 2.0 * math.pi / off, rel=1e-12)
+    eta = src.phase_matching_efficiency(params(**base, poling_period=off, filter_bandwidth=100e9))
+    assert eta == pytest.approx(float(np.sinc(0.5 * dk0 * 10e-3 / math.pi) ** 2), rel=1e-9)
+    assert eta < 1e-3
+    shift = src.frequency_offset_hz(params(**base, poling_period=off))
+    assert abs(shift) > 1e12  # THz 級的非簡併 / THz-scale non-degeneracy
+    assert src.mean_pairs(params(**base, poling_period=off)) == pytest.approx(
+        src.mean_pairs(params(**base, poling_period=lam_nat))
+    )
+
+
+def test_spec_env_011_poling_period_must_be_positive() -> None:
+    """Λ ≤ 0 → PHYS-E004 / a non-positive poling period is rejected."""
+    with pytest.raises(PhysicsError) as ei:
+        phase_matching("ppktp", "type_ii", 405e-9, 303.15, 303.15, None, 0.0)
+    assert ei.value.code == "PHYS-E004"
+
+
+@pytest.mark.platform_b1
+def test_spec_env_011_b1_device_is_quasi_phase_matched() -> None:
+    """B1 裝置的 Λ 在其 30 °C 設定點相位匹配（η ≥ 0.999）/ the B1 crystal is matched at its setpoint."""
+    rd = load_device(device_path("b1_polarization")).realize(seed=0)
+    src = build_component(rd, "spdc0")
+    assert isinstance(src, SPDCSource)
+    p = component_params(rd, "spdc0")
+    assert p["poling_period"].value_si == pytest.approx(10.121e-6)
+    assert src.phase_matching_efficiency(p) > 0.999

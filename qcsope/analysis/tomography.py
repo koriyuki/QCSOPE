@@ -24,9 +24,10 @@ from numpy.typing import NDArray
 
 from qcsope.backends import VirtualBackend
 from qcsope.backends.executor import ExecutionSettings
+from qcsope.errors import BackendError
 from qcsope.frontend import LogicalIR, QuantumCircuit
 from qcsope.frontend.ir import LogicalOp
-from qcsope.results.result import register_analysis
+from qcsope.results.result import platform_label_for, register_analysis
 
 __all__ = [
     "ProcessTomographyResult",
@@ -80,6 +81,8 @@ class StateTomographyResult:
     frequencies: Mapping[str, float]
     accepted_fraction: Mapping[str, float]
     shots: int | None
+    #: B1 驗證平台的標示（spec §5.3.1）/ the B1 validation-bench label
+    platform_label: str | None = None
 
     @property
     def bloch(self) -> NDArray[np.float64]:
@@ -97,6 +100,8 @@ class ProcessTomographyResult:
     choi: ComplexArray
     frequencies: Mapping[tuple[str, str], float] = field(default_factory=dict)
     shots: int | None = None
+    #: B1 驗證平台的標示（spec §5.3.1）/ the B1 validation-bench label
+    platform_label: str | None = None
 
 
 def _body(circuit: QuantumCircuit | LogicalIR) -> list[LogicalOp]:
@@ -188,7 +193,7 @@ def state_tomography(
         rho = 0.5 * (_I + r[0] * _X + r[1] * _Y + r[2] * _Z)
     else:
         rho = mle_state(projectors, weights)
-    return StateTomographyResult(rho, freqs, accf, shots)
+    return StateTomographyResult(rho, freqs, accf, shots, platform_label_for(backend.platform))
 
 
 def state_fidelity(rho: ComplexArray, psi: ComplexArray) -> float:
@@ -279,7 +284,7 @@ def process_tomography(
             w = n if shots is not None else 1.0
             data.append((rho_in, np.outer(e0, e0.conj()), w * p0))
             data.append((rho_in, np.outer(e1, e1.conj()), w * (1.0 - p0)))
-    return ProcessTomographyResult(mle_process(data), freqs, shots)
+    return ProcessTomographyResult(mle_process(data), freqs, shots, platform_label_for(backend.platform))
 
 
 def process_fidelity(choi: ComplexArray, unitary: ComplexArray) -> float:
@@ -296,7 +301,20 @@ def process_fidelity(choi: ComplexArray, unitary: ComplexArray) -> float:
 def _result_tomography(
     backend: VirtualBackend, circuit: QuantumCircuit, kind: str, shots: int | None, seed: int
 ) -> StateTomographyResult | ProcessTomographyResult:
-    """``Result.tomography`` 的實作 / implementation behind ``Result.tomography``."""
+    """``Result.tomography`` 的實作 / implementation behind ``Result.tomography``.
+
+    Raises:
+        BackendError: BACK-E003：要求精確機率（``shots=None``）但後端不是模擬器（例如真實機器）/
+            exact probabilities requested from a backend that is not a simulator (e.g. a real machine).
+    """
+    if shots is None and not isinstance(backend, VirtualBackend):
+        raise BackendError(
+            "BACK-E003",
+            f"精確機率（shots=None）只有模擬後端有；{type(backend).__name__} 需要給定 shots",
+            f"exact probabilities (shots=None) exist only on a simulator; {type(backend).__name__} needs shots",
+            "給定 shots，或在數位分身（RealBackend.twin()）上做精確 tomography",
+            "pass shots, or run exact tomography on the digital twin (RealBackend.twin())",
+        )
     if kind == "state":
         return state_tomography(backend, circuit, shots, seed)
     return process_tomography(backend, circuit, shots, seed)
