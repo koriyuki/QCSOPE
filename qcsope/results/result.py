@@ -11,10 +11,12 @@ import math
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Protocol, TypeAlias
 
 import numpy as np
 
+from qcsope.hardware import Device, RealizedDevice
+from qcsope.jsontypes import JSONObject, as_float, as_object
 from qcsope.provenance.trace import ProvenanceTrace, summarize_traces
 from qcsope.results.decode import SHOT_CLASSES, DecodedShots
 from qcsope.results.events import EventBatch
@@ -22,7 +24,54 @@ from qcsope.results.resources import LogicalResourceReport
 from qcsope.rng import make_generator
 
 if TYPE_CHECKING:
+    from qcsope.compiler.compile import CompiledProgram
+    from qcsope.compiler.dialects import ArchitectureProgram
     from qcsope.compiler.fusion import HardwareResourceReport
+    from qcsope.compiler.linear_optics import PostselectedProgram
+    from qcsope.compiler.logical_route import LogicalProgram
+    from qcsope.compiler.mbqc import MBQCProgram
+    from qcsope.compiler.pir import PhysicalIR
+    from qcsope.frontend.circuit import QuantumCircuit
+    from qcsope.frontend.ir import LogicalIR
+
+    #: 後端可執行的程式 / what a backend can run
+    RunnableProgram: TypeAlias = (
+        CompiledProgram
+        | PostselectedProgram
+        | MBQCProgram
+        | ArchitectureProgram
+        | LogicalProgram
+        | PhysicalIR
+        | QuantumCircuit
+        | LogicalIR
+    )
+
+
+class OriginBackend(Protocol):
+    """結果所需的後端介面（spec §19.1 ``QuantumBackend.run``）；results 在 backends 之下，只能以協定表示。
+    The backend surface a result needs (spec §19.1 ``QuantumBackend.run``); results sit below the
+    backends, so it is a protocol."""
+
+    def run(self, program: Any, shots: int, seed: int | None = None) -> object: ...
+
+    @property
+    def device(self) -> Device: ...
+
+    @property
+    def realized(self) -> RealizedDevice | None: ...
+
+
+class Rerun(Protocol):
+    """在另一個裝置實例（seed）上重跑同一程式 / re-run the program on another device instance."""
+
+    def __call__(self, seed: int, /) -> Result: ...
+
+
+class SavableInstrument(Protocol):
+    """可寫成 bundle ``channels/`` 的萃取 instrument / an extracted instrument the bundle can save."""
+
+    def save_npz(self, path: str | Path) -> Path: ...
+
 
 __all__ = [
     "B1_LABEL_EN",
@@ -79,12 +128,12 @@ class RunOrigin:
             the simulated backend for noise budgets (the digital twin for lab results).
     """
 
-    backend: Any
-    circuit: Any
+    backend: OriginBackend
+    circuit: QuantumCircuit | LogicalIR | None
     shots: int
     seed: int | None
-    program: Any = None
-    noise_backend: Any = None
+    program: RunnableProgram | None = None
+    noise_backend: OriginBackend | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -233,16 +282,16 @@ class Result:
     """
 
     decoded: DecodedShots
-    manifest: dict[str, Any]
+    manifest: JSONObject
     events: EventBatch | None = None
-    physical_ir_json: dict[str, Any] | None = None
-    exact: dict[str, float] | None = field(default=None)
+    physical_ir_json: JSONObject | None = None
+    exact: Mapping[str, float] | None = field(default=None)
     #: 重要性抽樣的權重：位元串 → (Σw, Σw²)；None 表示每個 shot 權重相同 / importance weights per
     #: key (Σw, Σw²); None means unit weights.
-    weights: dict[str, tuple[float, float]] | None = field(default=None)
+    weights: Mapping[str, tuple[float, float]] | None = field(default=None)
     #: 在另一個裝置實例（seed）上重跑同一程式的函式（後端提供）/ re-runs the program on another
     #: device instance (set by the backend).
-    rerun: Callable[[int], Result] | None = field(default=None, repr=False, compare=False)
+    rerun: Rerun | None = field(default=None, repr=False, compare=False)
     #: 每個邏輯操作的 provenance trace（T0、T1、T3、實驗室與 plugin，spec §9.5）/ per-op provenance traces.
     op_traces: tuple[ProvenanceTrace, ...] = field(default=(), repr=False, compare=False)
     #: 產生此結果的後端與電路（後端提供；``tomography``、``noise_budget`` 需要）/ backend and circuit
@@ -251,18 +300,19 @@ class Result:
     #: trace 引用的萃取 instrument（雜湊 → instrument，帶 ``save_npz``），寫入 bundle 的 ``channels/``
     #: / extracted instruments cited by the traces (hash → instrument with ``save_npz``), written to
     #: the bundle's ``channels/``.
-    instruments: Mapping[str, Any] = field(default_factory=dict, repr=False, compare=False)
+    instruments: Mapping[str, SavableInstrument] = field(default_factory=dict, repr=False, compare=False)
 
     # -- reports (spec §13.3) --------------------------------------------------------------------
     @property
     def timing(self) -> TimingReport:
         """時間報告：實際時間、模擬機器時間與 feed-forward 延遲 / wall, machine and FF times."""
-        ff = self.manifest.get("feed_forward_latency_s")
+        m = self.manifest
+        ff = m.get("feed_forward_latency_s")
         return TimingReport(
-            float(self.manifest.get("wall_time_s", math.nan)),
-            float(self.manifest.get("simulated_machine_time_s", math.nan)),
-            None if ff is None else float(ff),
-            {str(k): float(v) for k, v in dict(self.manifest.get("feed_forward_latencies_s", {})).items()},
+            as_float(m.get("wall_time_s")),
+            as_float(m.get("simulated_machine_time_s")),
+            None if ff is None else as_float(ff),
+            {str(k): as_float(v) for k, v in as_object(m.get("feed_forward_latencies_s")).items()},
         )
 
     @property
@@ -287,12 +337,12 @@ class Result:
 
         flat = self.manifest.get("resources")
         if flat is not None and _is_logical(self.manifest):
-            return LogicalResourceReport.from_json(flat)
+            return LogicalResourceReport.from_json(as_object(flat))
         if flat is None:
             if self.physical_ir_json is None:
                 raise LookupError("this result has no resource report / 此結果沒有資源報告")
-            flat = _pir_resources(self.physical_ir_json)
-        return HardwareResourceReport(**_resource_fields(flat))
+            return HardwareResourceReport(**_resource_fields(_pir_resources(self.physical_ir_json)))
+        return HardwareResourceReport(**_resource_fields(as_object(flat)))
 
     def tomography(self, kind: str = "state", shots: int | None = -1, seed: int | None = None) -> Any:
         """以 MLE（Hradil）重建單 qubit 態或過程（spec §13.3）：在同一後端以量測基底重跑電路。
@@ -421,7 +471,7 @@ class Result:
         if self.exact_only:
             return math.fsum(v for k, v in (self.exact or {}).items() if k not in SHOT_CLASSES)
         if self.weights is not None and "accepted_fraction" in self.manifest:
-            return float(self.manifest["accepted_fraction"])
+            return as_float(self.manifest["accepted_fraction"])
         return self.shot_classes["accepted"] / self.n_shots if self.n_shots else 0.0
 
     @property

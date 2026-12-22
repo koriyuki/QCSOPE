@@ -25,7 +25,7 @@ from __future__ import annotations
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from importlib.metadata import entry_points
-from typing import Any
+from typing import Any, ClassVar, Protocol
 
 from qcsope.hardware.registry.fields import ComponentSpec
 
@@ -47,6 +47,14 @@ ENTRY_POINT_GROUPS: tuple[str, ...] = (
 )
 
 
+class ComponentModel(Protocol):
+    """plugin 的物理模型類別（``PhysicalComponent`` 子類別；hardware 在 physics 之下，只能以協定表示）。
+    A plug-in's physics model class (a ``PhysicalComponent`` subclass; hardware sits below physics,
+    so it is a protocol)."""
+
+    type_name: ClassVar[str]
+
+
 @dataclass(frozen=True, slots=True)
 class ComponentPlugin:
     """``qcsope.components`` 群組的內容 / content of the ``qcsope.components`` group.
@@ -60,7 +68,7 @@ class ComponentPlugin:
     """
 
     specs: tuple[ComponentSpec, ...]
-    models: Mapping[str, Any] = field(default_factory=dict)
+    models: Mapping[str, type[ComponentModel]] = field(default_factory=dict)
     effects: tuple[str, ...] = ()
     namespace: str = ""
 

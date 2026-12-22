@@ -38,6 +38,10 @@ from typing import TYPE_CHECKING, Any
 import numpy as np
 import yaml
 
+from qcsope.frontend.circuit import QuantumCircuit
+from qcsope.frontend.ir import LogicalIR
+from qcsope.hardware import Device, RealizedDevice
+from qcsope.jsontypes import as_list
 from qcsope.provenance.manifest import RUN_MANIFEST_SCHEMA
 from qcsope.provenance.trace import ProvenanceTrace
 from qcsope.results.decode import DecodedShots
@@ -93,7 +97,7 @@ def _bundled_device_doc(device: Any, d: Path) -> dict[str, Any]:
     original directory."""
     doc = dict(device.raw)
     refs = doc.get("overlays")
-    src_dir = Path(device.path).parent if getattr(device, "path", None) else None
+    src_dir = Path(device.path).parent if device.path is not None else None
     if not isinstance(refs, dict) or src_dir is None:
         return doc
     out: dict[str, Any] = {}
@@ -151,11 +155,11 @@ def log_entry(level: str, message: str, code: str = "", **fields: Any) -> dict[s
 def _log(result: Result) -> list[dict[str, Any]]:
     man = result.manifest
     out: list[dict[str, Any]] = []
-    for code in man.get("model_validity_warnings") or ():
+    for code in as_list(man.get("model_validity_warnings")):
         out.append(log_entry("warning", "model validity warning", str(code)))
-    for w in man.get("warnings") or ():
+    for w in as_list(man.get("warnings")):
         out.append(log_entry("warning", str(w)))
-    for d in man.get("compile_diagnostics") or ():
+    for d in as_list(man.get("compile_diagnostics")):
         text = d if isinstance(d, str) else json.dumps(d, sort_keys=True, default=str)
         out.append(log_entry("info", text, "compile"))
     out.append(
@@ -200,9 +204,9 @@ def save_result(
     result: Result,
     path: str | Path,
     *,
-    circuit: Any = None,
-    device: Any = None,
-    realized: Any = None,
+    circuit: QuantumCircuit | LogicalIR | None = None,
+    device: Device | None = None,
+    realized: RealizedDevice | None = None,
     manifest_extra: Mapping[str, Any] | None = None,
     results_extra: Mapping[str, Any] | None = None,
     log: Iterable[Mapping[str, Any]] = (),
@@ -224,8 +228,8 @@ def save_result(
     if origin is not None:
         circuit = circuit if circuit is not None else origin.circuit
         backend = origin.backend
-        device = device if device is not None else getattr(backend, "device", None)
-        realized = realized if realized is not None else getattr(backend, "realized", None)
+        device = device if device is not None else backend.device
+        realized = realized if realized is not None else backend.realized
     _dump(
         d / BUNDLE_LAYOUT["manifest"],
         {"schema": RUN_MANIFEST_SCHEMA, **result.manifest, **dict(manifest_extra or {})},
@@ -238,7 +242,7 @@ def save_result(
     if realized is not None:
         _dump(d / BUNDLE_LAYOUT["realized_device"], realized.to_json())
     if circuit is not None:
-        ir = circuit.to_ir() if hasattr(circuit, "to_ir") else circuit
+        ir = circuit.to_ir() if isinstance(circuit, QuantumCircuit) else circuit
         _dump(d / BUNDLE_LAYOUT["circuit"], ir.to_json())
     if result.physical_ir_json is not None:
         (d / BUNDLE_LAYOUT["program"]).write_text(

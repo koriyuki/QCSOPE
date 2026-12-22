@@ -24,7 +24,7 @@ from abc import ABC, abstractmethod
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from itertools import product
-from typing import Any, Literal
+from typing import TYPE_CHECKING, Any, Literal
 
 from qcsope.channels.primitives import (
     P1_PRIMITIVES,
@@ -37,6 +37,7 @@ from qcsope.compiler.fusion import DETECTORS, FUSION_PRIMITIVE, GENERATOR_PRIMIT
 from qcsope.compiler.modules import FBQCInventory, ModuleInstruments
 from qcsope.compiler.paths import (
     ZERO_COST,
+    ArchitectureChoice,
     CandidatePath,
     CostVector,
     PathGenerator,
@@ -47,6 +48,10 @@ from qcsope.compiler.paths import (
 )
 from qcsope.compiler.pattern import MeasurementPattern, needs_feedforward
 from qcsope.errors import CompileError
+from qcsope.hardware import RealizedDevice
+
+if TYPE_CHECKING:
+    from qcsope.compiler.compile import CompileOptions
 
 __all__ = [
     "ZERO_COST",
@@ -168,8 +173,8 @@ class PathSearchContext:
     """P4.5 路徑搜尋的輸入（spec §10.6）；改變多工度時以 ``replace`` 建立新的。
     Inputs of the P4.5 path search (spec §10.6); a new one is made with ``replace`` when M changes."""
 
-    device: Any
-    options: Any
+    device: RealizedDevice
+    options: CompileOptions
     pattern: MeasurementPattern
     mods: ModuleInstruments
     inv: FBQCInventory
@@ -178,13 +183,25 @@ class PathSearchContext:
 
 # ------------------------------------------------------------------------------------- paths
 @dataclass(frozen=True, slots=True)
-class PathChoice:
+class PathChoice(ArchitectureChoice):
     """一條路徑的離散選擇 / the discrete choices of one path."""
 
     fusion: FusionKind = "II"
     ff_module: str = "mx_eo"
     ff_route: str = "fpga"
     static_module: str = "mx_static"
+
+
+def photonic_choice(path: CandidatePath) -> PathChoice:
+    """光量子路徑的 :class:`PathChoice` / the :class:`PathChoice` of a photonic path.
+
+    Raises:
+        TypeError: 路徑不是光量子路徑 / not a photonic path.
+    """
+    ch = path.choice
+    if not isinstance(ch, PathChoice):
+        raise TypeError(f"path {path.id} carries no photonic PathChoice / 不是光量子路徑")
+    return ch
 
 
 class CostModel(ABC):
@@ -333,7 +350,7 @@ class InstrumentCostModel(CostModel):
 
     def _uncertainty_sources(self, ctx: PathSearchContext, path: CandidatePath, op: OpParts) -> set[str]:
         a = self.analytic(ctx)
-        ch = path.choice
+        ch = photonic_choice(path)
         qs = [a.fusion(ch.fusion)]
         qs += [a.preparation(kind) for _v, kind in op.rs]
         for v in op.nodes:
@@ -353,7 +370,7 @@ class InstrumentCostModel(CostModel):
         ctx: PathSearchContext,
         delay_transmission: Mapping[int, float] | None = None,
     ) -> CostVector:
-        ch = path.choice
+        ch = photonic_choice(path)
         m = max(1, int(ctx.multiplexing))
         stages = math.ceil(math.log2(m)) if m > 1 else 0
         eta_sw = ctx.mods.switch_transmission() if stages else 1.0
@@ -540,7 +557,7 @@ class PhysicalPlan:
 
 def _violations(c: CostVector, path: CandidatePath, opts: Any) -> list[str]:
     out = []
-    if path.choice.ff_module == "mx_static" and path.feedforward:
+    if photonic_choice(path).ff_module == "mx_static" and path.feedforward:
         out.append("COMP-E021: feed-forward via a slow thermo-optic actuator")
     out += constraint_violations(c, opts)
     if c.resources.get("delay_infeasible"):

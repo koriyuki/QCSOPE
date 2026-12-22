@@ -29,6 +29,7 @@ from qcsope.backends.drivers import DriverSet
 from qcsope.backends.lab import SimulatedLab
 from qcsope.hardware import Device, RealizedDevice
 from qcsope.hardware.overlays import Overlay
+from qcsope.jsontypes import JSONObject
 from qcsope.rng import make_generator
 
 __all__ = ["HiddenSpec", "MockLab", "MockLabTruth", "reveal"]
@@ -78,7 +79,7 @@ class MockLabTruth:
     hidden: Mapping[str, float]
     drift_rad_per_s: Mapping[str, float]
     clock_s: float
-    extra: Mapping[str, Any] = field(default_factory=dict)
+    extra: JSONObject = field(default_factory=dict)
 
     def offset_at(self, shifter: str, t_s: float | None = None) -> float:
         """相移器在時間 t 的隱藏相位偏移 / hidden phase offset of a shifter at time t."""

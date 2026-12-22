@@ -44,6 +44,7 @@ from qcsope.compiler.modules import ModuleInstruments
 from qcsope.engines.t1 import T1Engine, T1Result
 from qcsope.frontend import LogicalIR, QuantumCircuit
 from qcsope.hardware import RealizedDevice
+from qcsope.jsontypes import JSONObject, as_float, as_object, as_str
 from qcsope.results import Estimate, Result
 from qcsope.rng import make_generator
 from qcsope.validation.ideal import ideal_distribution
@@ -87,7 +88,7 @@ class FBQCReport:
     tvd: Estimate
     distribution: Mapping[str, float]
     ideal: Mapping[str, float]
-    resources: Mapping[str, Any]
+    resources: JSONObject
     cost: Mapping[str, float]
     abort_budget: Mapping[str, float]
     sampling: str
@@ -163,12 +164,12 @@ def fbqc_report(
     res = backend.run(prog, shots, seed).result()
     sel = set(keys)
     man = res.manifest
-    log_s = float(man.get("predicted_log_success", math.log(max(prog.predicted_shot_success, 1e-300))))
+    log_s = as_float(man.get("predicted_log_success"), math.log(max(prog.predicted_shot_success, 1e-300)))
     return FBQCReport(
         ir.name,
         keys,
-        float(man["accepted_fraction"]),
-        float(man.get("accepted_fraction_sigma", 0.0)),
+        as_float(man["accepted_fraction"]),
+        as_float(man.get("accepted_fraction_sigma"), 0.0),
         prog.predicted_shot_success,
         log_s / math.log(10.0),
         res.success_probability(lambda k: k in sel),
@@ -184,9 +185,9 @@ def fbqc_report(
             "duration_s": prog.schedule.duration_s,
         },
         prog.cost.as_dict(),
-        dict(man.get("abort_budget", {})),
-        str(man.get("sampling", "direct")),
-        float(man.get("effective_samples", res.n_shots)),
+        {str(k): as_float(v) for k, v in as_object(man.get("abort_budget")).items()},
+        as_str(man.get("sampling"), "direct"),
+        as_float(man.get("effective_samples"), float(res.n_shots)),
         res,
     )
 
@@ -327,7 +328,7 @@ def fbqc_failure_rates(
         if f.kind in fusion:
             continue
         probs = _avg(mi.fusion(f.kind))
-        erased = set(getattr(mi.fusion(f.kind), "erasure_outcomes", ()))
+        erased = set(mi.fusion(f.kind).erasure_outcomes)
         fusion[f.kind] = {
             "success": sum(v for k, v in probs.items() if k.startswith("success") and k not in erased),
             "failure": sum(v for k, v in probs.items() if k.startswith("fail")),
@@ -340,7 +341,7 @@ def fbqc_failure_rates(
             continue
         instr = mi.measurement(ms.module, 0.0)
         probs = _avg(instr)
-        erased = set(getattr(instr, "erasure_outcomes", ()))
+        erased = set(instr.erasure_outcomes)
         meas[ms.module] = {
             "valid": sum(v for k, v in probs.items() if k not in erased and k != "invalid"),
             "erasure": sum(v for k, v in probs.items() if k in erased),

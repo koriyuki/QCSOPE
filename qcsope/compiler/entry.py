@@ -26,15 +26,26 @@ from collections.abc import Mapping
 from typing import Any
 
 from qcsope.compiler.compile import CompiledProgram, CompileOptions, compile_circuit
+from qcsope.compiler.dialects import ArchitectureProgram, DialectPIR
 from qcsope.compiler.linear_optics import PostselectedProgram, compile_postselected
 from qcsope.compiler.logical_route import LogicalProgram, compile_logical
 from qcsope.compiler.mbqc import MBQCProgram, compile_mbqc
+from qcsope.compiler.pir import PhysicalIR
 from qcsope.compiler.plan import CostVector, objective_score
 from qcsope.errors import CompileError
 from qcsope.frontend import LogicalIR, QuantumCircuit
 from qcsope.hardware import RealizedDevice
 
-__all__ = ["AnyProgram", "compile", "predicted_success", "route_cost", "select_single_qubit_route"]
+__all__ = [
+    "AnyProgram",
+    "compile",
+    "predicted_success",
+    "program_logical_ir",
+    "program_options",
+    "program_physical_ir",
+    "route_cost",
+    "select_single_qubit_route",
+]
 
 AnyProgram = CompiledProgram | MBQCProgram | PostselectedProgram | LogicalProgram
 
@@ -44,6 +55,27 @@ _MULTI = frozenset({"cx", "cz", "ccx", "ccz", "swap", "cswap"})
 
 def _is_multi(ir: LogicalIR) -> bool:
     return ir.n_qubits > 1 or any(op.name in _MULTI for op in ir.ops)
+
+
+def program_options(prog: object) -> CompileOptions | None:
+    """程式編譯時用的選項（沒有時 None）/ the options a program was compiled with (None if unknown)."""
+    if isinstance(prog, CompiledProgram | PostselectedProgram | MBQCProgram | LogicalProgram):
+        return prog.options
+    return None
+
+
+def program_logical_ir(prog: object) -> LogicalIR | None:
+    """程式的邏輯 IR（裸 PIR 沒有）/ a program's logical IR (None for a bare PIR)."""
+    if isinstance(prog, CompiledProgram | PostselectedProgram | MBQCProgram | ArchitectureProgram):
+        return prog.logical_ir
+    return None
+
+
+def program_physical_ir(prog: object) -> PhysicalIR | DialectPIR | None:
+    """程式的 Physical IR（T3 邏輯程式沒有）/ a program's Physical IR (None for logical programs)."""
+    if isinstance(prog, CompiledProgram | PostselectedProgram | MBQCProgram | ArchitectureProgram):
+        return prog.physical_ir
+    return None
 
 
 def predicted_success(prog: AnyProgram) -> float:

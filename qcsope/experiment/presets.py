@@ -38,6 +38,7 @@ from qcsope.experiment.core.experiment import Experiment
 from qcsope.frontend import QuantumCircuit
 from qcsope.hardware import Device, RealizedDevice, device_from_mapping, load_device
 from qcsope.hardware.yamlio import safe_load
+from qcsope.jsontypes import JSONObject
 from qcsope.physics.env_model import EnvironmentModel
 from qcsope.physics.models import build_component, component_params
 from qcsope.validation import circuit_unitary
@@ -80,7 +81,7 @@ class PresetResult:
     errors: Mapping[str, tuple[float, ...]]
     expected: Mapping[str, Trend]
     device: str
-    changes: tuple[tuple[dict[str, Any], ...], ...] = field(default=())
+    changes: tuple[tuple[JSONObject, ...], ...] = field(default=())
 
     def trend_ok(self, metric: str, n_sigma: float = 3.0) -> bool:
         """端點之差符合預期方向（超過 n_sigma 個合併標準誤差），且中間點不反向超過誤差。

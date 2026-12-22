@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import itertools
 import math
+from collections.abc import Mapping
 from typing import Any
 
 import numpy as np
@@ -26,7 +27,9 @@ __all__ = ["simulate"]
 def simulate(program: ArchitectureProgram, rd: RealizedDevice, env: EnvironmentSample) -> ProgramOutcome:
     """``qcsope.channel_extractors`` entry point."""
     system = physics_model("superconducting")(rd, env)
-    doc = program.physical_ir.doc
+    doc: Mapping[str, Any] = (
+        program.physical_ir.doc
+    )  # plugin 在 Mojo 核心之外 / plug-ins sit outside the Mojo core
     pulses = [
         Pulse(float(i["t_s"]), float(i["duration_s"]), i) for i in doc["instructions"] if i["op"] != "measure"
     ]

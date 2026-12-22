@@ -12,6 +12,7 @@ from pathlib import Path
 from typing import Any
 
 from qcsope.hardware.yamlio import safe_load
+from qcsope.jsontypes import JSONObject
 
 __all__ = [
     "DEFAULT_LITERATURE_DIR",
@@ -52,7 +53,7 @@ class LiteratureDatum:
     value: float
     uncertainty: float | None
     tolerance: float | str | None
-    conditions: Mapping[str, Any]
+    conditions: JSONObject
     source: str
     verified: bool
     verified_by: str | None
@@ -77,11 +78,11 @@ class LiteraturePaper:
     name: str
     doi: str
     data: Mapping[str, LiteratureDatum]
-    from_paper: Mapping[str, Any] = field(default_factory=dict)
-    fitted: Mapping[str, Any] = field(default_factory=dict)
+    from_paper: JSONObject = field(default_factory=dict)
+    fitted: JSONObject = field(default_factory=dict)
     # L2 重現條件：``scheme``（激發方案）、``from_paper``、``fitted``，鍵為 QHDL 參數名 /
     # L2 reproduction conditions: ``scheme``, ``from_paper`` and ``fitted``, keyed by QHDL parameter
-    l2: Mapping[str, Any] = field(default_factory=dict)
+    l2: JSONObject = field(default_factory=dict)
 
 
 def _limitation(raw: Mapping[str, Any] | None) -> ModelLimitation | None:

@@ -32,10 +32,10 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 from dataclasses import dataclass, field
-from typing import Any
 
 import numpy as np
 from numpy.typing import NDArray
+from scipy.sparse import csr_matrix
 
 __all__ = [
     "CUBIC_OFFSETS",
@@ -57,6 +57,16 @@ RING6_OFFSETS: tuple[tuple[int, int, int], ...] = (
     (0, 1, -1),
     (-1, 0, 1),
 )
+
+
+class _GraphMemo:
+    """關聯矩陣的備忘槽（明確型別，spec §23.5 規則 2）/ incidence-matrix memo slots (explicitly typed)."""
+
+    __slots__ = ("inc", "inc_sparse")
+
+    def __init__(self) -> None:
+        self.inc: NDArray[np.int64] | None = None
+        self.inc_sparse: csr_matrix | None = None
 
 
 @dataclass(frozen=True, eq=False, slots=True)
@@ -83,7 +93,7 @@ class SyndromeGraph:
     shape: tuple[int, ...]
     has_boundary: bool
     name: str = ""
-    _cache: dict[str, object] = field(default_factory=dict, repr=False, compare=False)
+    _memo: _GraphMemo = field(default_factory=lambda: _GraphMemo(), repr=False, compare=False)
 
     @property
     def n_edges(self) -> int:
@@ -102,28 +112,27 @@ class SyndromeGraph:
     def syndrome(self, flips: NDArray[np.bool_]) -> NDArray[np.bool_]:
         """bool[..., E] 翻轉 → bool[..., n_nodes] syndrome（邊界節點不量測）/ flips → syndrome."""
         f = np.asarray(flips, dtype=bool)
-        if "inc_sparse" not in self._cache:
-            from scipy.sparse import csr_matrix
-
+        inc = self._memo.inc_sparse
+        if inc is None:
             e = np.arange(self.n_edges)
-            self._cache["inc_sparse"] = csr_matrix(
+            inc = csr_matrix(
                 (np.ones(2 * self.n_edges, dtype=np.int32), (np.concatenate([e, e]), self.edges.T.ravel())),
                 shape=(self.n_edges, self.n_vertices),
             )
-        inc: Any = self._cache["inc_sparse"]
+            self._memo.inc_sparse = inc
         flat = f.reshape(-1, self.n_edges).astype(np.int32)
         s = np.asarray(inc.T @ flat.T).T % 2
         return s.reshape(*f.shape[:-1], self.n_vertices)[..., : self.n_nodes].astype(bool)
 
     def incidence(self) -> NDArray[np.int64]:
         """int64[E, n_vertices] 關聯矩陣（平行邊各自一列）/ edge–vertex incidence matrix."""
-        if "inc" not in self._cache:
+        out = self._memo.inc
+        if out is None:
             inc = np.zeros((self.n_edges, self.n_vertices), dtype=np.int64)
             np.add.at(inc, (np.arange(self.n_edges), self.edges[:, 0]), 1)
             np.add.at(inc, (np.arange(self.n_edges), self.edges[:, 1]), 1)
-            self._cache["inc"] = inc % 2
-        out = self._cache["inc"]
-        assert isinstance(out, np.ndarray)
+            out = inc % 2
+            self._memo.inc = out
         return out
 
     def logical_flips(

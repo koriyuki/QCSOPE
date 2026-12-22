@@ -469,7 +469,7 @@ class SchedulePass(CompilerPass):
             layout,
             syn,
             pir,
-            tuple(ctx.diagnostics),
+            ctx.diagnostics.items,
             ctx.device,
             ctx.options,
             cost,

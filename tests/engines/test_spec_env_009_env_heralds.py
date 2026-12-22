@@ -107,7 +107,7 @@ def test_spec_env_009_heralds_follow_trajectory_environment() -> None:
     # 製備 instrument 以軌跡的環境取得；被模擬的軌跡大多是 hot（預告較易成功）/ preparations were
     # requested in the trajectory's environment; accepted trajectories are mostly hot
     assert {"cold", "hot"} <= set(seen)
-    envs = [r["env"] for r in res.records]
+    envs = [r.env for r in res.records]
     p_hot = _multiplexed(P_H["hot"]) / (_multiplexed(P_H["hot"]) + _multiplexed(P_H["cold"]))
     frac = sum(e == "hot" for e in envs) / len(envs)
     assert frac == pytest.approx(p_hot, abs=4 * math.sqrt(p_hot * (1 - p_hot) / len(envs)))

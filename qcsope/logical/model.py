@@ -48,6 +48,7 @@ from typing import Any, Literal
 
 import numpy as np
 
+from qcsope.channels.primitives import PreparationInstrument
 from qcsope.compiler.modules import ModuleInstruments
 from qcsope.engines.t3.pauli import PauliChannel
 from qcsope.frontend.ir import LogicalIR, LogicalOp
@@ -610,7 +611,9 @@ def _trace(
             continue
         comps.extend(c for c in ins.provenance.component_ids if c not in comps)
         params.extend(ins.params)
-        hashes.append(ins.instrument_hash() if hasattr(ins, "instrument_hash") else ins.preparation_hash())
+        hashes.append(
+            ins.preparation_hash() if isinstance(ins, PreparationInstrument) else ins.instrument_hash()
+        )
         effects.extend(e for e in ins.effects_included if e not in effects)
         fid.update(dict(ins.provenance.fidelity_levels))
         if not first and ins.approximations:

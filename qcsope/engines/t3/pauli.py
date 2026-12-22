@@ -10,11 +10,11 @@ from __future__ import annotations
 
 import itertools
 from collections.abc import Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from typing import Any
 
 import numpy as np
-from numpy.typing import NDArray
+from numpy.typing import ArrayLike, NDArray
 
 __all__ = ["PAULI_LABELS", "PauliChannel"]
 
@@ -69,25 +69,39 @@ class PauliChannel:
 
     n_qubits: int
     probs: NDArray[np.float64]
-    _cdf: NDArray[np.float64] = field(default_factory=lambda: np.zeros(0), repr=False, compare=False)
 
     def __post_init__(self) -> None:
-        p = np.asarray(self.probs, dtype=np.float64).reshape(-1)
-        if p.size != 4**self.n_qubits:
-            raise ValueError(f"need 4^{self.n_qubits} probabilities / 需要 4^n 個機率")
+        # 只驗證；不就地改寫欄位（spec §23.5 規則 3），正規化交給 :meth:`of` / validate only, without
+        # rewriting fields in place (spec §23.5 rule 3); :meth:`of` normalizes
+        p = self.probs
+        if (
+            not isinstance(p, np.ndarray)
+            or p.dtype != np.float64
+            or p.ndim != 1
+            or p.size != 4**self.n_qubits
+        ):
+            raise ValueError(f"need float64[4^{self.n_qubits}] probabilities / 需要 4^n 個 float64 機率")
+        if np.any(p < 0.0) or abs(p.sum() - 1.0) > 1e-9:
+            raise ValueError("probabilities must be ≥ 0 and sum to 1 / 機率須非負且總和為 1")
+
+    @classmethod
+    def of(cls, n_qubits: int, probs: ArrayLike) -> PauliChannel:
+        """由近似的機率建立：截掉 ≥ −1e-12 的負值並正規化 / build from approximate probabilities
+        (clips negatives ≥ −1e-12 and normalizes)."""
+        p = np.asarray(probs, dtype=np.float64).reshape(-1)
+        if p.size != 4**n_qubits:
+            raise ValueError(f"need 4^{n_qubits} probabilities / 需要 4^n 個機率")
         if np.any(p < -1e-12) or abs(p.sum() - 1.0) > 1e-9:
             raise ValueError("probabilities must be ≥ 0 and sum to 1 / 機率須非負且總和為 1")
         p = np.clip(p, 0.0, None)
-        p = p / p.sum()
-        object.__setattr__(self, "probs", p)
-        object.__setattr__(self, "_cdf", np.cumsum(p))
+        return cls(int(n_qubits), p / p.sum())
 
     # -- constructors ------------------------------------------------------------------------------
     @staticmethod
     def identity(n_qubits: int = 1) -> PauliChannel:
         p = np.zeros(4**n_qubits)
         p[0] = 1.0
-        return PauliChannel(n_qubits, p)
+        return PauliChannel.of(n_qubits, p)
 
     @staticmethod
     def from_errors(n_qubits: int, errors: Mapping[str, float]) -> PauliChannel:
@@ -99,11 +113,11 @@ class PauliChannel:
                 raise ValueError(f"bad Pauli string {k!r} / 不合法的 Pauli 字串")
             p[labels.index(k)] += float(v)
         p[0] = 1.0 - p[1:].sum()
-        return PauliChannel(n_qubits, p)
+        return PauliChannel.of(n_qubits, p)
 
     @staticmethod
     def from_xyz(p_x: float, p_y: float, p_z: float) -> PauliChannel:
-        return PauliChannel(1, np.array([1.0 - p_x - p_y - p_z, p_x, p_y, p_z]))
+        return PauliChannel.of(1, np.array([1.0 - p_x - p_y - p_z, p_x, p_y, p_z]))
 
     # -- properties --------------------------------------------------------------------------------
     @property
@@ -117,7 +131,7 @@ class PauliChannel:
     def marginal(self, qubit: int) -> PauliChannel:
         """單一 qubit 的邊際通道 / single-qubit marginal."""
         dg = _digits(self.n_qubits)[:, qubit]
-        return PauliChannel(1, np.bincount(dg, weights=self.probs, minlength=4))
+        return PauliChannel.of(1, np.bincount(dg, weights=self.probs, minlength=4))
 
     def eigenvalues(self) -> NDArray[np.float64]:
         """Pauli 特徵值 λ_Q = Σ_P p_P (−1)^{⟨P,Q⟩} / Pauli eigenvalues (fidelities)."""
@@ -127,7 +141,7 @@ class PauliChannel:
     @staticmethod
     def from_eigenvalues(n_qubits: int, lam: NDArray[np.float64]) -> PauliChannel:
         p = (_sign_table(n_qubits) @ np.asarray(lam, dtype=np.float64)) / 4**n_qubits
-        return PauliChannel(n_qubits, np.clip(p, 0.0, None) / max(1e-300, np.clip(p, 0.0, None).sum()))
+        return PauliChannel.of(n_qubits, np.clip(p, 0.0, None) / max(1e-300, np.clip(p, 0.0, None).sum()))
 
     # -- algebra -----------------------------------------------------------------------------------
     def then(self, other: PauliChannel) -> PauliChannel:
@@ -137,11 +151,11 @@ class PauliChannel:
         tab = _product_table(self.n_qubits)
         out = np.zeros(4**self.n_qubits)
         np.add.at(out, tab.reshape(-1), np.outer(self.probs, other.probs).reshape(-1))
-        return PauliChannel(self.n_qubits, out)
+        return PauliChannel.of(self.n_qubits, out)
 
     def tensor(self, other: PauliChannel) -> PauliChannel:
         """self ⊗ other（self 的 qubit 在前）/ tensor product (self's qubits first)."""
-        return PauliChannel(self.n_qubits + other.n_qubits, np.outer(self.probs, other.probs).reshape(-1))
+        return PauliChannel.of(self.n_qubits + other.n_qubits, np.outer(self.probs, other.probs).reshape(-1))
 
     def power(self, t: float) -> PauliChannel:
         """作用 t 次（t 可為非整數：λ_Q^t）/ applied t times (non-integer via λ_Q^t)."""
@@ -160,12 +174,12 @@ class PauliChannel:
         if self.n_qubits != 1:
             raise ValueError("single-qubit only")
         i, x, y, z = self.probs
-        return PauliChannel(1, np.array([i, z, y, x]))
+        return PauliChannel.of(1, np.array([i, z, y, x]))
 
     # -- sampling ----------------------------------------------------------------------------------
     def sample(self, rng: np.random.Generator, shots: int) -> NDArray[np.int64]:
         """抽樣 [shots, n] 的單 qubit Pauli 數字（0 = I）/ sample per-qubit Pauli digits."""
-        k = np.searchsorted(self._cdf, rng.random(shots), side="right")
+        k = np.searchsorted(np.cumsum(self.probs), rng.random(shots), side="right")
         k = np.minimum(k, 4**self.n_qubits - 1)
         out: NDArray[np.int64] = _digits(self.n_qubits)[k]
         return out

@@ -44,10 +44,12 @@ from qcsope.compiler.layout import _SOURCE_TYPES
 from qcsope.compiler.synthesis import synthesize_eo_pm, synthesize_mzi
 from qcsope.errors import CompileError, PhysicsError
 from qcsope.hardware import RealizedDevice
+from qcsope.jsontypes import JSONObject
 from qcsope.physics import NOMINAL_ENVIRONMENT, EnvironmentSample, build_component, component_params
 from qcsope.physics.base import ModeTransfer
 from qcsope.physics.electronics import FeedForwardTiming, device_feedforward
 from qcsope.physics.env_model import EnvironmentModel, with_crosstalk
+from qcsope.physics.environment import OUProcess, StaticGaussianProcess
 
 __all__ = ["FBQCInventory", "ModuleInstruments", "inventory"]
 
@@ -90,7 +92,7 @@ class FBQCInventory:
     switch: tuple[str, int] | None
     delay_lines: tuple[DelayLine, ...]
     feedforward: Mapping[str, tuple[str, str]]
-    generator_config: Mapping[str, Mapping[str, Any]] = field(default_factory=dict)
+    generator_config: Mapping[str, JSONObject] = field(default_factory=dict)
     #: 每種模組（``generators.<kind>`` 等）：每份需要的探測器數，與探測器齊全的可用份數 / per module
     #: kind: detectors each copy needs, and the copies whose prototype has all of them.
     detectors: Mapping[str, tuple[int, int]] = field(default_factory=dict)
@@ -439,7 +441,7 @@ class ModuleInstruments:
         """泵浦功率因子的標準差（無泵浦漂移時為 0）/ std of the shared pump-power factor (0 if none)."""
         for proc in self.env_model.processes:
             if proc.name == "pump_power_factor":
-                return float(getattr(proc, "std", 0.0))
+                return float(proc.std) if isinstance(proc, OUProcess | StaticGaussianProcess) else 0.0
         return 0.0
 
     def pump_env(self, factor: float) -> EnvironmentSample:
@@ -474,7 +476,7 @@ class ModuleInstruments:
                     cache_dir=self.cache_dir,
                 )
 
-            ffam = InstrumentFamily(
+            ffam = InstrumentFamily.build(
                 {"pump_power_factor": axis}, tuple(at(float(f)) for f in axis), 0.0, self._env_nominal
             )
             # 內插誤差：中央區間中點的直接萃取（§9.6）/ interpolation error from a direct extraction at the
@@ -619,7 +621,7 @@ class ModuleInstruments:
                 return EnvironmentSample.of(vals)
 
             grid = tuple(self._extract(kind, copy, a, temp_env(float(t))) for t in axis)
-            tf = InstrumentFamily({"chip_temperature": axis}, grid, 0.0, self._env_nominal)
+            tf = InstrumentFamily.build({"chip_temperature": axis}, grid, 0.0, self._env_nominal)
             k = len(axis) // 2
             mid = 0.5 * float(axis[max(k - 1, 0)] + axis[k]) if len(axis) > 1 else float(axis[0])
             err = instrument_interpolation_error(

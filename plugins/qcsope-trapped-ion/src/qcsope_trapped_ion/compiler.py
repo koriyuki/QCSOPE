@@ -27,10 +27,11 @@ from scipy.optimize import least_squares
 from qcsope.compiler.angles import Rotation
 from qcsope.compiler.dialects import ArchitecturePathGenerator, ArchitectureProgram, DialectPIR
 from qcsope.compiler.gate_model import lower_rotation_cz
-from qcsope.compiler.paths import CandidatePath, CostVector, select_path
+from qcsope.compiler.paths import ArchitectureChoice, CandidatePath, CostVector, select_path
 from qcsope.errors import CompileError
 from qcsope.frontend import LogicalIR
 from qcsope.hardware import RealizedDevice
+from qcsope.jsontypes import JSONValue
 from qcsope.physics.env_model import EnvironmentModel
 from qcsope.physics.models import physics_model
 from qcsope_trapped_ion.physics import IonSystem, Pulse, propagator
@@ -64,7 +65,7 @@ class CompileSettings:
 
 
 @dataclass(frozen=True)
-class MSCalibration:
+class MSCalibration(ArchitectureChoice):
     """MS 閘的已知模型校正 / known-model MS calibration."""
 
     pair: tuple[str, str]
@@ -295,7 +296,9 @@ def _compile(
 
     cals: list[MSCalibration] = []
     for s, (i, j) in enumerate(czs):
-        cals.append(choose(NativeOp(s, "cz", (i, j))).choice)
+        ms = choose(NativeOp(s, "cz", (i, j))).choice
+        assert isinstance(ms, MSCalibration)
+        cals.append(ms)
     # 把 MS 前後的基底變換併入旋轉段 / fold the basis changes into the rotation segments
     segs = [list(seg) for seg in g.segments]
     for s, ((i, j), cal) in enumerate(zip(czs, cals, strict=True)):
@@ -383,7 +386,7 @@ def _compile(
         diags.append(
             f"COMP-W070: 已知模型的 MS 殘餘不保真度 {worst:.2e} / known-model MS residual infidelity {worst:.2e}"
         )
-    doc = {
+    doc: dict[str, JSONValue] = {
         "schema": "qcsope.pir.trapped_ion/0.1",
         "dialect": "trapped_ion",
         "device_hash": known.device.hash(),

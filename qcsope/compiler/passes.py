@@ -12,9 +12,30 @@ from __future__ import annotations
 from abc import ABC, abstractmethod
 from collections.abc import Sequence
 from dataclasses import dataclass, field
-from typing import Any, ClassVar
+from typing import TYPE_CHECKING, Any, ClassVar
 
 from qcsope.hardware import RealizedDevice
+
+if TYPE_CHECKING:
+    from qcsope.compiler.compile import CompileOptions
+
+
+class DiagnosticLog:
+    """pass 累積的診斷訊息（只能附加；明確型別，spec §23.5 規則 2）/ diagnostics accumulated by the
+    passes (append-only, explicitly typed)."""
+
+    __slots__ = ("_items",)
+
+    def __init__(self) -> None:
+        self._items: list[str] = []
+
+    def append(self, message: str) -> None:
+        self._items.append(str(message))
+
+    @property
+    def items(self) -> tuple[str, ...]:
+        return tuple(self._items)
+
 
 __all__ = ["CompileContext", "CompilerPass", "run_passes"]
 
@@ -34,12 +55,12 @@ class CompileContext:
 
     device: RealizedDevice
     known: RealizedDevice
-    options: Any
+    options: CompileOptions
     calibration: tuple[str, ...] = ()
-    diagnostics: list[str] = field(default_factory=list)
+    diagnostics: DiagnosticLog = field(default_factory=DiagnosticLog)
 
     @classmethod
-    def create(cls, device: RealizedDevice, options: Any) -> CompileContext:
+    def create(cls, device: RealizedDevice, options: CompileOptions) -> CompileContext:
         known = device.known()
         return cls(device, known, options, tuple(known.calibration_sources))
 

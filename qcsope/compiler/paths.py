@@ -14,10 +14,12 @@ from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
 
+from qcsope.channels.primitives import PrimitiveRef
 from qcsope.errors import CompileError
 
 __all__ = [
     "ZERO_COST",
+    "ArchitectureChoice",
     "CandidatePath",
     "CostVector",
     "PathGenerator",
@@ -128,6 +130,14 @@ def combine_costs(costs: Iterable[CostVector]) -> CostVector:
     return CostVector.of(1.0 - s_i, 1.0 - s_l, 1.0 - s_f, lat, dur, res, anc, unc, log_s)
 
 
+class ArchitectureChoice(ABC):  # noqa: B024 - 只做名義型別 / a nominal type only
+    """路徑的架構專屬離散選擇的共同基底（光量子 ``PathChoice``、超導脈衝校正…；spec §10.6、§23.5 規則 2）。
+    Common base of a path's architecture-specific discrete choices (photonic ``PathChoice``,
+    superconducting pulse calibrations…), so :class:`CandidatePath` has an explicit field type."""
+
+    __slots__ = ()
+
+
 @dataclass(frozen=True, slots=True)
 class CandidatePath:
     """候選物理路徑（spec §10.6）/ candidate physical path.
@@ -141,11 +151,11 @@ class CandidatePath:
 
     id: str
     logical_op_index: int
-    primitives: tuple[Any, ...]
+    primitives: tuple[PrimitiveRef | str, ...]
     components: tuple[str, ...]
     feedforward: tuple[str, ...]
     cost: CostVector
-    choice: Any = None
+    choice: ArchitectureChoice | None = None
 
 
 class PathGenerator(ABC):

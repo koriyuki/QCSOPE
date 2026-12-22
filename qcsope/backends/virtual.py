@@ -60,6 +60,7 @@ from qcsope.compiler import compile as compile_program
 from qcsope.compiler.clifford_t import CliffordTProgram
 from qcsope.compiler.compile import COMPILER_VERSION
 from qcsope.compiler.dialects import ArchitectureProgram
+from qcsope.compiler.entry import program_logical_ir, program_options
 from qcsope.compiler.linear_optics import PostselectedProgram, compile_postselected
 from qcsope.compiler.logical_route import LogicalProgram, compile_logical
 from qcsope.compiler.mbqc import MBQCProgram, compile_mbqc
@@ -105,8 +106,7 @@ def logical_circuit_of(program: Any) -> QuantumCircuit | LogicalIR | None:
         return program
     if isinstance(program, LogicalProgram):
         return program.ir
-    ir = getattr(program, "logical_ir", None)
-    return ir if isinstance(ir, LogicalIR) else None
+    return program_logical_ir(program)
 
 
 def _reject_settings(settings: ExecutionSettings | None, where: str, supported: tuple[str, ...]) -> None:
@@ -710,7 +710,7 @@ class VirtualBackend(QuantumBackend):
         res = job.result()
         # 實際使用的編譯選項（SPEC-API-009）：已編譯程式帶自己的選項；由電路編譯時為預設值 /
         # the compile options actually used: compiled programs carry theirs; circuits use the defaults
-        opts = getattr(program, "options", None)
+        opts = program_options(program)
         if opts is None and isinstance(program, QuantumCircuit | LogicalIR):
             # T3 後端執行電路時，實際用的是後端的 QEC 選項 / a T3 backend runs circuits with its QEC options
             opts = (

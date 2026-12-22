@@ -36,6 +36,7 @@ from typing import Any
 from qcsope.frontend import QuantumCircuit
 from qcsope.hardware.registry import REGISTRY, load_plugins
 from qcsope.hardware.registry.plugins import ENTRY_POINT_GROUPS, plugin_objects
+from qcsope.jsontypes import JSONObject, JSONValue, as_list
 from qcsope.physics.base import Hamiltonian
 from qcsope.physics.environment import NOMINAL_ENVIRONMENT
 from qcsope.physics.models import (
@@ -50,24 +51,18 @@ from qcsope.provenance.vocabulary import is_effect
 __all__ = ["PluginReport", "bell_circuit", "check_plugin", "run_plugin_suite"]
 
 
-@dataclass
+@dataclass(frozen=True, slots=True)
 class PluginReport:
     """套件結果：每項檢查的失敗訊息 / suite results: failure messages per check."""
 
     architecture: str
-    failures: dict[str, list[str]] = field(default_factory=dict)
-    passed: list[str] = field(default_factory=list)
-    data: dict[str, Any] = field(default_factory=dict)
+    failures: Mapping[str, tuple[str, ...]] = field(default_factory=dict)
+    passed: tuple[str, ...] = ()
+    data: JSONObject = field(default_factory=dict)
 
     @property
     def ok(self) -> bool:
         return not any(self.failures.values())
-
-    def _record(self, check: str, errors: list[str]) -> None:
-        if errors:
-            self.failures[check] = errors
-        else:
-            self.passed.append(check)
 
     def summary(self) -> str:
         lines = [f"plugin suite for {self.architecture}: {'PASS' if self.ok else 'FAIL'}"]
@@ -193,10 +188,19 @@ def check_plugin(
 
     load_plugins()
     load_model_plugins()
-    rep = PluginReport(architecture)
-    rep._record("registered", _check_registered(architecture))
-    rep._record("specs", _check_specs(architecture))
-    rep._record("dynamics", _check_dynamics(device, architecture))
+    failures: dict[str, tuple[str, ...]] = {}
+    passed: list[str] = []
+    data: dict[str, JSONValue] = {}
+
+    def record(check: str, errors: list[str]) -> None:
+        if errors:
+            failures[check] = tuple(errors)
+        else:
+            passed.append(check)
+
+    record("registered", _check_registered(architecture))
+    record("specs", _check_specs(architecture))
+    record("dynamics", _check_dynamics(device, architecture))
     qc = circuit if circuit is not None else bell_circuit()
     pir_errs: list[str] = []
     prob_errs: list[str] = []
@@ -221,14 +225,14 @@ def check_plugin(
             from qcsope.compiler.dialects import ArchitectureProgram
 
             paths = prog.plan.get("paths") if isinstance(prog, ArchitectureProgram) else None
-            if not paths or not all(isinstance(p, Mapping) and p.get("path") for p in paths):
+            if not paths or not all(isinstance(p, Mapping) and p.get("path") for p in as_list(paths)):
                 pir_errs.append(f"{preset}: plan['paths'] does not record the chosen candidate paths (§10.6)")
             probs = dict(vb.exact(prog))
         except Exception as exc:
             pir_errs.append(f"{preset}: {type(exc).__name__}: {exc}")
             continue
-        rep.data[f"{preset}.probabilities"] = probs
-        rep.data[f"{preset}.pir_sha256"] = prog.physical_ir.sha256()
+        data[f"{preset}.probabilities"] = probs
+        data[f"{preset}.pir_sha256"] = prog.physical_ir.sha256()
         total = sum(probs.values())
         if any(v < -1e-12 for v in probs.values()) or not math.isclose(total, 1.0, abs_tol=1e-9):
             prob_errs.append(f"{preset}: probabilities sum to {total!r} or are negative")
@@ -237,11 +241,11 @@ def check_plugin(
             ideal_errs.append(f"L0 Bell not ideal: P00+P11={both:.6f}, |P00−P11|={diff:.2e}")
         if preset == "literature_2026" and both >= 1.0 - 1e-12:
             imperfect_errs.append("the realistic preset gives a perfect Bell state")
-    rep._record("pir", pir_errs)
-    rep._record("probabilities", prob_errs)
-    rep._record("ideal", ideal_errs)
-    rep._record("imperfect", imperfect_errs)
-    return rep
+    record("pir", pir_errs)
+    record("probabilities", prob_errs)
+    record("ideal", ideal_errs)
+    record("imperfect", imperfect_errs)
+    return PluginReport(architecture, failures, tuple(passed), data)
 
 
 def run_plugin_suite(architecture: str, device: str | Path, **kwargs: Any) -> PluginReport:

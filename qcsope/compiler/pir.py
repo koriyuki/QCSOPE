@@ -17,12 +17,16 @@ from dataclasses import dataclass, field
 from functools import cache
 from importlib.resources import files
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import jsonschema
 
 from qcsope.errors import BackendError, PIRError
 from qcsope.hardware import Device
+from qcsope.jsontypes import JSONObject, JSONValue
+
+if TYPE_CHECKING:
+    from qcsope.compiler.mbqc import MBQCProgram
 
 __all__ = [
     "ASSEMBLY_HERALD",
@@ -139,13 +143,13 @@ class PhysicalIR:
     instructions: tuple[Instruction, ...]
     logical_bits: tuple[LogicalBit, ...]
     heralds: tuple[str, ...] = ()
-    metadata: dict[str, str | float | int | bool | None] = field(default_factory=dict)
-    feedforward: tuple[dict[str, Any], ...] = ()
+    metadata: Mapping[str, JSONValue] = field(default_factory=dict)
+    feedforward: tuple[JSONObject, ...] = ()
     #: 記憶體內的實體佈線（FBQC：編譯出的 ``MBQCProgram``），只給模擬實驗室用來重建 PIR 設定所隱含的
     #: 光路；不序列化、不參與比較。The in-memory physical wiring the PIR's settings imply (FBQC: the
     #: compiled ``MBQCProgram``), used only by simulated labs to rebuild the network; never serialized
     #: and not compared.
-    layout: Any = field(default=None, compare=False, repr=False)
+    layout: MBQCProgram | None = field(default=None, compare=False, repr=False)
 
     # -- serialization -------------------------------------------------------------------------
     def to_json(self, path: str | Path | None = None) -> dict[str, Any]:

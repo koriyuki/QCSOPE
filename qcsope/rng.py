@@ -38,6 +38,16 @@ def make_generator(seed: int, spawn_key: tuple[int, ...] = ()) -> np.random.Gene
     return np.random.Generator(np.random.PCG64(np.random.SeedSequence(seed, spawn_key=spawn_key)))
 
 
+class _SpawnCounter:
+    """已衍生的子串流數（可變計數器；明確型別，spec §23.5 規則 2）/ number of spawned children (a mutable
+    counter, explicitly typed)."""
+
+    __slots__ = ("n",)
+
+    def __init__(self) -> None:
+        self.n = 0
+
+
 @dataclass(frozen=True, slots=True)
 class RandomStreams:
     """一個可序列化、可衍生子串流的亂數節點。
@@ -50,7 +60,7 @@ class RandomStreams:
 
     seed: int
     spawn_key: tuple[int, ...] = ()
-    _n_children: list[int] = field(default_factory=lambda: [0], repr=False, compare=False)
+    _spawned: _SpawnCounter = field(default_factory=lambda: _SpawnCounter(), repr=False, compare=False)
 
     def __post_init__(self) -> None:
         if self.seed < 0:
@@ -73,13 +83,13 @@ class RandomStreams:
         Spawn n new, mutually independent child streams (successive calls never repeat)."""
         if n < 0:
             raise ValueError("n must be non-negative / n 必須為非負整數")
-        start = self._n_children[0]
-        self._n_children[0] = start + n
+        start = self._spawned.n
+        self._spawned.n = start + n
         return tuple(self.child(start + i) for i in range(n))
 
     def to_json(self) -> dict[str, object]:
         """序列化為 JSON 物件（寫入 run manifest）/ Serialize for the run manifest."""
-        return {"seed": self.seed, "spawn_key": list(self.spawn_key), "n_children": self._n_children[0]}
+        return {"seed": self.seed, "spawn_key": list(self.spawn_key), "n_children": self._spawned.n}
 
     @staticmethod
     def from_json(obj: dict[str, object]) -> RandomStreams:
@@ -90,5 +100,5 @@ class RandomStreams:
         if not isinstance(seed, int) or not isinstance(key, list) or not isinstance(n_children, int):
             raise ValueError("malformed RandomStreams JSON / RandomStreams JSON 格式錯誤")
         rs = RandomStreams(seed, tuple(int(k) for k in key))
-        rs._n_children[0] = n_children
+        rs._spawned.n = n_children
         return rs
