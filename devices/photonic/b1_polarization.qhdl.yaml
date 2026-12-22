@@ -28,7 +28,7 @@ components:
       pump_power: {value: 10, unit: mW}
       crystal: ppktp
       crystal_length: {value: 10, unit: mm}
-      poling_period: {value: 10.0, unit: um}   # [verify]
+      poling_period: {value: 10.121, unit: um} # [verify] QPM at 30 °C with Kato 2002 KTP Sellmeier (Λ = 2π/Δk)
       phase_matching: type_ii
       apodization: none
       filter_bandwidth: {value: 100, unit: GHz}

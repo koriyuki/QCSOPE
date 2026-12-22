@@ -77,7 +77,7 @@ from qcsope.physics.literature import literature_manifest_fields
 from qcsope.physics.models import validity_manifest_fields
 from qcsope.provenance.manifest import run_manifest
 from qcsope.provenance.version import qcsope_version
-from qcsope.results import B1_LABEL_EN, B1_LABEL_ZH, Result
+from qcsope.results import B1_LABEL_EN, B1_LABEL_ZH, Result, platform_label_for
 from qcsope.results.decode import decode_events
 from qcsope.results.result import RunOrigin
 from qcsope.rng import make_generator
@@ -128,6 +128,7 @@ def _reject_settings(settings: ExecutionSettings | None, where: str, supported: 
         "max_photons": settings.max_photons != d.max_photons,
         "max_source_occupation": settings.max_source_occupation is not None,
         "spectral_bins": settings.spectral_bins != d.spectral_bins,
+        "ideal_fusion": settings.ideal_fusion,
     }
     bad = [name for name, set_ in given.items() if set_ and name not in supported]
     if bad:
@@ -137,6 +138,37 @@ def _reject_settings(settings: ExecutionSettings | None, where: str, supported: 
             f"{where} execution does not support ExecutionSettings.{', '.join(bad)} "
             f"(supported: {', '.join(supported)})",
         )
+
+
+def device_capabilities(
+    model: RealizedDevice, platform: str, tiers: tuple[str, ...] | None = None
+) -> BackendCapabilities:
+    """裝置的能力（VirtualBackend 與 RealBackend 共用）：qubit 數取自架構的 PIR dialect（plug-in）或
+    光量子裝置的 ``gate_model.qubits``；``tiers`` 未給時依裝置推得的模擬層級。
+    The device's capabilities, shared by VirtualBackend and RealBackend: the qubit count comes from the
+    architecture's PIR dialect (plug-ins) or the photonic ``gate_model.qubits``; ``tiers`` defaults to
+    the simulation tiers the device supports."""
+    arch = architecture_of(model)
+    raw = model.device.raw
+    if arch != "photonic":
+        from qcsope.compiler.dialects import pir_dialect
+
+        d = pir_dialect(arch)
+        n = d.n_qubits(model) if d.n_qubits is not None else 0
+        return BackendCapabilities(n, d.encoding, tiers or ("T0",), platform, (), arch)
+    enc = (raw.get("device") or {}).get("encoding") or {}
+    notes = (f"{B1_LABEL_ZH} / {B1_LABEL_EN}",) if platform == "B1" else ()
+    fbqc = isinstance(raw.get("fbqc"), Mapping)
+    gm = raw.get("gate_model")
+    n_q = len(gm.get("qubits") or []) if isinstance(gm, Mapping) else 1
+    return BackendCapabilities(
+        max(n_q, 1),
+        str(enc.get("primary", "")),
+        tiers or (("T0", "T1", "T3") if fbqc else ("T0",)),
+        platform,
+        notes,
+        "photonic",
+    )
 
 
 class VirtualBackend(QuantumBackend):
@@ -292,21 +324,7 @@ class VirtualBackend(QuantumBackend):
 
     @property
     def capabilities(self) -> BackendCapabilities:
-        if self.architecture != "photonic":
-            from qcsope.compiler.dialects import pir_dialect
-
-            d = pir_dialect(self.architecture)
-            n = d.n_qubits(self.model) if d.n_qubits is not None else 0
-            return BackendCapabilities(n, d.encoding, ("T0",), self.platform, (), self.architecture)
-        enc = (self.device.raw.get("device") or {}).get("encoding") or {}
-        notes = (f"{B1_LABEL_ZH} / {B1_LABEL_EN}",) if self.platform == "B1" else ()
-        fbqc = isinstance(self.device.raw.get("fbqc"), Mapping)
-        tiers = ("T0", "T1", "T3") if fbqc else ("T0",)
-        gm = self.device.raw.get("gate_model")
-        n_q = len(gm.get("qubits") or []) if isinstance(gm, Mapping) else 1
-        return BackendCapabilities(
-            max(n_q, 1), str(enc.get("primary", "")), tiers, self.platform, notes, "photonic"
-        )
+        return device_capabilities(self.model, self.platform)
 
     # -- QEC / T3 (CP12) ----------------------------------------------------------------------------
     def logical_error_model(
@@ -468,48 +486,27 @@ class VirtualBackend(QuantumBackend):
         settings: ExecutionSettings | None = None,
     ) -> Job:
         run_seed = self.seed if seed is None else int(seed)
-        mode = self.sampling_mode(prog, shots)
-        if settings is None:
-            # 區塊串流；超過 checkpoint_every_s 時寫入可續跑的 bundle（spec §12.2，SPEC-ENG-016）/ chunk
-            # streams; a resumable bundle is written once the run outlasts checkpoint_every_s
-            from qcsope.backends.longrun import run_checkpointed
+        if settings is not None:
+            # ExecutionSettings 必須作用在 T1 上，不可靜默丟棄（SPEC-EXP-004）/ the settings must act
+            # on T1, never be dropped silently (SPEC-EXP-004)
+            unsupported = []
+            if settings.fidelity:
+                unsupported.append("fidelity")
+            if settings.max_source_occupation is not None:
+                unsupported.append("max_source_occupation")
+            if unsupported:
+                raise BackendError(
+                    "BACK-E003",
+                    f"FBQC（T1）路線不支援 ExecutionSettings 的 {', '.join(unsupported)}（只用於 T0 Fock 模擬）",
+                    f"the FBQC (T1) route does not support ExecutionSettings.{', '.join(unsupported)} "
+                    "(T0 Fock simulation only)",
+                )
+        # 區塊串流；超過 checkpoint_every_s 時寫入可續跑的 bundle，settings 也記在 job.json 中（spec §12.2，
+        # SPEC-ENG-016）/ chunk streams; a resumable bundle is written once the run outlasts
+        # checkpoint_every_s, with the settings recorded in job.json
+        from qcsope.backends.longrun import run_checkpointed
 
-            return Job(run_checkpointed(self, prog, shots, run_seed, t0))
-        # ExecutionSettings 必須作用在 T1 上，不可靜默丟棄（SPEC-EXP-004）/ the settings must act on
-        # T1, never be dropped silently (SPEC-EXP-004)
-        from qcsope.backends.fbqc import executable_pattern
-        from qcsope.compiler.modules import ModuleInstruments
-
-        unsupported = []
-        if settings.fidelity:
-            unsupported.append("fidelity")
-        if settings.max_source_occupation is not None:
-            unsupported.append("max_source_occupation")
-        if unsupported:
-            raise BackendError(
-                "BACK-E003",
-                f"FBQC（T1）路線不支援 ExecutionSettings 的 {', '.join(unsupported)}（只用於 T0 Fock 模擬）",
-                f"the FBQC (T1) route does not support ExecutionSettings.{', '.join(unsupported)} "
-                "(T0 Fock simulation only)",
-            )
-        rd = self.realized
-        mi = (
-            ModuleInstruments(rd, known=self.model, overrides=settings.overrides, cache_dir=self.cache_dir)
-            if settings.overrides
-            else self.module_instruments()
-        )
-        exe, _ = executable_pattern(prog, rd, mi, environment=settings.environment)
-        # 與不帶 settings 的 run() 相同的區塊串流 / the chunk streams of run() without settings
-        from qcsope.backends.longrun import run_chunked
-
-        res = run_chunked(exe, int(shots), run_seed, mode)
-        out = self.mbqc_result(prog, res, run_seed, shots, mode, t0, mi)
-        man = dict(out.manifest)
-        man["execution_settings"] = {
-            "overrides": {c: dict(v) for c, v in settings.overrides.items()},
-            "fixed_environment": settings.environment is not None,
-        }
-        return Job(dataclasses.replace(out, manifest=man))
+        return Job(run_checkpointed(self, prog, shots, run_seed, t0, settings=settings))
 
     def mbqc_result(
         self, prog: MBQCProgram, res: Any, run_seed: int, shots: int, mode: str, t0: float, mods: Any = None
@@ -530,6 +527,7 @@ class VirtualBackend(QuantumBackend):
             "tier": "T1",
             "route": "fbqc",
             "abstraction_level": "physical",
+            "platform_label": platform_label_for(self.platform),
             "device_platform": self.platform,
             "seed": run_seed,
             "shots": int(shots),
@@ -655,10 +653,15 @@ class VirtualBackend(QuantumBackend):
                 )
             return exact_architecture(arch, self.realized)
         prog = self._program(program)
+        _reject_settings(
+            settings, "T0", ("overrides", "fidelity", "environment", "max_photons", "max_source_occupation",
+                             "spectral_bins"),
+        )  # fmt: skip
         phys = self.physics(prog, settings, env)
         pir = prog.physical_ir
-        lbits = pir.rail_bits()
-        return exact_outcomes(phys, lbits, pir.heralds, prog.logical_ir.n_clbits)
+        recs = pir.frame_records()
+        lbits = pir.rail_bits() if recs is None else []
+        return exact_outcomes(phys, lbits, pir.heralds, prog.logical_ir.n_clbits, measurements=recs)
 
     def extract_measurement(
         self,
@@ -829,11 +832,17 @@ class VirtualBackend(QuantumBackend):
                 f"shots must be a positive integer (got {shots!r})",
             )
         if isinstance(program, LogicalProgram):
-            return self._run_t3(program.ir, int(shots), seed, program.qec)
+            # settings 不得靜默丟棄（T3 支援 overrides）/ settings are never dropped silently
+            return self._run_t3(program.ir, int(shots), seed, program.qec, settings=settings)
         t0 = time.perf_counter()
         if isinstance(program, MBQCProgram):
             return self._run_mbqc(program, int(shots), seed, t0, settings)
         opts = settings or ExecutionSettings(env_batches=self.env_batches)
+        # fusion 的反事實只存在於 FBQC（T1）路線 / the fusion counterfactual exists on the FBQC route only
+        _reject_settings(
+            opts, "T0", ("overrides", "fidelity", "environment", "max_photons", "max_source_occupation",
+                         "spectral_bins"),
+        )  # fmt: skip
         extra: dict[str, Any] = {}
         traced: CompiledProgram | PostselectedProgram | None = None
         if isinstance(program, PhysicalIR):
@@ -866,8 +875,9 @@ class VirtualBackend(QuantumBackend):
         run_seed = self.seed if seed is None else int(seed)
         period = shot_period(pir)
         events, trunc, effects, n_env = simulate_events(rd, pir, int(shots), run_seed, opts, self.workers)
-        lbits = pir.rail_bits()
-        decoded = decode_events(events, lbits, pir.heralds, pir.windows(), n_clbits)
+        recs = pir.frame_records()
+        lbits = pir.rail_bits() if recs is None else []
+        decoded = decode_events(events, lbits, pir.heralds, pir.windows(), n_clbits, measurements=recs)
         manifest = {
             **rd.manifest_fields(),
             **_validity_fields(rd, pir),
@@ -876,7 +886,7 @@ class VirtualBackend(QuantumBackend):
             "tier": self.tier,
             "abstraction_level": "physical",
             "device_platform": self.platform,
-            "platform_label": f"{B1_LABEL_ZH} / {B1_LABEL_EN}" if self.platform == "B1" else None,
+            "platform_label": platform_label_for(self.platform),
             "seed": run_seed,
             "shots": int(shots),
             "shot_period_s": period,

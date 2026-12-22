@@ -409,6 +409,35 @@ _LAZY_ENV = _LazyEnv()
 
 
 # ------------------------------------------------------------------------------------- engine
+#: CP-TNI／TP 檢查的容差（萃取與內插的數值誤差遠小於此）/ tolerance of the CP-TNI / TP check
+INSTRUMENT_TOL = 1e-6
+
+
+def _check_instrument(labels: Sequence[str], stack: ComplexArray) -> None:
+    """spec §9.2：每個結果 CP-TNI（effect Σ K†K ≤ I）、所有結果總和 TP（= I），否則 SIM-E004。CP 由 Kraus
+    形式保證。Each outcome CP-TNI and the whole instrument TP, else SIM-E004 (CP holds by the Kraus form).
+    """
+    d_in = stack.shape[2]
+    eye = np.eye(d_in)
+    total = np.einsum("rji,rjk->ik", stack.conj(), stack)
+    tp_err = float(np.max(np.abs(total - eye))) if stack.size else 1.0
+    worst, worst_label = 0.0, ""
+    for label in dict.fromkeys(labels):
+        sel = stack[[i for i, x in enumerate(labels) if x == label]]
+        eff = np.einsum("rji,rjk->ik", sel.conj(), sel)
+        top = float(np.linalg.eigvalsh(0.5 * (eff + eff.conj().T))[-1])
+        if top > worst:
+            worst, worst_label = top, label
+    if tp_err > INSTRUMENT_TOL or worst > 1.0 + INSTRUMENT_TOL:
+        raise SimulationError(
+            "SIM-E004",
+            f"instrument 違反 CP-TNI／TP（TP 誤差 {tp_err:.3g}，結果 {worst_label!r} 的 effect 最大特徵值 "
+            f"{worst:.6g}）",
+            f"the instrument violates CP-TNI/TP (TP error {tp_err:.3g}, outcome {worst_label!r} effect max "
+            f"eigenvalue {worst:.6g})",
+        )
+
+
 class T1Engine:
     """T1 軌跡引擎 / T1 trajectory engine.
 
@@ -522,6 +551,7 @@ class T1Engine:
                 labels.append(label)
                 mats.append(kr)
         stack = np.array(mats, dtype=np.complex128)
+        _check_instrument(labels, stack)
         if len(self._stack) > 4096:
             self._stack.clear()
         self._stack[id(instr)] = (instr, labels, stack)

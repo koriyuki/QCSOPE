@@ -154,3 +154,127 @@ def test_spec_exp_001_ideal_fusion_needs_conditioning() -> None:
 
     with pytest.raises(ValueError, match="ideal_fusion"):
         T1Engine().run_pattern(None, 1, ideal_fusion=True)  # type: ignore[arg-type]
+
+
+def test_spec_exp_001_result_noise_budget_on_fbqc_includes_fusion_failure() -> None:
+    """``noise_budget()`` 在 FBQC 路線上納入 ``fusion_failure``（``ideal_fusion`` 反事實），不再排除。
+    ``noise_budget()`` on the FBQC route includes ``fusion_failure`` (the ``ideal_fusion``
+    counterfactual) instead of excluding it."""
+    vb = p2_backend("literature_2026", seed=3)
+    prog = vb.compile(grover(2, "11"), CompileOptions(multiplexing=64))
+    nb = noise_budget(vb, prog, _accepted, shots=200, groups=["fusion_failure", "detector_efficiency"])
+    assert "fusion_failure" not in nb.excluded
+    assert set(nb.contributions) == {"fusion_failure", "detector_efficiency"}
+    # 固有失敗當作成功 → 接受率上升（Δ = metric(g 理想) − metric(完整) > 0）/ failures counted as
+    # successes raise the accepted fraction
+    assert nb.contributions["fusion_failure"].value > 0
+    assert nb.total.value < nb.ideal.value
+
+
+@pytest.mark.parametrize("method", ["inclusion", "sensitivity"])
+def test_spec_exp_001_fbqc_budget_inclusion_and_sensitivity(method: str) -> None:
+    vb = p2_backend("literature_2026", seed=3)
+    opts = CompileOptions(multiplexing=64)
+    kw = {"params": ("qd_single_photon_source.pure_dephasing_rate_0K",)} if method == "sensitivity" else {}
+    nb = fbqc_noise_budget(
+        vb,
+        grover(2, "11"),
+        300,
+        groups=("distinguishability", "phase_error"),
+        options=opts,
+        method=method,
+        **kw,
+    )
+    assert nb.method == method
+    if method == "inclusion":
+        assert set(nb.contributions) == {"distinguishability", "phase_error"}
+        assert nb.ideal.value == pytest.approx(1.0, abs=1e-9)
+        # 從全理想出發只開 g：只會變差 / starting ideal and enabling only g only makes it worse
+        for g, e in nb.contributions.items():
+            assert e.value > -3 * e.std_error, (g, e)
+    else:
+        d = nb.contributions["qd_single_photon_source.pure_dephasing_rate_0K"]
+        assert d.method == "central_difference"
+        assert d.value < 0  # 更多純去相位 → 更低的成功率 / more dephasing → lower success
+
+
+def test_spec_exp_001_new_rules_spdc_phonon_frequency() -> None:
+    """SPDC 的 source_multiphoton 以每埠光子上限理想化；distinguishability 含 phonon.alpha 與中心頻率差。
+    SPDC source_multiphoton is idealized by the occupation cap; distinguishability covers phonon.alpha
+    and the centre-frequency offset."""
+    from pathlib import Path
+
+    from fbqc_helpers import bell
+
+    from qcsope.analysis import ideal_settings
+    from qcsope.analysis.comparison import postselected_exact
+    from qcsope.backends import VirtualBackend
+
+    root = Path(__file__).resolve().parents[2]
+    be = VirtualBackend(
+        root / "devices/photonic/p1_postselected_cz_spdc.qhdl.yaml",
+        preset="literature_2026",
+        tier="T0",
+        fabrication="known",
+    )
+    rd = be.realized
+    assert "source_multiphoton" not in excluded_groups(rd)
+    st = ideal_settings(rd, ["source_multiphoton"])
+    assert st.max_source_occupation == 1
+    prog = be.compile(bell())
+    full = postselected_exact(be, prog)
+    ideal = postselected_exact(be, prog, st)
+    good = lambda r: r.distribution.get("00", 0.0) + r.distribution.get("11", 0.0)  # noqa: E731
+    assert good(ideal) > good(full)  # 多對事件降低 Bell 保真度 / multi-pair events lower the fidelity
+    qd = p2_backend("literature_2026", seed=3).realized
+    ov = group_overrides(qd, "distinguishability")
+    assert ov["qd_gen"]["phonon.alpha"] == 0.0
+    assert ov["qd_gen"]["center_frequency_offset"] == 0.0
+
+
+def test_spec_exp_001_ideal_fusion_refused_off_fbqc() -> None:
+    from qcsope.backends import ExecutionSettings
+    from qcsope.errors import BackendError
+
+    b = backend("p1", seed=3)
+    with pytest.raises(BackendError, match="ideal_fusion"):
+        b.run(h_circuit(), 10, settings=ExecutionSettings(ideal_fusion=True))
+
+
+@pytest.mark.platform_p1
+def test_spec_exp_001_show_opens_dashboard_noise_page(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: object
+) -> None:
+    """``res.noise_budget().show()`` 開啟儀表板的 Noise 頁（spec §19.1）：寫入 bundle、啟動本機伺服器、
+    開瀏覽器；伺服器回傳同一份 noise budget。
+    ``show()`` opens the dashboard's Noise page: bundle written, local server started, browser opened;
+    the server returns the same noise budget."""
+    import json
+    import urllib.request
+    import webbrowser
+    from urllib.parse import parse_qs, urlparse
+
+    pytest.importorskip("fastapi")
+    pytest.importorskip("uvicorn")
+    opened: list[str] = []
+    monkeypatch.setattr(webbrowser, "open", lambda url: opened.append(url) or True)
+    monkeypatch.setenv("QCSOPE_DASHBOARD", "on")
+    monkeypatch.setenv("QCSOPE_RUNS_DIR", str(tmp_path))
+    b = backend("p1", seed=3)
+    res = b.run(h_circuit(), 300, seed=1).result()
+    nb = res.noise_budget(shots=None, groups=["detector_efficiency"])
+    text = nb.show()
+    assert len(opened) == 1
+    url = urlparse(opened[0])
+    assert url.fragment == "noise"
+    run = parse_qs(url.query)["run"][0]
+    assert text.startswith(nb.summary())
+    assert opened[0] in text
+    with urllib.request.urlopen(f"{url.scheme}://{url.netloc}/api/runs/{run}/noise_budget") as r:
+        doc = json.loads(r.read())
+    assert doc["metric"] == nb.metric
+    assert doc["contributions"].keys() == nb.to_json()["contributions"].keys()
+    # 關閉時只回傳文字 / off: text only
+    monkeypatch.setenv("QCSOPE_DASHBOARD", "off")
+    assert nb.show() == nb.summary()
+    assert len(opened) == 1

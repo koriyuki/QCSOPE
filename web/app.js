@@ -1,5 +1,5 @@
 // QCSOPE 儀表板 v2（原生 ES modules，無建置步驟）/ dashboard v2 (native ES modules, no build step).
-import { $, RUNS, getDoc, getJSON, layout, plot, empty, fmt, cards, css, esc } from "./core.js";
+import { $, RUNS, platformBanner, getDoc, getJSON, layout, plot, empty, fmt, cards, css, esc } from "./core.js";
 import { renderRun, renderWhatIf } from "./run.js";
 import { renderDevice, renderQEC, renderExperiments, renderCalibration, renderProvenance, renderTwin, DEVICES, SETUP } from "./pages2.js";
 
@@ -134,11 +134,9 @@ async function show() {
   delete document.body.dataset.ready;
   const needsRun = !["device", "experiments"].includes(page);
   if (!run && needsRun) { status.textContent = "runs/ 中沒有 run bundle / no run bundles in runs/"; return; }
-  // B1 驗證平台的結果在每一頁都標示（spec §5.3.1）/ B1 results are labelled on every page
-  const label = needsRun && run ? (RUNS.get(run) || {}).platform_label : null;
-  const banner = $("#platform-label");
-  banner.hidden = !label;
-  banner.textContent = label ? `⚠ ${label}（B1）` : "";
+  // B1 驗證平台的結果在每一頁都標示（spec §5.3.1）；裝置頁依所選裝置在 renderDevice 中設定
+  // B1 results are labelled on every page; the device page sets it from the selected device
+  platformBanner(run ? (RUNS.get(run) || {}).platform_label : null);
   status.textContent = "載入中 / loading…";
   await PAGES[page](encodeURIComponent(run || ""));
   status.textContent = "";

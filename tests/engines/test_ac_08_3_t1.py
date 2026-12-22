@@ -153,7 +153,10 @@ def test_ac_08_3_pattern_aborts_on_erasure() -> None:
     def meas(_module: str, _angle: float, _env: Any, _copy: int) -> Instr:
         return z
 
-    fuse_erase = Instr({"erased": (np.ones((1, 4), dtype=np.complex128) / 2,)}, frozenset({"erased"}))
+    # 完全 erasure 的 TP instrument（Σ K†K = I，SIM-E004 檢查）/ a TP total-erasure instrument
+    fuse_erase = Instr(
+        {"erased": tuple(np.eye(4, dtype=np.complex128)[i : i + 1] for i in range(4))}, frozenset({"erased"})
+    )
     steps = (
         PrepStep((0, 1), "bell", 1.0, (0.0, 0.0)),
         MeasStep(0, "mz", "Z", 0.0, (), (), 0, "m0", 0, 0),
@@ -280,3 +283,27 @@ def test_ac_08_3_purification_cache_checks_identity() -> None:
     eng._purif[id(one)] = (zero, w, v)
     eng.prepare((0,), one)
     assert abs(eng.state.psi[1]) == pytest.approx(1.0)
+
+
+def test_spec_eng_014_apply_instrument_checks_cp_tni_and_tp() -> None:
+    """SPEC-ENG-014（spec §9.2）：T1 作用 instrument 前檢查每個結果 CP-TNI 與整體 TP，違反時 SIM-E004。
+    T1 checks per-outcome CP-TNI and whole-instrument TP before applying, else SIM-E004."""
+    good = _random_povm(np.random.default_rng(4), 3)
+    eng = T1Engine(rng=np.random.default_rng(0))
+    zero = Prep(1.0, 0.0, np.diag([1.0, 0.0]).astype(np.complex128))
+    assert eng.prepare((0,), zero) == 1
+    eng.apply_instrument((0,), good)  # TP：通過 / passes
+    # 不 TP（總和 0.9 I）/ not TP
+    lossy = Instr({k: tuple(m * math.sqrt(0.9) for m in v) for k, v in good.outcomes.items()})
+    # 單一結果的 effect 超過 I / one outcome's effect exceeds I
+    big = Instr(
+        {
+            "a": (np.array([[1.2, 0.0]], dtype=np.complex128),),
+            "b": (np.array([[0.0, 1.0]], dtype=np.complex128),),
+        }
+    )
+    for bad in (lossy, big):
+        e = T1Engine(rng=np.random.default_rng(0))
+        e.prepare((0,), zero)
+        with pytest.raises(SimulationError, match="SIM-E004"):
+            e.apply_instrument((0,), bad)

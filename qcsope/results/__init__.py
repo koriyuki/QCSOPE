@@ -18,6 +18,7 @@ from qcsope.results.result import (
     ModelUncertainty,
     Result,
     classical_fidelity,
+    platform_label_for,
     total_variation,
     wilson_interval,
 )
@@ -38,6 +39,7 @@ __all__ = [
     "classical_fidelity",
     "classify_clicks",
     "decode_events",
+    "platform_label_for",
     "total_variation",
     "wilson_interval",
 ]

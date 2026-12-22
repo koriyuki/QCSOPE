@@ -31,6 +31,13 @@ __all__ = ["NoiseFn", "T3Engine", "T3Run"]
 
 _SINGLE = {"h", "x", "y", "z", "s", "sdg", "t", "tdg", "rx", "ry", "rz", "u"}
 _BEFORE = {"measure", "reset"}
+#: Pauli 數字 0..3 的 2×2 矩陣，與 :meth:`T3Engine._pauli` 相同（Y 取 Z·X，忽略整體相位）/ the 2×2
+#: matrices of Pauli digits 0..3, as :meth:`T3Engine._pauli` applies them (Y as Z·X, phase ignored)
+_PAULI_M = np.array(
+    [[[1, 0], [0, 1]], [[0, 1], [1, 0]], [[0, 1], [-1, 0]], [[1, 0], [0, -1]]], dtype=np.complex128
+)
+#: 合併單 qubit 區段時每塊的 [元素 × shot] 上限（記憶體界限）/ cap on [items × shots] per folded block
+_FOLD_BLOCK = 1 << 18
 #: 2-qubit 閘的 4×4 矩陣，基底 |b_q0 b_q1⟩（q0 為 qubits[0]，高位）/ 4×4 matrices in the basis
 #: |b_q0 b_q1⟩ with q0 = qubits[0] the high bit
 _TWO_QUBIT: dict[str, NDArray[np.complex128]] = {
@@ -144,6 +151,90 @@ class T3Engine:
         bits: np.ndarray = b
         return bits
 
+    @staticmethod
+    def _product(a: NDArray[np.complex128]) -> NDArray[np.complex128]:
+        """[L, S, 2, 2] 依序相乘（後者在左）成 [S, 2, 2]；對分歸約 / ordered product, later on the left."""
+        while a.shape[0] > 1:
+            if a.shape[0] % 2:
+                a = np.concatenate([a, np.broadcast_to(np.eye(2, dtype=np.complex128), (1, *a.shape[1:]))])
+            a = np.matmul(a[1::2], a[0::2])
+        out: NDArray[np.complex128] = a[0]
+        return out
+
+    def _apply_per_shot(
+        self, psi: NDArray[np.complex128], q: int, m: NDArray[np.complex128], hit: NDArray[np.bool_],
+        ideal: NDArray[np.complex128],
+    ) -> NDArray[np.complex128]:  # fmt: skip
+        """沒抽到錯誤的 shot 共用同一個矩陣，經 ``sv_apply_1q`` kernel；其餘逐 shot 套用 / shots without
+        errors share one matrix (via the ``sv_apply_1q`` kernel); the rest get their own."""
+        clean = ~hit
+        if clean.all():
+            return self._apply_1q(psi, q, ideal)
+        if clean.any():
+            psi[clean] = self._apply_1q(psi[clean], q, ideal)
+        sub = np.moveaxis(psi[hit], q + 1, 1)
+        shape = sub.shape
+        sub = np.einsum("sab,sbr->sar", m[hit], sub.reshape(shape[0], 2, -1)).reshape(shape)
+        psi[hit] = np.moveaxis(sub, 1, q + 1)
+        return psi
+
+    def _fold_single(
+        self, psi: NDArray[np.complex128], ops: Sequence[tuple[int, LogicalOp]], noise: NoiseFn | None,
+        events: NDArray[np.int64],
+    ) -> NDArray[np.complex128]:  # fmt: skip
+        """一段連續單 qubit 閘（錯誤通道皆為單 qubit）：每個 qubit 的閘與抽到的 Pauli 依序乘成每 shot 一個
+        2×2 矩陣再套用。Pauli 錯誤與其他 qubit 上的操作可交換，所以每個 qubit 內保序即與逐門模擬相同；亂數
+        依原本逐通道的順序一次抽出（``random((C, S))`` 與 C 次 ``random(S)`` 逐值相同）/ a run of
+        single-qubit gates whose channels are all single-qubit: per qubit, gates and sampled Paulis are
+        multiplied into one 2×2 matrix per shot. Paulis commute with ops on other qubits, so keeping each
+        qubit's order equals gate-by-gate simulation; the uniforms are drawn in the per-channel order
+        (``random((C, S))`` equals C calls of ``random(S)``)."""
+        s = psi.shape[0]
+        # 每個 qubit 的序列：(是否為通道, 閘表或通道索引) / per qubit: (is channel, gate-table or channel index)
+        items: dict[int, tuple[list[bool], list[int]]] = {}
+        table: dict[tuple[str, tuple[float, ...]], int] = {}
+        mats: list[NDArray[np.complex128]] = []
+        probs: list[NDArray[np.float64]] = []
+        for i, op in ops:
+            key = (op.name, tuple(op.params))
+            g = table.get(key)
+            if g is None:
+                g = table[key] = len(mats)
+                mats.append(gate_matrix(*key))
+            kinds, idx = items.setdefault(op.qubits[0], ([], []))
+            kinds.append(False)
+            idx.append(g)
+            for qs, ch in noise(i, op) if noise is not None else ():
+                if ch.error_probability <= 0.0:
+                    continue
+                kinds, idx = items.setdefault(qs[0], ([], []))
+                kinds.append(True)
+                idx.append(len(probs))
+                probs.append(ch.probs)
+        digit = np.zeros((0, s), dtype=np.int64)
+        if probs:
+            u = self.rng.random((len(probs), s))
+            cum = np.cumsum(np.asarray(probs), axis=1)
+            # searchsorted(side="right") = 累積值 ≤ u 的個數 / the count of cumulative values ≤ u
+            digit = np.minimum((cum[:, None, :] <= u[:, :, None]).sum(axis=2), 3)
+            events[:] += (digit > 0).sum(axis=0)
+        gates = np.asarray(mats)
+        for q, (kinds, idx) in items.items():
+            chan = np.asarray(kinds, dtype=bool)
+            pos = np.asarray(idx, dtype=np.int64)
+            ideal = self._product(gates[pos[~chan]][:, None]) if (~chan).any() else np.eye(2)[None] + 0j
+            d = digit[pos[chan]]
+            hit = (d > 0).any(axis=0)
+            if hit.any():
+                a = np.empty((len(kinds), s, 2, 2), dtype=np.complex128)
+                a[~chan] = gates[pos[~chan]][:, None]
+                a[chan] = _PAULI_M[d]
+                m = self._product(a)
+            else:
+                m = np.broadcast_to(ideal, (s, 2, 2))
+            psi = self._apply_per_shot(psi, q, m, hit, ideal[0])
+        return psi
+
     # -- run -------------------------------------------------------------------------------------------
     def run(self, ir: LogicalIR, shots: int, noise: NoiseFn | None = None) -> T3Run:
         """執行邏輯電路 / run a logical circuit.
@@ -170,17 +261,40 @@ class T3Engine:
                 if ch.error_probability <= 0.0:
                     continue
                 dg = ch.sample(self.rng, s)
+                if not dg.any():
+                    continue
                 events[:] += np.any(dg > 0, axis=1)
                 for k, q in enumerate(qs):
                     if np.any(dg[:, k]):
                         self._pauli(psi, q, dg[:, k])
 
-        for i, op in enumerate(ir.ops):
+        ops = ir.ops
+        n_ops = len(ops)
+        block = max(1, _FOLD_BLOCK // (s * (n + 1)))
+        i = 0
+        while i < n_ops:
+            # 連續單 qubit 閘（錯誤通道皆單 qubit）整段合併 / fold runs of single-qubit gates
+            j = i
+            seg: list[tuple[int, LogicalOp]] = []
+            while (
+                j < n_ops
+                and len(seg) < block
+                and ops[j].name in _SINGLE
+                and all(len(qs) == 1 for qs, _ in (noise(j, ops[j]) if noise is not None else ()))
+            ):
+                seg.append((j, ops[j]))
+                j += 1
+            if len(seg) > 1:
+                psi = self._fold_single(psi, seg, noise, events)
+                i = j
+                continue
+            op = ops[i]
+            i += 1
             name = op.name
             if name == "barrier":
                 continue
             if name in _BEFORE:
-                inject(i, op)
+                inject(i - 1, op)
             if name in _SINGLE:
                 psi = self._apply_1q(psi, op.qubits[0], gate_matrix(name, tuple(op.params)))
             elif name == "rz_if":
@@ -215,7 +329,7 @@ class T3Engine:
             else:
                 raise ValueError(f"T3 does not know op {name!r} / T3 不認識操作 {name!r}")
             if name not in _BEFORE:
-                inject(i, op)
+                inject(i - 1, op)
         return T3Run(bits, events)
 
 

@@ -123,3 +123,34 @@ def test_op_cost_classifies_rotations() -> None:
     c = op_cost(rz(0.3), 1e-4)
     assert c.key == "rz_synth"
     assert c.t_count == synthesis_t_count(1e-4) == 40
+
+
+def test_t3_single_qubit_fold_matches_gate_by_gate(monkeypatch: pytest.MonkeyPatch) -> None:
+    """合併單 qubit 區段與逐門模擬抽到相同的錯誤並給出相同的位元 / folding single-qubit runs draws the
+    same errors and yields the same bits as gate-by-gate simulation."""
+    import qcsope.engines.t3.engine as eng
+
+    rng = np.random.default_rng(11)
+    qc = QuantumCircuit(3, 3)
+    for _ in range(40):
+        q = int(rng.integers(3))
+        g = ("h", "t", "s", "x", "tdg", "sdg")[int(rng.integers(6))]
+        qc.append(g, (q,))
+        if rng.random() < 0.15:
+            qc.cx(q, (q + 1) % 3)
+    qc.measure_all()
+    ir = qc.to_ir()
+    one = PauliChannel.from_xyz(0.02, 0.01, 0.03)
+    two = PauliChannel.of(2, np.r_[0.9, np.full(15, 0.1 / 15)])
+
+    def noise(i: int, op: LogicalOp) -> list[tuple[tuple[int, ...], PauliChannel]]:
+        del i
+        if len(op.qubits) == 2:
+            return [(tuple(op.qubits), two)]
+        return [((k,), one) for k in range(3)]
+
+    folded = T3Engine(np.random.default_rng(5)).run(ir, 300, noise)
+    monkeypatch.setattr(eng, "_FOLD_BLOCK", 0)  # block = 1：每段只有一個操作 / one op per run
+    plain = T3Engine(np.random.default_rng(5)).run(ir, 300, noise)
+    assert np.array_equal(folded.error_events, plain.error_events)
+    assert np.array_equal(folded.bits, plain.bits)

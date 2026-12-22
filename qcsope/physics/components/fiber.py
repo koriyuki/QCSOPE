@@ -19,6 +19,7 @@ import numpy as np
 
 from qcsope.hardware.registry import ValidityDomain
 from qcsope.physics.base import C_LIGHT, T_REF_K, ModeTransfer, ParamMap, PhysicalComponent
+from qcsope.physics.em.geometry import dispersion_numeric
 from qcsope.physics.environment import EnvironmentSample
 from qcsope.physics.materials import get_material
 
@@ -78,8 +79,15 @@ class FiberDelayLine(PhysicalComponent):
             phase += 2.0 * math.pi * n * env.scalar(f"{self.id}.vibration_displacement", 0.0) / wavelength_m
         alpha = (self._opt(params, "loss") or 0.0) + (self._opt(params, "absorption") or 0.0)
         eta = math.exp(-alpha * length)
+        # GVD of the silica core: GDD = β₂ L / 熔融石英的群速色散
+        _, beta2 = dispersion_numeric(silica.n, wavelength_m)
         return self._transfer(
-            np.array([[math.sqrt(eta) * np.exp(1j * phase)]]), ("in",), ("out",), wavelength_m, delay
+            np.array([[math.sqrt(eta) * np.exp(1j * phase)]]),
+            ("in",),
+            ("out",),
+            wavelength_m,
+            delay,
+            beta2 * length,
         )
 
 

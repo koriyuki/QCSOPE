@@ -363,6 +363,85 @@ class EncodedFusion22:
 
     p0: NDArray[np.float64]  # [4, 9, 9, 9, 9]
     name: str
+    #: 每個物理記錄的 effect（9×4×4）與製備 Pauli 通道：:meth:`instrument` 由它們重建完整算符
+    #: per-record physical effects and the preparation Pauli channel, from which :meth:`instrument`
+    #: rebuilds the full operators
+    record_effects: NDArray[np.complex128] = field(
+        default_factory=lambda: np.zeros((9, 4, 4), dtype=np.complex128), compare=False, repr=False
+    )
+    prep_pauli: tuple[float, float, float] = (0.0, 0.0, 0.0)
+    physical: Instrument | None = field(default=None, compare=False, repr=False)
+
+    def instrument(self) -> Instrument:
+        """編碼 fusion 的 Instrument(2→0)（spec §9.4 ``encoded_fusion_22``：composed, T1）：作用在兩個
+        邏輯 qubit（各一個 (2,2) Shor 碼區塊）上，結果為邏輯 (X̄X̄, Z̄Z̄) 讀值，標籤 ``"XX=b,ZZ=b"``
+        （b 為 0、1 或 ``e`` = 該讀值 erasure）。effect 為 E = V†(⊗ 物理記錄 effect)V（V = 編碼 +
+        製備 Pauli 通道），以密度矩陣分支逐一組合四個物理 fusion，再依邏輯讀值合併；不 twirl。
+        The encoded fusion as an Instrument(2→0) on two logical qubits: outcomes are the logical
+        (X̄X̄, Z̄Z̄) readings, labelled ``"XX=b,ZZ=b"`` (b ∈ {0, 1, e}); each effect is V†(⊗ physical
+        record effects)V composed by density-matrix branching over the four physical fusions, then
+        merged per logical reading, without twirling.
+        """
+        from qcsope.channels.extraction import Instrument, Provenance
+
+        eff = np.zeros((9, 9, 9, 9, 4, 4), dtype=np.complex128)
+        code = _encoded_basis()
+        logical = [np.kron(code[a], code[b]) for a in (0, 1) for b in (0, 1)]
+        for i in range(4):
+            for j in range(i, 4):
+                op = np.outer(logical[i], logical[j].conj())
+                for rec, val in _compose_records(op, self.record_effects, self.prep_pauli).items():
+                    # val = Tr[E_rec |i⟩⟨j|] = ⟨j|E_rec|i⟩
+                    eff[(*rec, j, i)] = val
+                    if i != j:
+                        eff[(*rec, i, j)] = np.conj(val)
+        combos = np.array(list(itertools.product(range(9), repeat=4)), dtype=np.int64)
+        xx, zz = combos // 3, combos % 3
+        x_l = _merge(_pair(xx[:, 0], xx[:, 1]), _pair(xx[:, 2], xx[:, 3]))
+        b1, b2 = _merge(zz[:, 0], zz[:, 1]), _merge(zz[:, 2], zz[:, 3])
+        z_l = np.where((b1 == ERASE) | (b2 == ERASE), ERASE, (b1 ^ b2) & 1)
+        flat = eff.reshape(-1, 4, 4)
+        tag = {0: "0", 1: "1", ERASE: "e"}
+        effects: dict[str, NDArray[np.complex128]] = {}
+        for k in range(flat.shape[0]):
+            label = f"XX={tag[int(x_l[k])]},ZZ={tag[int(z_l[k])]}"
+            effects[label] = effects.get(label, np.zeros((4, 4), dtype=np.complex128)) + flat[k]
+        outcomes: dict[str, tuple[NDArray[np.complex128], ...]] = {}
+        for label, e in sorted(effects.items()):
+            w, v = np.linalg.eigh(0.5 * (e + e.conj().T))
+            ks = tuple(
+                np.asarray(np.sqrt(lam) * vec.conj().reshape(1, 4), dtype=np.complex128)
+                for lam, vec in zip(w, v.T, strict=True)
+                if lam > 1e-15
+            )
+            if ks:
+                outcomes[label] = ks
+        bits = {lab: (int(lab[3]), int(lab[-1])) for lab in outcomes if "e" not in (lab[3], lab[-1])}
+        phys = self.physical
+        prov = phys.provenance if phys is not None else Provenance("", (), {}, {}, {}, "", 0)
+        step = ApproximationStep(
+            "T1",
+            "T1",
+            "instrument_composition",
+            ("none",),
+            justification=(
+                "(2,2)-Shor encoded fusion composed exactly from four physical fusion instruments and the "
+                "preparation Pauli channel by density-matrix branching (Bartolucci et al. 2023)"
+            ),
+        )
+        return Instrument(
+            2,
+            0,
+            outcomes,
+            frozenset(lab for lab in outcomes if lab == "XX=e,ZZ=e"),
+            bits,
+            prov,
+            {},
+            phys.effects_included if phys is not None else (),
+            phys.params if phys is not None else (),
+            (*(phys.approximations if phys is not None else ()), step),
+            self.name,
+        )
 
     def joint(self, eta_pair: tuple[float, float] = (1.0, 1.0)) -> NDArray[np.float64]:
         """編碼 fusion 的 (X̄X̄, Z̄Z̄) 聯合分佈（OK/FLIP/ERASE；對四個邏輯 Bell 輸入平均）/ joint
@@ -423,49 +502,64 @@ def encoded_fusion_22(
     """
     eff = _record_effects(instr, randomize_failure_basis)
     code = _encoded_basis()
-    p_ch = (1.0 - sum(prep_pauli), *prep_pauli)
     p0 = np.zeros((4, 9, 9, 9, 9))
     for i, (bx, bz) in enumerate(itertools.product((0, 1), repeat=2)):
         # |Φ̄(bx, bz)⟩ = (|0̄, bz⟩ + (−1)^bx |1̄, 1 ⊕ bz⟩)/√2（XX = (−1)^bx、ZZ = (−1)^bz）
         psi = _S2 * (np.kron(code[0], code[bz]) + (-1) ** bx * np.kron(code[1], code[1 ^ bz]))
-        rho = np.outer(psi, psi.conj()).reshape((2,) * 16)
-        for q in range(8):
-            if p_ch[0] < 1.0:
-                acc = np.zeros_like(rho)
-                for w, pm in zip(p_ch, _PAULI, strict=True):
-                    if w > 0:
-                        t = np.tensordot(pm, rho, axes=(1, q))
-                        t = np.moveaxis(t, 0, q)
-                        t = np.tensordot(t, pm.conj().T, axes=(8 + q, 0))
-                        acc += w * np.moveaxis(t, -1, 8 + q)
-                rho = acc
-        # 軸順序：a1..a4、b1..b4（ket），再 bra；fusion k 作用在 (a_k, b_k) / fusion k on (a_k, b_k)
-        states: dict[tuple[int, ...], NDArray[np.complex128]] = {(): rho}
-        for _k in range(4):
-            nxt: dict[tuple[int, ...], NDArray[np.complex128]] = {}
-            for rec, st in states.items():
-                n = st.ndim // 2
-                a, b = 0, n // 2  # 剩下的 a 光子在前、b 光子在後；每次取第一個 / first remaining a and b
-                # 把 (a, b) ket 與 bra 軸移到最前 / move the fused ket and bra axes to the front
-                order = [a, b, n + a, n + b] + [x for x in range(2 * n) if x not in (a, b, n + a, n + b)]
-                t = np.transpose(st, order)
-                t = t.reshape(4, 4, *t.shape[4:])
-                for r in range(9):
-                    e = eff[r]
-                    if not np.any(e):
-                        continue
-                    post = np.einsum("ji,ij...->...", e, t)
-                    pr = (
-                        float(np.real(np.trace(post.reshape(2 ** (n - 2), -1))))
-                        if n > 2
-                        else float(post.real)
-                    )
-                    if pr > 1e-15:
-                        nxt[(*rec, r)] = post
-            states = nxt
-        for rec, val in states.items():
+        for rec, val in _compose_records(np.outer(psi, psi.conj()), eff, prep_pauli).items():
             p0[(i, *rec)] = max(float(np.real(val)), 0.0)
-    return EncodedFusion22(p0, f"encoded_fusion_22({instr.name or 'fusion'})")
+    return EncodedFusion22(
+        p0,
+        f"encoded_fusion_22({instr.name or 'fusion'})",
+        eff,
+        (float(prep_pauli[0]), float(prep_pauli[1]), float(prep_pauli[2])),
+        instr,
+    )
+
+
+def _compose_records(
+    op: NDArray[np.complex128],
+    eff: NDArray[np.complex128],
+    prep_pauli: Sequence[float],
+) -> dict[tuple[int, ...], complex]:
+    """把 8 光子算符 ``op``（256×256）經製備 Pauli 通道，再以 4 個物理 fusion 依序分支：回傳每個記錄
+    (r1..r4) 的 Tr[(⊗ E_rk) Φ(op)]。``op`` 可以不是 Hermitian（用來取 effect 的矩陣元）。
+    Pass the 8-photon operator through the preparation Pauli channel and branch over the four physical
+    fusions; returns Tr[(⊗ E_rk) Φ(op)] per record. ``op`` need not be Hermitian (for matrix elements).
+    """
+    p_ch = (1.0 - sum(prep_pauli), *prep_pauli)
+    rho = np.asarray(op, dtype=np.complex128).reshape((2,) * 16)
+    for q in range(8):
+        if p_ch[0] < 1.0:
+            acc = np.zeros_like(rho)
+            for w, pm in zip(p_ch, _PAULI, strict=True):
+                if w > 0:
+                    t = np.tensordot(pm, rho, axes=(1, q))
+                    t = np.moveaxis(t, 0, q)
+                    t = np.tensordot(t, pm.conj().T, axes=(8 + q, 0))
+                    acc += w * np.moveaxis(t, -1, 8 + q)
+            rho = acc
+    # 軸順序：a1..a4、b1..b4（ket），再 bra；fusion k 作用在 (a_k, b_k) / fusion k on (a_k, b_k)
+    states: dict[tuple[int, ...], NDArray[np.complex128]] = {(): rho}
+    for _k in range(4):
+        nxt: dict[tuple[int, ...], NDArray[np.complex128]] = {}
+        for rec, st in states.items():
+            n = st.ndim // 2
+            a, b = 0, n // 2  # 剩下的 a 光子在前、b 光子在後；每次取第一個 / first remaining a and b
+            # 把 (a, b) ket 與 bra 軸移到最前 / move the fused ket and bra axes to the front
+            order = [a, b, n + a, n + b] + [x for x in range(2 * n) if x not in (a, b, n + a, n + b)]
+            t = np.transpose(st, order)
+            t = t.reshape(4, 4, *t.shape[4:])
+            for r in range(9):
+                e = eff[r]
+                if not np.any(e):
+                    continue
+                post = np.einsum("ji,ij...->...", e, t)
+                pr = abs(np.trace(post.reshape(2 ** (n - 2), -1))) if n > 2 else abs(complex(post))
+                if pr > 1e-15 or (n > 2 and np.max(np.abs(post)) > 1e-15):
+                    nxt[(*rec, r)] = post
+        states = nxt
+    return {rec: complex(val) for rec, val in states.items()}
 
 
 # ------------------------------------------------------------------------------- edge-level models

@@ -15,6 +15,7 @@ from fbqc_helpers import bell, grover2
 from qcsope.analysis import compare_sources
 from qcsope.analysis.comparison import postselected_exact, source_multiphoton
 from qcsope.backends import VirtualBackend
+from qcsope.backends.executor import ExecutionSettings
 from qcsope.compiler.linear_optics import gate_model_layout
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -34,9 +35,19 @@ def test_ac_14_1_spdc_device_layout() -> None:
 
 
 def test_ac_14_1_ideal_spdc_bell_is_exact() -> None:
+    """單色時理想 SPDC 的 Bell 態是精確的；100 GHz 頻寬下只剩加熱器相位 φ ∝ 1/λ 的色差（L0 也有，
+    spec §7.8），造成 ~1e-5 的錯誤。
+    Monochromatic, the ideal SPDC Bell state is exact; over the 100 GHz band only the heaters'
+    φ ∝ 1/λ chromatic phase remains (present at L0 too), giving a ~1e-5 error."""
     be = _be(SPDC, "ideal")
-    r = postselected_exact(be, be.compile(bell()))
-    assert r.distribution.get("00", 0.0) + r.distribution.get("11", 0.0) == pytest.approx(1.0, abs=1e-6)
+    prog = be.compile(bell())
+    mono = postselected_exact(be, prog, ExecutionSettings(spectral_bins=0))
+    assert mono.distribution.get("00", 0.0) + mono.distribution.get("11", 0.0) == pytest.approx(
+        1.0, abs=1e-12
+    )
+    r = postselected_exact(be, prog)
+    err = 1.0 - (r.distribution.get("00", 0.0) + r.distribution.get("11", 0.0))
+    assert 1e-7 < err < 1e-4
 
 
 def test_ac_14_1_spdc_has_more_multiphoton_than_qd() -> None:

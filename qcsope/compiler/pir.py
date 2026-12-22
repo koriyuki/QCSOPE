@@ -12,6 +12,7 @@ and decoding; never quantum states or matrices. This module deliberately does no
 from __future__ import annotations
 
 import json
+import math
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from functools import cache
@@ -23,6 +24,7 @@ import jsonschema
 
 from qcsope.errors import BackendError, PIRError
 from qcsope.hardware import Device
+from qcsope.hardware.registry import get_spec
 from qcsope.jsontypes import JSONObject, JSONValue
 
 if TYPE_CHECKING:
@@ -188,7 +190,9 @@ class PhysicalIR:
         Raises:
             PIRError: PIR-E004 版本不符 / version mismatch；PIR-E001 不符合 schema / schema violation.
         """
-        if doc.get("pir_version") != PIR_VERSION or doc.get("schema") != PIR_SCHEMA_ID:
+        # ``schema`` 可省略（spec §11 的範例沒有）；有時必須相符 / ``schema`` may be omitted (the spec §11
+        # example has none) but must match when present
+        if doc.get("pir_version") != PIR_VERSION or doc.get("schema", PIR_SCHEMA_ID) != PIR_SCHEMA_ID:
             raise PIRError(
                 "PIR-E004",
                 f"PIR 版本不符（{doc.get('schema')!r} / {doc.get('pir_version')!r}，需要 {PIR_SCHEMA_ID} / {PIR_VERSION}）",
@@ -225,7 +229,7 @@ class PhysicalIR:
                 for i in doc["instructions"]
             ),
             logical_bits=tuple(LogicalBit.from_json(b) for b in dec["logical_bits"]),
-            heralds=tuple(dec["heralds"]),
+            heralds=tuple(dec.get("heralds", ())),
             metadata=dict(doc["metadata"]),
             feedforward=tuple(dict(r) for r in doc.get("feedforward", [])),
         )
@@ -273,39 +277,73 @@ class PhysicalIR:
                 return s.value
         raise KeyError(f"{component}.{field_}")
 
-    def rail_bits(self) -> list[tuple[int, tuple[str, str]]]:
-        """由探測器點擊解碼用的 (clbit, (rail0, rail1))（spec §13.2）。
-        (clbit, (rail0, rail1)) for decoding from detector clicks (spec §13.2).
-
-        點擊解碼只看得到這些軌道；若某位元的 Pauli frame 依賴 X signal，邏輯位元 = 原始位元 ⊕ signal，
-        而 signal 的值無法只由這些軌道得到，所以拒絕而不是丟掉 frame。
-        Click decoding sees only these rails; when a bit's Pauli frame depends on X signals, the
-        logical bit is raw ⊕ signals, which the rails alone cannot give, so this refuses rather than
-        dropping the frame.
-
-        Raises:
-            BackendError: BACK-E003，PIR 有非空的 X frame，或 X 基底讀出有 Z frame / the PIR has a
-                non-empty X frame, or an X-basis readout with a Z frame.
-        """
+    def framed_clbits(self) -> list[int]:
+        """Pauli frame 依賴量測 signal 的 clbit：有 X frame，或 X 基底讀出有 Z frame／常數。
+        Clbits whose Pauli frame depends on measurement signals: an X frame, or an X-basis readout
+        with a Z frame or constant (the measurement records in the metadata)."""
         flagged = {b.clbit for b in self.logical_bits if b.frame_x}
-        # X 基底讀出（MX）的位元被 Z frame 與常數翻轉（metadata 的量測紀錄）/ X-basis readouts (MX)
-        # are flipped by their Z frame and constant (the measurement records in the metadata)
-        for m in json.loads(str(self.metadata.get("measurements") or "[]")):
+        for m in self.measurement_records():
             if (
                 m.get("clbit") is not None
                 and m.get("basis") != "Z"
                 and (m.get("z_signals") or m.get("z_const"))
             ):
                 flagged.add(int(m["clbit"]))
-        framed = sorted(flagged)
+        return sorted(flagged)
+
+    def measurement_records(self) -> list[dict[str, Any]]:
+        """PIR ``metadata["measurements"]`` 的量測紀錄（MBQC 程式）/ the measurement records."""
+        out: list[dict[str, Any]] = json.loads(str(self.metadata.get("measurements") or "[]"))
+        return out
+
+    def frame_records(self) -> list[dict[str, Any]] | None:
+        """需要 Pauli frame XOR 時的量測紀錄（給 ``decode_events(measurements=…)``），否則 None。
+        The measurement records when decoding needs the Pauli-frame XOR, else None.
+
+        Raises:
+            BackendError: BACK-E003，frame 依賴的 signal 沒有量測紀錄（無法由點擊得到）/ a frame signal
+                has no measurement record, so clicks cannot give it.
+        """
+        framed = self.framed_clbits()
+        if not framed:
+            return None
+        recs = self.measurement_records()
+        have = {str(m.get("signal")) for m in recs}
+        need = {s for b in self.logical_bits for s in (*b.frame_x, *b.frame_z)}
+        need |= {str(s) for m in recs for s in (*(m.get("x_signals") or ()), *(m.get("z_signals") or ()))}
+        outputs = {int(m["clbit"]) for m in recs if m.get("clbit") is not None}
+        # FBQC 程式的 fusion 結果經 ``fusion:<signal>`` 通道給出，不需要量測紀錄 / FBQC fusion outcomes
+        # arrive on ``fusion:<signal>`` channels and need no measurement record
+        missing = [] if self.metadata.get("route") == "fbqc" else sorted(need - have)
+        if missing or not set(framed) <= outputs:
+            raise BackendError(
+                "BACK-E003",
+                f"clbit {framed} 的 Pauli frame 依賴沒有量測紀錄的 signal {missing}（spec §13.2）",
+                f"the Pauli frame of clbits {framed} depends on signals {missing} without measurement "
+                "records (spec §13.2)",
+                "以 VirtualBackend 的 MBQC 路線執行（T1 引擎套用 frame）",
+                "run it on the VirtualBackend MBQC route (the T1 engine applies the frame)",
+            )
+        return recs
+
+    def rail_bits(self) -> list[tuple[int, tuple[str, str]]]:
+        """由探測器點擊解碼用的 (clbit, (rail0, rail1))（spec §13.2）。frame 依賴 signal 的位元改由
+        :meth:`frame_records` 加 ``decode_events(measurements=…)`` 解碼（X frame 以點擊得到的 signal XOR）。
+        (clbit, (rail0, rail1)) for click decoding. Bits whose frame depends on signals are decoded
+        with :meth:`frame_records` and ``decode_events(measurements=…)`` instead (the X frame is the XOR
+        of signals obtained from clicks).
+
+        Raises:
+            BackendError: BACK-E003，有 frame 依賴 signal 的位元（請用 :meth:`frame_records`）/ some bit's
+                frame depends on signals (use :meth:`frame_records`).
+        """
+        framed = self.framed_clbits()
         if framed:
             raise BackendError(
                 "BACK-E003",
-                f"clbit {framed} 的 Pauli frame 依賴量測 signal，無法只由探測器點擊解碼（spec §13.2）",
-                f"the Pauli frame of clbits {framed} depends on measurement signals and cannot be decoded "
-                "from detector clicks alone (spec §13.2)",
-                "以 VirtualBackend 的 MBQC 路線執行（T1 引擎套用 frame）",
-                "run it on the VirtualBackend MBQC route (the T1 engine applies the frame)",
+                f"clbit {framed} 的 Pauli frame 依賴量測 signal，需以 frame_records() 解碼（spec §13.2）",
+                f"the Pauli frame of clbits {framed} depends on measurement signals; decode with "
+                "frame_records() (spec §13.2)",
             )
         return [(b.clbit, (b.rails[0], b.rails[1])) for b in self.logical_bits]
 
@@ -363,14 +401,103 @@ def validate_pir_against_device(pir: PhysicalIR, device: Device) -> None:
                         f"{s.component}.{s.field} = {s.value:.6g} 超出致動器範圍 [{lo:.6g}, {hi:.6g}]",
                         f"{s.component}.{s.field} = {s.value:.6g} is outside the actuator range [{lo:.6g}, {hi:.6g}]",
                     )
+        _check_setting(device, s)
+    ff_ids = {str(r.get("id")) for r in pir.feedforward}
     for i in pir.instructions:
         if i.target not in comps:
             raise PIRError(
                 "PIR-E002", f"指令目標 {i.target} 不存在", f"instruction target {i.target} does not exist"
             )
+        kinds = _OP_TARGET_TYPES.get(i.op)
+        ctype = comps[i.target].type
+        if kinds is not None and _is_photonic(ctype) and ctype not in kinds:
+            raise PIRError(
+                "PIR-E002",
+                f"{i.op} 的目標 {i.target} 是 {ctype}，不是 {' / '.join(kinds)}",
+                f"the target {i.target} of {i.op} is a {ctype}, not a {' / '.join(kinds)}",
+            )
+        if i.value_expr is not None:
+            ref = i.value_expr[3:] if i.value_expr.startswith("ff.") else None
+            if ref not in ff_ids:
+                raise PIRError(
+                    "PIR-E002",
+                    f"{i.target} 的 value_expr {i.value_expr!r} 沒有對應的 feed-forward 規則",
+                    f"the value_expr {i.value_expr!r} of {i.target} names no feed-forward rule",
+                )
+        if i.value is not None and not math.isfinite(float(i.value)):
+            raise PIRError("PIR-E003", f"{i.target} 的值不是有限數", f"the value of {i.target} is not finite")
     for b in pir.logical_bits:
         for r in b.rails:
             if r not in comps:
                 raise PIRError(
                     "PIR-E002", f"解碼用探測器 {r} 不存在", f"decoding detector {r} does not exist"
                 )
+    for h in pir.heralds:
+        # 預告：裝置上的探測器，或組裝預告／fusion 結果的虛擬通道 / heralds are device detectors or the
+        # assembly-herald / fusion-outcome pseudo channels
+        if h == ASSEMBLY_HERALD or h.startswith(_FUSION_CHANNEL):
+            continue
+        if h not in comps or (_is_photonic(comps[h].type) and comps[h].type not in _DETECTOR_TYPES):
+            raise PIRError("PIR-E002", f"預告探測器 {h} 不存在", f"herald detector {h} does not exist")
+
+
+#: 指令 → 允許的光量子目標型別（plugin 架構的元件不檢查）/ instruction → allowed photonic target types
+_DETECTOR_TYPES = ("snspd", "spad")
+_OP_TARGET_TYPES: dict[str, tuple[str, ...]] = {
+    "trigger_source": ("qd_single_photon_source", "spdc_source", "pulsed_laser"),
+    "detect_window": _DETECTOR_TYPES,
+    "set_eo_phase": ("eo_phase_modulator", "eo_switch"),
+    "set_switch": ("active_demux", "eo_switch"),
+}
+_FUSION_CHANNEL = "fusion:"
+_WAVEPLATES = ("half_wave_plate", "quarter_wave_plate")
+_STARK_FIELDS = ("stark_voltage", "stark_tuning")
+
+
+def _is_photonic(type_name: str) -> bool:
+    spec = get_spec(type_name)
+    return spec is not None and spec.architecture == "photonic"
+
+
+def _check_setting(device: Device, s: StaticSetting) -> None:
+    """靜態設定的欄位與範圍：runtime 欄位的物理範圍、波片角、Stark 調諧 / a static setting's field and
+    range: physical range of a runtime field, waveplate angle, Stark tuning."""
+    comp = device.components[s.component]
+    if not math.isfinite(float(s.value)):
+        raise PIRError(
+            "PIR-E003", f"{s.component}.{s.field} 不是有限數", f"{s.component}.{s.field} is not finite"
+        )
+    spec = get_spec(comp.type)
+    if spec is None:
+        return
+    fs = spec.runtime_fields.get(s.field)
+    if fs is not None and fs.physical is not None:
+        lo, hi = fs.physical
+        if not (lo - 1e-15 <= s.value <= hi + 1e-15):
+            raise PIRError(
+                "PIR-E003",
+                f"{s.component}.{s.field} = {s.value:.6g} 超出物理範圍 [{lo:.6g}, {hi:.6g}]",
+                f"{s.component}.{s.field} = {s.value:.6g} is outside the physical range [{lo:.6g}, {hi:.6g}]",
+            )
+    if s.field == "fast_axis_angle" and comp.type not in _WAVEPLATES:
+        raise PIRError(
+            "PIR-E002",
+            f"{s.component} 是 {comp.type}，沒有波片快軸角",
+            f"{s.component} is a {comp.type} and has no waveplate fast-axis angle",
+        )
+    if s.field in _STARK_FIELDS:
+        if comp.type != "qd_single_photon_source":
+            raise PIRError(
+                "PIR-E002",
+                f"{s.component} 是 {comp.type}，不能 Stark 調諧",
+                f"{s.component} is a {comp.type} and cannot be Stark-tuned",
+            )
+        if s.field == "stark_voltage" and not any(
+            comp.layer(layer).get("stark_tuning_coefficient") is not None
+            for layer in ("design", "calibration")
+        ):
+            raise PIRError(
+                "PIR-E003",
+                f"{s.component} 沒有 stark_tuning_coefficient，無法以電壓調諧",
+                f"{s.component} has no stark_tuning_coefficient, so a tuning voltage has no effect",
+            )

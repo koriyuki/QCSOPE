@@ -33,7 +33,13 @@ import numpy as np
 from qcsope.backends.base import BackendCapabilities, Job, QuantumBackend
 from qcsope.backends.drivers import DriverSet, FFRule, TimeTagStream, apply_pir
 from qcsope.backends.executor import pir_runtime, shot_period, wavelength_of
-from qcsope.backends.virtual import Program, Runnable, VirtualBackend, logical_circuit_of
+from qcsope.backends.virtual import (
+    Program,
+    Runnable,
+    VirtualBackend,
+    device_capabilities,
+    logical_circuit_of,
+)
 from qcsope.compiler import (
     CompiledProgram,
     CompileOptions,
@@ -57,7 +63,7 @@ from qcsope.physics.literature import literature_manifest_fields
 from qcsope.physics.models import validity_manifest_fields
 from qcsope.provenance.manifest import run_manifest
 from qcsope.provenance.version import qcsope_version
-from qcsope.results import B1_LABEL_EN, B1_LABEL_ZH, Result
+from qcsope.results import Result, platform_label_for
 from qcsope.results.decode import DecodedShots, decode_events
 from qcsope.results.result import RunOrigin
 
@@ -122,8 +128,9 @@ class RealBackend(QuantumBackend):
     # -- model -----------------------------------------------------------------------------------
     @property
     def realized(self) -> None:
-        """真實機器的實體參數未知（只有控制模型）；run bundle 不寫 ``realized_device.json`` / the real
-        machine's instance parameters are unknown, so run bundles carry no realized device."""
+        """真實機器的實體參數未知（只有控制模型）；run bundle 的 ``realized_device.json`` 寫的是數位分身的
+        模型（``role = "control_model"``）/ the real machine's instance parameters are unknown; run
+        bundles write the digital twin's model with ``role = "control_model"``."""
         return None
 
     @property
@@ -188,10 +195,10 @@ class RealBackend(QuantumBackend):
 
     @property
     def capabilities(self) -> BackendCapabilities:
-        enc = (self.device.raw.get("device") or {}).get("encoding") or {}
-        notes = (f"{B1_LABEL_ZH} / {B1_LABEL_EN}",) if self.platform == "B1" else ()
-        level = self.identity.get("twin_level", self.model.twin_level)
-        return BackendCapabilities(1, str(enc.get("primary", "")), (level,), self.platform, notes)
+        # qubit 數與編碼取自裝置（gate_model／plug-in dialect），不寫死（SPEC-ENG-016）/ qubit count and
+        # encoding come from the device (gate_model / plug-in dialect), not hard-coded
+        level = str(self.identity.get("twin_level", self.model.twin_level))
+        return device_capabilities(self.model, self.platform, (level,))
 
     # -- compile ---------------------------------------------------------------------------------
     def compile(
@@ -292,8 +299,9 @@ class RealBackend(QuantumBackend):
             # 每個量測的點擊與 Pauli frame XOR（spec §11、§13.2）/ per-measurement clicks + frame XOR
             meas = json.loads(str(p.metadata.get("measurements") or "[]"))
             return decode_events(stream, (), p.heralds, p.windows(), n, measurements=meas)
-        lbits = p.rail_bits()
-        return decode_events(stream, lbits, p.heralds, p.windows(), n)
+        recs = p.frame_records()
+        lbits = p.rail_bits() if recs is None else []
+        return decode_events(stream, lbits, p.heralds, p.windows(), n, measurements=recs)
 
     # -- run -------------------------------------------------------------------------------------
     def run(self, program: Runnable, shots: int, seed: int | None = None) -> Job:
@@ -335,7 +343,7 @@ class RealBackend(QuantumBackend):
             "lab": ident,
             "device_platform": self.platform,
             "source": run_source(ident),
-            "platform_label": f"{B1_LABEL_ZH} / {B1_LABEL_EN}" if self.platform == "B1" else None,
+            "platform_label": platform_label_for(self.platform),
             "seed": seed,
             "shots": int(shots),
             "shot_period_s": shot_period(pir),

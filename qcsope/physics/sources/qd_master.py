@@ -20,20 +20,23 @@ forward from every start time t with the same time-dependent Liouvillian. The gr
 the pulse; afterwards the Liouvillian is constant and one propagator suffices. The biexciton (the
 three-level G–X–XX ladder under two-photon resonant excitation) is :func:`solve_two_photon_biexciton`.
 
-實作只用 NumPy 與 scipy.linalg.expm（4×4），可直接移植到 C++ / Mojo。
-Only NumPy and a 4×4 matrix exponential: straightforward to port to C++ / Mojo.
+每段常數 Liouvillian 的傳播子 exp(LΔt) 由主方程式引擎（:mod:`qcsope.engines.lindblad`，經
+:func:`qcsope.physics.master.segment_propagator`）提供，本模組不自帶求解器（SPEC-ENG-001）。
+The propagator exp(LΔt) of each constant-Liouvillian segment comes from the master-equation engine
+(via :func:`qcsope.physics.master.segment_propagator`); this module carries no solver of its own.
 """
 
 from __future__ import annotations
 
 import math
-from collections.abc import Callable, Sequence
+from collections.abc import Callable
 from dataclasses import dataclass
-from typing import Any, cast
+from typing import Any
 
 import numpy as np
 from numpy.typing import NDArray
-from scipy.linalg import expm
+
+from qcsope.physics.master import segment_propagator
 
 __all__ = [
     "QDMasterResult",
@@ -75,15 +78,6 @@ class QDMasterResult:
     states: NDArray[np.complex128] | None = None
 
 
-def _liouvillian(h: NDArray[np.complex128], ops: list[NDArray[np.complex128]]) -> NDArray[np.complex128]:
-    """列優先向量化：vec(AρB) = (A ⊗ Bᵀ) vec(ρ) / row-major vectorization."""
-    out = -1j * (np.kron(h, _I2) - np.kron(_I2, h.T))
-    for c in ops:
-        cdc = c.conj().T @ c
-        out += np.kron(c, c.conj()) - 0.5 * np.kron(cdc, _I2) - 0.5 * np.kron(_I2, cdc.T)
-    return out
-
-
 def _time_grid(sigma_omega: float, tau_rad: float, n_fine: int, n_coarse: int) -> NDArray[np.float64]:
     """脈衝 ±5σ 細網格 + 之後 12 τ_rad 的粗網格 / fine grid over the pulse plus a coarse tail."""
     t0 = -5.0 * sigma_omega
@@ -123,7 +117,6 @@ def solve_pulsed_two_level(
     ops = [math.sqrt(gamma) * _SM]
     if pure_dephasing_rate > 0:
         ops.append(math.sqrt(2.0 * pure_dephasing_rate) * _PE)
-    l_free = _liouvillian(np.zeros((2, 2), dtype=np.complex128), ops)
     norm = pulse_area / (math.sqrt(2.0 * math.pi) * sigma_o)
     n = len(dt)
     props = np.empty((n, 4, 4), dtype=np.complex128)
@@ -134,10 +127,10 @@ def solve_pulsed_two_level(
         if omega < 1e-9 * gamma:
             key = float(dt[j])
             if key not in cache:
-                cache[key] = expm(l_free * dt[j])
+                cache[key] = segment_propagator(np.zeros((2, 2), dtype=np.complex128), ops, float(dt[j]))
             props[j] = cache[key]
         else:
-            props[j] = expm(_liouvillian(0.5 * omega * _SX, ops) * dt[j])
+            props[j] = segment_propagator(0.5 * omega * _SX, ops, float(dt[j]))
 
     # ρ(t) 在網格上 / ρ(t) on the grid
     rho = np.empty((n + 1, 4), dtype=np.complex128)
@@ -184,21 +177,6 @@ def solve_pulsed_two_level(
 # 多能階與腔：一般化的脈衝主方程式（L2 激發方案）/ multilevel and cavity: generalized pulsed master
 # equations for the L2 excitation schemes
 # ------------------------------------------------------------------------------------------------
-
-
-def _cexpm(x: NDArray[Any]) -> NDArray[np.complex128]:
-    """複數矩陣指數（scipy 的型別存根只宣告實數）/ complex matrix exponential (scipy stubs are real)."""
-    return np.asarray(expm(cast(Any, x)), dtype=np.complex128)
-
-
-def _liouvillian_n(h: NDArray[Any], ops: Sequence[NDArray[Any]]) -> NDArray[np.complex128]:
-    """任意維度的 Liouvillian（列優先向量化）/ Liouvillian of any dimension (row-major vec)."""
-    eye = np.eye(h.shape[0], dtype=np.complex128)
-    out: np.ndarray = -1j * (np.kron(h, eye) - np.kron(eye, h.T))
-    for c in ops:
-        cdc = c.conj().T @ c
-        out += np.kron(c, c.conj()) - 0.5 * np.kron(cdc, eye) - 0.5 * np.kron(eye, cdc.T)
-    return out
 
 
 def _correlate(
@@ -335,7 +313,7 @@ def solve_cavity_filtered_pulse(
         base_ops.append(math.sqrt(2.0 * pure_dephasing_rate) * pe)
     eid = eid_coefficient_s_per_k * temperature_k / 2.0
     props: list[NDArray[np.complex128]] = []
-    free = _cexpm(_liouvillian_n(h_jc, base_ops) * float(coarse[1] - coarse[0])) if n_coarse > 1 else None
+    free = segment_propagator(h_jc, base_ops, float(coarse[1] - coarse[0])) if n_coarse > 1 else None
     for j in range(len(t) - 1):
         dt = float(t[j + 1] - t[j])
         tm = 0.5 * (t[j] + t[j + 1])
@@ -347,7 +325,7 @@ def solve_cavity_filtered_pulse(
         ops = list(base_ops)
         if eid > 0 and abs(om) > 0:
             ops.append(math.sqrt(eid) * abs(om) * sz)
-        props.append(_cexpm(_liouvillian_n(h, ops) * dt))
+        props.append(segment_propagator(h, ops, dt))
     rho0 = np.zeros((d, d), dtype=np.complex128)
     rho0[0, 0] = 1.0
     w = np.zeros(len(t))
@@ -414,7 +392,6 @@ def solve_cross_polarized_v(
     fine = np.linspace(-5.0 * sigma_o, 5.0 * sigma_o, n_fine + 1)
     coarse = np.linspace(5.0 * sigma_o, 5.0 * sigma_o + 12.0 * tau, n_coarse + 1)[1:]
     t = np.concatenate([fine, coarse])
-    l_free = _liouvillian_n(h_fss, ops)
     props: list[NDArray[np.complex128]] = []
     cache: dict[float, NDArray[np.complex128]] = {}
     for j in range(len(t) - 1):
@@ -423,10 +400,10 @@ def solve_cross_polarized_v(
         if om < 1e-9 * g_v:
             key = round(dt, 18)
             if key not in cache:
-                cache[key] = _cexpm(l_free * dt)
+                cache[key] = segment_propagator(h_fss, ops, dt)
             props.append(cache[key])
         else:
-            props.append(_cexpm(_liouvillian_n(h_fss + 0.5 * om * drive_op, ops) * dt))
+            props.append(segment_propagator(h_fss + 0.5 * om * drive_op, ops, dt))
     rho0 = np.zeros((3, 3), dtype=np.complex128)
     rho0[0, 0] = 1.0
     n_h, g2, m, _ = _correlate(props, rho0, math.sqrt(g_h) * proj(0, 1), t)
@@ -481,7 +458,6 @@ def solve_two_photon_biexciton(
     fine = np.linspace(-5.0 * sigma_o, 5.0 * sigma_o, n_fine + 1)
     coarse = np.linspace(5.0 * sigma_o, 5.0 * sigma_o + 12.0 * tau, n_coarse + 1)[1:]
     t = np.concatenate([fine, coarse])
-    l_free = _liouvillian_n(h0, ops)
     props: list[NDArray[np.complex128]] = []
     cache: dict[float, NDArray[np.complex128]] = {}
     for j in range(len(t) - 1):
@@ -490,10 +466,10 @@ def solve_two_photon_biexciton(
         if om < 1e-9 * g_x:
             key = round(dt, 18)
             if key not in cache:
-                cache[key] = _cexpm(l_free * dt)
+                cache[key] = segment_propagator(h0, ops, dt)
             props.append(cache[key])
         else:
-            props.append(_cexpm(_liouvillian_n(h0 + 0.5 * om * drive_op, ops) * dt))
+            props.append(segment_propagator(h0 + 0.5 * om * drive_op, ops, dt))
     rho0 = np.zeros((3, 3), dtype=np.complex128)
     rho0[0, 0] = 1.0
     n_x, g2, m, _ = _correlate(props, rho0, math.sqrt(g_x) * proj(0, 1), t)

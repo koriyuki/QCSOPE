@@ -137,3 +137,117 @@ def test_spec_env_008_waveguide_phase_gives_group_delay_and_gvd() -> None:
     tau = wg.derive_dynamics(params, NOMINAL_ENVIRONMENT, lam0).group_delay_s[0]
     assert abs(c1) == pytest.approx(tau, rel=1e-3)
     assert abs(c2) > 0.0
+
+
+# --------------------------------------------------------------------------- AUDIT-0003 SPEC-ENV-008
+@pytest.mark.platform_b1  # 使用 B1 驗證平台（spec §5.3.1）/ uses the B1 bench
+def test_spec_env_008_default_settings_resolve_the_b1_spectrum() -> None:
+    """預設 ``spectral_bins=None``：B1 的波片在 SPDC 頻寬內有色散 → 自動用頻率格點（與 K=16 一致）。
+    By default the B1 wave plates disperse across the SPDC band, so the spectrum is resolved."""
+    from qcsope.backends import executor as ex
+    from qcsope.experiment.presets import _backend, _h_circuit
+
+    assert ExecutionSettings().spectral_bins is None
+    b = _backend("b1_polarization")
+    seen: list[str] = []
+    orig = ex.auto_spectral_mode
+
+    def spy(*a, **k):  # type: ignore[no-untyped-def]
+        seen.append(orig(*a, **k))
+        return seen[-1]
+
+    ex.auto_spectral_mode = spy  # type: ignore[assignment]
+    try:
+        auto = b.exact(_h_circuit())
+    finally:
+        ex.auto_spectral_mode = orig  # type: ignore[assignment]
+    assert seen == ["spectral"]
+    fixed = b.exact(_h_circuit(), ExecutionSettings(spectral_bins=ex.AUTO_SPECTRAL_BINS))
+    for key, v in fixed.items():
+        assert auto[key] == pytest.approx(v, abs=1e-15)
+
+
+def test_spec_env_008_auto_mode_is_monochromatic_without_dispersion() -> None:
+    """無色散、單模光源（p1_small 的量子點）→ 單色即精確 / no dispersion and single-mode sources."""
+    from qcsope.backends import executor as ex
+    from qcsope.engines.t0.network import NetworkBuilder
+    from qcsope.experiment.presets import _backend
+
+    rd = _backend("p1_small").realized
+
+    nb = NetworkBuilder(rd, rd.device.runtime_state(), wavelength_m=925e-9)
+    src = next(c for c, comp in rd.device.components.items() if comp.type == "qd_single_photon_source")
+    em = nb.action(src)
+    starts = [ex.PortMode(f"{src}.{m}", em.polarization.get(m, "")) for m in em.modes_out]
+    assert ex.auto_spectral_mode(nb, starts, [em], 925e-9) == "monochromatic"
+
+
+def test_spec_env_008_delay_mode_uses_internal_phase() -> None:
+    """同一發射的兩個模式走不同群延遲、光路無色散 → ``internal_phase`` 模式，與完整頻率格點一致。
+    Two modes of one emission with different group delays and no dispersion → internal_phase mode,
+    which agrees with the full frequency grid."""
+    from qcsope.backends.executor import _delay_phases
+
+    nu, xi = _grid(161, 1e12)
+    tau = np.array([0.0, 0.4e-12])  # 信號/閒置臂的延遲差 / signal-idler delay difference
+    s0 = BS.copy()
+    full = LinearOpticalNetwork(
+        s0,
+        ("a", "b"),
+        ("c", "d"),
+        spectral=np.stack([s0 @ np.diag(np.exp(2j * math.pi * v * tau)) for v in nu]),
+    )
+    phased = LinearOpticalNetwork(s0, ("a", "b"), ("c", "d"), internal_phase=_delay_phases(tau, nu))
+    pair = MixedInput(1.0, (np.array([1, 0], dtype=np.complex128), np.array([0, 1], dtype=np.complex128)),
+                      internal=np.stack([xi, xi], axis=1))  # fmt: skip
+    eng = FockEngine(2)
+    p_full = eng.output_distribution(full, [pair])
+    p_ph = eng.output_distribution(phased, [pair])
+    for k, v in p_full.items():
+        assert p_ph.get(k, 0.0) == pytest.approx(v, abs=1e-12)
+    # HOM 凹陷被延遲部分填回 / the delay partly refills the HOM dip
+    assert 0.0 < p_ph[(1, 1)] < 0.5
+
+
+def test_spec_env_008_multi_source_spectral_matches_gram_model() -> None:
+    """多光源 + 頻率格點：私有（雜質）份的分支與 Gram 模型一致（不再 BACK-E003）。
+    Several sources on a frequency grid: the private-copy branches agree with the Gram model."""
+    from qcsope import QuantumCircuit
+    from qcsope.backends import VirtualBackend
+    from qcsope.experiment.presets import device_path
+    from qcsope.hardware import load_device
+
+    b = VirtualBackend(load_device(device_path("p1_postselected_cz"), preset="literature_2026"), seed=0)
+    qc = QuantumCircuit(2, 2)
+    qc.h(0)
+    qc.cz(0, 1)
+    qc.h(1)
+    qc.measure(0, 0)
+    qc.measure(1, 1)
+    gram = b.exact(qc, ExecutionSettings(spectral_bins=0))
+    grid = b.exact(qc, ExecutionSettings(spectral_bins=24))
+    for k, v in gram.items():
+        assert grid[k] == pytest.approx(v, abs=2e-5)
+
+
+def test_spec_env_008_mode_transfer_spectral_phase_second_order() -> None:
+    """``ModeTransfer.spectral_phase``：τ_g Δω + ½ GDD Δω² 與逐波長重新推導的相位一致（光纖）。
+    The ModeTransfer's φ(ω) to second order agrees with the phase re-derived per wavelength (fiber)."""
+    from qcsope.hardware import ResolvedParam
+    from qcsope.physics import NOMINAL_ENVIRONMENT
+    from qcsope.physics.base import C_LIGHT
+    from qcsope.physics.components.fiber import FiberDelayLine
+
+    fib = FiberDelayLine("f", "L1", {})
+    params = {"length": ResolvedParam("f.length", 50.0, None, "design", "test")}
+    lam0 = 925e-9
+    nu0 = C_LIGHT / lam0
+    mt = fib.derive_dynamics(params, NOMINAL_ENVIRONMENT, lam0)
+    assert mt.group_delay_dispersion_s2[0] > 0.0  # 正常色散（925 nm 的石英）/ normal dispersion
+    dnu = np.linspace(-0.3e12, 0.3e12, 7)
+    exact = np.array(
+        [fib.derive_dynamics(params, NOMINAL_ENVIRONMENT, C_LIGHT / (nu0 + d)).matrix[0, 0] for d in dnu]
+    )
+    exact = exact / mt.matrix[0, 0]
+    approx = mt.spectral_phase(dnu)[0]
+    assert np.max(np.abs(np.angle(exact * np.conj(approx)))) < 1e-2

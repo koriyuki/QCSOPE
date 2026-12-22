@@ -20,6 +20,7 @@ Control synthesis always uses the control system's model (``known``); instrument
 
 from __future__ import annotations
 
+import itertools
 import math
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field, replace
@@ -34,10 +35,11 @@ from qcsope.channels.primitives import (
     InstrumentFamily,
     PreparationFamily,
     PreparationInstrument,
+    PrimitiveRef,
+    environment_changes_primitive,
     extract_instrument,
     extract_preparation,
     instrument_interpolation_error,
-    preparation_interpolation_error,
 )
 from qcsope.compiler.layout import _DETECTOR_TYPES as DETECTOR_TYPES
 from qcsope.compiler.layout import _SOURCE_TYPES
@@ -49,7 +51,7 @@ from qcsope.physics import NOMINAL_ENVIRONMENT, EnvironmentSample, build_compone
 from qcsope.physics.base import ModeTransfer
 from qcsope.physics.electronics import FeedForwardTiming, device_feedforward
 from qcsope.physics.env_model import EnvironmentModel, with_crosstalk
-from qcsope.physics.environment import OUProcess, StaticGaussianProcess
+from qcsope.physics.environment import OneOverFProcess, OUProcess, StaticGaussianProcess, TelegraphProcess
 
 __all__ = ["DEFAULT_WAVELENGTH_M", "FBQCInventory", "ModuleInstruments", "inventory"]
 
@@ -72,6 +74,35 @@ def _shared(key: tuple[str, ...], make: Any) -> Any:
 
 
 MEAS_KINDS = ("mx_static", "mx_eo", "mz")
+#: 環境軸的端點（±4σ）與名義值之差不超過此值時不展開（差計入內插誤差）/ an environment axis whose
+#: end points (±4σ) differ from nominal by no more than this is not expanded (the difference joins
+#: the interpolation error)
+ENV_AXIS_TOL = 1e-9
+#: 環境網格的萃取點上限（超過時粗化非泵浦軸）/ cap on extraction points of an environment grid
+MAX_FAMILY_GRID = 125
+
+
+def _prep_distance(a: PreparationInstrument, b: PreparationInstrument) -> float:
+    return float(
+        max(
+            np.abs(a.state_given_herald - b.state_given_herald).max(),
+            abs(a.herald_prob - b.herald_prob),
+            abs(a.false_herald_fraction - b.false_herald_fraction),
+        )
+    )
+
+
+def _instrument_distance(a: Instrument, b: Instrument) -> float:
+    return max((float(np.max(np.abs(a.choi(m) - b.choi(m)))) for m in a.outcomes), default=0.0)
+
+
+def _prep_family(
+    axes: Mapping[str, np.ndarray],
+    grid: tuple[PreparationInstrument, ...],
+    err: float,
+    base: EnvironmentSample,
+) -> PreparationFamily:
+    return PreparationFamily(axes, grid, err, base)
 
 
 @dataclass(frozen=True, slots=True)
@@ -323,47 +354,199 @@ class ModuleInstruments:
 
     # -- preparations and fusions --------------------------------------------------------------------
     def preparation(self, kind: str, env: Any = None) -> PreparationInstrument:
-        """資源態製備。裝置有泵浦漂移（§7.16 共享過程 ``pump_power_factor``）且給定環境樣本時，以泵浦
-        功率網格內插（§9.6，:class:`PreparationFamily`）；否則為名義環境（含低溫 ε）。
-        Resource-state preparation; with a pump-drift shared process and an environment sample it is
-        interpolated on a pump-power grid (§9.6), otherwise the nominal environment (with the cryo ε)."""
-        if env is not None and not self.inv.generators[kind][0].startswith("plugin:"):
+        """資源態製備。給定環境樣本時，以作用在此產生器元件上的每個共享環境過程（泵浦漂移、晶片溫度、
+        量子點頻譜擴散／調諧殘差／閃爍、振動…，§7.16）為軸的網格多線性內插（§9.6，
+        :class:`PreparationFamily`）；否則為名義環境（含低溫 ε）。
+        Resource-state preparation; with an environment sample it is interpolated on a grid whose
+        axes are every shared environment process acting on the generator's components (pump drift,
+        chip temperature, QD spectral diffusion / tuning residual / blinking, vibration…, §7.16),
+        otherwise the nominal environment (with the cryo ε)."""
+        if env is not None:
             fam = self.preparation_family(kind)
             if fam is not None:
                 return fam.at(env)
         return self._nominal_preparation(kind)
 
     def preparation_family(self, kind: str) -> PreparationFamily | None:
-        """泵浦功率網格（±4σ）上的製備 family；內插誤差以中央區間中點的直接萃取估計 / pump-grid family
-        of a preparation; the interpolation error is estimated by a direct extraction at the midpoint
-        of the central interval."""
-        sd = self.pump_drift_std()
-        if sd <= 0:
-            return None
+        """環境過程網格上的製備 family；可忽略的軸（±4σ 端點與名義值之差 ≤ ``ENV_AXIS_TOL``）不展開，
+        其差計入內插誤差。內插誤差以中央網格格的中心直接萃取估計 / the preparation family on the
+        environment-process grid. Negligible axes (end point within ``ENV_AXIS_TOL`` of nominal) are
+        not expanded and their difference joins the interpolation error, estimated by a direct
+        extraction at the centre of the central cell."""
         key = ("prep_family", kind, 0, 0.0)
         if key not in self._fam:
-            prim = self.inv.generators[kind][0]
+            gen = self.inv.generators[kind][0]
+            if gen.startswith("plugin:"):
+                name = gen.split(":", 1)[1]
+                cfg = self.inv.generator_config.get(kind, {})
+                comps: tuple[str, ...] = tuple(self.rd.device.components)
 
-            def at(f: float) -> PreparationInstrument:
-                return extract_preparation(
-                    self.rd,
-                    P1_PRIMITIVES[prim],
-                    env=self.pump_env(f),
-                    wavelength_m=self.wavelength_m,
-                    overrides=self.overrides or None,
-                    cache_dir=self.cache_dir,
-                )
+                def at(vals: Mapping[str, float]) -> PreparationInstrument:
+                    return resource_state(self.rd, name, cfg, self.processes_env(vals))
 
-            axis = np.linspace(max(1e-3, 1.0 - 4 * sd), 1.0 + 4 * sd, 2 * self.env_points - 1)
-            fam = PreparationFamily(
-                {"pump_power_factor": axis}, tuple(at(float(f)) for f in axis), 0.0, self._env_nominal
+            else:
+                prim = P1_PRIMITIVES[gen]
+                comps = (*prim.components, *((prim.source,) if prim.source else ()))
+
+                def at(vals: Mapping[str, float]) -> PreparationInstrument:
+                    return extract_preparation(
+                        self.rd,
+                        prim,
+                        env=self.processes_env(vals),
+                        wavelength_m=self.wavelength_m,
+                        overrides=self.overrides or None,
+                        cache_dir=self.cache_dir,
+                    )
+
+            self._fam[key] = self._build_family(
+                comps,
+                at,
+                _prep_distance,
+                _prep_family,
+                lambda: self._nominal_preparation(kind),
+                None if gen.startswith("plugin:") else self._env_changes(P1_PRIMITIVES[gen]),
             )
-            k = len(axis) // 2
-            mid = 0.5 * float(axis[k] + axis[k + 1])
-            err = preparation_interpolation_error(fam, at(mid), self.pump_env(mid))
-            self._fam[key] = replace(fam, interpolation_error=err)
-        out: PreparationFamily = self._fam[key]
+        out: PreparationFamily | None = self._fam[key]
         return out
+
+    def _build_family(
+        self,
+        components: Sequence[str],
+        at: Any,
+        distance: Any,
+        make: Any,
+        nominal_of: Any,
+        changes: Any = None,
+    ) -> Any:
+        """環境過程網格上的 family（instrument 或製備共用）/ a family on the environment-process grid.
+
+        Args:
+            at: 過程值 → 該環境下直接萃取的結果 / process values → a direct extraction there.
+            distance: (a, b) → 兩個結果的最大差 / the max difference of two results.
+            make: (axes, grid, error) → family。
+            nominal_of: () → 名義環境的結果（共用快取）/ the nominal result (shared cache).
+            changes: 可選 (過程值) → 是否改變萃取用到的元件動作；False 時該端點與名義值逐位元相同，
+                不必萃取 / optional: whether the process values change any component action the
+                extraction uses; False means that end point is bit-identical to nominal (no extraction).
+        Returns:
+            family；裝置沒有作用在這些元件上的過程時為 None / None when no process acts on them.
+        """
+        axes_all = self.env_axes(components)
+        if not axes_all:
+            return None
+        nominal = nominal_of()
+        axes: dict[str, np.ndarray] = {}
+        neglected = 0.0
+
+        def end(vals: Mapping[str, float]) -> float:
+            if changes is not None and not changes(vals):
+                return 0.0
+            return float(distance(at(vals), nominal))
+
+        for name, grid in axes_all.items():
+            probe = max(end({name: float(grid[0])}), end({name: float(grid[-1])}))
+            if probe > ENV_AXIS_TOL:
+                axes[name] = grid
+            else:
+                neglected = max(neglected, probe)
+        while math.prod(len(g) for g in axes.values()) > MAX_FAMILY_GRID:
+            # 粗化最長的非泵浦軸（保留端點）/ coarsen the longest non-pump axis (end points kept)
+            name = max(
+                (n for n in axes if n != "pump_power_factor" and len(axes[n]) > 2), key=lambda n: len(axes[n])
+            )
+            g = axes[name]
+            axes[name] = np.linspace(float(g[0]), float(g[-1]), max(2, (len(g) + 1) // 2))
+        names = list(axes)
+        combos = list(itertools.product(*(axes[n] for n in names)))
+        insts = tuple(at(dict(zip(names, (float(x) for x in c), strict=True))) for c in combos) or (nominal,)
+        # 環境樣本缺某軸時取該過程的名義值（亮態、平均值）/ a sample without an axis key takes the
+        # process's nominal value (bright state, mean)
+        base = self.processes_env(self.process_nominals(names))
+        fam = make(axes, insts, 0.0, base)
+        if names:
+            mid = {}
+            discrete = self.discrete_processes()
+            for n in names:
+                g = axes[n]
+                if n in discrete:  # 二態過程只取網格值 / two-state processes only take grid values
+                    mid[n] = float(g[-1])
+                    continue
+                k = len(g) // 2 if len(g) > 2 else 0
+                mid[n] = 0.5 * float(g[k] + g[min(k + 1, len(g) - 1)])
+            err = distance(fam.at(self.processes_env(mid)), at(mid))
+        else:
+            err = 0.0
+        return replace(fam, interpolation_error=max(err, neglected))
+
+    def _env_changes(self, prim: PrimitiveRef) -> Any:
+        """(過程值) → 是否改變基元萃取用到的元件動作 / whether process values change the primitive."""
+
+        def changes(vals: Mapping[str, float]) -> bool:
+            return environment_changes_primitive(
+                self.rd,
+                prim,
+                self.processes_env(vals),
+                reference=self._env_nominal,
+                wavelength_m=self.wavelength_m,
+                overrides=self.overrides or None,
+            )
+
+        return changes
+
+    def env_axes(self, components: Sequence[str]) -> dict[str, np.ndarray]:
+        """作用在 ``components`` 上的共享環境過程 → 網格（高斯類 ±4σ；泵浦用 2·env_points − 1 點；
+        閃爍為 {0, 1}）/ the shared processes acting on the components → their grids."""
+        out: dict[str, np.ndarray] = {}
+        for proc in self.env_model.processes:
+            if not any(proc.affects_component(c) for c in components) and "*" not in proc.affects:
+                continue
+            if isinstance(proc, TelegraphProcess):
+                if 0.0 < proc.on_fraction < 1.0:
+                    out[proc.name] = np.array([0.0, 1.0])
+                continue
+            if isinstance(proc, OUProcess | StaticGaussianProcess):
+                mu, sd = float(proc.mean), float(proc.std)
+            elif isinstance(proc, OneOverFProcess):
+                mu, sd = 0.0, float(proc.rms)
+            else:
+                continue
+            if sd <= 0.0:
+                continue
+            n = 2 * self.env_points - 1 if proc.name == "pump_power_factor" else self.env_points
+            lo = mu - 4.0 * sd
+            if proc.name == "pump_power_factor":
+                lo = max(1e-3, lo)  # 泵浦功率為正 / pump power is positive
+            out[proc.name] = np.linspace(lo, mu + 4.0 * sd, n)
+        return out
+
+    def discrete_processes(self) -> frozenset[str]:
+        """只取網格值的二態過程（閃爍）/ two-state processes that only take grid values (blinking)."""
+        return frozenset(p.name for p in self.env_model.processes if isinstance(p, TelegraphProcess))
+
+    def process_nominals(self, names: Sequence[str]) -> dict[str, float]:
+        """過程的名義值：高斯類為平均、閃爍為亮態（1）/ nominal process values: the mean, or on (1)."""
+        out: dict[str, float] = {}
+        for proc in self.env_model.processes:
+            if proc.name in names:
+                if isinstance(proc, TelegraphProcess):
+                    out[proc.name] = 1.0
+                elif isinstance(proc, OUProcess | StaticGaussianProcess):
+                    out[proc.name] = float(proc.mean)
+                else:
+                    out[proc.name] = 0.0
+        return out
+
+    def processes_env(self, values: Mapping[str, float]) -> EnvironmentSample:
+        """共享過程取指定值的環境樣本（其他鍵為名義值）/ an environment with the given process values."""
+        vals = {k: float(np.ravel(v)[0]) for k, v in self._env_nominal.values.items()}
+        for name, value in values.items():
+            vals[name] = float(value)
+            for proc in self.env_model.processes:
+                if proc.name == name:
+                    for cid in proc.affects:
+                        if cid != "*" and not cid.startswith(name.split(".", 1)[0] + "."):
+                            vals[f"{cid}.{name}"] = float(value)
+        return EnvironmentSample.of(vals)
 
     def _nominal_preparation(self, kind: str) -> PreparationInstrument:
         if kind not in self._prep and self.inv.generators[kind][0].startswith("plugin:"):
@@ -389,10 +572,10 @@ class ModuleInstruments:
         return self._prep[kind]
 
     def fusion(self, kind: str, env: Any = None) -> Instrument:
-        """fusion instrument。裝置有泵浦漂移（§7.16 共享過程 ``pump_power_factor``）且給定環境樣本時，
-        以泵浦功率網格內插（§9.6）；否則為名義環境。
-        Fusion instrument; with a pump-drift shared process and an environment sample it is
-        interpolated on a pump-power grid (§9.6), otherwise the nominal environment is used."""
+        """fusion instrument。給定環境樣本時，以作用在 fusion 模組元件上的每個共享環境過程為軸的網格
+        多線性內插（§9.6）；否則為名義環境。
+        Fusion instrument; with an environment sample it is interpolated on a grid over every shared
+        environment process acting on the fusion module's components (§9.6), else nominal."""
         fam = self.fusion_family(kind) if env is not None else None
         if fam is not None:
             return fam.at(env)
@@ -432,14 +615,7 @@ class ModuleInstruments:
     def process_env(self, name: str, value: float) -> EnvironmentSample:
         """共享過程 ``name`` 取值 ``value`` 的環境樣本（其他鍵為名義值）/ an environment with the shared
         process ``name`` at ``value``."""
-        vals = {k: float(np.ravel(v)[0]) for k, v in self._env_nominal.values.items()}
-        vals[name] = float(value)
-        for proc in self.env_model.processes:
-            if proc.name == name:
-                for cid in proc.affects:
-                    if cid != "*":
-                        vals[f"{cid}.{name}"] = float(value)
-        return EnvironmentSample.of(vals)
+        return self.processes_env({name: value})
 
     def pump_drift_std(self) -> float:
         """泵浦功率因子的標準差（無泵浦漂移時為 0）/ std of the shared pump-power factor (0 if none)."""
@@ -450,46 +626,34 @@ class ModuleInstruments:
 
     def pump_env(self, factor: float) -> EnvironmentSample:
         """泵浦功率因子為 ``factor`` 的環境樣本（其他鍵為名義值）/ an environment with the given pump factor."""
-        vals = {k: float(np.ravel(v)[0]) for k, v in self._env_nominal.values.items()}
-        vals["pump_power_factor"] = float(factor)
-        for proc in self.env_model.processes:
-            if proc.name == "pump_power_factor":
-                for cid in proc.affects:
-                    vals[f"{cid}.pump_power_factor"] = float(factor)
-        return EnvironmentSample.of(vals)
+        return self.processes_env({"pump_power_factor": factor})
 
     def fusion_family(self, kind: str) -> InstrumentFamily | None:
-        """泵浦功率網格（±4σ，``env_points`` 點）上的 fusion instrument family / pump-grid family."""
-        sd = self.pump_drift_std()
-        if sd <= 0:
-            return None
+        """環境過程網格上的 fusion instrument family（見 :meth:`preparation_family`）/ the fusion
+        instrument family on the environment-process grid."""
         key = ("fusion_family", kind, 0, 0.0)
         if key not in self._fam:
-            prim = self.inv.fusion[kind][0]
-            # 泵浦響應（π 脈衝面積 ∝ √f）在 f = 1 附近強烈非線性：用 2·env_points − 1 點 / the pump
-            # response is strongly nonlinear around f = 1, so the grid is twice as fine
-            axis = np.linspace(max(1e-3, 1.0 - 4 * sd), 1.0 + 4 * sd, 2 * self.env_points - 1)
+            prim = P1_PRIMITIVES[self.inv.fusion[kind][0]]
 
-            def at(f: float) -> Instrument:
+            def at(vals: Mapping[str, float]) -> Instrument:
                 return extract_instrument(
                     self.rd,
-                    P1_PRIMITIVES[prim],
-                    env=self.pump_env(f),
+                    prim,
+                    env=self.processes_env(vals),
                     wavelength_m=self.wavelength_m,
                     overrides=self.overrides or None,
                     cache_dir=self.cache_dir,
                 )
 
-            ffam = InstrumentFamily.build(
-                {"pump_power_factor": axis}, tuple(at(float(f)) for f in axis), 0.0, self._env_nominal
+            self._fam[key] = self._build_family(
+                (*prim.components, *((prim.source,) if prim.source else ())),
+                at,
+                _instrument_distance,
+                InstrumentFamily.build,
+                lambda: self.fusion(kind),
+                self._env_changes(prim),
             )
-            # 內插誤差：中央區間中點的直接萃取（§9.6）/ interpolation error from a direct extraction at the
-            # central interval's midpoint
-            k = len(axis) // 2
-            mid = 0.5 * float(axis[k] + axis[k + 1])
-            err = instrument_interpolation_error(ffam, at(mid), self.pump_env(mid))
-            self._fam[key] = replace(ffam, interpolation_error=err)
-        fam: InstrumentFamily = self._fam[key]
+        fam: InstrumentFamily | None = self._fam[key]
         return fam
 
     # -- measurement modules --------------------------------------------------------------------------

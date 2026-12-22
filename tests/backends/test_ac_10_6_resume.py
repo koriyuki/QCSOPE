@@ -161,3 +161,59 @@ def test_log_domain_weights_survive_underflow() -> None:
     back = t1_from_json(json.loads(json.dumps(t1_to_json(m))))
     assert back.log_weight_scale == m.log_weight_scale
     assert back.log_presurvival == m.log_presurvival
+
+
+def test_spec_eng_010_t1_chunks_run_in_worker_processes(tmp_path: Path) -> None:
+    """T1／長時間執行的區塊可在 spawn worker 中平行執行；結果與 worker 數無關（位元相同，spec §12.2）。
+    T1 / long-run chunks run in spawned worker processes; the result does not depend on the number of
+    workers (bit-identical)."""
+    import qcsope.backends.longrun as lr
+
+    serial = run_resumable(_vb(), _qc(), 12, tmp_path / "serial", seed=4, options=OPTS, chunk_shots=4)
+    calls: list[int] = []
+    orig = lr.resolve_workers
+
+    def spy(workers, n_jobs, first_s):  # type: ignore[no-untyped-def]
+        calls.append(orig(workers, n_jobs, first_s))
+        return calls[-1]
+
+    vb2 = replace_workers(_vb(), 2)
+    lr.resolve_workers = spy  # type: ignore[assignment]
+    try:
+        par = run_resumable(vb2, _qc(), 12, tmp_path / "par", seed=4, options=OPTS, chunk_shots=4)
+    finally:
+        lr.resolve_workers = orig  # type: ignore[assignment]
+    assert calls == [2]  # 兩個剩餘區塊交給 2 個 worker / the two remaining chunks went to 2 workers
+    _same(serial, par)
+
+
+def replace_workers(vb: VirtualBackend, workers: int) -> VirtualBackend:
+    """同一個裝置實體、不同 worker 數的後端 / the same instance with another worker count."""
+    import copy
+
+    out = copy.copy(vb)
+    out.workers = workers
+    return out
+
+
+def test_spec_eng_016_settings_runs_are_checkpointed_and_resume(tmp_path: Path) -> None:
+    """帶 ``ExecutionSettings`` 的 T1 執行也走可續跑的區塊串流：settings 記在 job.json，中斷後續跑與
+    一次跑完位元相同，且與 ``VirtualBackend.run(settings=)`` 相同（spec §12.2）。
+    T1 runs with ``ExecutionSettings`` use the resumable chunk streams too: the settings go into
+    job.json, a resumed run is bit-identical to an uninterrupted one and to ``run(settings=)``."""
+    from qcsope.backends.executor import ExecutionSettings
+
+    st = ExecutionSettings(overrides={"fz_d1a": {"system_efficiency": 1.0}})
+    vb = _vb()
+    assert "fz_d1a" in vb.device.components
+    full = run_resumable(vb, _qc(), 12, tmp_path / "full", seed=6, options=OPTS, chunk_shots=4, settings=st)
+    b = tmp_path / "part"
+    assert (
+        run_resumable(vb, _qc(), 12, b, seed=6, options=OPTS, chunk_shots=4, settings=st, stop_after_chunks=1)
+        is None
+    )
+    job = json.loads((b / "job.json").read_text("utf-8"))
+    assert job["settings"]["overrides"] == {"fz_d1a": {"system_efficiency": 1.0}}
+    _same(full, resume(b))
+    assert full is not None
+    assert full.manifest["execution_settings"]["overrides"] == {"fz_d1a": {"system_efficiency": 1.0}}

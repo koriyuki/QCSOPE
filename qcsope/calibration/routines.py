@@ -304,7 +304,9 @@ def _fringe_fit(
     tot = cells.sum(axis=1)
     frac1 = (cells[:, 2] + cells[:, 3]) / tot
     frac0 = (cells[:, 1] + cells[:, 3]) / tot
-    e_guess = float(np.max(frac0 + frac1))
+    # 雙擊（格子 3）在 frac0 與 frac1 都計入，粗估可能超過 1；夾在效率的界內 / double clicks (cell 3)
+    # count in both fractions, so the guess can exceed 1; clamp it into the efficiency bounds
+    e_guess = float(np.clip(np.max(frac0 + frac1), 1e-6, 1.0))
     names = ["offset", "power_per_pi", "X", "Y", "eff0", "eff1"] + (
         ["crosstalk"] if extra is not None else []
     )

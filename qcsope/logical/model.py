@@ -278,7 +278,18 @@ class LogicalErrorModel:
     def noise(self, lowered: LogicalIR) -> Any:
         """T3 引擎的 noise 函式 / the noise function for the T3 engine."""
         cache: dict[float, PauliChannel] = {}
-        per = [self.op_channels(op, lowered.n_qubits, cache) for op in lowered.ops]
+        # Clifford+T 序列大量重複同一個操作：依 (名稱, qubit, 參數) 共用通道清單 / Clifford+T sequences
+        # repeat the same op many times: share the channel list per (name, qubits, params)
+        memo: dict[
+            tuple[str, tuple[int, ...], tuple[float, ...]], list[tuple[tuple[int, ...], PauliChannel]]
+        ] = {}
+        per: list[list[tuple[tuple[int, ...], PauliChannel]]] = []
+        for op in lowered.ops:
+            key = (op.name, tuple(op.qubits), tuple(op.params))
+            got = memo.get(key)
+            if got is None:
+                got = memo[key] = self.op_channels(op, lowered.n_qubits, cache)
+            per.append(got)
 
         def fn(i: int, op: LogicalOp) -> list[tuple[tuple[int, ...], PauliChannel]]:
             del op

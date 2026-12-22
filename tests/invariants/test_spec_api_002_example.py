@@ -3,10 +3,12 @@
 SPEC-API-002 (spec §19.1): the Python API example in spec.md runs exactly as written, and the
 numbers in its comments are its real output.
 
-逐字執行約需 6.5 分鐘，因此標為 ``slow``（§24.2，由 nightly 執行）；每次 push 另跑一個把 shots
-縮小、略過 noise budget 與 Shor 的 smoke 版本（< 30 s）。The verbatim run takes about 6.5 min, so it is
-``slow`` (§24.2, run nightly); every push runs a smoke version with small shot counts and without the
-noise budget and Shor (< 30 s).
+逐字執行需數分鐘，因此標為 ``slow``（§24.2，由 nightly 執行）。每次 push 跑三個各 < 30 s 的 smoke：
+範例主體（小 shots）、只消融一組的 ``res.noise_budget().show()``（經儀表板開啟頁面），以及低 shot、粗合成
+誤差的 Shor QEC 路徑（SPEC-API-002）。The verbatim run takes minutes, so it is ``slow`` (§24.2, run
+nightly). Every push runs three smokes under 30 s each: the example body with small shots,
+``res.noise_budget().show()`` with one ablated group (opening the dashboard page), and Shor's QEC route
+with few memory shots and a coarse synthesis error (SPEC-API-002).
 """
 
 from __future__ import annotations
@@ -80,6 +82,51 @@ def test_spec_api_002_example_uses_shipped_device() -> None:
     assert paths
     for p in paths:
         assert (ROOT / p).is_file(), p
+
+
+def _part(code: str, upto: str) -> str:
+    """範例到（含）第一個含 ``upto`` 的行為止 / the example up to the first line containing ``upto``."""
+    lines = code.splitlines()
+    end = next(i for i, ln in enumerate(lines) if upto in ln)
+    return "\n".join(lines[: end + 1]) + "\n"
+
+
+def test_spec_api_002_noise_budget_show_smoke(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """每次 push：範例的 ``res.noise_budget().show()`` 真的計算並開啟儀表板頁（只消融一組以控制時間）/
+    per push: the example's ``res.noise_budget().show()`` computes and opens the dashboard page (one
+    ablated group to bound the time)."""
+    import webbrowser
+
+    opened: list[str] = []
+    monkeypatch.setenv("QCSOPE_DASHBOARD", "on")
+    monkeypatch.setenv("QCSOPE_RUNS_DIR", str(tmp_path / "dash"))
+    monkeypatch.setattr(webbrowser, "open", lambda url, *a, **k: bool(opened.append(url)) or True)
+    code = _part(_example(), "noise_budget").replace("shots=20_000", "shots=100")
+    line = "res.noise_budget().show()"
+    assert line in code
+    code = code.replace(line, 'nb = res.noise_budget(groups=("source_efficiency",)); shown = nb.show()')
+    ns = _run(code, tmp_path, monkeypatch)
+    nb = ns["nb"]
+    assert list(nb.contributions) == ["source_efficiency"]  # type: ignore[attr-defined]
+    assert len(opened) == 1
+    assert "#noise" in opened[0]
+    assert opened[0] in str(ns["shown"])
+
+
+def test_spec_api_002_shor_smoke(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """每次 push：範例的 Shor 呼叫走 QEC 路徑（T3）找到 15 = 3 × 5；記憶實驗 shot 與合成誤差縮小以控制
+    時間 / per push: the example's Shor call runs the QEC route (T3) and factors 15; fewer memory shots
+    and a coarser synthesis error bound the time."""
+    code = _example()
+    head = _part(code, "VirtualBackend(")
+    shor = next(ln for ln in code.splitlines() if ln.startswith("shor = "))
+    small = "QECOptions(d=3, shots=200, synthesis_epsilon=1e-2)"
+    assert "QECOptions(d=3)" in shor
+    ns = _run(head + shor.replace("QECOptions(d=3)", small) + "\n", tmp_path, monkeypatch)
+    rep = ns["shor"]
+    assert tuple(sorted(rep.factors)) == (3, 5)  # type: ignore[attr-defined]
+    assert rep.tier == "T3"  # type: ignore[attr-defined]
+    assert rep.p_success_per_shot > 0.0  # type: ignore[attr-defined]
 
 
 def test_spec_api_002_example_smoke(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

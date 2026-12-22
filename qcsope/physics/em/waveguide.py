@@ -22,7 +22,7 @@ import numpy as np
 from qcsope.errors import PhysicsError
 from qcsope.hardware.registry import ValidityDomain
 from qcsope.physics.base import C_LIGHT, T_REF_K, ModeTransfer, ParamMap, PhysicalComponent
-from qcsope.physics.em.geometry import ChannelGeometry, eim_neff, fd_neff, group_index_numeric
+from qcsope.physics.em.geometry import ChannelGeometry, dispersion_numeric, eim_neff, fd_neff
 from qcsope.physics.environment import EnvironmentSample
 from qcsope.physics.materials import get_material
 
@@ -164,9 +164,14 @@ class Waveguide(PhysicalComponent):
         # α = 散射等傳播損耗 + 材料吸收 / propagation loss plus material absorption
         alpha = (_pick(params, "loss") or 0.0) + (_pick(params, "absorption") or 0.0)
         neff = self.n_eff(params, env, wavelength_m)
-        ng = group_index_numeric(lambda lam: self.n_eff(params, env, lam), wavelength_m)
+        ng, beta2 = dispersion_numeric(lambda lam: self.n_eff(params, env, lam), wavelength_m)
         phase = 2.0 * math.pi * neff * length / wavelength_m
         amp = math.exp(-alpha * length / 2.0)
         return self._transfer(
-            np.array([[amp * np.exp(1j * phase)]]), ("in",), ("out",), wavelength_m, ng * length / C_LIGHT
+            np.array([[amp * np.exp(1j * phase)]]),
+            ("in",),
+            ("out",),
+            wavelength_m,
+            ng * length / C_LIGHT,
+            beta2 * length,
         )

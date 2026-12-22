@@ -224,3 +224,31 @@ def test_api_006_audit_checks_kernel_abi(tmp_path: Path) -> None:
     text = "\n".join(str(v) for v in tool.audit(pkg, tmp_path))
     assert "frame_inject.npz" in text
     assert "case 0 input 0 is int16" in text
+
+
+def test_spec_eng_002_conformance_vectors_carry_schema_and_version(tmp_path: Path) -> None:
+    """spec §27.D：每個 conformance 向量有 schema／version／kernel 標頭；缺少時稽核報錯。
+    Every conformance vector carries the §27.D header; the audit flags a missing one."""
+    import numpy as np
+
+    for f in sorted((ROOT / "tests/conformance").glob("*.npz")):
+        with np.load(f, allow_pickle=False) as z:
+            assert str(z["schema"]) == "qcsope.kernel_conformance", f.name
+            assert str(z["version"]) == "1", f.name
+            assert str(z["kernel"]) == f.stem
+    pkg = tmp_path / "qcsope"
+    shutil.copytree(ROOT / "qcsope/kernels", pkg / "kernels", ignore=shutil.ignore_patterns("__pycache__"))
+    shutil.copytree(
+        ROOT / "tests/conformance",
+        tmp_path / "tests/conformance",
+        ignore=shutil.ignore_patterns("*.py", "__pycache__"),
+    )
+    shutil.copy(ROOT / "spec.md", tmp_path / "spec.md")
+    tool = _tool()
+    path = tmp_path / "tests/conformance/sellmeier_n.npz"
+    with np.load(path, allow_pickle=False) as z:
+        arrays = {k: z[k] for k in z.files if k != "schema"}
+    np.savez(path, **arrays)
+    text = "\n".join(str(v) for v in tool.audit(pkg, tmp_path))
+    assert "sellmeier_n.npz" in text
+    assert "lacks 'schema'" in text

@@ -272,15 +272,18 @@ def phase_matching(
     temperature_k: float,
     matched_temperature_k: float,
     cut_angle: float | None = None,
+    poling_period: float | None = None,
 ) -> tuple[float, float, float, float | None]:
     """一階色散的相位匹配 / first-order phase matching.
 
-    回傳 (k'_p − k'_s, k'_p − k'_i, Δk₀, θ)。QPM 晶體在 ``matched_temperature_k`` 由極化週期完全匹配；
-    BBO 的切角 θ 未給時取在 ``matched_temperature_k`` 使 Δk₀ = 0 的角度。Δk₀ 是在 ``temperature_k``
-    的中心相位失配（熱光係數 dn/dT）。
-    Returns (k'_p − k'_s, k'_p − k'_i, Δk₀, θ). QPM crystals are matched by the poling period at
-    ``matched_temperature_k``; BBO's cut angle defaults to the angle with Δk₀ = 0 there. Δk₀ is the
-    central mismatch at ``temperature_k`` (thermo-optic dn/dT).
+    回傳 (k'_p − k'_s, k'_p − k'_i, Δk₀, θ)。QPM 晶體給定極化週期 Λ 時 Δk₀ = k_p − k_s − k_i − 2π/Λ
+    （在 ``temperature_k``，``matched_temperature_k`` 不用）；未給 Λ 時視為在 ``matched_temperature_k``
+    完全匹配。BBO 的切角 θ 未給時取在 ``matched_temperature_k`` 使 Δk₀ = 0 的角度。Δk₀ 是在
+    ``temperature_k`` 的中心相位失配（熱光係數 dn/dT）。
+    Returns (k'_p − k'_s, k'_p − k'_i, Δk₀, θ). With a poling period Λ a QPM crystal has
+    Δk₀ = k_p − k_s − k_i − 2π/Λ at ``temperature_k`` (``matched_temperature_k`` is unused); without Λ
+    it is taken as matched at ``matched_temperature_k``. BBO's cut angle defaults to the angle with
+    Δk₀ = 0 there. Δk₀ is the central mismatch at ``temperature_k`` (thermo-optic dn/dT).
 
     Raises:
         PhysicsError: PHYS-E002（沒有該晶體的色散資料）、PHYS-E004（此波長無法以切角相位匹配）。
@@ -310,6 +313,15 @@ def phase_matching(
                 )
             theta = float(brentq(at, 0.0, 0.5 * math.pi, xtol=1e-14))
         dk0 = _mismatch(mat_name, axes, lam_p, temperature_k, theta)
+    elif poling_period is not None:
+        if not poling_period > 0.0:
+            raise PhysicsError(
+                "PHYS-E004",
+                f"極化週期必須為正（得到 {poling_period}）",
+                f"the poling period must be positive (got {poling_period})",
+            )
+        dk0 = _mismatch(mat_name, axes, lam_p, temperature_k, None) - 2.0 * math.pi / poling_period
+        matched_temperature_k = temperature_k
     else:
         dk0 = _mismatch(mat_name, axes, lam_p, temperature_k, None) - _mismatch(
             mat_name, axes, lam_p, matched_temperature_k, None
@@ -333,9 +345,10 @@ def _spectrum(
     temperature_k: float,
     matched_temperature_k: float,
     cut_angle: float | None,
+    poling_period: float | None = None,
 ) -> JointSpectrum:
     dk_s, dk_i, dk0, _ = phase_matching(
-        crystal, phase_matching_type, lam_p, temperature_k, matched_temperature_k, cut_angle
+        crystal, phase_matching_type, lam_p, temperature_k, matched_temperature_k, cut_angle, poling_period
     )
     return joint_spectral_amplitude(
         sigma_p, length, dk_s, dk_i, apodization=apod, filter_sigma=sigma_f if sigma_f > 0 else None, dk0=dk0
@@ -430,15 +443,17 @@ class SPDCSource(PhysicalComponent):
     ) -> tuple[float, float, float, float | None] | None:
         t = self.crystal_temperature(params, env)
         t_pm = self.matched_temperature(params)
-        if t is None or t_pm is None or not self._crystal_known(params):
+        poling = self._opt(params, "poling_period")
+        if t is None or (t_pm is None and poling is None) or not self._crystal_known(params):
             return None
         return phase_matching(
             self.settings.get("crystal", "ppktp"),
             self.settings.get("phase_matching", "type_ii"),
             self._get(params, "pump_wavelength"),
             t,
-            t_pm,
+            t if t_pm is None else t_pm,
             self._opt(params, "cut_angle"),
+            poling,
         )
 
     def frequency_offset_hz(self, params: ParamMap, env: EnvironmentSample | None = None) -> float:
@@ -484,6 +499,7 @@ class SPDCSource(PhysicalComponent):
             t_pm if t is None else t,
             t_pm,
             self._opt(params, "cut_angle"),
+            self._opt(params, "poling_period"),
         )
 
     def pair_distribution(

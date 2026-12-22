@@ -16,7 +16,7 @@ import numpy as np
 
 from qcsope.hardware.registry import ValidityDomain
 from qcsope.physics.base import C_LIGHT, ModeTransfer, ParamMap, PhysicalComponent
-from qcsope.physics.em.geometry import group_index_numeric
+from qcsope.physics.em.geometry import dispersion_numeric
 from qcsope.physics.environment import EnvironmentSample
 from qcsope.physics.materials import air_index
 
@@ -68,12 +68,17 @@ class FreeSpacePath(PhysicalComponent):
         # 電動平移台增加的光程 / extra path from a motorised delay stage
         length = self._get(params, "length") + (self._opt(params, "delay_stage") or 0.0)
         n = self.n_air(params, env, wavelength_m)
-        ng = group_index_numeric(lambda lam: self.n_air(params, env, lam), wavelength_m)
+        ng, beta2 = dispersion_numeric(lambda lam: self.n_air(params, env, lam), wavelength_m)
         if self.fidelity == "L0":
             return self._transfer(np.array([[1.0 + 0j]]), ("in",), ("out",), wavelength_m, length / C_LIGHT)
         phase = 2.0 * math.pi * n * length / wavelength_m + env.scalar(f"{self.id}.vibration_phase", 0.0)
         if self.fidelity == "L2":  # 環境振動的光程位移 / vibration path displacement
             phase += 2.0 * math.pi * n * env.scalar(f"{self.id}.vibration_displacement", 0.0) / wavelength_m
         return self._transfer(
-            np.array([[np.exp(1j * phase)]]), ("in",), ("out",), wavelength_m, ng * length / C_LIGHT
+            np.array([[np.exp(1j * phase)]]),
+            ("in",),
+            ("out",),
+            wavelength_m,
+            ng * length / C_LIGHT,
+            beta2 * length,
         )

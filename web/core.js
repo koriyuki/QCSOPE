@@ -1,6 +1,12 @@
 // QCSOPE 儀表板共用工具（原生 ES module）/ shared dashboard helpers (native ES module).
 export const $ = (sel) => document.querySelector(sel);
 export const css = (name) => getComputedStyle(document.documentElement).getPropertyValue(name).trim();
+// B1 驗證平台的標示（spec §5.3.1）：label 為空時隱藏 / the B1 validation-bench banner (hidden when empty)
+export function platformBanner(label) {
+  const banner = $("#platform-label");
+  banner.hidden = !label;
+  banner.textContent = label ? `⚠ ${label}（B1）` : "";
+}
 export const RUNS = new Map(); // id → {has: [...]}：只請求存在的文件，避免 404 / only fetch documents that exist
 
 export async function getDoc(run, kind) {

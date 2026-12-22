@@ -66,6 +66,11 @@ class ModeTransfer:
         modes_in / modes_out: 模式標籤，例如 ``"in0"``、``"in.H"`` / mode labels.
         wavelength_m: 求值的波長 / wavelength the action was evaluated at.
         group_delay_s: 每個輸出模式的群延遲 / group delay per output mode.
+        group_delay_dispersion_s2: 每個輸出模式的群延遲色散 GDD = dτ_g/dω（s²；空 = 未提供，視為 0）。
+            與 ``group_delay_s`` 一起給出對內部頻率自由度的作用 φ(ω) 的二階展開（:meth:`spectral_phase`，
+            spec §6.5、§7.2）/ group-delay dispersion per output mode (empty = not given, taken as 0);
+            with ``group_delay_s`` it gives the second-order expansion of the action φ(ω) on the
+            internal frequency degree of freedom.
         component_id: 元件 id。
         fidelity: 精度層級 / fidelity level.
         effects: 本次計算納入的物理效應（受控詞彙）/ physical effects included (controlled vocabulary).
@@ -79,6 +84,7 @@ class ModeTransfer:
     component_id: str
     fidelity: str
     effects: tuple[str, ...]
+    group_delay_dispersion_s2: tuple[float, ...] = ()
 
     def __post_init__(self) -> None:
         shape = (len(self.modes_out), len(self.modes_in))
@@ -88,6 +94,29 @@ class ModeTransfer:
                 f"矩陣形狀 {self.matrix.shape} 與模式數 {shape} 不符",
                 f"matrix shape {self.matrix.shape} does not match mode counts {shape}",
             )
+        if self.group_delay_dispersion_s2 and len(self.group_delay_dispersion_s2) != shape[0]:
+            raise PhysicsError(
+                "PHYS-E004",
+                "group_delay_dispersion_s2 的長度須等於輸出模式數",
+                "group_delay_dispersion_s2 needs one entry per output mode",
+            )
+
+    def spectral_phase(self, dnu_hz: NDArray[np.float64]) -> NDArray[np.complex128]:
+        """對內部頻率自由度的作用 e^{i[φ(ω) − φ(ω₀)]}（每個輸出模式，二階展開）/ the action on the internal
+        frequency degree of freedom, per output mode, to second order.
+
+        φ(ω₀ + Δω) − φ(ω₀) ≈ τ_g Δω + ½ GDD Δω²（spec §7.2：τ_g = n_g L / c，GDD 來自 GVD）。
+        Returns complex128[m_out, K] for the offsets ``dnu_hz`` (Δω = 2π Δν).
+        """
+        dw = 2.0 * np.pi * np.asarray(dnu_hz, dtype=float)
+        tau = np.asarray(self.group_delay_s, dtype=float)
+        gdd = (
+            np.asarray(self.group_delay_dispersion_s2, dtype=float)
+            if self.group_delay_dispersion_s2
+            else np.zeros(len(self.modes_out))
+        )
+        out: NDArray[np.complex128] = np.exp(1j * (np.outer(tau, dw) + 0.5 * np.outer(gdd, dw * dw)))
+        return out
 
 
 @dataclass(frozen=True, slots=True)
@@ -723,8 +752,10 @@ class PhysicalComponent(ABC):
         modes_out: tuple[str, ...],
         wavelength_m: float,
         delay_s: float | tuple[float, ...] = 0.0,
+        gdd_s2: float | tuple[float, ...] = 0.0,
     ) -> ModeTransfer:
         delays = delay_s if isinstance(delay_s, tuple) else (float(delay_s),) * len(modes_out)
+        gdd = gdd_s2 if isinstance(gdd_s2, tuple) else (float(gdd_s2),) * len(modes_out)
         return ModeTransfer(
             np.asarray(matrix, dtype=complex),
             modes_in,
@@ -734,4 +765,5 @@ class PhysicalComponent(ABC):
             self.id,
             self.fidelity,
             self.effects_included(),
+            gdd,
         )

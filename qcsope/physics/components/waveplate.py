@@ -36,7 +36,6 @@ __all__ = [
     "HalfWavePlate",
     "QuarterWavePlate",
     "jones_waveplate",
-    "polarization_density",
     "rotation",
 ]
 
@@ -183,37 +182,3 @@ class QuarterWavePlate(PhysicalComponent):
     def derive_dynamics(self, params: ParamMap, env: EnvironmentSample, wavelength_m: float) -> ModeTransfer:
         j = jones_waveplate(self.angle(params, env), self.retardance(params, env, wavelength_m))
         return self._transfer(j, _POL_IN, _POL_OUT, wavelength_m)
-
-
-def polarization_density(
-    plate: HalfWavePlate | QuarterWavePlate,
-    params: ParamMap,
-    env: EnvironmentSample,
-    wavelengths_m: NDArray[np.float64],
-    spectral_weights: NDArray[np.float64],
-    jones_in: NDArray[np.complex128],
-) -> NDArray[np.complex128]:
-    """寬頻光子通過波片後的偏振密度矩陣（對頻率分量取 trace）。
-    Polarization density matrix of a broadband photon after the plate (frequency traced out).
-
-    ρ = Σ_k w_k J(λ_k) |ψ⟩⟨ψ| J(λ_k)† / Σ_k w_k，其中 w_k ∝ |f(ω_k)|² Δω_k。
-    每個頻率分量使用該波長下由材料色散推導的 Jones 矩陣，因此 ρ_HV 自動等於
-    ∫|f|² e^{iΔφ(ω)} dω 的離散形式（spec §7.8、AC-02.7）。
-    Each frequency component uses the Jones matrix derived at its own wavelength, so ρ_HV is the
-    discrete form of ∫|f|² e^{iΔφ(ω)} dω.
-    """
-    lam = np.asarray(wavelengths_m, dtype=float)
-    w = np.asarray(spectral_weights, dtype=float)
-    if lam.shape != w.shape or lam.ndim != 1 or (w < 0).any() or w.sum() <= 0.0:
-        raise PhysicsError(
-            "PHYS-E004",
-            "波長與頻譜權重需為同長度的一維陣列，權重非負且總和為正",
-            "wavelengths and spectral weights must be 1-D arrays of equal length, non-negative, positive sum",
-        )
-    psi = np.asarray(jones_in, dtype=np.complex128).reshape(2)
-    rho = np.zeros((2, 2), dtype=np.complex128)
-    for lam_k, w_k in zip(lam, w, strict=True):
-        out = plate.derive_dynamics(params, env, float(lam_k)).matrix @ psi
-        rho += w_k * np.outer(out, out.conj())
-    result: NDArray[np.complex128] = rho / w.sum()
-    return result

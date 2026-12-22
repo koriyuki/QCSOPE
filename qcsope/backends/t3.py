@@ -35,7 +35,7 @@ from qcsope.physics.models import validity_manifest_fields
 from qcsope.provenance.manifest import run_manifest
 from qcsope.provenance.trace import ProvenanceTrace
 from qcsope.provenance.version import qcsope_version
-from qcsope.results import DecodedShots, Result
+from qcsope.results import DecodedShots, Result, platform_label_for
 from qcsope.rng import make_generator
 
 __all__ = ["logical_model_for", "logical_program_trace", "lowered", "run_t3"]
@@ -166,6 +166,7 @@ def run_t3(
         "abstraction_level": "logical",
         "source": "simulation",
         "device_platform": platform,
+        "platform_label": platform_label_for(platform),
         "seed": int(seed),
         "shots": int(shots),
         "circuit": ir.name,

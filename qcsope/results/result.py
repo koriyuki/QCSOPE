@@ -91,6 +91,7 @@ __all__ = [
     "RunOrigin",
     "TimingReport",
     "classical_fidelity",
+    "platform_label_for",
     "register_analysis",
     "total_variation",
     "wilson_interval",
@@ -98,6 +99,14 @@ __all__ = [
 
 B1_LABEL_ZH = "驗證平台，非目標架構"
 B1_LABEL_EN = "validation bench, not the target architecture"
+
+
+def platform_label_for(device_platform: str | None) -> str | None:
+    """裝置平台的結果標示：B1 為驗證平台（spec §5.3.1），其他平台 None。
+    The label results on a device platform carry: B1 is the validation bench (spec §5.3.1)."""
+    return f"{B1_LABEL_ZH} / {B1_LABEL_EN}" if device_platform == "B1" else None
+
+
 _Z95 = 1.959963984540054
 _BOOTSTRAP = 400
 
@@ -495,9 +504,13 @@ class Result:
 
     @property
     def platform_label(self) -> str | None:
-        """B1 結果的標示 / label attached to B1 results."""
+        """B1 結果的標示（任何層級；manifest 沒寫時由 ``device_platform`` 推得）/ label attached to B1
+        results at every tier (derived from ``device_platform`` when the manifest has none)."""
         lab = self.manifest.get("platform_label")
-        return str(lab) if lab else None
+        if lab:
+            return str(lab)
+        plat = self.manifest.get("device_platform")
+        return platform_label_for(str(plat) if plat else None)
 
     def probabilities(self, include_rejected: bool = False) -> dict[str, float]:
         """機率估計；``include_rejected`` 時分母為全部 shot 並列出被拒絕的分類。

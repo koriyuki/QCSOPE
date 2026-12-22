@@ -102,3 +102,20 @@ def test_spec_env_011_analytic_tier_cost_has_uncertainty() -> None:
     assert an.cost.photon_loss > 0.0
     # 解析層與 T0 層的接受率在同一數量級內 / acceptance within an order of magnitude of T0
     assert abs(np.log10(an.cost.success_probability / t0.cost.success_probability)) < 1.0
+
+
+def test_spec_env_011_t0_extracted_cost_has_uncertainty() -> None:
+    """預設 T0 萃取層也帶模型不確定度：以解析敏感度線性傳遞到萃取值（§7.17 規則 3）；不再寫死 0。
+    The default T0-extracted tier carries the model uncertainty too, propagated linearly through the
+    analytic sensitivities (§7.17 rule 3), instead of a hardcoded zero."""
+    opts = dict(multiplexing=4, min_success_probability=1e-30)
+    lit = p2_cached("literature_2026")
+    t0 = compile_mbqc(bell(), lit, CompileOptions(**opts))
+    an = compile_mbqc(bell(), lit, CompileOptions(cost_model_tier="analytic", **opts))
+    u0, ua = t0.cost.uncertainty, an.cost.uncertainty
+    assert set(u0) == {"infidelity", "photon_loss", "failure_prob", "total_failure"}
+    assert 0.0 < u0["total_failure"] <= 1.0
+    # 同一組來源與敏感度：光子遺失的 σ 與解析層一致 / same sources and sensitivities → same loss σ
+    assert u0["photon_loss"] == pytest.approx(ua["photon_loss"], rel=0.1)
+    ideal = compile_mbqc(bell(), p2_cached("ideal"), CompileOptions(**opts))
+    assert ideal.cost.uncertainty["total_failure"] == pytest.approx(0.0, abs=1e-12)

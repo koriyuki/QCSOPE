@@ -32,9 +32,14 @@ import numpy as np
 from qcsope.analysis.noise_budget import (
     DEFAULT_GROUPS,
     INTRINSIC_GROUPS,
+    METHODS,
     NoiseBudget,
+    derivative,
     excluded_groups,
     group_overrides,
+    scaled_overrides,
+    sensitivity_parameters,
+    unit_bounded,
 )
 from qcsope.backends import VirtualBackend
 from qcsope.backends.fbqc import executable_pattern
@@ -218,9 +223,19 @@ def _simulate(
     shots: int,
     seed: int,
     cache: dict[tuple[str, ...], ModuleInstruments],
+    scaled: Mapping[str, Mapping[str, float]] | None = None,
+    scaled_key: str = "",
 ) -> tuple[Estimate, float]:
+    """``groups`` 理想化（``scaled``：額外的參數縮放，敏感度用）後的 P(keys | accepted) 與 accepted
+    fraction / P(keys | accepted) and the accepted fraction with ``groups`` idealized (``scaled``:
+    extra parameter scaling for sensitivities)."""
     ov = group_device_overrides(rd, groups)
-    gkey = tuple(sorted(g for g in groups if g != "environment_drift" and g not in INTRINSIC_GROUPS))
+    for cid, pv in (scaled or {}).items():
+        ov.setdefault(cid, {}).update(pv)
+    gkey = (
+        *sorted(g for g in groups if g != "environment_drift" and g not in INTRINSIC_GROUPS),
+        *((f"scaled:{scaled_key}",) if scaled else ()),
+    )
     mi = cache.get(gkey)
     if mi is None:
         mi = ModuleInstruments(rd, known=rd.known(), overrides=ov)
@@ -253,9 +268,20 @@ def fbqc_noise_budget(
     options: CompileOptions | None = None,
     seed: int = 0,
     program: MBQCProgram | None = None,
+    method: str = "ablation",
+    params: Sequence[str] | None = None,
+    step: float = 0.2,
 ) -> NoiseBudget:
-    """FBQC 路線的 ablation noise budget，指標為 P(success | accepted)（AC-09.3）。
-    Ablation noise budget on the FBQC route; the metric is P(success | accepted).
+    """FBQC 路線的 noise budget，指標為 P(success | accepted)（AC-09.3、spec §17）。
+    Noise budget on the FBQC route; the metric is P(success | accepted).
+
+    ``method``：``ablation``（Δ_g = P(g 理想) − P(完整)）、``inclusion``（Δ_g = P(全理想) −
+    P(只開 g)）或 ``sensitivity``（∂P/∂ln(param) 的中央差分；``params`` 預設為群組內裝置上非零的
+    參數）/ ``ablation``, ``inclusion`` or ``sensitivity`` (central differences of ∂P/∂ln(param);
+    ``params`` defaults to the non-zero parameters of the groups on the device).
+    T1 是抽樣（共同亂數）：ln 步長 ``step`` 預設 0.2，太小的步長不會翻轉任何 shot 而得到 0 /
+    T1 is sampled (common random numbers): the ln ``step`` defaults to 0.2, since too small a step
+    flips no shot and yields 0.
 
     Δ_g = P(g 理想) − P(完整模型) / P(g ideal) − P(full model). ``ideal`` 是所有群組理想時的值，
     應回到理想值 / ``ideal`` is the value with every group ideal and should recover the ideal value.
@@ -268,6 +294,8 @@ def fbqc_noise_budget(
     erased", ``ideal_fusion``), so it mainly changes the accepted fraction; P(success | accepted) does
     not depend on heralded failures.
     """
+    if method not in METHODS:
+        raise ValueError(f"unknown method {method!r} ({' | '.join(METHODS)})")
     ir = _ir(circuit)
     keys = _success_keys(ideal_distribution(ir), success_keys)
     prog = program if program is not None else compile_mbqc(ir, backend.model, options)
@@ -285,12 +313,30 @@ def fbqc_noise_budget(
     ideal, acc_ideal = _simulate(prog, rd, every, keys, shots, seed, cache)
     contrib: dict[str, Estimate] = {}
     accepted = {"full": acc_full, "ideal": acc_ideal}
-    for g in gs:
-        e, acc = _simulate(prog, rd, (g,), keys, shots, seed, cache)
-        contrib[g] = _diff(e, full)
-        accepted[g] = acc
+    if method == "sensitivity":
+        ps = tuple(params) if params is not None else sensitivity_parameters(rd, gs)
+        for name in ps:
+            up, down = scaled_overrides(rd, name, step), scaled_overrides(rd, name, -step)
+            if not up:
+                raise ValueError(f"裝置上沒有非零的 {name} / no non-zero {name} on the device")
+            lo, acc_lo = _simulate(prog, rd, (), keys, shots, seed, cache, down, f"{name}-")
+            if unit_bounded(name) and any(v > 1.0 for pv in up.values() for v in pv.values()):
+                contrib[name] = derivative(full, lo, step, "backward_difference")
+            else:
+                hi, _ = _simulate(prog, rd, (), keys, shots, seed, cache, up, f"{name}+")
+                contrib[name] = derivative(hi, lo, 2.0 * step, "central_difference")
+            accepted[name] = acc_lo
+    else:
+        for g in gs:
+            if method == "ablation":
+                e, acc = _simulate(prog, rd, (g,), keys, shots, seed, cache)
+                contrib[g] = _diff(e, full)
+            else:
+                e, acc = _simulate(prog, rd, tuple(h for h in every if h != g), keys, shots, seed, cache)
+                contrib[g] = _diff(ideal, e)
+            accepted[g] = acc
     name = f"P({'|'.join(keys)} | accepted)"
-    return NoiseBudget(name, full, ideal, contrib, "ablation", accepted=accepted, excluded=excluded)
+    return NoiseBudget(name, full, ideal, contrib, method, accepted=accepted, excluded=excluded)
 
 
 # ------------------------------------------------------------------------------- failure rates

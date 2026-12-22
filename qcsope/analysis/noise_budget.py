@@ -19,8 +19,9 @@ from dataclasses import dataclass, field
 import numpy as np
 
 from qcsope.backends import ExecutionSettings, VirtualBackend
+from qcsope.compiler.mbqc import MBQCProgram
 from qcsope.engines.t0.network import FIBER_CONNECTIONS
-from qcsope.frontend import QuantumCircuit
+from qcsope.frontend import LogicalIR, QuantumCircuit
 from qcsope.hardware import RealizedDevice
 from qcsope.physics import component_params
 from qcsope.physics.env_model import EnvironmentModel
@@ -36,12 +37,16 @@ __all__ = [
     "NOTE_ZH",
     "NoiseBudget",
     "applicable_groups",
+    "derivative",
     "excluded_groups",
     "group_overrides",
     "ideal_settings",
     "noise_budget",
     "probability_metric",
+    "register_viewer",
+    "scaled_overrides",
     "sensitivity_parameters",
+    "unit_bounded",
 ]
 
 NOTE_ZH = "各項貢獻不可直接相加為 fidelity 分解（Shapley 除外）"
@@ -90,6 +95,10 @@ _RULES: dict[str, tuple[tuple[str, str, object], ...]] = {
         ("qd_single_photon_source", "pure_dephasing_rate_0K", 0.0),
         ("qd_single_photon_source", "pure_dephasing_temperature_coefficient", 0.0),
         ("qd_single_photon_source", "spectral_diffusion_std", 0.0),
+        # 聲子邊帶（L2 超歐姆耦合）與量子點之間的中心頻率差 / the phonon sideband (L2 super-Ohmic
+        # coupling) and the centre-frequency difference between dots
+        ("qd_single_photon_source", "phonon.alpha", 0.0),
+        ("qd_single_photon_source", "center_frequency_offset", 0.0),
     ),
     "delay_loss": (("fiber_delay_line", "loss", 0.0),),
     "waveguide_loss": (
@@ -132,6 +141,13 @@ _RULES: dict[str, tuple[tuple[str, str, object], ...]] = {
 #: 理想值為 1 的參數是 [0, 1] 中的效率；敏感度的 +h 一側不得超過 1 / parameters whose ideal value is 1
 #: are efficiencies in [0, 1]; the +h side of a sensitivity step must not exceed 1
 _UNIT_BOUNDED = {(t, p) for rules in _RULES.values() for t, p, v in rules if v == 1.0}
+
+
+def unit_bounded(name: str) -> bool:
+    """``型別.參數`` 是否為 [0, 1] 中的效率（敏感度的 +h 不得超過 1）/ whether ``type.param`` is an
+    efficiency in [0, 1] (the +h side of a sensitivity step must not exceed 1)."""
+    t, p = name.split(".", 1)
+    return (t, p) in _UNIT_BOUNDED
 
 
 def probability_metric(fn: Callable[[Mapping[str, float]], float]) -> Metric:
@@ -191,6 +207,8 @@ def excluded_groups(
                 out[g] = (
                     "此路線沒有 fusion（T0／postselected）/ this route has no fusions (T0 / postselected)"
                 )
+        elif g == "source_multiphoton" and _has_spdc(rd):
+            continue  # SPDC：以每埠光子數上限理想化（ideal_settings）/ idealized by the occupation cap
         elif not group_overrides(rd, g):
             out[g] = "裝置上沒有此群組可理想化的元件參數 / no component parameter of this group on the device"
     return out
@@ -226,7 +244,7 @@ def sensitivity_parameters(rd: RealizedDevice, groups: Iterable[str] = DEFAULT_G
     return tuple(out)
 
 
-def _scaled(rd: RealizedDevice, name: str, h: float) -> dict[str, dict[str, float]]:
+def scaled_overrides(rd: RealizedDevice, name: str, h: float) -> dict[str, dict[str, float]]:
     """把所有 ``型別`` 元件的參數乘上 e^h / multiply the parameter of every component of the type by e^h."""
     t, p = name.split(".", 1)
     out: dict[str, dict[str, float]] = {}
@@ -239,17 +257,49 @@ def _scaled(rd: RealizedDevice, name: str, h: float) -> dict[str, dict[str, floa
     return out
 
 
+def _has_spdc(rd: RealizedDevice) -> bool:
+    return any(c.type == "spdc_source" for c in rd.device.components.values())
+
+
 def ideal_settings(rd: RealizedDevice, groups: Iterable[str], env_batches: int = 16) -> ExecutionSettings:
-    """把多個群組設為理想的執行設定 / execution settings with several groups idealized."""
+    """把多個群組設為理想的執行設定 / execution settings with several groups idealized.
+
+    * ``environment_drift``：固定在名義環境 / fixed at the nominal environment.
+    * ``fusion_failure``（固有）：``ideal_fusion`` 反事實（FBQC 路線）/ the ``ideal_fusion``
+      counterfactual (FBQC route).
+    * SPDC 的 ``source_multiphoton``：每個光源輸出埠最多一個光子（多對事件丟棄並重新正規化；μ 不變，
+      所以單對的產生率不受影響）/ SPDC ``source_multiphoton``: at most one photon per source port
+      (multi-pair events dropped and renormalized; μ unchanged, so the single-pair rate is kept).
+    """
+    gs = tuple(groups)
     ov: dict[str, dict[str, float]] = {}
     fixed_env = None
-    for g in groups:
+    for g in gs:
         if g == "environment_drift":
             fixed_env = EnvironmentModel.from_device(rd).nominal()
             continue
         for cid, pv in group_overrides(rd, g).items():
             ov.setdefault(cid, {}).update(pv)
-    return ExecutionSettings(overrides=ov, env_batches=env_batches, environment=fixed_env)
+    occupation = 1 if "source_multiphoton" in gs and _has_spdc(rd) else None
+    return ExecutionSettings(
+        overrides=ov,
+        env_batches=env_batches,
+        environment=fixed_env,
+        max_source_occupation=occupation,
+        ideal_fusion="fusion_failure" in gs,
+    )
+
+
+#: ``NoiseBudget.show()`` 開啟儀表板的函式（儀表板層匯入時登錄，因為 analysis 在 dashboard 之下）/
+#: the function ``NoiseBudget.show()`` uses to open the dashboard (registered by the dashboard layer,
+#: which sits above analysis)
+_VIEWERS: list[Callable[[NoiseBudget], str | None]] = []
+
+
+def register_viewer(fn: Callable[[NoiseBudget], str | None]) -> None:
+    """登錄 :meth:`NoiseBudget.show` 的儀表板開啟函式（回傳網址，或 None = 未開啟）/ register the
+    dashboard opener of :meth:`NoiseBudget.show` (returns the URL, or None when nothing was opened)."""
+    _VIEWERS[:] = [fn]
 
 
 @dataclass(frozen=True, slots=True)
@@ -299,6 +349,14 @@ class NoiseBudget:
         return sorted(self.contributions.items(), key=lambda kv: -abs(kv[1].value))
 
     def show(self) -> str:
+        """開啟儀表板的 Noise 頁（spec §17、§19.1；``QCSOPE_DASHBOARD=off`` 時不開啟），並回傳文字瀑布表
+        （開啟時附網址）/ open the dashboard's Noise page (not with ``QCSOPE_DASHBOARD=off``) and return
+        the text waterfall table (with the URL when opened)."""
+        text = self.summary()
+        url = _VIEWERS[0](self) if _VIEWERS else None
+        return f"{text}\n  → {url}" if url else text
+
+    def summary(self) -> str:
         """文字瀑布表 / text waterfall table."""
         lines = [f"⚠ {self.platform_label}"] if self.platform_label else []
         lines.append(
@@ -393,7 +451,7 @@ def _diff(a: Estimate, b: Estimate) -> Estimate:
     return Estimate(v, v - 1.96 * se, v + 1.96 * se, se, min(a.n, b.n), a.method)
 
 
-def _derivative(plus: Estimate, minus: Estimate, span: float, kind: str) -> Estimate:
+def derivative(plus: Estimate, minus: Estimate, span: float, kind: str) -> Estimate:
     v = (plus.value - minus.value) / span
     se = math.hypot(plus.std_error, minus.std_error) / span
     return Estimate(v, v - 1.96 * se, v + 1.96 * se, se, min(plus.n, minus.n) or plus.n, kind)
@@ -416,22 +474,21 @@ def _sensitivity(
     eb = backend.env_batches
     out: dict[str, Estimate] = {}
     for name in params:
-        t, p = name.split(".", 1)
-        up = _scaled(rd, name, step)
-        down = _scaled(rd, name, -step)
+        up = scaled_overrides(rd, name, step)
+        down = scaled_overrides(rd, name, -step)
         if not up:
             raise ValueError(f"裝置上沒有非零的 {name} / no non-zero {name} on the device")
         lo = _evaluate(
             backend, circuit, metric, ExecutionSettings(overrides=down, env_batches=eb), shots, seed
         )
-        bounded = (t, p) in _UNIT_BOUNDED and any(v > 1.0 for pv in up.values() for v in pv.values())
+        bounded = unit_bounded(name) and any(v > 1.0 for pv in up.values() for v in pv.values())
         if bounded:
-            out[name] = _derivative(full, lo, step, "backward_difference")
+            out[name] = derivative(full, lo, step, "backward_difference")
         else:
             hi = _evaluate(
                 backend, circuit, metric, ExecutionSettings(overrides=up, env_batches=eb), shots, seed
             )
-            out[name] = _derivative(hi, lo, 2.0 * step, "central_difference")
+            out[name] = derivative(hi, lo, 2.0 * step, "central_difference")
     return out
 
 
@@ -473,9 +530,13 @@ def noise_budget(
         raise ValueError(f"step must be in (0, 1), got {step!r}")
     rd = backend.realized
     asked = tuple(groups) if groups is not None else DEFAULT_GROUPS
-    # T0／postselected 路線沒有 fusion：fusion_failure 列為 excluded（FBQC 路線見 fbqc_noise_budget）/
-    # the T0 / postselected routes have no fusions (the FBQC route is fbqc_noise_budget)
-    excluded = excluded_groups(rd, asked)
+    # 先編譯一次：路線決定 fusion_failure 是否適用（FBQC 路線以 ideal_fusion 反事實計算；T0／postselected
+    # 路線沒有 fusion，列為 excluded）/ compile once: the route decides whether fusion_failure applies
+    # (the FBQC route uses the ideal_fusion counterfactual; T0 / post-selected routes have no fusions)
+    if isinstance(circuit, QuantumCircuit | LogicalIR):
+        circuit = backend.compile(circuit)
+    fusions = isinstance(circuit, MBQCProgram) and bool(circuit.network.fusions)
+    excluded = excluded_groups(rd, asked, fusions=fusions)
     gs = tuple(g for g in asked if g not in excluded)
     eb = backend.env_batches
     full = _evaluate(backend, circuit, metric, ExecutionSettings(env_batches=eb), shots, seed)

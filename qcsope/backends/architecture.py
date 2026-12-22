@@ -18,16 +18,18 @@ from __future__ import annotations
 import math
 import time
 from collections.abc import Mapping
-from dataclasses import replace
 from typing import Any
 
 import numpy as np
 
 from qcsope.channels.extractors import ProgramOutcome, channel_extractor
-from qcsope.compiler.dialects import ArchitectureProgram, path_generator, pir_dialect
+from qcsope.compiler.dialects import (
+    ArchitectureProgram,
+    architecture_of,
+    compile_architecture,
+)
 from qcsope.compiler.provenance import STATIC_PLUGIN_ENV, op_traces
 from qcsope.errors import BackendError, SimulationError
-from qcsope.frontend import LogicalIR, QuantumCircuit, lower_conditions
 from qcsope.hardware import RealizedDevice
 from qcsope.physics.env_model import EnvironmentModel
 from qcsope.physics.environment import EnvironmentSample
@@ -43,28 +45,6 @@ __all__ = ["architecture_of", "compile_architecture", "exact_architecture", "out
 
 #: 萃取器結果機率總和的容許誤差 / tolerance on the extractor's probability sum
 _SUM_TOL = 1e-6
-
-
-def architecture_of(rd: RealizedDevice) -> str:
-    """QHDL ``device.architecture`` / the device architecture."""
-    return str((rd.device.raw.get("device") or {}).get("architecture", "photonic"))
-
-
-def compile_architecture(
-    circuit: QuantumCircuit | LogicalIR, known: RealizedDevice, options: Any = None
-) -> ArchitectureProgram:
-    """以架構的路徑產生器編譯並驗證 PIR / compile with the architecture's path generator, validate the PIR."""
-    ir = lower_conditions(circuit.to_ir() if isinstance(circuit, QuantumCircuit) else circuit)
-    arch = architecture_of(known)
-    prog = path_generator(arch)(ir, known, options)
-    if not isinstance(prog, ArchitectureProgram):
-        raise BackendError(
-            "BACK-E003",
-            f"{arch} 的路徑產生器沒有回傳 ArchitectureProgram",
-            f"the {arch} path generator did not return an ArchitectureProgram",
-        )
-    pir_dialect(prog.physical_ir.dialect).validate(prog.physical_ir.doc)
-    return prog if prog.model is not None else replace(prog, model=known)
 
 
 def outcome(

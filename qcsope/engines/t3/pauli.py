@@ -8,6 +8,7 @@ qubit k. Composition, tensor products and time scaling (Pauli eigenvalues λ_Q^t
 
 from __future__ import annotations
 
+import functools
 import itertools
 from collections.abc import Mapping
 from dataclasses import dataclass
@@ -29,10 +30,14 @@ def _labels(n: int) -> list[str]:
     return ["".join(p) for p in itertools.product(PAULI_LABELS, repeat=n)]
 
 
+@functools.cache
 def _digits(n: int) -> NDArray[np.int64]:
-    """[4^n, n] 每個索引的單 qubit Pauli 數字（qubit 0 為最高位）/ per-qubit digits of each index."""
+    """[4^n, n] 每個索引的單 qubit Pauli 數字（qubit 0 為最高位；唯讀、快取）/ per-qubit digits of
+    each index (qubit 0 most significant; read-only, cached)."""
     idx = np.arange(4**n)
-    return np.stack([(idx // 4 ** (n - 1 - k)) % 4 for k in range(n)], axis=1)
+    out = np.stack([(idx // 4 ** (n - 1 - k)) % 4 for k in range(n)], axis=1)
+    out.setflags(write=False)
+    return out
 
 
 def _product_table(n: int) -> NDArray[np.int64]:
@@ -179,9 +184,14 @@ class PauliChannel:
     # -- sampling ----------------------------------------------------------------------------------
     def sample(self, rng: np.random.Generator, shots: int) -> NDArray[np.int64]:
         """抽樣 [shots, n] 的單 qubit Pauli 數字（0 = I）/ sample per-qubit Pauli digits."""
-        k = np.searchsorted(np.cumsum(self.probs), rng.random(shots), side="right")
-        k = np.minimum(k, 4**self.n_qubits - 1)
-        out: NDArray[np.int64] = _digits(self.n_qubits)[k]
+        u = rng.random(shots)
+        out: NDArray[np.int64] = np.zeros((shots, self.n_qubits), dtype=np.int64)
+        # u < p_I 即單位元（searchsorted 的 k = 0）：只對其餘 shot 查表，抽樣結果與整批查表逐位元相同
+        # / u < p_I is the identity (k = 0): look up only the other shots, bit-identical to a full lookup
+        hit = u >= self.probs[0]
+        if hit.any():
+            k = np.searchsorted(np.cumsum(self.probs), u[hit], side="right")
+            out[hit] = _digits(self.n_qubits)[np.minimum(k, 4**self.n_qubits - 1)]
         return out
 
     def to_json(self) -> dict[str, Any]:
