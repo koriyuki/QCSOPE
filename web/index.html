@@ -163,8 +163,10 @@
       <h1>來源 · Provenance</h1>
       <div class="toolbar">
         <label>邏輯操作 Logical op <select id="prov-op" aria-label="logical op"></select></label>
+        <label>Shot <input id="prov-shot" type="number" min="0" step="1" value="0" aria-label="shot"></label>
         <span id="prov-tier" class="note"></span>
       </div>
+      <div id="prov-shot-detail" class="panel" hidden></div>
       <div class="panel">
         <h2>已丟棄的資訊 · Discarded information</h2>
         <ul id="prov-discarded" class="list"></ul>

@@ -194,6 +194,21 @@ def test_ac_13_5_provenance_lists_discarded_information(
     page.close()
 
 
+def test_spec_api_003_provenance_shot_selector(server: str, browser: Any) -> None:
+    """Provenance 頁可選一個 shot：分類、位元、事件與其背後的操作（spec §20.2）/ the Provenance page
+    expands a chosen shot."""
+    page, errors = _open(browser, f"{server}/?run=h-p1#provenance", "provenance")
+    page.wait_for_selector("#prov-shot-detail[data-shot='0']", timeout=READY)
+    page.fill("#prov-shot", "3")
+    page.dispatch_event("#prov-shot", "change")
+    page.wait_for_selector("#prov-shot-detail[data-shot='3']", timeout=READY)
+    text = page.locator("#prov-shot-detail").inner_text()
+    assert "Shot 3" in text
+    assert "true_cause" in text
+    assert errors == []
+    page.close()
+
+
 def test_ac_13_5_twin_page(server: str, browser: Any) -> None:
     page, errors = _open(browser, f"{server}/?run=cal-b1#twin", "twin")
     assert "V3-mock" in page.locator("#twin-summary").inner_text()

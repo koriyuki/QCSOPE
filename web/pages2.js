@@ -346,6 +346,35 @@ export async function renderProvenance(run) {
   };
   sel.onchange = draw;
   draw();
+  bindShot(run, p.n_shots);
+}
+
+// 選一個 shot：分類、解碼位元、該 shot 的探測器事件與決定它的邏輯操作（spec §20.2）
+// choose a shot: its class, decoded bits, detector events and the logical ops behind it
+async function bindShot(run, nShots) {
+  const input = $("#prov-shot");
+  const box = $("#prov-shot-detail");
+  if (!nShots) { box.hidden = true; input.disabled = true; return; }
+  input.max = String(nShots - 1);
+  const show = async () => {
+    const k = Math.min(nShots - 1, Math.max(0, Math.floor(Number(input.value) || 0)));
+    const s = await getJSON(`/api/runs/${run}/shots/${k}`).catch(() => null);
+    if (!s) { box.hidden = true; input.disabled = true; return; }
+    input.disabled = false;
+    input.max = String(s.n_shots - 1);
+    box.hidden = false;
+    const ev = s.events.map((e) => `<tr><td>${esc(e.detector)}</td><td>${fmt(e.t_in_slot_s * 1e9, 3)}</td><td>${esc(e.true_cause)}</td></tr>`).join("");
+    const ops = s.ops.map((o) => `<tr><td>#${o.index ?? "—"} ${esc(o.op)}</td><td>${esc(o.tier)}</td><td>${o.discarded.map(esc).join(", ")}</td></tr>`).join("");
+    box.innerHTML = `<h2>Shot ${s.shot} / ${s.n_shots}</h2>
+      <p><strong>分類 class</strong>：${esc(s.shot_class)}${s.bits !== null ? ` · <strong>位元 bits</strong>：<code>${esc(s.bits)}</code>` : ""}</p>
+      <h2>事件 · events（true_cause 只有模擬可得 / simulation only）</h2>
+      <table><thead><tr><th>探測器 detector</th><th>t (ns, in slot)</th><th>true_cause</th></tr></thead><tbody>${ev || "<tr><td colspan=3>—</td></tr>"}</tbody></table>
+      <h2>決定此 shot 的操作 · ops behind this shot</h2>
+      <table><thead><tr><th>op</th><th>tier</th><th>丟棄 discarded</th></tr></thead><tbody>${ops || "<tr><td colspan=3>—</td></tr>"}</tbody></table>`;
+    box.dataset.shot = String(s.shot);
+  };
+  input.onchange = show;
+  await show();
 }
 
 // -------------------------------------------------------------------------------------------- Twin
