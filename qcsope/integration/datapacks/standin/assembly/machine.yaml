@@ -1,0 +1,31 @@
+# 替代機台的組裝設定：機架、光學桌、晶片封裝與支援設備。尺寸為常見規格的量級，不是任何廠商的產品。
+# Assembly settings of the stand-in machine: racks, optical table, chip package and support equipment.
+# Sizes are typical orders of magnitude, not any vendor's products.
+#
+# 你的資料包可在 devices[…].assembly 指定自己的檔案，只需寫要改的鍵。
+# Your pack can name its own file under devices[…].assembly; it only needs the keys it changes.
+assembly_schema: "1.0"
+
+rack: {size: {value: [600, 1000, 2000], unit: mm}, units: 42, usable: {value: [450, 900, 1867], unit: mm}}
+table: {size: {value: [2400, 1200, 900], unit: mm}, margin: {value: 150, unit: mm}}
+gap: {value: 100, unit: mm}                 # 落地設備之間的間隔 / clearance between floor-standing units
+fiber_slack: {value: 150, unit: mm}         # 每條光纖預留的長度 / service slack per fibre
+
+# 光子晶片：裝在有溫控的載板上，放進機架抽屜 / the photonic chip on a temperature-controlled carrier in a drawer
+chip_package:
+  size: {value: [440, 500, 133], unit: mm}
+  cavity: {value: [410, 440, 100], unit: mm, base: 15}
+  carrier_margin: {value: 35, unit: mm}     # 晶片邊緣到載板邊緣 / from the chip edge to the carrier edge
+shelf: {size: {value: [440, 500, 88], unit: mm}, cavity: {value: [420, 460, 60], unit: mm, base: 10}}
+
+# 支援設備：讓機器能運轉，但不參與模擬 / support equipment: needed to run the machine, not simulated
+# per：machine | chip | cryostat | 元件型別清單 / or a list of component types, with every: how many one unit serves
+support:
+  - {id: ups, label: "不斷電系統 / UPS", mount: rack, size: {value: [440, 650, 133], unit: mm}, shape: ups, per: rack}
+  - {id: control_host, label: "控制主機 / control computer", mount: rack, size: {value: [440, 650, 88], unit: mm}, shape: server, per: machine}
+  - {id: network, label: "網路與時脈分配 / network and clock distribution", mount: rack, size: {value: [440, 300, 44], unit: mm}, shape: switch, per: machine}
+  - {id: tec, label: "晶片溫度控制器 / chip temperature controller", mount: rack, size: {value: [440, 350, 44], unit: mm}, shape: instrument, per: chip}
+  - {id: heater_driver, label: "加熱器電流源 / heater current source", mount: rack, size: {value: [440, 400, 88], unit: mm}, shape: driver, per: [thermo_optic_phase_shifter, mzi], every: 32}
+  - {id: eo_driver, label: "電光驅動器 / electro-optic driver", mount: rack, size: {value: [440, 400, 88], unit: mm}, shape: driver, per: [eo_phase_modulator, eo_switch], every: 8}
+  - {id: snspd_bias, label: "探測器偏壓與放大 / detector bias and amplifiers", mount: rack, size: {value: [440, 350, 88], unit: mm}, shape: driver, per: cryostat, link: cable}
+  - {id: compressor, label: "氦氣壓縮機 / helium compressor", mount: floor, size: {value: [450, 500, 600], unit: mm}, shape: compressor, per: cryostat, link: hose}

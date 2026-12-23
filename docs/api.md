@@ -243,6 +243,7 @@ Real-hardware integration layer (spec §12.6, CP17-CP19).
 
 | 名稱 / name | 種類 / kind | 摘要 / summary |
 |---|---|---|
+| `Assembly(…)` | class | 整台機器 / the whole machine. |
 | `BomLine(…)` | class | BOM 的一列 / one BOM line. |
 | `CapabilityProfile(…)` | class | 一個版本化的能力描述 / one versioned capability profile. |
 | `DataPack(…)` | class | 一個已載入的資料包 / one loaded data pack. |
@@ -257,6 +258,7 @@ Real-hardware integration layer (spec §12.6, CP17-CP19).
 | `YamlPDK(doc: 'Any', source: 'str', *, origin: 'str' = 'real', sha256: 'str' = '') -> 'None'` | class | 由 ``*.pdk.yaml`` 建立的 PDK / a PDK read from a ``*.pdk.yaml``. |
 | `activate(name: 'str', *, persist: 'bool' = True) -> 'DataPack'` | function | 切換資料包：立即對本行程（與之後的子行程）生效，並記住選擇。 Switch packs: takes effect at once in this process (and its later child processes) and is remembered. |
 | `active_pack() -> 'DataPack'` | function | 目前作用中的資料包（預設為內建的替代資料）/ the active pack (the built-in stand-ins by default). |
+| `assemble(device: 'Device', pack: 'DataPack \| None' = None) -> 'Assembly'` | function | 把裝置組成整台機器（預覽：衝突列在 ``conflicts``；嚴格模式呼叫 ``raise_if_invalid``）。 |
 | `bom_lines(…)` | function | 依零件彙總（預設數量 = QHDL 中的元件數）/ one line per part (quantity = components in the QHDL). |
 | `bom_warnings(lines: 'list[BomLine]') -> 'list[str]'` | function | 停產、不建議採用、替代或未綁定的零件 / obsolete, NRND, stand-in or unbound parts. |
 | `check_design_rules(layout: 'LayoutGraph', pdk: 'PDKAdapter') -> 'list[Diagnostic]'` | function | 檢查線寬、間隙與彎曲半徑 / check width, gap and bend radius against the PDK's design rules. |
@@ -272,11 +274,13 @@ Real-hardware integration layer (spec §12.6, CP17-CP19).
 
 子模組 / submodules:
 
+- `qcsope.integration.assembly` — 整機 3D 組裝：由 QHDL、零件外型與晶片版圖排出整台機器，並嚴格檢查裝得起來（spec §12.6）。
 - `qcsope.integration.bom` — 物料清單（BOM）匯出（spec §12.6.2 規則 4、``qcsope bom``）/ bill-of-materials export.
 - `qcsope.integration.catalog` — 零件目錄（spec §12.6.2）：讀取 ``*.part.yaml``、依條件搜尋、把 ``binding`` 解析成 QHDL 欄位值。
 - `qcsope.integration.datapack` — 資料包：把「替代資料」一次換成「真實資料」的開關（spec §12.6）。
 - `qcsope.integration.importers` — 內建的零件匯入器（entry point ``qcsope.part_importers``，spec §12.6.2 規則 3）：CSV 與 JSON。
 - `qcsope.integration.layout_io` — 晶片版圖的 GDS 匯出、匯入與一致性檢查（spec §12.6.3）。需要選配套件 ``gdstk``。
+- `qcsope.integration.mechanical` — 零件的機械外型：尺寸、安裝方式、接點與 CAD 模型（spec §12.6）。
 - `qcsope.integration.pdk` — 晶圓廠製程資料（PDK）的轉接（spec §12.6.3）。
 - `qcsope.integration.profiles` — 能力描述（capability profile）的載入、檢查與版本遷移（spec §12.6.1）。
 - `qcsope.integration.readiness` — 資料包的檢查、待補清單與範本（``qcsope data check``、``qcsope data init``）。

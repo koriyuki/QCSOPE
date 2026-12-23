@@ -17,3 +17,7 @@ specs:
   power_rms_fraction: {typ: 0.005, max: 0.01}
   max_average_power: {max: 10, unit: mW}
 interfaces: {optical: fc_apc, control: {driver: standin.laser, protocol: scpi}}
+mechanical:                     # 外型為替代品，非任何廠商的 CAD / stand-in shape, not a vendor's CAD
+  mount: rack
+  size: {value: [440, 450, 133], unit: mm}
+  shape: laser

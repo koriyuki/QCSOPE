@@ -24,11 +24,20 @@ from qcsope.errors import HardwareError
 from qcsope.hardware import Device, RealizedDevice, load_device
 from qcsope.hardware.binding import bound_parts, data_pack_summary
 from qcsope.integration import PartCatalog, active_pack, bom_lines, bom_warnings, open_pack
+from qcsope.integration.assembly import assemble
 from qcsope.integration.datapack import active_name, discover
 from qcsope.integration.readiness import readiness
 from qcsope.results import platform_label_for
 
-__all__ = ["DeviceNotFoundError", "DeviceStore", "data_packs_doc", "device_layout", "device_twin"]
+__all__ = [
+    "DeviceNotFoundError",
+    "DeviceStore",
+    "data_packs_doc",
+    "device_assembly",
+    "device_layout",
+    "device_model",
+    "device_twin",
+]
 
 _CRYO = {"qd_single_photon_source", "snspd", "cryostat_stage"}
 _ROOM = {
@@ -300,6 +309,16 @@ class DeviceStore:
             if fname == want:
                 return rd
         raise DeviceNotFoundError(name)
+
+
+def device_assembly(device: Device) -> dict[str, Any]:
+    """``GET /api/devices/{hash}/assembly``：整機 3D 組裝 / the 3D assembly of the whole machine."""
+    return {**assemble(device).to_json(), "data_pack": active_name()[0]}
+
+
+def device_model(device: Device, sha: str) -> bytes:
+    """組裝中某個 CAD 模型的 glTF / the glTF of one CAD model of the assembly. Raises: KeyError."""
+    return assemble(device).models[sha].glb
 
 
 def data_packs_doc() -> dict[str, Any]:

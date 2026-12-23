@@ -14,3 +14,7 @@ specs:
   extinction_ratio_r: {typ: 20, min: 13, unit: dB}
   insertion_loss: {typ: 0.1, max: 0.2, unit: dB, conditions: {wavelength: {value: 810, unit: nm}}}
 interfaces: {optical: free_space}
+mechanical:                     # 外型為替代品，非任何廠商的 CAD / stand-in shape, not a vendor's CAD
+  mount: table
+  size: {value: [50, 50, 125], unit: mm}
+  shape: cube

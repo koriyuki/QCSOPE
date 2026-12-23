@@ -76,3 +76,20 @@ def test_dashboard_refuses_bad_packs_and_keeps_the_choice(client: Any) -> None:
     assert client.post("/api/datapacks", json={"use": "../etc"}).status_code == 404
     assert client.post("/api/datapacks", json={}).status_code == 400
     assert client.get("/api/datapacks").json()["active"] == "standin"
+
+
+def test_machine_page_document_follows_the_data_pack(client: Any) -> None:
+    def machine() -> dict[str, Any]:
+        dev = next(x for x in client.get("/api/devices").json() if x["id"] == "qcsope_p1_lab_bench")
+        return dict(client.get(f"/api/devices/{dev['hash']}/assembly").json())
+
+    before = machine()
+    assert (before["data_pack"], before["valid"], before["stand_in"]) == ("standin", True, True)
+    client.post("/api/datapacks", json={"use": "my_lab"})
+    after = machine()
+    assert after["data_pack"] == "my_lab"
+    det = [b for b in after["bodies"] if b["part"] == "TestVendor:DET-1@A"]
+    # 規格是真實的，但資料包沒給外型，所以外型仍標為替代 / real specs, but no shape given: still stand-in
+    assert len(det) == 8
+    assert {(b["data_origin"], b["shape_origin"]) for b in det} == {("real", "stand_in")}
+    assert client.get("/api/devices/0000/assembly").status_code == 404

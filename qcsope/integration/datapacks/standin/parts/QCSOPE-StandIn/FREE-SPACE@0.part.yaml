@@ -12,3 +12,7 @@ profile: free_space_path/1.0
 specs:
   air_index_model: ciddor
 interfaces: {}
+mechanical:                     # 外型為替代品，非任何廠商的 CAD / stand-in shape, not a vendor's CAD
+  mount: [table, rack]
+  size: {value: [430, 300, 133], unit: mm}
+  shape: free_space

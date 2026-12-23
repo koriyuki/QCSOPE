@@ -4,6 +4,7 @@
 * ``qcsope parts <型別> [--where 規格>=值單位]``：搜尋零件 / search the part catalog.
 * ``qcsope bom --device D [--format csv|json] [--out F]``：物料清單 / bill of materials.
 * ``qcsope suggest --device D --objective success_probability``：零件替換建議 / part suggestions.
+* ``qcsope assemble --device D``：整機組裝檢查，有衝突時結束碼為 1 / assembly check; exit code 1 on conflicts.
 * ``qcsope layout export|check --device D --gds F``：晶片版圖 / chip layout.
 """
 
@@ -190,6 +191,30 @@ def _cmd_layout(args: argparse.Namespace) -> int:
     return 1 if diags else 0
 
 
+def _cmd_assemble(args: argparse.Namespace) -> int:
+    from qcsope.integration import assemble
+
+    asm = assemble(_load(args))
+    roots = [b for b in asm.bodies if b.parent is None]
+    for b in roots:
+        inner = sum(1 for x in asm.bodies if x.parent == b.id)
+        w, d, h = (round(v * 1e3) for v in b.size)
+        x, y, _ = b.position
+        print(f"  {b.id:<22} {w} × {d} × {h} mm @ ({x:+.2f}, {y:+.2f}) m  [{inner}]  {b.label}")
+    fibres = [ln for ln in asm.links if ln.kind == "fiber"]
+    total = sum(ln.length_m for ln in fibres)
+    print(f"  光纖 fibres: {len(fibres)}, {total:.1f} m；設備 bodies: {len(asm.bodies)}")
+    for line in asm.log:
+        print(f"  · {line}")
+    for c in asm.conflicts:
+        print(c.diagnostic().render())
+    if args.out:
+        Path(args.out).write_text(json.dumps(asm.to_json(), ensure_ascii=False), encoding="utf-8")
+    ok = "✓ 裝得起來 / can be assembled" if asm.valid else f"✗ {len(asm.conflicts)} 項衝突 / conflicts"
+    print(ok)
+    return 0 if asm.valid else 1
+
+
 def _device_opt(p: argparse.ArgumentParser) -> None:
     p.add_argument("--device", required=True, help="*.qhdl.yaml")
     p.add_argument("--preset", default="none", help="preset 名稱；none = 不套用 / none: no preset")
@@ -219,6 +244,10 @@ def add_parsers(sub: argparse._SubParsersAction[argparse.ArgumentParser]) -> Non
     p.add_argument("--objective", choices=("success_probability", "fidelity"), default="success_probability")
     p.add_argument("--top", type=int, default=10)
     p.set_defaults(func=_cmd_suggest)
+    p = sub.add_parser("assemble", help="整機 3D 組裝檢查 / check the 3D assembly of the machine")
+    _device_opt(p)
+    p.add_argument("--out", default="", help="寫出 JSON / write the assembly as JSON")
+    p.set_defaults(func=_cmd_assemble)
     p = sub.add_parser("layout", help="晶片版圖（GDS）/ chip layout (GDS)")
     p.add_argument("action", choices=("export", "check"))
     _device_opt(p)

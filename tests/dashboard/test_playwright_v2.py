@@ -315,3 +315,28 @@ def test_ac_17_header_switches_the_data_pack(
     page.wait_for_function("document.querySelector('#pack-badge').textContent.includes('stand-in')")
     assert errors == []
     page.close()
+
+
+def test_ac_17_machine_page_shows_the_whole_machine(browser: Any, server: str) -> None:
+    """整機頁：3D 畫面畫得出來、點選設備看得到元件參數、可看冷凍機內部與晶片 / the Machine page renders, a
+    click selects a unit and shows its parameters, and the cryostat and chip views work."""
+    page, errors = _open(browser, f"{server}/#machine", "machine")
+    value = page.eval_on_selector_all(
+        "#machine-select option", "e => e.find(x => x.textContent.startsWith('p1_lab_bench')).value"
+    )
+    page.select_option("#machine-select", value)
+    page.wait_for_function("window.qcsopeMachine.view?.doc.device === 'qcsope_p1_lab_bench'", timeout=READY)
+    assert page.locator("#machine-standin").is_visible()
+    assert page.locator("#machine-conflicts").is_hidden()
+    calls = page.evaluate("window.qcsopeMachine.view.renderer.info.render.triangles")
+    assert calls > 10_000
+    page.click("#machine-views button[data-view=cryo]")
+    assert not page.is_checked("#machine-covers")
+    page.evaluate("window.qcsopeMachine.view.onpick('chip')")
+    assert "photonic chip" in page.locator("#machine-info").inner_text()
+    page.click("#machine-info button[data-cid]")
+    page.wait_for_selector("#machine-params table", timeout=READY)
+    page.click("#machine-views button[data-view=chip]")
+    assert page.evaluate("window.qcsopeMachine.view.isolated")
+    assert errors == []
+    page.close()

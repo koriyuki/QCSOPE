@@ -14,3 +14,7 @@ specs:
   stage_loss: {typ: 0.5, max: 0.8, unit: dB, conditions: {wavelength: {value: 925, unit: nm}}}
   switching_time: {typ: 5, max: 10, unit: ns}
 interfaces: {optical: fc_apc, electrical: sma}
+mechanical:                     # 外型為替代品，非任何廠商的 CAD / stand-in shape, not a vendor's CAD
+  mount: rack
+  size: {value: [440, 400, 88], unit: mm}
+  shape: instrument

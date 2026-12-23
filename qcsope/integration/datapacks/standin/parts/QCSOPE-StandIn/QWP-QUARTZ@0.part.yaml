@@ -14,3 +14,7 @@ specs:
   thickness: {typ: 22.78, min: 22.18, max: 23.38, unit: um}
   design_wavelength: {typ: 810, unit: nm}
 interfaces: {optical: free_space}
+mechanical:                     # 外型為替代品，非任何廠商的 CAD / stand-in shape, not a vendor's CAD
+  mount: table
+  size: {value: [25.4, 8, 25.4], unit: mm}
+  shape: waveplate

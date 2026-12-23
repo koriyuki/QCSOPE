@@ -14,3 +14,6 @@ specs:
   time_constant: {typ: 10, max: 20, unit: us}
   max_power: {max: 60, unit: mW}
 interfaces: {electrical: wire_bond}
+mechanical:                     # 外型為替代品，非任何廠商的 CAD / stand-in shape, not a vendor's CAD
+  mount: chip
+  shape: chip

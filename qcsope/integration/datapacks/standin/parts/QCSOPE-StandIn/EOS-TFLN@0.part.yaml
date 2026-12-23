@@ -16,3 +16,6 @@ specs:
   v_pi: {typ: 2.0, min: 1.8, max: 2.4, unit: V}
   max_voltage: {max: 5, unit: V}
 interfaces: {electrical: sma}
+mechanical:                     # 外型為替代品，非任何廠商的 CAD / stand-in shape, not a vendor's CAD
+  mount: chip
+  shape: chip

@@ -17,3 +17,7 @@ specs:
   afterpulse_probability: {typ: 0.005, max: 0.01}
   afterpulse_time_constant: {typ: 50, unit: ns}
 interfaces: {optical: fc_pc, electrical: bnc}
+mechanical:                     # 外型為替代品，非任何廠商的 CAD / stand-in shape, not a vendor's CAD
+  mount: [table, rack]
+  size: {value: [90, 130, 60], unit: mm}
+  shape: spad

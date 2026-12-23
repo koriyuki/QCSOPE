@@ -13,3 +13,23 @@ qcsope data use standin      # 切回內建的替代資料
 **[EN]** Put real datasheets, PDKs and measurements into sub-folders here. Nothing in this folder except this
 file enters git, so NDA material stays on your machine. The commands above create a template, check it (and
 list what is still missing), switch everything to it at once, and switch back to the built-in stand-ins.
+
+## 整機 3D · The 3D machine
+
+**[中]** 零件檔的 `mechanical` 給尺寸，`model` 給 CAD（`.step`、`.stl`、`.glb`）；`qcsope data init` 的範本裡有說明。
+資料包的 `assembly` 檔可指定機架、固定位置與實際送廠的 GDS，只寫要改的鍵，例如：
+
+**[EN]** `mechanical` in a part file states the size and `model` the CAD file. The pack's `assembly` file sets
+racks, fixed places and the taped-out GDS; write only the keys that change, for example:
+
+```yaml
+layout: chip/tapeout.gds                                   # 實際晶片版圖 / the real layout
+fixed:
+  cryo0: {position: {value: [900, 0, 0], unit: mm}, yaw: 0}  # 底面中心 / centre of the base
+  chip_drawer: {rack: 1, u: 20}                              # 機架與起始 U / rack and lowest unit
+```
+
+**[中]** 放不下、重疊或光纖太短時，`qcsope assemble` 與「整機」頁會列出 HW-E007、相關零件與差多少 mm，
+不會自動改你指定的位置。
+**[EN]** Anything that does not fit is listed as HW-E007 with the parts and the amount in mm; your fixed places
+are never moved.

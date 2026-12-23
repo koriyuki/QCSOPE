@@ -18,3 +18,7 @@ specs:
   max_count_rate: {typ: 3.0e+7, unit: Hz}
   n_channels: 16
 interfaces: {optical: fc_apc, electrical: sma, control: {driver: standin.detector, protocol: scpi}}
+mechanical:                     # 外型為替代品，非任何廠商的 CAD / stand-in shape, not a vendor's CAD
+  mount: cold
+  size: {value: [16, 16, 28], unit: mm}
+  shape: detector

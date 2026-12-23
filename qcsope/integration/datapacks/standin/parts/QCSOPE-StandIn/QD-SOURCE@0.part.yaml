@@ -20,3 +20,12 @@ specs:
   g2: {typ: 0.02, max: 0.03}
   hom_visibility: {typ: 0.94, min: 0.90}
 interfaces: {optical: fc_apc, electrical: sma}
+mechanical:                     # 外型為替代品，非任何廠商的 CAD / stand-in shape, not a vendor's CAD
+  mount: floor
+  size: {value: [800, 900, 1300], unit: mm}
+  shape: source_cabinet
+  capacity: 8
+  element: {value: [10, 10, 6], unit: mm}
+  cavity: {value: [75, 75, 60], unit: mm, base: 1100}
+  cavity_shape: cylinder
+  anchors: {fiber: {value: [380, -450, 1000], unit: mm}}
