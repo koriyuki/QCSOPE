@@ -51,6 +51,27 @@ values. The level follows the data's origin: V3 for hardware, V3-mock for MockLa
 the report says that the model may be missing physics (exit code 1), do not trust the twin for those scans; extend
 the model instead of tuning parameters.
 
+## 5. 閉環校正 · Closed-loop calibration
+
+```bash
+qcsope loop run --device chip.qhdl.yaml --instance chip_0042    # 量測 → 擬合 → 重新編譯 → 驗證
+qcsope loop status --device chip.qhdl.yaml                      # 版本與下一次校正的時間
+qcsope loop rollback --device chip.qhdl.yaml --version 3        # 回到第 3 版的校正
+```
+
+**[中]** 每次循環問兩次：掃描前列出會動到的控制量與範圍，寫入前列出每個新控制量的舊值與新值。只有輸入 `yes` 才會
+繼續；沒有確認時不寫入任何控制量，驅動層也會擋下確認範圍以外的寫入（HW-E009）。`--auto` 不詢問，但只能用在模擬的
+實驗室。真實與虛擬結果的 TVD 低於 `--tvd`（預設 0.01）才接受，否則為警示。
+**[EN]** Every loop asks twice: before the scans, with the controls they move and their ranges; and before writing,
+with the old and new value of every control. Only `yes` continues. Without approval no control is written, and the
+driver layer refuses writes outside the approved scope (HW-E009). `--auto` does not ask and works on simulated labs
+only. A calibration is accepted when the TVD between the real and the virtual result is below `--tvd` (default
+0.01); otherwise the loop raises an alert.
+
+**[中]** 下一次校正的時間取兩者中較早的：校正過期（QHDL-W003），或量測到的漂移到達容許值。
+**[EN]** The next calibration is due at the earlier of expiry (QHDL-W003) and the measured drift reaching its
+tolerance.
+
 ## 寫自己的驅動 · Writing a driver
 
 **[中]** 繼承 `qcsope.integration.drivers.DriverPlugin`，以 entry point `qcsope.drivers` 登錄，並附協定模擬器；

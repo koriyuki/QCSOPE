@@ -18,8 +18,11 @@ the full contract.
 - [`qcsope.compiler`](#qcsopecompiler)
 - [`qcsope.hardware`](#qcsopehardware)
 - [`qcsope.integration`](#qcsopeintegration)
+- [`qcsope.integration.closed_loop`](#qcsopeintegrationclosed_loop)
 - [`qcsope.integration.dataset`](#qcsopeintegrationdataset)
+- [`qcsope.integration.drift`](#qcsopeintegrationdrift)
 - [`qcsope.integration.drivers`](#qcsopeintegrationdrivers)
+- [`qcsope.integration.history`](#qcsopeintegrationhistory)
 - [`qcsope.integration.twin`](#qcsopeintegrationtwin)
 - [`qcsope.physics`](#qcsopephysics)
 - [`qcsope.engines`](#qcsopeengines)
@@ -280,17 +283,34 @@ Real-hardware integration layer (spec §12.6, CP17-CP19).
 - `qcsope.integration.assembly` — 整機 3D 組裝：由 QHDL、零件外型與晶片版圖排出整台機器，並嚴格檢查裝得起來（spec §12.6）。
 - `qcsope.integration.bom` — 物料清單（BOM）匯出（spec §12.6.2 規則 4、``qcsope bom``）/ bill-of-materials export.
 - `qcsope.integration.catalog` — 零件目錄（spec §12.6.2）：讀取 ``*.part.yaml``、依條件搜尋、把 ``binding`` 解析成 QHDL 欄位值。
+- `qcsope.integration.closed_loop` — 閉環校正（spec §12.6.6，CP19）/ closed-loop calibration (spec §12.6.6, CP19).
 - `qcsope.integration.datapack` — 資料包：把「替代資料」一次換成「真實資料」的開關（spec §12.6）。
 - `qcsope.integration.dataset` — 量測資料集（spec §12.6.5）：校正掃描、暗計數與元件量測，存成一個資料夾。
+- `qcsope.integration.drift` — 漂移追蹤與下一次校正的時間（spec §12.6.6，AC-19.4）/ drift tracking and the time of the next calibration.
 - `qcsope.integration.drivers` — 真實儀器驅動（spec §12.6.4，CP18）/ real instrument drivers (spec §12.6.4, CP18).
+- `qcsope.integration.history` — 閉環校正的版本紀錄（spec §12.6.6，AC-19.3）/ versioned calibration history (spec §12.6.6, AC-19.3).
 - `qcsope.integration.importers` — 內建的零件匯入器（entry point ``qcsope.part_importers``，spec §12.6.2 規則 3）：CSV 與 JSON。
 - `qcsope.integration.layout_io` — 晶片版圖的 GDS 匯出、匯入與一致性檢查（spec §12.6.3）。需要選配套件 ``gdstk``。
 - `qcsope.integration.mechanical` — 零件的機械外型：尺寸、安裝方式、接點與 CAD 模型（spec §12.6）。
 - `qcsope.integration.pdk` — 晶圓廠製程資料（PDK）的轉接（spec §12.6.3）。
 - `qcsope.integration.profiles` — 能力描述（capability profile）的載入、檢查與版本遷移（spec §12.6.1）。
 - `qcsope.integration.readiness` — 資料包的檢查、待補清單與範本（``qcsope data check``、``qcsope data init``）。
+- `qcsope.integration.reference` — 只有外部資料才能做的驗證（``qcsope data verify``）/ checks that only external data make possible.
 - `qcsope.integration.suggest` — 零件替換建議（spec §12.6.2 ``suggest_parts``）：以 §17 的敏感度預測換零件後的效果。
 - `qcsope.integration.twin` — 由量測資料建立數位分身（spec §12.6.5）/ a digital twin from measurement data (spec §12.6.5).
+
+## `qcsope.integration.closed_loop`
+
+閉環校正（spec §12.6.6，CP19）/ closed-loop calibration (spec §12.6.6, CP19).
+
+一次循環 / one loop::
+
+| 名稱 / name | 種類 / kind | 摘要 / summary |
+|---|---|---|
+| `ApprovalRequest(…)` | class | 請人確認的內容 / what a person is asked to approve. |
+| `ClosedLoopCalibrator(…)` | class | 真實 ↔ 虛擬的閉環校正 / closed-loop calibration between the real and the virtual machine. |
+| `ControlChange(control: 'str', circuit: 'str', old: 'float \| None', new: 'float') -> None` | class | 一個控制量的改變（SI）/ the change of one control (SI). |
+| `LoopReport(…)` | class | 一次循環的報告 / the report of one loop. |
 
 ## `qcsope.integration.dataset`
 
@@ -306,6 +326,18 @@ Measurement datasets (spec §12.6.5): calibration scans, dark counts and compone
 | `Metrology(…)` | class | 一個元件量測值 / one component measurement. |
 | `Recorder(drivers: 'DriverSet') -> 'None'` | class | 把校正流程量到的每一點錄成資料集 / records every point the calibration routines measure. |
 | `Scan(…)` | class | 一次掃描 / one scan. |
+
+## `qcsope.integration.drift`
+
+漂移追蹤與下一次校正的時間（spec §12.6.6，AC-19.4）/ drift tracking and the time of the next calibration.
+
+下一次校正取兩者中較早的 / the next calibration is due at the earlier of:
+
+| 名稱 / name | 種類 / kind | 摘要 / summary |
+|---|---|---|
+| `DriftRate(parameter: 'str', rate: 'float', sigma: 'float', tolerance: 'float') -> None` | class | 一個參數的漂移率（SI/s）/ the drift rate of one parameter (SI/s). |
+| `DriftTracker(validity_s: 'float', tvd_threshold: 'float', window: 'int' = 6) -> 'None'` | class | 由校正紀錄排程 / schedules from the calibration history. |
+| `Schedule(…)` | class | 下一次校正 / the next calibration. |
 
 ## `qcsope.integration.drivers`
 
@@ -337,6 +369,18 @@ Measurement datasets (spec §12.6.5): calibration scans, dark counts and compone
 - `qcsope.integration.drivers.safety` — 寫入前的安全限制（spec §12.6.4 規則 3）/ safety limits checked before every write (spec §12.6.4 rule 3).
 - `qcsope.integration.drivers.transport` — 儀器連線（spec §12.6.4）/ instrument connections (spec §12.6.4).
 
+## `qcsope.integration.history`
+
+閉環校正的版本紀錄（spec §12.6.6，AC-19.3）/ versioned calibration history (spec §12.6.6, AC-19.3).
+
+資料夾格式；已寫出的版本不再修改 / folder layout; a written version is never changed::
+
+| 名稱 / name | 種類 / kind | 摘要 / summary |
+|---|---|---|
+| `CalibrationHistory(folder: 'str \| Path \| None' = None) -> 'None'` | class | 校正版本與回復 / calibration versions and rollback. |
+| `HistoryEntry(…)` | class | 一個版本 / one version. |
+| `utc_text(when: '_dt.datetime') -> 'str'` | function | ISO 8601（UTC，含微秒以下捨去）/ ISO 8601 in UTC, whole seconds. |
+
 ## `qcsope.integration.twin`
 
 由量測資料建立數位分身（spec §12.6.5）/ a digital twin from measurement data (spec §12.6.5).
@@ -349,6 +393,8 @@ Measurement datasets (spec §12.6.5): calibration scans, dark counts and compone
 | `Estimate(…)` | class | 一個擬合參數 / one fitted parameter. |
 | `FitReport(…)` | class | 擬合報告 / the fit report. |
 | `TwinBuilder(threshold: 'float' = 0.03, check_points: 'int' = 16) -> 'None'` | class | 由資料集擬合分身 / fits a twin to a dataset. |
+| `attestation(report: 'FitReport') -> 'dict[str, Any]'` | function | overlay 的量測證明 / an overlay's attestation of measurement. |
+| `overlay_text(ov: 'Overlay', attestation: 'Mapping[str, Any] \| None' = None) -> 'str'` | function | overlay 檔的內容 / the content of an overlay file. |
 | `write_twin(…)` | function | 寫出資料包可用的分身資料夾 / write a twin folder a data pack can use. |
 
 ## `qcsope.physics`

@@ -5,6 +5,16 @@
 
 ## [Unreleased]
 
+### CP19 閉環校正 · Closed-loop calibration
+
+- `qcsope.integration.closed_loop.ClosedLoopCalibrator`：量測 → 擬合 → 更新校正 → 重新編譯 → 以基準電路驗證，真實與虛擬結果的 TVD 低於門檻才接受；變差時退回原本的校正 · the measure–fit–recompile–verify loop
+- 預設需要人工確認：掃描前與寫入新控制量前各一次，每次確認只對該份內容有效；驅動層另外擋下範圍外的寫入（HW-E009）· human approval before scans and before new controls, enforced again in the driver layer
+- `CalibrationHistory`：每次循環是一個帶時間戳的版本（overlay、報告、量測資料），可回到任一版本，紀錄只增不減 · versioned history with rollback
+- `DriftTracker`：依校正過期時間（QHDL-W003）與量測到的漂移率排程下一次校正，未達 3σ 的變化不算漂移 · drift-driven scheduling
+- `qcsope loop run|status|rollback`；`--auto` 只能用在模擬的實驗室 · new commands; `--auto` on simulated labs only
+- `qcsope data verify`：放入 GHZ-3 論文晶片的實測矩陣（C12）或 CZ 晶片的實驗資料（Test C）後，直接執行這兩項目前無法做的驗證；沒有真實資料時標示「尚未驗證」· runs the two checks that need outside data as soon as the data are in the pack
+- `RealBackend.run(settle_s=)`：觸發前多等熱暫態消失。加熱器改變後只等 5 τ 時殘餘 0.7 %，足以讓 TVD 差 0.02 · extra settling time before the trigger
+
 ### CP18 真實儀器驅動與數位分身 · Instrument drivers and digital twins
 
 - 驅動外掛 `qcsope.drivers`（`driver_api` 1.0，不符為 HW-E002）；TCP、序列埠、VISA 連線（失敗為 HW-E003）；雷射、電壓源、加熱器、旋轉台、平移台、時間標記器、FPGA 七個 SCPI 參考驅動，各附協定模擬器與 `check_plugin` 符合性測試 · driver plug-ins, transports and seven reference drivers with protocol simulators

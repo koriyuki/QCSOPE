@@ -33,3 +33,13 @@ fixed:
 不會自動改你指定的位置。
 **[EN]** Anything that does not fit is listed as HW-E007 with the parts and the amount in mm; your fixed places
 are never moved.
+
+## 儀器、量測與驗證 · Instruments, measurements and checks
+
+**[中]** 儀器連線（`lab.yaml`）、安全限制（`safety.yaml`）、校正、數位分身與閉環校正的步驟見
+[docs/hardware.md](../docs/hardware.md)。`reference` 放只有外部資料才能做的驗證，放好後執行
+`qcsope data verify my_lab`；檔案格式見 `qcsope/integration/reference.py`。
+**[EN]** Instrument connections (`lab.yaml`), safety limits (`safety.yaml`), calibration, digital twins and the
+closed loop are described in [docs/hardware.md](../docs/hardware.md). `reference` holds data for checks that only
+outside data make possible; run them with `qcsope data verify my_lab`. The formats are documented in
+`qcsope/integration/reference.py`.

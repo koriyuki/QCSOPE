@@ -19,7 +19,8 @@ Command-line interface ``qcsope`` (spec §19.3).
 * ``qcsope calibrate --device D [--dry-run] [--save-data DIR] --out runs/cal``：在資料包指定的儀器上校正
   （內建資料包是模擬器）；``--mocklab`` 直接使用 MockLab。Calibrate on the data pack's instruments (simulators
   in the built-in pack); ``--mocklab`` uses a MockLab directly.
-* ``qcsope lab check|drivers``、``qcsope twin fit``：儀器連線與數位分身 / instruments and digital twins.
+* ``qcsope lab check|drivers``、``qcsope twin fit``、``qcsope loop run|status|rollback``：儀器連線、數位分身與閉環
+  校正 / instruments, digital twins and closed-loop calibration.
 * ``qcsope dashboard [--port 8765] [--runs runs/] [--devices devices/] [--demo]``：啟動本機儀表板（http://127.0.0.1:8765）。
   Start the local dashboard (needs the ``dashboard`` extra).
 * ``qcsope bench``：效能預算 / performance budgets (§24.6).

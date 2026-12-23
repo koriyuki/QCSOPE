@@ -138,6 +138,19 @@ class RealBackend(QuantumBackend):
         """目前的 calibration overlay（依套用順序）/ calibration overlays in application order."""
         return self._overlays
 
+    @calibration.setter
+    def calibration(self, overlays: Sequence[Overlay]) -> None:
+        """換成另一組 calibration overlay；與裝置不符時保留原狀並拋出 QHDL 錯誤。只改變模型，不寫入儀器。
+        Replace the calibration overlays; on a mismatch with the device the present ones stay and the QHDL
+        error is raised. Changes the model only and writes nothing to the instruments."""
+        before = self._overlays
+        self._overlays = tuple(overlays)
+        try:
+            self.model  # noqa: B018 - 驗證 / validates
+        except BaseException:
+            self._overlays = before
+            raise
+
     @property
     def model(self) -> RealizedDevice:
         """控制系統的模型 = 已知部分 + calibration overlay / the control system's model."""
@@ -269,6 +282,20 @@ class RealBackend(QuantumBackend):
             out.append(StaticSetting(s.component, "power", power, "W"))
         return dataclasses.replace(pir, static_settings=tuple(out))
 
+    def controls(self, program: Runnable) -> dict[str, float]:
+        """執行這個程式會設定的控制量（SI），不接觸實驗室 / the controls (SI) running this program would set;
+        the lab is not touched.
+
+        鍵是 ``元件.欄位``；時序中的 EO 電壓另加時槽 ``@slot`` / keys are ``component.field``; EO voltages in
+        the timed sequence carry their slot as ``@slot``.
+        """
+        pir = self._actuated(self._pir(program)[0])
+        out = {f"{s.component}.{s.field}": float(s.value) for s in pir.static_settings}
+        for ins in pir.instructions:
+            if ins.op == "set_eo_phase" and ins.value is not None and ins.unit == "V":
+                out[f"{ins.target}.voltage@{ins.slot}"] = float(ins.value)
+        return out
+
     def start(self) -> None:
         self.drivers.detectors.start()
 
@@ -304,8 +331,11 @@ class RealBackend(QuantumBackend):
         return decode_events(stream, lbits, p.heralds, p.windows(), n, measurements=recs)
 
     # -- run -------------------------------------------------------------------------------------
-    def run(self, program: Runnable, shots: int, seed: int | None = None) -> Job:
+    def run(self, program: Runnable, shots: int, seed: int | None = None, settle_s: float = 0.0) -> Job:
         """在實驗室上執行（電路、已編譯程式或 PIR）/ run on the lab (circuit, compiled program or PIR).
+
+        ``settle_s``：設定控制量後、觸發前多等的時間，讓熱暫態消失 / extra wait between setting the controls
+        and the trigger, for thermal transients to die out.
 
         ``seed`` 只記錄在 manifest；真實機器的雜訊不受控制 / recorded only — a real lab's noise is not
         seeded.
@@ -323,6 +353,8 @@ class RealBackend(QuantumBackend):
         t0 = time.perf_counter()
         pir, n_clbits, name, prog = self._pir(program)
         self.load(pir)
+        if settle_s > 0:
+            self.drivers.timing.wait(float(settle_s))
         self.start()
         self.trigger(int(shots))
         self.stop()

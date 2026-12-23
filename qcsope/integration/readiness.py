@@ -33,7 +33,7 @@ REFERENCE_ITEMS: Mapping[str, tuple[str, str, str]] = {
     "chen2024_chip_unitary": (
         "C12：GHZ-3 論文晶片的實測么正矩陣",
         "C12: measured unitary of the GHZ-3 paper's chip",
-        "CSV：每列 row,col,re,im / one row,col,re,im per line",
+        "YAML + CSV，格式見 qcsope/integration/reference.py / format in qcsope/integration/reference.py",
     ),
     "cz_chip_dataset": (
         "Test C：CZ 晶片 7 個校正流程的實驗數據",
@@ -283,7 +283,7 @@ devices:
 # safety: safety.yaml
 # drivers: lab.yaml
 # reference:
-#   chen2024_chip_unitary: reference/chen2024_unitary.csv
+#   chen2024_chip_unitary: reference/chen2024.yaml     # qcsope data verify {name}
 #   cz_chip_dataset: measurements/cz_chip
 """
 
