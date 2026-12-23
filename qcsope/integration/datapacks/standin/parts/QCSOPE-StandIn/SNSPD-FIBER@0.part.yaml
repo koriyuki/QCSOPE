@@ -1,0 +1,20 @@
+# 替代零件：不是任何廠商的產品，數值為公開文獻的量級。換上真實資料時由你的資料包取代。
+# Stand-in part: not a product of any vendor; values are literature orders of magnitude. Your data pack
+# replaces it once real data is available.
+part_schema: "1.0"
+manufacturer: QCSOPE-StandIn
+part_number: SNSPD-FIBER
+origin: stand_in
+description: "光纖耦合超導奈米線單光子探測器 / fibre-coupled SNSPD"
+datasheet: {revision: "0", date: "2026-12-23", url: "", sha256: ""}   # Reddy2020, Korzh2020; catalogue ranges in the vendor survey
+lifecycle: active
+profile: snspd/1.0
+specs:
+  system_efficiency: {typ: 0.95, min: 0.90, max: 0.98, conditions: {wavelength: {value: 925, unit: nm}, bias_fraction: 0.9}}
+  dark_count_rate: {typ: 1, max: 10, unit: Hz, conditions: {bias_fraction: 0.9, temperature: {value: 1.5, unit: K}}}
+  reset_time: {typ: 20, max: 40, unit: ns}
+  timing_jitter_fwhm: {typ: 15, max: 30, unit: ps}
+  pnr: false
+  max_count_rate: {typ: 3.0e+7, unit: Hz}
+  n_channels: 16
+interfaces: {optical: fc_apc, electrical: sma, control: {driver: standin.detector, protocol: scpi}}

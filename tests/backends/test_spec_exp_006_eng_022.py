@@ -205,3 +205,31 @@ def test_spec_eng_022_direct_path_refuses_classical_conditions() -> None:
     with pytest.raises(CompileError) as ei:
         compile(qc, rd, CompileOptions(route="direct"))
     assert ei.value.code == "COMP-E041"
+
+
+def test_ion_ms_side_does_not_depend_on_rounding(monkeypatch: pytest.MonkeyPatch) -> None:
+    """紅藍兩側的校正不保真度平手：±1e-8 的捨入差不改變選擇（曾使 nightly 在不同 CPU 上得到不同物理結果）。
+
+    The red and blue MS calibrations tie: a ±1e-8 round-off must not flip the choice (it used to give
+    different physics on different CPUs in the nightly run)."""
+    pytest.importorskip("qcsope_trapped_ion")
+    import dataclasses
+
+    import qcsope_trapped_ion.compiler as ion
+    from fbqc_helpers import bell
+
+    real = ion.calibrate_ms
+    rd = load_device(ION, preset="l2").realize(0).known()
+    chosen = set()
+    for favoured in (1, -1):
+
+        def nudged(*a: Any, _s: int = favoured, **k: Any) -> Any:
+            cal = real(*a, **k)
+            shift = -1e-8 if k["detuning_sign"] == _s else 1e-8
+            return dataclasses.replace(cal, infidelity=cal.infidelity + shift)
+
+        monkeypatch.setattr(ion, "calibrate_ms", nudged)
+        monkeypatch.setattr(ion, "_CACHE", {})
+        prog = ion.TrappedIonPathGenerator().compile(bell().to_ir(), rd)
+        chosen.add(next(p["path"] for p in prog.plan["paths"] if p["kind"] == "cz"))
+    assert len(chosen) == 1

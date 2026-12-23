@@ -1,0 +1,18 @@
+# 能力描述（spec §12.6.1）：一個真實的 fiber_delay_line 零件必須提供的規格。
+# Capability profile (spec §12.6.1): what a real fiber_delay_line part must specify.
+profile: fiber_delay_line/1.0
+component_type: fiber_delay_line
+required:
+  loss: {dimension: "1/m", conditions: [wavelength]}
+  group_index: {dimension: dimensionless}
+optional:
+  length: {dimension: m}
+  absorption: {dimension: "1/m"}
+  dn_dT: {dimension: "1/K"}
+  bend_radius: {dimension: m}   # 只供比對與選型 / informative only
+maps_to:
+  loss: design.loss
+  group_index: design.group_index
+  length: design.length
+  absorption: design.absorption
+  dn_dT: design.dn_dT

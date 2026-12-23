@@ -1,0 +1,12 @@
+# 能力描述（spec §12.6.1）：一個真實的 polarizing_beam_splitter 零件必須提供的規格。
+# Capability profile (spec §12.6.1): what a real polarizing_beam_splitter part must specify.
+profile: polarizing_beam_splitter/1.0
+component_type: polarizing_beam_splitter
+required:
+  extinction_ratio_t: {dimension: dB}
+  extinction_ratio_r: {dimension: dB}
+  insertion_loss: {dimension: dB, conditions: [wavelength]}
+maps_to:
+  extinction_ratio_t: design.extinction_ratio_t
+  extinction_ratio_r: design.extinction_ratio_r
+  insertion_loss: design.insertion_loss

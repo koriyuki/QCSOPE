@@ -18,10 +18,13 @@ from qcsope.dashboard.devices import (
     DeviceNotFoundError,
     DeviceStore,
     component_info,
+    data_packs_doc,
     device_layout,
     device_twin,
 )
 from qcsope.dashboard.jobs import JobError, JobManager
+from qcsope.errors import HardwareError
+from qcsope.integration.datapack import activate, discover
 
 __all__ = [
     "DEFAULT_DEVICES",
@@ -104,6 +107,8 @@ def create_app(runs: str | Path, devices: str | Path | None = DEFAULT_DEVICES) -
       ``GET /api/runs/{id}/what_if``（noise budget 滑桿 / noise-budget sliders）、
       ``GET /api/runs/{id}/shots/{k}``（單一 shot 的溯源 / one shot's provenance）
     * ``GET /api/devices``、``GET /api/devices/{hash}/layout``、``…/twin``、``…/components/{id}``
+    * ``GET /api/datapacks``、``POST /api/datapacks`` ``{"use": 名稱}``：切換替代／真實資料包 / switch
+      between the stand-in and real data packs
     * ``POST /api/experiments`` → job（含 ``{"run": id, "what_if": {...}}``）、``GET /api/jobs/{id}`` →
       ``{status, progress, result}``
     """
@@ -201,6 +206,28 @@ def create_app(runs: str | Path, devices: str | Path | None = DEFAULT_DEVICES) -
     app.add_api_route("/api/devices/{device_hash}/layout", layout, methods=["GET"])
     app.add_api_route("/api/devices/{device_hash}/twin", twin, methods=["GET"])
     app.add_api_route("/api/devices/{device_hash}/components/{cid}", component, methods=["GET"])
+
+    # -- data packs -----------------------------------------------------------------------------------
+    def get_packs() -> dict[str, Any]:
+        return data_packs_doc()
+
+    async def use_pack(request: Any) -> dict[str, Any]:
+        """切換資料包（只接受 GET 列出的名稱）/ switch the data pack (only names listed by GET)."""
+        try:
+            name = (await request.json())["use"]
+        except Exception as e:
+            raise fastapi.HTTPException(status_code=400, detail='body must be {"use": "<name>"}') from e
+        if name not in discover():
+            raise fastapi.HTTPException(status_code=404, detail=f"找不到資料包 / data pack not found: {name}")
+        try:
+            activate(name)
+        except HardwareError as e:  # 維持原來的選擇 / the previous choice stays in force
+            raise fastapi.HTTPException(status_code=422, detail=str(e)) from e
+        return data_packs_doc()
+
+    use_pack.__annotations__["request"] = fastapi.Request
+    app.add_api_route("/api/datapacks", get_packs, methods=["GET"])
+    app.add_api_route("/api/datapacks", use_pack, methods=["POST"])
 
     # -- experiments / jobs -----------------------------------------------------------------------------
     async def submit(request: Any) -> Any:

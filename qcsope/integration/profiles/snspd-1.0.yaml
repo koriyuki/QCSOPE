@@ -1,0 +1,36 @@
+# 能力描述（spec §12.6.1）：一個真實的 snspd 零件必須提供的規格。
+# Capability profile (spec §12.6.1): what a real snspd part must specify.
+profile: snspd/1.0
+component_type: snspd
+required:
+  system_efficiency: {dimension: dimensionless, conditions: [wavelength, bias_fraction]}
+  dark_count_rate: {dimension: "1/s", conditions: [bias_fraction, temperature]}
+  reset_time: {dimension: s}
+  timing_jitter_fwhm: {dimension: s}
+optional:
+  jitter_tail_weight: {dimension: dimensionless}
+  jitter_tail_time: {dimension: s}
+  pnr: {dimension: bool}
+  pnr_levels: {dimension: integer}
+  readout_latency: {dimension: s}
+  dark_count_temperature_scale: {dimension: K}
+  dark_count_reference_temperature: {dimension: K}
+  efficiency_half_temperature: {dimension: K}
+  efficiency_temperature_width: {dimension: K}
+  max_count_rate: {dimension: "1/s"}   # 只供比對與選型 / informative only
+  operating_temperature: {dimension: K}   # 只供比對與選型 / informative only
+  n_channels: {dimension: dimensionless}   # 只供比對與選型 / informative only
+maps_to:
+  system_efficiency: design.system_efficiency
+  dark_count_rate: design.dark_count_rate
+  reset_time: design.reset_time
+  timing_jitter_fwhm: design.timing_jitter_fwhm
+  jitter_tail_weight: design.jitter_tail_weight
+  jitter_tail_time: design.jitter_tail_time
+  pnr: design.pnr
+  pnr_levels: design.pnr_levels
+  readout_latency: design.readout_latency
+  dark_count_temperature_scale: design.dark_count_temperature_scale
+  dark_count_reference_temperature: design.dark_count_reference_temperature
+  efficiency_half_temperature: design.efficiency_half_temperature
+  efficiency_temperature_width: design.efficiency_temperature_width

@@ -8,9 +8,9 @@
 
 ## 狀態 · Status
 
-**[中]** 實作中，依 [spec.md](spec.md) 的 checkpoint 表（§25）分階段進行。CP0–CP16 已完成（套件版本 0.16.0；checkpoint 的 git tag `cpNN` 由 [`tools/tag_checkpoints.sh`](tools/tag_checkpoints.sh) 建立）；CP17–CP19（真實硬體整合）需要實際零件的 datasheet／PDK 才會開始。各 checkpoint 的內容見下表與 [CHANGELOG.md](CHANGELOG.md)。
+**[中]** 實作中，依 [spec.md](spec.md) 的 checkpoint 表（§25）分階段進行。CP0–CP16 已完成（套件版本 0.16.0；checkpoint 的 git tag `cpNN` 由 [`tools/tag_checkpoints.sh`](tools/tag_checkpoints.sh) 建立）；CP17–CP19（真實硬體整合）實作中：目前以標示清楚的替代資料執行，取得真實資料後以 `qcsope data use <資料包>` 一次切換。各 checkpoint 的內容見下表與 [CHANGELOG.md](CHANGELOG.md)。
 
-**[EN]** Under implementation, checkpoint by checkpoint per [spec.md](spec.md) §25. CP0–CP16 are done (package version 0.16.0; the checkpoint git tags `cpNN` are created by [`tools/tag_checkpoints.sh`](tools/tag_checkpoints.sh)); CP17–CP19 (real-hardware integration) start once real part datasheets / PDKs are available. See the table below and [CHANGELOG.md](CHANGELOG.md).
+**[EN]** Under implementation, checkpoint by checkpoint per [spec.md](spec.md) §25. CP0–CP16 are done (package version 0.16.0; the checkpoint git tags `cpNN` are created by [`tools/tag_checkpoints.sh`](tools/tag_checkpoints.sh)); CP17–CP19 (real-hardware integration) are in progress: they run on clearly labelled stand-in data, and `qcsope data use <pack>` switches everything to real data once it is available. See the table below and [CHANGELOG.md](CHANGELOG.md).
 
 | CP | 狀態 Status |
 |---|---|
@@ -219,6 +219,20 @@ rd = dev.realize(seed=7)                                       # 一個實體晶
 rd.resolve("wg_003.loss")       # ResolvedParam(value_si=11.97…, source_layer="calibration", …)
 rd.manifest_fields()["twin_level"]                             # "V2"（overlay 檔最高 V2；V3 需量測來源 / overlay files give at most V2）
 ```
+
+### 真實零件與一鍵切換 · Real parts and the one-step switch (CP17)
+
+```bash
+qcsope data init my_lab                      # 建立資料包範本 datapacks/my_lab（不進 git）/ create a pack template
+qcsope data check my_lab                     # 檢查，並列出仍缺的真實資料 / check it, list what is still missing
+qcsope data use my_lab                       # 一次切換；或用儀表板右上角的選單 / switch, or use the dashboard menu
+qcsope bom --device devices/photonic/p1_lab_bench.qhdl.yaml --out bom.csv
+qcsope parts snspd --where 'reset_time<=30ns'
+qcsope layout export --device devices/photonic/p1_lab_bench.qhdl.yaml --gds chip.gds   # 需要 / needs qcsope[layout]
+```
+
+**[中]** 一個資料包放一台機器的全部外部資料：零件資料表（`*.part.yaml`）、PDK、量測、安全限制與驗證參考資料。切換後，`load_device` 載入的每個裝置都改用它，程式與 QHDL 檔不用改；沒有涵蓋的元件沿用替代值並逐一標示（`fallback: error` 則直接報錯）。優先順序：QHDL／文獻值 ≺ 資料表與 PDK ≺ 實體量測 ≺ 明確的 overrides。內建的 `standin` 不是任何廠商的規格，使用它的結果標為替代資料，`twin_level` 維持 V1。
+**[EN]** A data pack holds all external data of one machine: datasheets (`*.part.yaml`), PDK, measurements, safety limits and validation references. After a switch every device `load_device` loads uses it, with no change to code or QHDL files; components it does not cover keep stand-in values and are labelled (`fallback: error` refuses instead). Precedence: QHDL / literature ≺ datasheet and PDK ≺ measurements of the chip ≺ explicit overrides. The built-in `standin` pack specifies no vendor's product; results using it are labelled and stay at twin level V1.
 
 ## 開發 · Development
 

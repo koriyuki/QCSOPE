@@ -1,0 +1,16 @@
+# P1 實驗室平台：與 p1_calibration_bench 相同的光路，但每個元件的規格來自「目前作用中的資料包」（spec §12.6）。
+# P1 lab bench: the optics of p1_calibration_bench, with every component's specs taken from the active data
+# pack (spec §12.6).
+#
+# 預設是內建的替代資料（standin）。取得真實資料表與 PDK 後，執行 `qcsope data use <你的資料包>`，這個檔案不需修改。
+# The built-in stand-in pack is used by default. With real datasheets and a PDK, run
+# `qcsope data use <your pack>`; this file does not change.
+qhdl_version: "0.2"
+include: [p1_calibration_bench.qhdl.yaml]
+
+device:
+  id: qcsope_p1_lab_bench
+  architecture: photonic
+  encoding: {primary: dual_rail}
+  description: "Lab bench whose component specs come from the active data pack"
+  platform: P1

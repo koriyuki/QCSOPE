@@ -1,0 +1,13 @@
+# 能力描述（spec §12.6.1）：一個真實的 rotation_stage 零件必須提供的規格。
+# Capability profile (spec §12.6.1): what a real rotation_stage part must specify.
+profile: rotation_stage/1.0
+component_type: rotation_stage
+required:
+  resolution: {dimension: rad}
+  repeatability_sigma: {dimension: rad}
+optional:
+  speed: {dimension: rad/s}
+maps_to:
+  resolution: design.resolution
+  repeatability_sigma: design.repeatability_sigma
+  speed: design.speed

@@ -1,0 +1,33 @@
+# 能力描述（spec §12.6.1）：一個真實的 spdc_source 零件必須提供的規格。
+# Capability profile (spec §12.6.1): what a real spdc_source part must specify.
+profile: spdc_source/1.0
+component_type: spdc_source
+required:
+  pump_wavelength: {dimension: m}
+  crystal_length: {dimension: m}
+optional:
+  pump_power: {dimension: W}
+  pump_bandwidth: {dimension: Hz}
+  crystal: {dimension: enum, choices: [ppktp, ppln, bbo]}
+  poling_period: {dimension: m}
+  phase_matching: {dimension: enum, choices: [type_0, type_i, type_ii]}
+  phase_matching_temperature: {dimension: K}
+  cut_angle: {dimension: rad}
+  apodization: {dimension: enum, choices: [none, gaussian]}
+  filter_bandwidth: {dimension: Hz}
+  pair_generation_efficiency: {dimension: "1/W"}
+  signal_polarization: {dimension: enum, choices: [H, V]}
+maps_to:
+  pump_wavelength: design.pump_wavelength
+  crystal_length: design.crystal_length
+  pump_power: design.pump_power
+  pump_bandwidth: design.pump_bandwidth
+  crystal: design.crystal
+  poling_period: design.poling_period
+  phase_matching: design.phase_matching
+  phase_matching_temperature: design.phase_matching_temperature
+  cut_angle: design.cut_angle
+  apodization: design.apodization
+  filter_bandwidth: design.filter_bandwidth
+  pair_generation_efficiency: design.pair_generation_efficiency
+  signal_polarization: design.signal_polarization

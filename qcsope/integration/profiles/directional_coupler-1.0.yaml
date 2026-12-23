@@ -1,0 +1,25 @@
+# 能力描述（spec §12.6.1）：一個真實的 directional_coupler 零件必須提供的規格。
+# Capability profile (spec §12.6.1): what a real directional_coupler part must specify.
+profile: directional_coupler/1.0
+component_type: directional_coupler
+required:
+  excess_loss: {dimension: dB}
+optional:
+  gap: {dimension: m}
+  length: {dimension: m}
+  kappa0: {dimension: "1/m"}
+  kappa_gap0: {dimension: m}
+  decay_length: {dimension: m}
+  kappa_wavelength0: {dimension: m}
+  wavelength_exponent: {dimension: dimensionless}
+  bend_angle: {dimension: rad}
+maps_to:
+  excess_loss: design.excess_loss
+  gap: design.gap
+  length: design.length
+  kappa0: design.kappa0
+  kappa_gap0: design.kappa_gap0
+  decay_length: design.decay_length
+  kappa_wavelength0: design.kappa_wavelength0
+  wavelength_exponent: design.wavelength_exponent
+  bend_angle: design.bend_angle

@@ -1,0 +1,227 @@
+"""真實硬體資料的子命令（spec §12.6、§19.3）/ subcommands for real-hardware data (spec §12.6, §19.3).
+
+* ``qcsope data list|status|use|check|init``：資料包的切換與檢查 / switch and check data packs.
+* ``qcsope parts <型別> [--where 規格>=值單位]``：搜尋零件 / search the part catalog.
+* ``qcsope bom --device D [--format csv|json] [--out F]``：物料清單 / bill of materials.
+* ``qcsope suggest --device D --objective success_probability``：零件替換建議 / part suggestions.
+* ``qcsope layout export|check --device D --gds F``：晶片版圖 / chip layout.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import re
+import sys
+from pathlib import Path
+from typing import TYPE_CHECKING, Any
+
+if TYPE_CHECKING:
+    from qcsope.hardware import Device
+
+__all__ = ["add_parsers"]
+
+_STATUS = {"real": "✓ 真實 real", "stand_in": "○ 替代 stand-in", "missing": "– 缺少 missing"}
+
+
+def _load(args: argparse.Namespace) -> Device:
+    from qcsope.hardware import load_device
+
+    p = Path(args.device)
+    if not p.is_file():
+        raise ValueError(f"找不到裝置檔 / device file not found: {p}")
+    return load_device(p, preset=None if args.preset in (None, "none") else args.preset)
+
+
+def _cmd_data(args: argparse.Namespace) -> int:
+    from qcsope.integration.datapack import STANDIN, activate, active_name, discover, open_pack
+    from qcsope.integration.readiness import check_pack, init_pack, readiness
+
+    if args.action == "init":
+        root = init_pack(_required(args.name, "data init"), args.dir or "datapacks")
+        print(
+            f"✓ {root}\n  下一步 / next: 依 README.md 填入資料 / fill in the data, see {root / 'README.md'}"
+        )
+        return 0
+    if args.action == "use":
+        pack = activate(_required(args.name, "data use"))
+        print(f"✓ 目前資料包 / active data pack: {pack.name} ({_origin(pack.origin)})")
+        print(f"  {pack.root}")
+        if pack.name != STANDIN:
+            left = sum(i.status != "real" for i in readiness(pack))
+            print(f"  仍待真實資料 / still without real data: {left}  → qcsope data check {pack.name}")
+        return 0
+    name, by = active_name()
+    if args.action == "list":
+        for known in sorted(discover()):
+            p = open_pack(known)
+            print(f"{'*' if known == name else ' '} {known:<20} {_origin(p.origin):<24} {p.root}")
+        return 0
+    target = args.name or name
+    if args.action == "check":
+        pack, warnings = check_pack(open_pack(target).root)
+        for w in warnings:
+            print(f"⚠ {w}")
+    else:
+        pack = open_pack(target)
+        how = {"env": "QCSOPE_DATAPACK", "file": "qcsope data use", "default": "預設 default"}[by]
+        print(f"目前資料包 / active data pack: {name}（{how}）")
+    items = readiness(pack)
+    print(f"{pack.name}: {_origin(pack.origin)}, sha256 {pack.sha256[:12]}")
+    for it in items:
+        print(f"  {_STATUS[it.status]:<18} {it.key:<32} {it.title_zh} / {it.title_en}")
+        if it.detail:
+            print(f"  {'':<18} {it.detail}")
+    n = sum(i.status == "real" for i in items)
+    print(f"{n}/{len(items)} 項為真實資料 / items use real data")
+    return 0
+
+
+def _origin(origin: str) -> str:
+    return "真實資料 real" if origin == "real" else "替代資料 stand-in"
+
+
+def _required(name: str | None, what: str) -> str:
+    if not name:
+        raise ValueError(f"請指定資料包名稱 / name the data pack: qcsope {what} <name>")
+    return name
+
+
+_WHERE = re.compile(r"^(?P<k>[a-z0-9_]+)(?P<op>>=|<=|=)(?P<v>[-+0-9.eE]+|[A-Za-z_*]+)\s*(?P<u>.*)$")
+
+
+def parse_where(items: list[str]) -> dict[str, Any]:
+    """``system_efficiency>=0.9``、``reset_time<=30ns`` → ``PartCatalog.find`` 的條件 / constraints.
+
+    Raises:
+        ValueError: 無法解析 / cannot parse.
+    """
+    out: dict[str, Any] = {}
+    for text in items:
+        m = _WHERE.match(text.strip())
+        if m is None:
+            raise ValueError(f"無法解析條件 / cannot parse condition: {text!r} (e.g. 'reset_time<=30ns')")
+        try:
+            v: Any = float(m["v"])
+        except ValueError:
+            v = m["v"]
+        if m["op"] == "=":
+            out[m["k"]] = v if not m["u"] else {"min": v, "max": v, "unit": m["u"]}
+            continue
+        c = out.setdefault(m["k"], {})
+        c["min" if m["op"] == ">=" else "max"] = v
+        if m["u"]:
+            c["unit"] = m["u"]
+    return out
+
+
+def _cmd_parts(args: argparse.Namespace) -> int:
+    from qcsope.integration import active_pack
+
+    found = active_pack().catalog.find(args.type, parse_where(args.where))
+    for p in found:
+        vals = []
+        for name, f in p.profile.fields.items():
+            if f.required and f.numeric and (v := p.value_si(name)) is not None:
+                vals.append(
+                    f"{name}={v:.4g}{'' if f.dimension in ('dimensionless', 'integer') else ' ' + f.dimension}"
+                )
+        print(f"{p.ref:<36} {_origin(p.origin):<20} {p.lifecycle:<9} {', '.join(vals)}")
+    print(f"{len(found)} 個零件 / part(s)")
+    return 0
+
+
+def _cmd_bom(args: argparse.Namespace) -> int:
+    from qcsope.integration import active_pack, bom_lines, bom_warnings, export_bom
+
+    dev, catalog = _load(args), active_pack().catalog
+    text = export_bom(dev, catalog, args.format, scale_modules=args.scale_modules)
+    if args.out:
+        out = Path(args.out)
+        out.parent.mkdir(parents=True, exist_ok=True)
+        # utf-8-sig 讓 Excel 正確顯示中文 / the BOM lets Excel read non-ASCII text
+        out.write_text(text, encoding="utf-8-sig" if args.format == "csv" else "utf-8", newline="")
+        print(f"✓ {out}")
+    else:
+        print(text, end="" if text.endswith("\n") else "\n")
+    for w in bom_warnings(bom_lines(dev, catalog, scale_modules=args.scale_modules)):
+        print(f"⚠ {w}", file=sys.stderr)
+    return 0
+
+
+def _cmd_suggest(args: argparse.Namespace) -> int:
+    from qcsope.integration import active_pack, suggest_parts
+
+    subs = suggest_parts(_load(args), active_pack().catalog, args.objective)
+    for s in subs[: args.top]:
+        why = ", ".join(
+            f"{k} {v:+.3g}" for k, v in sorted(s.contributions.items(), key=lambda kv: -abs(kv[1]))
+        )
+        print(
+            f"{s.predicted_change:+.4g}  {s.component_type} ×{len(s.components)}: {s.current or '—'} → {s.candidate}"
+        )
+        print(f"          {why}{'  （替代零件，不可採購 / stand-in）' if s.origin != 'real' else ''}")
+    if not subs:
+        print("目錄中沒有預期會改善的零件 / no catalog part is predicted to improve the objective")
+    return 0
+
+
+def _cmd_layout(args: argparse.Namespace) -> int:
+    from qcsope.integration import LayoutIO, active_pack, check_design_rules, check_layout_vs_qhdl
+    from qcsope.integration.datapack import device_pdk
+
+    dev = _load(args)
+    pdk = device_pdk(active_pack(), dev.id)
+    io = LayoutIO()
+    if args.action == "export":
+        io.export_gds(dev, pdk, args.gds)
+    layout = io.import_gds(args.gds, pdk)
+    diags = [*check_layout_vs_qhdl(layout, dev), *check_design_rules(layout, pdk)]
+    for d in diags:
+        print(d.render())
+    w, h = layout.size_um
+    print(
+        f"{'✗' if diags else '✓'} {args.gds}: {len(layout.components)} 個元件 / components, "
+        f"{len(layout.edges)} 條連線 / connections, {w / 1000:.2f} × {h / 1000:.2f} mm, {pdk.ref}"
+    )
+    if args.adopt:
+        Path(args.adopt).write_text(json.dumps(layout.design_overrides(), indent=1), encoding="utf-8")
+        print(f"  版圖尺寸 / as-drawn dimensions → {args.adopt}")
+    return 1 if diags else 0
+
+
+def _device_opt(p: argparse.ArgumentParser) -> None:
+    p.add_argument("--device", required=True, help="*.qhdl.yaml")
+    p.add_argument("--preset", default="none", help="preset 名稱；none = 不套用 / none: no preset")
+
+
+def add_parsers(sub: argparse._SubParsersAction[argparse.ArgumentParser]) -> None:
+    """登錄子命令 / register the subcommands."""
+    p = sub.add_parser("data", help="切換或檢查資料包（替代↔真實）/ switch or check data packs")
+    p.add_argument("action", choices=("status", "list", "use", "check", "init"))
+    p.add_argument("name", nargs="?", help="資料包名稱 / pack name")
+    p.add_argument(
+        "--dir", default=None, help="init：建立位置（預設 datapacks/）/ where init creates the pack"
+    )
+    p.set_defaults(func=_cmd_data)
+    p = sub.add_parser("parts", help="搜尋零件目錄 / search the part catalog")
+    p.add_argument("type", help="元件型別，例如 snspd / component type")
+    p.add_argument("--where", action="append", default=[], help="例如 / e.g. 'reset_time<=30ns'")
+    p.set_defaults(func=_cmd_parts)
+    p = sub.add_parser("bom", help="匯出物料清單 / export the bill of materials")
+    _device_opt(p)
+    p.add_argument("--format", choices=("csv", "json"), default="csv")
+    p.add_argument("--out", default="")
+    p.add_argument("--scale-modules", action="store_true", help="乘上 fbqc 模組的 count / multiply by counts")
+    p.set_defaults(func=_cmd_bom)
+    p = sub.add_parser("suggest", help="零件替換建議 / part-substitution suggestions")
+    _device_opt(p)
+    p.add_argument("--objective", choices=("success_probability", "fidelity"), default="success_probability")
+    p.add_argument("--top", type=int, default=10)
+    p.set_defaults(func=_cmd_suggest)
+    p = sub.add_parser("layout", help="晶片版圖（GDS）/ chip layout (GDS)")
+    p.add_argument("action", choices=("export", "check"))
+    _device_opt(p)
+    p.add_argument("--gds", required=True)
+    p.add_argument("--adopt", default="", help="把版圖尺寸寫成 overrides JSON / write as-drawn overrides")
+    p.set_defaults(func=_cmd_layout)

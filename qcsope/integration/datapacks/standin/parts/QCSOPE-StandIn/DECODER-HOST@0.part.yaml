@@ -1,0 +1,15 @@
+# 替代零件：不是任何廠商的產品，數值為公開文獻的量級。換上真實資料時由你的資料包取代。
+# Stand-in part: not a product of any vendor; values are literature orders of magnitude. Your data pack
+# replaces it once real data is available.
+part_schema: "1.0"
+manufacturer: QCSOPE-StandIn
+part_number: DECODER-HOST
+origin: stand_in
+description: "即時解碼器主機 / real-time decoder host"
+datasheet: {revision: "0", date: "2026-12-23", url: "", sha256: ""}   # Liyanage2023 (FPGA union-find)
+lifecycle: active
+profile: realtime_decoder/1.0
+specs:
+  algorithm: union_find
+  clock_frequency: {typ: 100, unit: MHz}
+interfaces: {control: {protocol: tcp}}

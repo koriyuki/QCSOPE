@@ -1,0 +1,16 @@
+# 替代零件：不是任何廠商的產品，數值為公開文獻的量級。換上真實資料時由你的資料包取代。
+# Stand-in part: not a product of any vendor; values are literature orders of magnitude. Your data pack
+# replaces it once real data is available.
+part_schema: "1.0"
+manufacturer: QCSOPE-StandIn
+part_number: PS-THERMAL
+origin: stand_in
+description: "熱光相移器（製程元件） / thermo-optic phase shifter (process element)"
+datasheet: {revision: "0", date: "2026-12-23", url: "", sha256: ""}   # Harris2014 scale
+lifecycle: active
+profile: thermo_optic_phase_shifter/1.0
+specs:
+  thermal_resistance: {typ: 1.2e+4, min: 1.0e+4, max: 1.4e+4, unit: K/W}
+  time_constant: {typ: 10, max: 20, unit: us}
+  max_power: {max: 60, unit: mW}
+interfaces: {electrical: wire_bond}

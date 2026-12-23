@@ -1,0 +1,28 @@
+# 能力描述（spec §12.6.1）：一個真實的 spad 零件必須提供的規格。
+# Capability profile (spec §12.6.1): what a real spad part must specify.
+profile: spad/1.0
+component_type: spad
+required:
+  system_efficiency: {dimension: dimensionless, conditions: [wavelength, bias_fraction]}
+  dark_count_rate: {dimension: "1/s", conditions: [bias_fraction, temperature]}
+  dead_time: {dimension: s}
+  timing_jitter_fwhm: {dimension: s}
+optional:
+  readout_latency: {dimension: s}
+  afterpulse_probability: {dimension: dimensionless}
+  afterpulse_time_constant: {dimension: s}
+  dead_time_model: {dimension: enum, choices: [non_paralyzable, paralyzable]}
+  jitter_tail_weight: {dimension: dimensionless}
+  jitter_tail_time: {dimension: s}
+  active_diameter: {dimension: m}   # 只供比對與選型 / informative only
+maps_to:
+  system_efficiency: design.system_efficiency
+  dark_count_rate: design.dark_count_rate
+  dead_time: design.dead_time
+  timing_jitter_fwhm: design.timing_jitter_fwhm
+  readout_latency: design.readout_latency
+  afterpulse_probability: design.afterpulse_probability
+  afterpulse_time_constant: design.afterpulse_time_constant
+  dead_time_model: design.dead_time_model
+  jitter_tail_weight: design.jitter_tail_weight
+  jitter_tail_time: design.jitter_tail_time

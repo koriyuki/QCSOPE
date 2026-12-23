@@ -1,0 +1,53 @@
+# 開放的示範製程（不是任何晶圓廠的資料）。數值取自公開文獻的量級，僅供在取得真實 PDK 前驗證流程。
+# An open demonstration process, NOT data from any foundry. Values are literature orders of magnitude, used
+# to exercise the flow until a real PDK is available.
+pdk_schema: "1.0"
+name: qcsope-demo-sin
+version: "0.1"
+foundry: "none (demonstration)"
+origin: stand_in
+description: "300 nm Si3N4 / SiO2 demonstration process near 925 nm"
+design_wavelength: {value: 925, unit: nm}
+
+layer_stack:
+  - {name: substrate, material: Si, role: substrate, thickness: {value: 500, unit: um}, z_bottom: {value: -503, unit: um}}
+  - {name: cladding, material: SiO2, role: cladding, thickness: {value: 6.3, unit: um}, z_bottom: {value: -3, unit: um}}
+  - {name: core, material: Si3N4, role: core, thickness: {value: 300, unit: nm}, z_bottom: {value: 0, unit: um}, gds: [1, 0]}
+  - {name: heater, material: TiN, role: heater, thickness: {value: 100, unit: nm}, z_bottom: {value: 2.3, unit: um}, gds: [10, 0]}
+  - {name: metal, material: Al, role: metal, thickness: {value: 700, unit: nm}, z_bottom: {value: 2.4, unit: um}, gds: [11, 0]}
+  - {name: electrode, material: Au, role: electrode, thickness: {value: 500, unit: nm}, z_bottom: {value: 0.3, unit: um}, gds: [12, 0]}
+
+cells:
+  waveguide:
+    params:
+      width: {value: 700, unit: nm}
+      loss: {value: 0.5, unit: dB/cm}          # 925 nm SiN：0.55 dB/cm（arXiv 2210.15984）的量級 / order of magnitude
+  directional_coupler:
+    params: {excess_loss: {value: 0.02, unit: dB}}
+  thermo_optic_phase_shifter:
+    params:
+      thermal_resistance: {value: 1.2e4, unit: K/W}
+      time_constant: {value: 10, unit: us}
+
+process_variation:
+  statistical:                                  # 1σ
+    waveguide.width_deviation: {distribution: normal, sigma: 5, unit: nm, correlation: {group: demo_wafer_cd, rho: 0.8}}
+    waveguide.height_deviation: {distribution: normal, sigma: 3, unit: nm, correlation: {group: demo_wafer_t, rho: 0.9}}
+    waveguide.loss: {distribution: lognormal, median: 0.5, sigma_log: 0.2, unit: dB/cm}
+    directional_coupler.gap_deviation: {distribution: normal, sigma: 5, unit: nm, correlation: {group: demo_wafer_cd, rho: 0.8}}
+    mzi.coupler_gap_deviation: {distribution: normal, sigma: 5, unit: nm, correlation: {group: demo_wafer_cd, rho: 0.8}}
+  corners:                                      # ±3σ 的固定偏移 / fixed ±3σ shifts
+    wide:                                       # 線寬偏寬 → 間隙偏窄 / wider lines, narrower gaps
+      waveguide.width_deviation: {value: 15, unit: nm}
+      directional_coupler.gap_deviation: {value: -15, unit: nm}
+      mzi.coupler_gap_deviation: {value: -15, unit: nm}
+    narrow:
+      waveguide.width_deviation: {value: -15, unit: nm}
+      directional_coupler.gap_deviation: {value: 15, unit: nm}
+      mzi.coupler_gap_deviation: {value: 15, unit: nm}
+
+design_rules:
+  min_width: {value: 300, unit: nm}
+  min_gap: {value: 200, unit: nm}
+  min_bend_radius: {value: 50, unit: um}
+  grid: {value: 1, unit: nm}

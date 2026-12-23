@@ -17,6 +17,7 @@ the full contract.
 - [`qcsope.backends`](#qcsopebackends)
 - [`qcsope.compiler`](#qcsopecompiler)
 - [`qcsope.hardware`](#qcsopehardware)
+- [`qcsope.integration`](#qcsopeintegration)
 - [`qcsope.physics`](#qcsopephysics)
 - [`qcsope.engines`](#qcsopeengines)
 - [`qcsope.channels`](#qcsopechannels)
@@ -221,6 +222,7 @@ QHDL hardware description: parsing, validation, five-layer state resolution (spe
 
 子模組 / submodules:
 
+- `qcsope.hardware.binding` — 零件綁定與資料包的掛鉤（spec §6.1 ``binding``、§12.6.2）。
 - `qcsope.hardware.canonical` — QHDL 的 canonical JSON 與雜湊（spec §6.6 ``Device.hash``）。
 - `qcsope.hardware.device` — ``Device``、``RealizedDevice`` 與五層狀態解析（spec §6.3、§6.6、§4.5）。
 - `qcsope.hardware.diagnostics` — QHDL 診斷訊息（spec §6.6）。
@@ -232,6 +234,53 @@ QHDL hardware description: parsing, validation, five-layer state resolution (spe
 - `qcsope.hardware.registry` — 元件型別註冊表（spec §6.4）。以明確字典實作；plugin 於邊界登錄（spec §5.5、§23.5）。
 - `qcsope.hardware.thermal` — 晶片熱串擾網路的資料（spec §7.4）：由 QHDL ``thermal`` 區塊與加熱功率求鄰近相移器的溫升。
 - `qcsope.hardware.yamlio` — QHDL 的 YAML 讀取：YAML 1.2 數字規則的 safe loader。
+
+## `qcsope.integration`
+
+真實硬體整合層（spec §12.6，CP17–CP19）。
+
+Real-hardware integration layer (spec §12.6, CP17-CP19).
+
+| 名稱 / name | 種類 / kind | 摘要 / summary |
+|---|---|---|
+| `BomLine(…)` | class | BOM 的一列 / one BOM line. |
+| `CapabilityProfile(…)` | class | 一個版本化的能力描述 / one versioned capability profile. |
+| `DataPack(…)` | class | 一個已載入的資料包 / one loaded data pack. |
+| `LayoutGraph(…)` | class | 由 GDS 重建的元件與連線 / components and connections rebuilt from a GDS file. |
+| `LayoutIO()` | class | GDS 匯出與匯入（spec §12.6.3）/ GDS export and import (spec §12.6.3). |
+| `PDKAdapter()` | class | 一個晶圓廠製程（spec §12.6.3）/ one foundry process (spec §12.6.3). |
+| `PartBinding(…)` | class | QHDL 的 ``binding``：``{part: "Vendor:PN@Rev", spec_point: typ}``。 |
+| `PartCatalog(profiles: 'ProfileRegistry \| None' = None) -> 'None'` | class | 已載入的零件（spec §12.6.2）/ loaded parts (spec §12.6.2). |
+| `PartDefinition(…)` | class | 一個零件檔 / one part file. |
+| `PartSubstitution(…)` | class | 一項替換建議 / one suggested substitution. |
+| `ProfileRegistry(profiles: 'dict[tuple[str, int, int], CapabilityProfile]' = <factory>) -> None` | class | 已載入的 profile；每個型別取最新版 / loaded profiles; the newest version per type is used. |
+| `YamlPDK(doc: 'Any', source: 'str', *, origin: 'str' = 'real', sha256: 'str' = '') -> 'None'` | class | 由 ``*.pdk.yaml`` 建立的 PDK / a PDK read from a ``*.pdk.yaml``. |
+| `activate(name: 'str', *, persist: 'bool' = True) -> 'DataPack'` | function | 切換資料包：立即對本行程（與之後的子行程）生效，並記住選擇。 Switch packs: takes effect at once in this process (and its later child processes) and is remembered. |
+| `active_pack() -> 'DataPack'` | function | 目前作用中的資料包（預設為內建的替代資料）/ the active pack (the built-in stand-ins by default). |
+| `bom_lines(…)` | function | 依零件彙總（預設數量 = QHDL 中的元件數）/ one line per part (quantity = components in the QHDL). |
+| `bom_warnings(lines: 'list[BomLine]') -> 'list[str]'` | function | 停產、不建議採用、替代或未綁定的零件 / obsolete, NRND, stand-in or unbound parts. |
+| `check_design_rules(layout: 'LayoutGraph', pdk: 'PDKAdapter') -> 'list[Diagnostic]'` | function | 檢查線寬、間隙與彎曲半徑 / check width, gap and bend radius against the PDK's design rules. |
+| `check_layout_vs_qhdl(layout: 'LayoutGraph', device: 'Device', *, tol_m: 'float' = 2e-09) -> 'list[Diagnostic]'` | function | 版圖與 QHDL 的一致性檢查（類似 LVS）：元件、連線與尺寸 / LVS-like check of a layout against the QHDL: components, connections and dimensions. |
+| `discover() -> 'dict[str, Path]'` | function | 名稱 → 資料夾；以資料夾名稱為資料包名稱 / name → folder, keyed by the folder name. |
+| `export_bom(…)` | function | 匯出 BOM（spec §12.6.2）/ export the BOM (spec §12.6.2). Raises: ValueError 未知格式. |
+| `fabrication_overlay(…)` | function | 把製程變異展開成某裝置的 fabrication overlay / expand process variation into a device's fabrication overlay. |
+| `load_pdk(ref: 'str \| Path', *, origin: 'str' = 'real') -> 'PDKAdapter'` | function | 載入 ``*.pdk.yaml``，或以名稱載入 ``qcsope.pdks`` 外掛 / load a ``*.pdk.yaml``, or a ``qcsope.pdks`` plug-in by name. Raises: HardwareError (HW-E007). |
+| `open_pack(name: 'str') -> 'DataPack'` | function | 以名稱或路徑載入 / load by name or path. Raises: HardwareError (HW-E010). |
+| `register_migration(component_type: 'str', from_major: 'int', to_major: 'int', fn: 'Migration') -> 'None'` | function | 登錄一個 major 版遷移函式（spec §12.6.1：major 變更 MUST 附遷移函式）。 Register a major-version migration (spec §12.6.1: a major change MUST ship one). |
+| `resolve_document(…)` | function | 把綁定與資料包轉成 ``data_pack`` 區塊（:mod:`qcsope.hardware.binding` 的解析函式）。 Turn bindings and the active pack into a ``data_pack`` block (the resolver of :mod:`qcsope.hardware.binding`). |
+| `suggest_parts(device: 'Device', catalog: 'PartCatalog', objective: 'str') -> 'list[PartSubstitution]'` | function | 對每個元件型別比較目錄中的其他零件，依預測效果排序（只列出會改善者；停產零件不列入）。 Compare the catalog's other parts for every component type and rank them by predicted effect (only improvements; obsolete parts are left out). |
+
+子模組 / submodules:
+
+- `qcsope.integration.bom` — 物料清單（BOM）匯出（spec §12.6.2 規則 4、``qcsope bom``）/ bill-of-materials export.
+- `qcsope.integration.catalog` — 零件目錄（spec §12.6.2）：讀取 ``*.part.yaml``、依條件搜尋、把 ``binding`` 解析成 QHDL 欄位值。
+- `qcsope.integration.datapack` — 資料包：把「替代資料」一次換成「真實資料」的開關（spec §12.6）。
+- `qcsope.integration.importers` — 內建的零件匯入器（entry point ``qcsope.part_importers``，spec §12.6.2 規則 3）：CSV 與 JSON。
+- `qcsope.integration.layout_io` — 晶片版圖的 GDS 匯出、匯入與一致性檢查（spec §12.6.3）。需要選配套件 ``gdstk``。
+- `qcsope.integration.pdk` — 晶圓廠製程資料（PDK）的轉接（spec §12.6.3）。
+- `qcsope.integration.profiles` — 能力描述（capability profile）的載入、檢查與版本遷移（spec §12.6.1）。
+- `qcsope.integration.readiness` — 資料包的檢查、待補清單與範本（``qcsope data check``、``qcsope data init``）。
+- `qcsope.integration.suggest` — 零件替換建議（spec §12.6.2 ``suggest_parts``）：以 §17 的敏感度預測換零件後的效果。
 
 ## `qcsope.physics`
 
@@ -443,6 +492,7 @@ Analysis: tomography, noise budget and sensitivity (spec §13.3, §17); CP14 rou
 | `applicable_groups(…)` | function | 對此裝置（路線）有作用的群組 / groups that act on this device (route). |
 | `compare_routes(…)` | function | AC-14.2：每個電路在兩條路線上執行 / run every circuit on both routes. |
 | `compare_sources(…)` | function | AC-14.1：同一晶片上的量子點與 SPDC 光源 / QD vs SPDC sources on the same chip. |
+| `device_sensitivity(device: 'Device', objective: 'str') -> 'Mapping[str, float]'` | function | ``型別.參數`` → ∂metric/∂ln(參數)（精確機率）/ ``type.param`` → ∂metric/∂ln(param), from exact probabilities. |
 | `excluded_groups(…)` | function | 對此裝置（路線）沒有作用的群組與原因；不會被靜默略過 / groups with no effect on this device (route) and why; they are reported, never dropped silently. |
 | `fbqc_noise_budget(…)` | function | FBQC 路線的 noise budget，指標為 P(success \| accepted)（AC-09.3、spec §17）。 Noise budget on the FBQC route; the metric is P(success \| accepted). |
 | `fbqc_report(…)` | function | 編譯（MBQC 路線）、在 T1 上執行並產生報告 / compile (MBQC route), run on T1 and report. |
@@ -462,6 +512,7 @@ Analysis: tomography, noise budget and sensitivity (spec §13.3, §17); CP14 rou
 - `qcsope.analysis.comparison` — 架構對照報告（spec §5.1、CP14 AC-14.1／AC-14.2）。
 - `qcsope.analysis.fbqc` — FBQC 路線的報告與 noise budget（spec §17，CP9）。
 - `qcsope.analysis.noise_budget` — Noise budget（spec §17）：以 ablation / inclusion / sensitivity 把誤差歸因到物理誤差群組。
+- `qcsope.analysis.part_sensitivity` — 零件選型用的敏感度（spec §12.6.2、§17）/ sensitivities for part selection (spec §12.6.2, §17).
 - `qcsope.analysis.qec_report` — FBQC 閾值報告（spec AC-11.8、P8）：如實指出是否低於閾值，並對每個主要參數做一維掃描。
 - `qcsope.analysis.tomography` — 單 qubit 態與過程斷層掃描（MLE）/ single-qubit state and process tomography with MLE.
 - `qcsope.analysis.what_if` — Noise budget 的 what-if 滑桿（spec §17、§20.2）：由 run bundle 重建後端，改變參數後以物理引擎重跑。
@@ -649,6 +700,7 @@ QCSOPE exception classes: every error carries an error code, a bilingual message
 | `BackendError(…)` | exception | 後端執行錯誤（BACK-E0xx）/ backend execution error. |
 | `CircuitError(…)` | exception | 電路建構錯誤（qubit 索引、參數數目）/ circuit construction error (CIRC-E0xx). |
 | `CompileError(…)` | exception | 編譯錯誤（spec §10.9 的 COMP-E0xx）/ compile error (spec §10.9 COMP-E0xx codes). |
+| `HardwareError(…)` | exception | 真實硬體整合層的錯誤（HW-E0xx，spec §12.6）/ real-hardware integration error (spec §12.6). |
 | `IdealLeakError(message_zh: 'str', message_en: 'str', hint_zh: 'str' = '', hint_en: 'str' = '') -> 'None'` | exception | 物理層呼叫了理想閘（spec §24.3）。 An ideal gate was called from a physical tier (spec §24.3). |
 | `KernelNotFoundError(message_zh: 'str', message_en: 'str', hint_zh: 'str' = '', hint_en: 'str' = '') -> 'None'` | exception | 要求的 kernel 或後端不存在（spec §8.6、§23.5）。 The requested kernel or kernel backend does not exist (spec §8.6, §23.5). |
 | `PIRError(…)` | exception | Physical IR 錯誤（spec §11、附錄 B）/ Physical IR error. |

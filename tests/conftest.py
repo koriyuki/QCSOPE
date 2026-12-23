@@ -24,6 +24,12 @@ os.environ.setdefault("QCSOPE_RUNS_DIR", tempfile.mkdtemp(prefix="qcsope-runs-")
 # NoiseBudget.show() 不在測試中開瀏覽器 / NoiseBudget.show() opens no browser in tests
 os.environ.setdefault("QCSOPE_DASHBOARD", "off")
 
+# 測試一律使用內建的替代資料包，不受使用者選擇的真實資料影響 / tests always use the built-in stand-in pack,
+# whatever real data pack the user has selected
+os.environ["QCSOPE_DATAPACK"] = "standin"
+os.environ.pop("QCSOPE_DATAPACK_STRICT", None)
+os.environ["QCSOPE_HOME"] = tempfile.mkdtemp(prefix="qcsope-home-")
+
 from pathlib import Path  # noqa: E402
 
 import pytest  # noqa: E402

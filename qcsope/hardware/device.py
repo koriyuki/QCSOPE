@@ -10,11 +10,13 @@ Digital-twin 等級（spec §4.5）/ digital-twin level:
 
 * ``V1``：只有 design（行內 fabrication 視為設計時的公差假設）/ design only (inline fabrication
   blocks are design-time tolerance assumptions).
-* ``V2``：另有 fabrication overlay 檔（製程或 PDK 資料），或描述具體實體的 instance / calibration
-  overlay 檔（檔案沒有實測證明，不能聲稱 V3）/ plus fabrication overlay files, or instance /
+* ``V2``：有零件綁定到真實資料表或 PDK 數值（spec §12.6；替代資料 ``stand_in`` 不算），或另有
+  fabrication overlay 檔（製程或 PDK 資料），或描述具體實體的 instance / calibration overlay 檔（檔案沒有實測證明，不能聲稱 V3）/ parts bound to real datasheets or PDK data (spec §12.6;
+  ``stand_in`` placeholder data does not count), plus fabrication overlay files, or instance /
   calibration overlay files describing a concrete part (files carry no attestation of measurement).
-* ``V3``：真實硬體上量得的 calibration（``Overlay.origin == "hardware"``）/ calibrations measured on
-  real hardware.
+* ``V3``：真實硬體上量得的 calibration（``Overlay.origin == "hardware"``，或 ``TwinBuilder`` 由硬體量測
+  資料寫出、附 ``attestation`` 的 overlay 檔）/ calibrations measured on real hardware (or overlay files
+  written by ``TwinBuilder`` from hardware measurements, carrying an ``attestation``).
 * ``V3-mock``：MockLab 的假裝 V3（``as_mock()`` 或 MockLab 上的校正）/ MockLab's pretend V3.
 """
 
@@ -32,6 +34,14 @@ from typing import Any, Literal
 from scipy.special import ndtr, ndtri
 
 from qcsope.errors import QHDLError
+from qcsope.hardware.binding import (
+    DATA_PACK_KEY,
+    bind_document,
+    data_pack_summary,
+    drawing_hash,
+    has_real_data,
+    unshare,
+)
 from qcsope.hardware.canonical import sha256_of
 from qcsope.hardware.diagnostics import Diagnostic, DiagnosticList, QHDLValidationError
 from qcsope.hardware.environment import environment_assumptions
@@ -51,6 +61,7 @@ from qcsope.hardware.qhdl_parser import (
     load_document,
     merge_overlay_entries,
     parse_document,
+    schema_diagnostics,
 )
 from qcsope.hardware.registry.fields import ParameterUncertainty
 from qcsope.hardware.thermal import CrosstalkLink, parse_crosstalk
@@ -84,6 +95,12 @@ ENVIRONMENT_INJECTION_KEYS = (
     "vibration_amplitude",
 )
 TwinLevel = Literal["V1", "V2", "V3-mock", "V3"]
+#: 零件綁定的解析範圍：``pack`` 明確綁定 + 作用中的資料包；``explicit`` 只有文件內的綁定；``none`` 不解析
+#: what to resolve: explicit bindings plus the active data pack, only the document's own bindings, or none
+BindMode = Literal["pack", "explicit", "none"]
+#: 不屬於設計內容的頂層鍵（資料包的值已寫入元件；名稱本身不影響雜湊）/ top-level keys that are not design
+#: content (a data pack's values are already in the components; its name does not enter the hash)
+_NOT_HASHED = ("overlays", "presets", "include", DATA_PACK_KEY)
 _DESIGN_COMPONENT_KEYS = ("id", "type", "design", "ports", "binding", "description")
 
 
@@ -186,24 +203,14 @@ class Device:
         # The design hash uses the document before presets / overrides: it identifies the drawing,
         # so a physical chip's overlays still apply under what-if presets; the device hash reflects
         # the parameters actually simulated.
-        self._design_hash = sha256_of(self._design_view(base_doc))
+        # 換資料表或 PDK 不會換掉圖紙，所以也取自套用資料包之前 / swapping datasheets or a PDK does not
+        # change the drawing either, so it also predates the data pack.
+        self._design_hash = drawing_hash(base_doc) or sha256_of(_design_view(base_doc))
         self._hash = sha256_of(self._hash_view())
 
     # -- hashing ---------------------------------------------------------------------------
-    def _design_view(self, raw: Mapping[str, Any] | None = None) -> dict[str, Any]:
-        raw = self._parsed.raw if raw is None else raw
-        view = {k: copy.deepcopy(v) for k, v in raw.items() if k not in ("overlays", "presets", "include")}
-        comps = []
-        for c in raw.get("components") or []:
-            comps.append({k: copy.deepcopy(c[k]) for k in _DESIGN_COMPONENT_KEYS if k in c})
-        view["components"] = sorted(comps, key=lambda c: str(c.get("id")))
-        view["connections"] = sorted(
-            raw.get("connections") or [], key=lambda e: (str(e.get("from")), str(e.get("to")))
-        )
-        return view
-
     def _hash_view(self) -> dict[str, Any]:
-        view = self._design_view()
+        view = _design_view(self._parsed.raw)
         by_id = {str(c.get("id")): c for c in self._parsed.raw.get("components") or []}
         for c in view["components"]:
             src = by_id[str(c["id"])]
@@ -235,7 +242,13 @@ class Device:
         """回傳套用額外 overrides 的新裝置 / new device with extra overrides."""
         merged = dict(self.overrides)
         merged.update(overrides)
-        return _build(copy.deepcopy(self._base_doc), self.path, self.preset, merged, self.reference_time)
+        return _build(
+            copy.deepcopy(self._base_doc), self.path, self.preset, merged, self.reference_time, bind="none"
+        )
+
+    def data_pack(self) -> dict[str, Any] | None:
+        """使用的資料包與零件來源摘要；沒有綁定時為 None / the data pack and part origins in use, or None."""
+        return data_pack_summary(self._parsed.raw)
 
     def runtime_state(self) -> RuntimeState:
         """由 QHDL 中的 runtime 區塊（初始控制設定）建立 RuntimeState。
@@ -708,6 +721,9 @@ class RealizedDevice:
             # platform (B1, ...): dashboards and reports show the platform banner from it
             "device_platform": str((self.device.raw.get("device") or {}).get("platform", "")),
             "twin_level": self.twin_level,
+            # 零件版本、sha256 與資料來源（真實／替代／文獻），spec §12.6.2 規則 2 / part revisions,
+            # sha256 and data origins (real / stand-in / literature), spec §12.6.2 rule 2
+            "data_pack": self.device.data_pack(),
             "fidelity_levels": dict(self.device.fidelity_levels()),
             "calibration_sources": list(self.calibration_sources),
             "model_validity_warnings": [d.code for d in self.diagnostics if d.code == "QHDL-W004"],
@@ -849,7 +865,8 @@ def _realize(dev: Device, seed: int, instance: Overlay | None, diags: Diagnostic
     # 真實硬體上的校正）/ overlay files carry no attestation of measurement, so at most V2 (spec §4.5:
     # V3 needs measurements of manufactured parts, imported by CP18/CP19 or calibrated on hardware)
     has_measured = bool(measured) or bool(calibration)
-    level: TwinLevel = "V2" if has_measured or dev.fabrication_overlays else "V1"
+    concrete = has_measured or bool(dev.fabrication_overlays) or has_real_data(dev._parsed.raw)
+    level: TwinLevel = "V2" if concrete else "V1"
     return RealizedDevice(dev, seed, instance_id, realized, calibration, level, dev.diagnostics)
 
 
@@ -869,6 +886,19 @@ def _calibrated_level(current: TwinLevel, origin: str) -> TwinLevel:
 
 
 # ---------------------------------------------------------------------------- entry points
+def _design_view(raw: Mapping[str, Any]) -> dict[str, Any]:
+    """文件中只含 design 層與拓樸的部分 / the design layer and topology of a document."""
+    view = {k: copy.deepcopy(v) for k, v in raw.items() if k not in _NOT_HASHED}
+    comps = []
+    for c in raw.get("components") or []:
+        comps.append({k: copy.deepcopy(c[k]) for k in _DESIGN_COMPONENT_KEYS if k in c})
+    view["components"] = sorted(comps, key=lambda c: str(c.get("id")))
+    view["connections"] = sorted(
+        raw.get("connections") or [], key=lambda e: (str(e.get("from")), str(e.get("to")))
+    )
+    return view
+
+
 def _build(
     base_doc: dict[str, Any],
     path: Path | None,
@@ -876,12 +906,23 @@ def _build(
     overrides: Mapping[str, Any] | None,
     now: _dt.datetime | None,
     diags: DiagnosticList | None = None,
+    *,
+    bind: BindMode = "none",
 ) -> Device:
     """解析並建立裝置；有錯誤時拋出 QHDLValidationError（診斷同時留在 ``diags``）。
     Parse and build a device; raises QHDLValidationError on errors (diagnostics also stay in ``diags``)."""
     d = diags if diags is not None else DiagnosticList()
-    doc = copy.deepcopy(base_doc)
     source = str(path) if path is not None else "<memory>"
+    base_doc = unshare(base_doc)
+    if bind != "none":
+        schema_diagnostics(base_doc, source, d)  # 格式錯的文件不進行綁定 / never bind a malformed document
+        d.raise_if_errors()
+        drawing = base_doc
+        base_doc = bind_document(drawing, d, source, use_pack=bind == "pack")
+        d.raise_if_errors()
+        if base_doc is not drawing:
+            base_doc[DATA_PACK_KEY]["drawing_hash"] = sha256_of(_design_view(drawing))
+    doc = copy.deepcopy(base_doc)
     base_dir = path.parent if path is not None else Path.cwd()
     parsed = parse_document(
         doc,
@@ -910,6 +951,7 @@ def load_device(
     overrides: Mapping[str, Any] | None = None,
     *,
     now: _dt.datetime | None = None,
+    bind: BindMode = "pack",
 ) -> Device:
     """載入並驗證 QHDL 裝置（spec §6.6）。有錯誤時拋出 QHDLValidationError；警告存於
     ``device.diagnostics``。
@@ -921,12 +963,14 @@ def load_device(
         preset: ``presets`` 中的名稱 / name in ``presets``.
         overrides: 額外的點路徑 overrides / extra dotted-path overrides.
         now: 判斷校正過期用的時間（預設現在）/ time used for staleness checks (default: now).
+        bind: 是否套用作用中的資料包（:data:`BindMode`）；run bundle 已記錄當時的值，重新載入不再解析 /
+            whether to apply the active data pack; a document that recorded its values is never re-bound.
     """
     p = Path(path)
     diags = DiagnosticList()
     base = load_document(p, diags)
     diags.raise_if_errors()
-    return _build(base, p, preset, overrides, now, diags)
+    return _build(base, p, preset, overrides, now, diags, bind=bind)
 
 
 def device_from_mapping(
@@ -940,7 +984,7 @@ def device_from_mapping(
     """由記憶體中的 QHDL 文件建立裝置（測試與程式產生的裝置用）。
     Build a device from an in-memory QHDL document (for tests and generated devices)."""
     path = (base_dir / "<memory>.qhdl.yaml") if base_dir is not None else None
-    return _build(copy.deepcopy(dict(doc)), path, preset, overrides, now)
+    return _build(copy.deepcopy(dict(doc)), path, preset, overrides, now, bind="explicit")
 
 
 def validate_qhdl(path: str | Path, *, now: _dt.datetime | None = None) -> list[Diagnostic]:
@@ -952,7 +996,7 @@ def validate_qhdl(path: str | Path, *, now: _dt.datetime | None = None) -> list[
     if diags.errors:
         return diags.items
     try:
-        dev = _build(base, p, None, None, now, diags)
+        dev = _build(base, p, None, None, now, diags, bind="pack")
     except QHDLValidationError:
         return _dedupe(diags.items)
     inst = dev.instance_overlays[0] if dev.instance_overlays else None

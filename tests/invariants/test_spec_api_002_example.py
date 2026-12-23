@@ -136,7 +136,9 @@ def test_spec_api_002_example_smoke(tmp_path: Path, monkeypatch: pytest.MonkeyPa
 
 
 @pytest.mark.slow
-@pytest.mark.timeout(1800)
+# 逐組重新萃取環境相依通道後，noise budget 在共用的 CI 機器上會超過 30 分鐘 / re-extracting the
+# environment-dependent channels per group takes the noise budget past 30 min on shared CI runners
+@pytest.mark.timeout(5400)
 def test_spec_api_002_example_runs_as_written(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """逐字執行 §19.1 程式碼，比對註解中的輸出 / run §19.1 verbatim and check its quoted outputs."""
     ns = _run(_example(), tmp_path, monkeypatch)

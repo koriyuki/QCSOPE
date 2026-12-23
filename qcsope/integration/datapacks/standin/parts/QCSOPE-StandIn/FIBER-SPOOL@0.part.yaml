@@ -1,0 +1,16 @@
+# 替代零件：不是任何廠商的產品，數值為公開文獻的量級。換上真實資料時由你的資料包取代。
+# Stand-in part: not a product of any vendor; values are literature orders of magnitude. Your data pack
+# replaces it once real data is available.
+part_schema: "1.0"
+manufacturer: QCSOPE-StandIn
+part_number: FIBER-SPOOL
+origin: stand_in
+description: "光纖延遲線圈 / fiber delay spool"
+datasheet: {revision: "0", date: "2026-12-23", url: "", sha256: ""}   # Corning-type 780-HP fibre, a few dB/km at 925 nm
+lifecycle: active
+profile: fiber_delay_line/1.0
+specs:
+  loss: {typ: 3.0, max: 4.0, unit: dB/km, conditions: {wavelength: {value: 925, unit: nm}}}
+  group_index: {typ: 1.4627}
+  bend_radius: {min: 25, unit: mm}
+interfaces: {optical: fc_apc}

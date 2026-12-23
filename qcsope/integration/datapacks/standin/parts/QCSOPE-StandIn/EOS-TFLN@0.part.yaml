@@ -1,0 +1,18 @@
+# 替代零件：不是任何廠商的產品，數值為公開文獻的量級。換上真實資料時由你的資料包取代。
+# Stand-in part: not a product of any vendor; values are literature orders of magnitude. Your data pack
+# replaces it once real data is available.
+part_schema: "1.0"
+manufacturer: QCSOPE-StandIn
+part_number: EOS-TFLN
+origin: stand_in
+description: "薄膜鈮酸鋰光開關 / thin-film lithium-niobate switch"
+datasheet: {revision: "0", date: "2026-12-23", url: "", sha256: ""}   # WangC2018-type MZI switch
+lifecycle: active
+profile: eo_switch/1.0
+specs:
+  insertion_loss: {typ: 0.5, max: 1.0, unit: dB, conditions: {wavelength: {value: 925, unit: nm}}}
+  extinction_ratio: {typ: 30, min: 25, unit: dB, conditions: {wavelength: {value: 925, unit: nm}}}
+  switching_time: {typ: 1, max: 2, unit: ns}
+  v_pi: {typ: 2.0, min: 1.8, max: 2.4, unit: V}
+  max_voltage: {max: 5, unit: V}
+interfaces: {electrical: sma}

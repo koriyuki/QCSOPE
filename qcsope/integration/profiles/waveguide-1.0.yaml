@@ -1,0 +1,30 @@
+# 能力描述（spec §12.6.1）：一個真實的 waveguide 零件必須提供的規格。
+# Capability profile (spec §12.6.1): what a real waveguide part must specify.
+profile: waveguide/1.0
+component_type: waveguide
+required:
+  loss: {dimension: "1/m", conditions: [wavelength]}
+optional:
+  length: {dimension: m}
+  width: {dimension: m}
+  height: {dimension: m}
+  core: {dimension: enum, choices: [Si3N4, SiO2, alpha_quartz, LiNbO3, KTP, air, GaAs, InAs]}
+  cladding: {dimension: enum, choices: [Si3N4, SiO2, alpha_quartz, LiNbO3, KTP, air, GaAs, InAs]}
+  absorption: {dimension: "1/m"}
+  n_eff: {dimension: dimensionless}
+  n_eff_slope: {dimension: "1/m"}
+  n_eff_curvature: {dimension: "1/m^2"}
+  reference_wavelength: {dimension: m}
+  min_bend_radius: {dimension: m}   # 只供比對與選型 / informative only
+maps_to:
+  loss: design.loss
+  length: design.length
+  width: design.width
+  height: design.height
+  core: design.core
+  cladding: design.cladding
+  absorption: design.absorption
+  n_eff: design.n_eff
+  n_eff_slope: design.n_eff_slope
+  n_eff_curvature: design.n_eff_curvature
+  reference_wavelength: design.reference_wavelength

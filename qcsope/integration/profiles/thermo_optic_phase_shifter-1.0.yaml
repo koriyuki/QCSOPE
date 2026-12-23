@@ -1,0 +1,19 @@
+# 能力描述（spec §12.6.1）：一個真實的 thermo_optic_phase_shifter 零件必須提供的規格。
+# Capability profile (spec §12.6.1): what a real thermo_optic_phase_shifter part must specify.
+profile: thermo_optic_phase_shifter/1.0
+component_type: thermo_optic_phase_shifter
+required:
+  thermal_resistance: {dimension: K/W}
+  time_constant: {dimension: s}
+optional:
+  length: {dimension: m}
+  dn_dT: {dimension: "1/K"}
+  material: {dimension: enum, choices: [Si3N4, SiO2, alpha_quartz, LiNbO3, KTP, air, GaAs, InAs]}
+  power_per_pi: {dimension: W}   # 只供比對與選型 / informative only
+  max_power: {dimension: W}   # 只供比對與選型 / informative only
+maps_to:
+  thermal_resistance: design.thermal_resistance
+  time_constant: design.time_constant
+  length: design.length
+  dn_dT: design.dn_dT
+  material: design.material

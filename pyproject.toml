@@ -33,7 +33,10 @@ dependencies = [
 # opentelemetry-api 1.46.0 changed get_logger's signature and breaks fastapi 0.165's ASGI telemetry
 dashboard = ["fastapi>=0.110", "uvicorn>=0.29", "opentelemetry-api<1.46"]
 reference = ["qutip>=5.0", "stim>=1.13", "networkx>=3.2"]
+# 晶片版圖 GDS 匯出入（spec §12.6.3）/ chip-layout GDS import and export (spec §12.6.3)
+layout = ["gdstk>=0.9.50"]
 dev = [
+    "gdstk>=0.9.50",
     "pytest>=8.0",
     "pytest-xdist>=3.5",
     "pytest-timeout>=2.3",
@@ -53,6 +56,14 @@ dev = [
 
 [project.scripts]
 qcsope = "qcsope.cli:main"
+
+# spec §12.6：零件匯入器與 PDK 外掛 / part importers and PDK plug-ins
+[project.entry-points."qcsope.part_importers"]
+csv = "qcsope.integration.importers:import_csv"
+json = "qcsope.integration.importers:import_json"
+
+[project.entry-points."qcsope.pdks"]
+qcsope-demo-sin = "qcsope.integration.pdk:demo_pdk"
 
 [project.urls]
 Repository = "https://github.com/koriyuki/QCSOPE"

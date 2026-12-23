@@ -1,0 +1,51 @@
+# 內建的替代資料包：在取得真實資料表、PDK 與實驗數據之前，讓整個流程可以執行。
+# The built-in stand-in pack: lets the whole flow run until real datasheets, a PDK and lab data arrive.
+#
+# 這裡的數值都不是任何廠商或晶圓廠的規格；使用它的結果一律標為替代資料，數位孿生等級維持 V1。
+# Nothing here is a specification of any vendor or foundry; results using it are labelled as stand-in data
+# and stay at twin level V1.
+datapack_schema: "1.0"
+name: standin
+origin: stand_in
+description: "內建替代資料（文獻量級，非真實產品） / built-in stand-in data (literature orders of magnitude, no real products)"
+
+# 其他裝置維持 QHDL 檔中的文獻值；只有示範機台使用零件綁定 / other devices keep the literature values written
+# in their QHDL files; only the demonstration bench uses part bindings
+devices:
+  qcsope_p1_lab_bench:
+    bindings:
+      "type:qd_single_photon_source": {part: "QCSOPE-StandIn:QD-SOURCE@0", spec_point: typ}
+      "type:snspd": {part: "QCSOPE-StandIn:SNSPD-FIBER@0", spec_point: typ}
+      "type:mzi": {part: "QCSOPE-StandIn:MZI-SIN@0", spec_point: typ}
+      "type:directional_coupler": {part: "QCSOPE-StandIn:DC-SIN@0", spec_point: typ}
+      "type:eo_phase_modulator": {part: "QCSOPE-StandIn:EOM-TFLN@0", spec_point: typ}
+      "type:waveguide": {part: "QCSOPE-StandIn:WG-SIN@0", spec_point: typ}
+      "type:free_space_path": {part: "QCSOPE-StandIn:FREE-SPACE@0", spec_point: typ}
+      "type:cryostat_stage": {part: "QCSOPE-StandIn:CRYO-1K5@0", spec_point: typ}
+    pdk: {file: pdk/demo_sin.pdk.yaml, corner: typical}
+
+# 每個型別的替代零件（3D 外型與選型用）/ the stand-in part of every type (3D shapes and part search)
+shapes:
+  pulsed_laser: "QCSOPE-StandIn:LASER-PULSED@0"
+  qd_single_photon_source: "QCSOPE-StandIn:QD-SOURCE@0"
+  spdc_source: "QCSOPE-StandIn:SPDC-PPKTP@0"
+  active_demux: "QCSOPE-StandIn:DEMUX-1x4@0"
+  waveguide: "QCSOPE-StandIn:WG-SIN@0"
+  directional_coupler: "QCSOPE-StandIn:DC-SIN@0"
+  thermo_optic_phase_shifter: "QCSOPE-StandIn:PS-THERMAL@0"
+  mzi: "QCSOPE-StandIn:MZI-SIN@0"
+  eo_phase_modulator: "QCSOPE-StandIn:EOM-TFLN@0"
+  eo_switch: "QCSOPE-StandIn:EOS-TFLN@0"
+  fiber_delay_line: "QCSOPE-StandIn:FIBER-SPOOL@0"
+  half_wave_plate: "QCSOPE-StandIn:HWP-QUARTZ@0"
+  quarter_wave_plate: "QCSOPE-StandIn:QWP-QUARTZ@0"
+  polarizing_beam_splitter: "QCSOPE-StandIn:PBS-CUBE@0"
+  snspd: "QCSOPE-StandIn:SNSPD-FIBER@0"
+  spad: "QCSOPE-StandIn:SPAD-SI@0"
+  time_tagger: "QCSOPE-StandIn:TAGGER-16@0"
+  fpga_controller: "QCSOPE-StandIn:FPGA-CTRL@0"
+  realtime_decoder: "QCSOPE-StandIn:DECODER-HOST@0"
+  cryostat_stage: "QCSOPE-StandIn:CRYO-1K5@0"
+  rotation_stage: "QCSOPE-StandIn:ROT-STAGE@0"
+  free_space_path: "QCSOPE-StandIn:FREE-SPACE@0"
+  fiber_coupler: "QCSOPE-StandIn:FIBER-COUPLER@0"

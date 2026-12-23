@@ -1,0 +1,8 @@
+# 能力描述（spec §12.6.1）：一個真實的 fiber_coupler 零件必須提供的規格。
+# Capability profile (spec §12.6.1): what a real fiber_coupler part must specify.
+profile: fiber_coupler/1.0
+component_type: fiber_coupler
+required:
+  mode_overlap_efficiency: {dimension: dimensionless}
+maps_to:
+  mode_overlap_efficiency: design.mode_overlap_efficiency

@@ -3,6 +3,7 @@
 layer: fabrication
 lot: sin_lot_2027A
 applies_to: {design_hash: "sha256:404424963dbcd05ee4a1a9979f0bd928a42b6c12b23cf37f5f02ad27311e4807"}
+attestation: {origin: example}   # 示意值；使用真實資料包時略過 / illustrative; skipped with a real data pack
 entries:
   wg_003.width_deviation: {distribution: normal, sigma: 8, unit: nm}
   wg_004.width_deviation: {distribution: normal, sigma: 8, unit: nm}

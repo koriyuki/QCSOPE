@@ -1,0 +1,12 @@
+# 能力描述（spec §12.6.1）：一個真實的 active_demux 零件必須提供的規格。
+# Capability profile (spec §12.6.1): what a real active_demux part must specify.
+profile: active_demux/1.0
+component_type: active_demux
+required:
+  n_outputs: {dimension: integer}
+  stage_loss: {dimension: dB, conditions: [wavelength]}
+  switching_time: {dimension: s}
+maps_to:
+  n_outputs: design.n_outputs
+  stage_loss: design.stage_loss
+  switching_time: design.switching_time

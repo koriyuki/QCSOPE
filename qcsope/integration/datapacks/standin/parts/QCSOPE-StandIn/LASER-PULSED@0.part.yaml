@@ -1,0 +1,19 @@
+# 替代零件：不是任何廠商的產品，數值為公開文獻的量級。換上真實資料時由你的資料包取代。
+# Stand-in part: not a product of any vendor; values are literature orders of magnitude. Your data pack
+# replaces it once real data is available.
+part_schema: "1.0"
+manufacturer: QCSOPE-StandIn
+part_number: LASER-PULSED
+origin: stand_in
+description: "脈衝泵浦雷射 / pulsed pump laser"
+datasheet: {revision: "0", date: "2026-12-23", url: "", sha256: ""}   # typical mode-locked Ti:sapphire + pulse shaper
+lifecycle: active
+profile: pulsed_laser/1.0
+specs:
+  wavelength: {typ: 925, min: 920, max: 930, unit: nm}
+  repetition_rate: {typ: 80, unit: MHz}
+  pulse_fwhm: {typ: 5, min: 3, max: 8, unit: ps}
+  average_power: {typ: 1, max: 10, unit: mW}
+  power_rms_fraction: {typ: 0.005, max: 0.01}
+  max_average_power: {max: 10, unit: mW}
+interfaces: {optical: fc_apc, control: {driver: standin.laser, protocol: scpi}}

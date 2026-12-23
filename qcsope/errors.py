@@ -10,6 +10,7 @@ __all__ = [
     "BackendError",
     "CircuitError",
     "CompileError",
+    "HardwareError",
     "IdealLeakError",
     "KernelNotFoundError",
     "PIRError",
@@ -134,4 +135,15 @@ class BackendError(QCSOPEError):
 
     錯誤碼 / codes（PIR 與裝置不符見 ``PIRError`` / PIR mismatches use ``PIRError``）: BACK-E002 光路無法組裝
     optical network cannot be assembled; BACK-E003 執行參數錯誤 invalid run arguments.
+    """
+
+
+class HardwareError(QCSOPEError):
+    """真實硬體整合層的錯誤（HW-E0xx，spec §12.6）/ real-hardware integration error (spec §12.6).
+
+    錯誤碼 / codes: HW-E001 超出安全限制 safety limit; HW-E002 driver API 版本不符 driver API version;
+    HW-E003 transport 失敗 transport failure; HW-E004 零件綁定無法解析 unresolvable part binding;
+    HW-E005 零件不符 capability profile part does not match its profile; HW-E006 零件檔格式錯誤 malformed
+    part file; HW-E007 PDK、版圖或機械組裝 PDK, layout or mechanical assembly; HW-E008 量測資料集
+    measurement dataset; HW-E009 未經人工確認 missing human approval; HW-E010 資料包 data pack.
     """

@@ -1,0 +1,14 @@
+# 替代零件：不是任何廠商的產品，數值為公開文獻的量級。換上真實資料時由你的資料包取代。
+# Stand-in part: not a product of any vendor; values are literature orders of magnitude. Your data pack
+# replaces it once real data is available.
+part_schema: "1.0"
+manufacturer: QCSOPE-StandIn
+part_number: MZI-SIN
+origin: stand_in
+description: "SiN 馬赫–曾德爾干涉儀（製程元件） / SiN Mach–Zehnder interferometer (process element)"
+datasheet: {revision: "0", date: "2026-12-23", url: "", sha256: ""}   # device p1_small
+lifecycle: active
+profile: mzi/1.0
+specs:
+  arm_length: {typ: 300, unit: um}
+interfaces: {electrical: wire_bond}

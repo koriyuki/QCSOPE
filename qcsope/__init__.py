@@ -24,6 +24,10 @@ from qcsope.backends import VirtualBackend
 from qcsope.frontend import QASMUnsupported, QuantumCircuit, from_qasm3
 from qcsope.hardware import load_device
 
+# 整合層登錄零件綁定與資料包的解析函式（spec §12.6）/ the integration layer registers the resolver of part
+# bindings and data packs (spec §12.6)
+import qcsope.integration  # isort: skip
+
 # 分析層在匯入時登錄 Result.tomography／noise_budget 的實作（results 在下層，不能反向匯入）/
 # the analysis layer registers Result.tomography / noise_budget on import (results sits below it)
 import qcsope.analysis  # isort: skip

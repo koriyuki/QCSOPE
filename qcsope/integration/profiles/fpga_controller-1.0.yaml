@@ -1,0 +1,14 @@
+# 能力描述（spec §12.6.1）：一個真實的 fpga_controller 零件必須提供的規格。
+# Capability profile (spec §12.6.1): what a real fpga_controller part must specify.
+profile: fpga_controller/1.0
+component_type: fpga_controller
+required:
+  clock_frequency: {dimension: Hz}
+  io_latency: {dimension: s}
+optional:
+  dac_latency: {dimension: s}
+  n_outputs: {dimension: dimensionless}   # 只供比對與選型 / informative only
+maps_to:
+  clock_frequency: design.clock_frequency
+  io_latency: design.io_latency
+  dac_latency: design.dac_latency

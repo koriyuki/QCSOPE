@@ -1,0 +1,14 @@
+# 能力描述（spec §12.6.1）：一個真實的 time_tagger 零件必須提供的規格。
+# Capability profile (spec §12.6.1): what a real time_tagger part must specify.
+profile: time_tagger/1.0
+component_type: time_tagger
+required:
+  resolution: {dimension: s}
+  jitter_rms: {dimension: s}
+  latency: {dimension: s}
+  n_channels: {dimension: integer}
+maps_to:
+  resolution: design.resolution
+  jitter_rms: design.jitter_rms
+  latency: design.latency
+  n_channels: design.n_channels
