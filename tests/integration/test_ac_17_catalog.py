@@ -46,6 +46,12 @@ def _h_circuit() -> QuantumCircuit:
     return qc
 
 
+def _sha(path: Path) -> str:
+    """零件雜湊不受換行字元影響（Windows 的 write_text 寫出 CRLF）/ the part hash ignores line endings
+    (write_text writes CRLF on Windows)."""
+    return hashlib.sha256(path.read_bytes().replace(b"\r\n", b"\n")).hexdigest()
+
+
 # ------------------------------------------------------------------------------------------- AC-17.1
 def test_ac_17_1_every_photonic_type_has_a_profile() -> None:
     reg = builtin_profiles()
@@ -118,7 +124,7 @@ def test_ac_17_7_manifest_says_v2_and_records_the_part(lab: Path, monkeypatch: p
     assert res.manifest["twin_level"] == "V2"
     pack = res.manifest["data_pack"]
     assert pack["name"] == "my_lab"
-    sha = hashlib.sha256((lab / "parts/det.part.yaml").read_bytes()).hexdigest()
+    sha = _sha(lab / "parts/det.part.yaml")
     assert pack["parts"][DET]["sha256"] == sha
     # 替代資料永遠不會變成 V2 / stand-in data never becomes V2
     monkeypatch.setenv("QCSOPE_DATAPACK", "standin")
@@ -144,7 +150,7 @@ def test_ac_17_3_spec_points_and_provenance(
     assert p.value_si == pytest.approx(eta)
     assert p.source_layer == "design"
     assert DET in str(p.source_ref)
-    sha = hashlib.sha256((pack / "parts/det.part.yaml").read_bytes()).hexdigest()
+    sha = _sha(pack / "parts/det.part.yaml")
     assert sha[:12] in str(p.source_ref)
     # 只給 typ 的規格在 min/max 時退回 typ / a spec with only typ falls back to it
     assert rd.resolve("det_a0.reset_time").value_si == pytest.approx(31e-9)
