@@ -5,6 +5,14 @@
 
 ## [Unreleased]
 
+### CP18 真實儀器驅動與數位分身 · Instrument drivers and digital twins
+
+- 驅動外掛 `qcsope.drivers`（`driver_api` 1.0，不符為 HW-E002）；TCP、序列埠、VISA 連線（失敗為 HW-E003）；雷射、電壓源、加熱器、旋轉台、平移台、時間標記器、FPGA 七個 SCPI 參考驅動，各附協定模擬器與 `check_plugin` 符合性測試 · driver plug-ins, transports and seven reference drivers with protocol simulators
+- 資料包的 `drivers`（儀器連線）與 `safety`（安全限制）決定 `open_lab(device)` 開啟模擬器還是真實儀器；真實資料包缺少設定時直接報錯，不退回模擬器 · the data pack decides between simulators and real instruments
+- 每次寫入先過 `SafetyLimits`（HW-E001，沒有限制的欄位拒絕寫入），儀器讀回值寫入 `RuntimeState`；預演模式檢查並列出所有寫入但不連線；校正中斷時還原控制量 · safety limits, read-back state and dry run
+- `MeasurementDataset`（`manifest.json` + CSV）與 `TwinBuilder`：以同一份校正程式分析儀器即時資料或存檔資料，寫出含不確定度的 instance／calibration overlay；`model_discrepancy` 超過門檻時報告「模型可能缺少物理效應」· twins from datasets, with missing-physics detection
+- `qcsope lab check|drivers`、`qcsope calibrate [--dry-run] [--save-data]`（不加 `--mocklab` 時使用資料包的儀器）、`qcsope twin fit`；說明見 `docs/hardware.md` · new commands
+
 ### CP17 真實零件、PDK 與晶片版圖 · Real parts, PDK and chip layout
 
 - 新套件 `qcsope.integration`（spec §12.6）：23 個光子元件型別各有 capability profile（`snspd/1.0`…）與跨 major 遷移；`PartCatalog` 讀 `*.part.yaml`（CSV／JSON 由 `qcsope.part_importers` 外掛匯入），`spec_point` 為 typ／min／max／distribution，每個值的 `source_ref` 記錄零件版本與檔案 sha256 · part catalog with versioned capability profiles

@@ -176,8 +176,19 @@ def traces_provenance_doc(traces: Sequence[ProvenanceTrace], tier: Any) -> dict[
 
 
 # ------------------------------------------------------------------------------------ calibration
+_CALIBRATION_NOTES = {
+    "mocklab": (
+        "V3-mock",
+        "MockLab 是假裝的 V3（twin_level = V3-mock），不是真實機器的孿生。",
+        "MockLab is a pretend V3 (twin_level = V3-mock), not a twin of a real machine.",
+    ),
+    "simulation": ("V2", "模擬儀器上的校正。", "Calibrated on simulated instruments."),
+    "hardware": ("V3", "真實儀器上的校正。", "Calibrated on real instruments."),
+}
+
+
 def calibration_report(
-    calset: Any, before: RealizedDevice, truth: RealizedDevice | None = None
+    calset: Any, before: RealizedDevice, truth: RealizedDevice | None = None, source: str = "mocklab"
 ) -> dict[str, Any]:
     """MockLab 校正前後比較（spec §20.2 Calibration 頁）/ MockLab before/after calibration.
 
@@ -185,7 +196,9 @@ def calibration_report(
         calset: :class:`~qcsope.calibration.CalibrationSet`.
         before: 校正前的控制模型 / the control model before calibration.
         truth: MockLab 的隱藏真值（``reveal(lab).realized``；只供比較）/ MockLab's hidden truth.
+        source: 量測來源（``mocklab``、``simulation``、``hardware``）/ where the data were measured.
     """
+    level, note_zh, note_en = _CALIBRATION_NOTES[source]
     routine_of = {p: r.routine for r in calset.results for p in r.entries}
     rows: list[dict[str, Any]] = []
     for path, par in sorted(calset.entries().items()):
@@ -213,9 +226,9 @@ def calibration_report(
         "routines": sorted({r.routine for r in calset.results}),
         "shots": int(calset.shots),
         "entries": rows,
-        "twin_level": "V3-mock",
-        "note_zh": "MockLab 是假裝的 V3（twin_level = V3-mock），不是真實機器的孿生。",
-        "note_en": "MockLab is a pretend V3 (twin_level = V3-mock), not a twin of a real machine.",
+        "twin_level": level,
+        "note_zh": note_zh,
+        "note_en": note_en,
     }
 
 

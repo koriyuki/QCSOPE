@@ -220,11 +220,12 @@ rd.resolve("wg_003.loss")       # ResolvedParam(value_si=11.97…, source_layer=
 rd.manifest_fields()["twin_level"]                             # "V2"（overlay 檔最高 V2；V3 需量測來源 / overlay files give at most V2）
 ```
 
-### 真實零件與一鍵切換 · Real parts and the one-step switch (CP17)
+### 真實零件與一鍵切換 · Real parts and the one-step switch (CP17–CP18)
 
 ```bash
 qcsope data init my_lab                      # 建立資料包範本 datapacks/my_lab（不進 git）/ create a pack template
 qcsope data check my_lab                     # 檢查，並列出仍缺的真實資料 / check it, list what is still missing
+qcsope calibrate --device devices/photonic/p1_lab_bench.qhdl.yaml --dry-run   # 儀器與數位分身見 docs/hardware.md / instruments and digital twins: docs/hardware.md
 qcsope assemble --device devices/photonic/p1_lab_bench.qhdl.yaml   # 整機裝不裝得起來（3D 見儀表板「整機 Machine」頁）/ assembly check; 3D view on the Machine page
 qcsope data use my_lab                       # 一次切換；或用儀表板右上角的選單 / switch, or use the dashboard menu
 qcsope bom --device devices/photonic/p1_lab_bench.qhdl.yaml --out bom.csv

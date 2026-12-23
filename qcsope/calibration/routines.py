@@ -197,6 +197,15 @@ def _two_detector_cells(
     return np.stack([n01, n1 - n01, n0 - n01, 1.0 - n0 - n1 + n01], axis=1)
 
 
+def _control(counts: Sequence[Counts], key: str) -> NDArray[np.float64]:
+    """每個取樣點實際的控制量 / the control value actually used at each point."""
+    return np.array([c.controls[key] for c in counts], dtype=float)
+
+
+def _shots(counts: Sequence[Counts]) -> NDArray[np.float64]:
+    return np.array([c.shots for c in counts], dtype=float)
+
+
 def _cells(counts: Sequence[Counts]) -> NDArray[np.float64]:
     return np.array(
         [
@@ -357,7 +366,7 @@ def mzi_fringe(
     """
     out = []
     for path in _mzi_paths(session.model):
-        if targets is not None and path.mzi not in targets:
+        if (targets is not None and path.mzi not in targets) or not session.available(path.mzi):
             continue
         lam = session.wavelength(path.source)
         ppi0 = _power_per_pi_guess(session.model, path.mzi, lam)
@@ -366,20 +375,17 @@ def mzi_fringe(
         powers = np.linspace(0.0, min(p_max, 2.6 * ppi0), points)
         dets = (path.det_out0, path.det_out1)
         base = {f"{path.mzi}.external_phase.power": 0.0}
-        counts = [
-            session.measure(
-                [path.source], dets, {**base, f"{path.mzi}.internal_phase.power": float(p)}, shots
-            )
-            for p in powers
-        ]
+        key = f"{path.mzi}.internal_phase.power"
+        counts = session.scan(path.mzi, [path.source], dets, [{**base, key: float(p)} for p in powers], shots)
         session.restore()
+        powers = _control(counts, key)
         cells = _cells(counts)
-        n = np.full(points, float(shots))
+        n = _shots(counts)
         g = _pgf(session.model, session, path.source, base)
         win = session.pir([path.source], dets, base).windows()
         a0, a1 = _dark_probability(session, win, dets[0]), _dark_probability(session, win, dets[1])
         fit = _fringe_fit(path, powers, cells, n, g, a0, a1, ppi0)
-        out.append(_fringe_result(session, path, fit, powers, cells, points * shots, g, a0, a1))
+        out.append(_fringe_result(session, path, fit, powers, cells, int(n.sum()), g, a0, a1))
     return out
 
 
@@ -423,7 +429,7 @@ def _fringe_result(
     probe = session.model.with_calibration(
         _overlay_of(session.model, entries), session.model.device.reference_time
     )
-    sub = LabSession(session.drivers, probe, session.window_s)
+    sub = session.derive(model=probe)
     model_eff = _model_end_to_end(sub, path, g, a0, a1)
     for det, key in ((path.det_out0, "eff0"), (path.det_out1, "eff1")):
         eta = probe.resolve(f"{det}.system_efficiency").value_si
@@ -523,6 +529,9 @@ def thermal_crosstalk(
         heat_mzi, heat_shifter = link.heater.split(".", 1)
         if tgt_mzi not in paths or tgt_shifter != "internal_phase" or heat_mzi == tgt_mzi:
             continue
+        name = f"{link.heater}->{link.target}"
+        if not session.available(name):
+            continue
         path = paths[tgt_mzi]
         lam = session.wavelength(path.source)
         ppi_b = _power_per_pi_guess(session.model, tgt_mzi, lam)
@@ -530,30 +539,27 @@ def thermal_crosstalk(
         p_heat = np.linspace(0.0, 3.0 * ppi_a, heater_levels)
         p_b = np.linspace(0.0, 2.6 * ppi_b, points)
         dets = (path.det_out0, path.det_out1)
-        rows, pb_all, pa_all = [], [], []
-        for pa in p_heat:
-            for pb in p_b:
-                ctrl = {
-                    f"{heat_mzi}.{heat_shifter}.power": float(pa),
-                    f"{tgt_mzi}.internal_phase.power": float(pb),
-                    f"{tgt_mzi}.external_phase.power": 0.0,
-                }
-                rows.append(session.measure([path.source], dets, ctrl, shots))
-                pb_all.append(pb)
-                pa_all.append(pa)
+        key_a, key_b = f"{heat_mzi}.{heat_shifter}.power", f"{tgt_mzi}.internal_phase.power"
+        grid = [
+            {key_a: float(pa), key_b: float(pb), f"{tgt_mzi}.external_phase.power": 0.0}
+            for pa in p_heat
+            for pb in p_b
+        ]
+        rows = session.scan(name, [path.source], dets, grid, shots)
         session.restore()
+        pa_all, pb_all = _control(rows, key_a), _control(rows, key_b)
         cells = _cells(rows)
-        n = np.full(len(rows), float(shots))
+        n = _shots(rows)
         g = _pgf(session.model, session, path.source, {})
         win = session.pir([path.source], dets, {}).windows()
         a0, a1 = _dark_probability(session, win, dets[0]), _dark_probability(session, win, dets[1])
-        fit = _fringe_fit(path, np.array(pb_all), cells, n, g, a0, a1, ppi_b, extra=np.array(pa_all))
+        fit = _fringe_fit(path, pb_all, cells, n, g, a0, a1, ppi_b, extra=pa_all)
         dphi_dt = _heater_dphi_dt(session.model, tgt_mzi, lam)
         r_th, r_sig = fit["crosstalk"] / dphi_dt, fit.sigma("crosstalk") / abs(dphi_dt)
         out.append(
             RoutineResult(
                 "thermal_crosstalk",
-                f"{link.heater}->{link.target}",
+                name,
                 {
                     "r_th": Parameter(r_th, r_sig, "K/W"),
                     "phase_per_watt": Parameter(fit["crosstalk"], fit.sigma("crosstalk"), "rad/W"),
@@ -561,8 +567,8 @@ def thermal_crosstalk(
                 {},
                 (CrosstalkLink(link.heater, link.target, r_th, r_sig, "calibration"),),
                 fit.chi2_red,
-                len(rows) * shots,
-                {"heater_w": np.array(pa_all), "power_w": np.array(pb_all), "cells": cells},
+                int(n.sum()),
+                {"heater_w": pa_all, "power_w": pb_all, "cells": cells},
                 dof=fit.dof,
             )
         )
@@ -630,15 +636,17 @@ def eo_vpi(session: LabSession, points: int = 41, shots: int = 20_000, **_: Any)
     """
     out = []
     for path in _eo_paths(session.model):
+        if not session.available(path.eo):
+            continue
         v_pi0 = session.model.resolve(f"{path.eo}.v_pi").value_si
         volts = np.linspace(-1.3 * v_pi0, 1.3 * v_pi0, points)
         dets = (path.det0, path.det1)
-        counts = [
-            session.measure([path.source], dets, {f"{path.eo}.voltage": float(v)}, shots) for v in volts
-        ]
+        key = f"{path.eo}.voltage"
+        counts = session.scan(path.eo, [path.source], dets, [{key: float(v)} for v in volts], shots)
         session.restore()
+        volts = _control(counts, key)
         cells = _cells(counts)
-        n = np.full(points, float(shots))
+        n = _shots(counts)
         g = _pgf(session.model, session, path.source, {})
         win = session.pir([path.source], dets, {}).windows()
         a0, a1 = _dark_probability(session, win, dets[0]), _dark_probability(session, win, dets[1])
@@ -664,7 +672,7 @@ def eo_vpi(session: LabSession, points: int = 41, shots: int = 20_000, **_: Any)
         def flat(
             theta: NDArray[np.float64], model: Callable[..., NDArray[np.float64]] = model
         ) -> NDArray[np.float64]:
-            return np.asarray(model(theta) / points).ravel()
+            return np.asarray(model(theta) * n[:, None] / n.sum()).ravel()
 
         fit = multinomial_fit(
             ["offset", "v_pi", "c0", "c1", "vis0", "vis1"],
@@ -676,7 +684,7 @@ def eo_vpi(session: LabSession, points: int = 41, shots: int = 20_000, **_: Any)
                 [-4 * math.pi, 0.3 * v_pi0, 1e-6, 1e-6, 0.0, -1.0],
                 [4 * math.pi, 3 * v_pi0, 1.0, 1.0, 1.0, 1.0],
             ),
-            groups=points,
+            groups=len(n),
         )
         phi_fit = _wrap(fit["offset"])
         # ψ = φ_rel + π（out0 在 φ_rel = π 時最大）/ out0 peaks at φ_rel = π
@@ -697,7 +705,7 @@ def eo_vpi(session: LabSession, points: int = 41, shots: int = 20_000, **_: Any)
                 entries,
                 (),
                 fit.chi2_red,
-                points * shots,
+                int(n.sum()),
                 {"volts": volts, "cells": cells},
                 dof=fit.dof,
             )
@@ -835,9 +843,9 @@ def hom_dip(
     """
     out = []
     for path in _hom_paths(session.model):
-        if path.stage is None:
+        if path.stage is None or not session.available(path.dc):
             continue
-        sub = LabSession(session.drivers, session.model, max(session.window_s, 4e-9))
+        sub = session.derive(window_s=max(session.window_s, 4e-9))
         tune = _aligned_voltage(sub, path)
         x_model, slope = _zero_delay(sub, path, tune)
         tau = session.model.resolve(f"{path.sources[0]}.radiative_lifetime").value_si
@@ -845,10 +853,13 @@ def hom_dip(
         us = np.linspace(-span_taus, span_taus, points)
         xs = x_model + us * scale
         key = f"{path.stage}.delay_stage"
-        counts = [sub.measure(list(path.sources), path.detectors, {**tune, key: float(x)}, shots) for x in xs]
+        plan = [{**tune, key: float(x)} for x in xs]
+        counts = sub.scan(path.dc, list(path.sources), path.detectors, plan, shots)
         sub.restore()
+        xs = _control(counts, key)
+        us = (xs - x_model) / scale
         k = np.array([c.coincidences(*path.detectors) for c in counts], dtype=float)
-        n = np.full(points, float(shots))
+        n = _shots(counts)
 
         # 兩個指數波包的重疊 |⟨a|b⟩|² 在 Δt 兩側以不同速率衰減（較晚到達者的 γ），故兩側各一個寬度。
         # The overlap of two exponential wavepackets decays on each side of Δt = 0 with the rate of the
@@ -858,15 +869,15 @@ def hom_dip(
             d = u - u0
             return np.asarray(a * (1.0 - vis * np.exp(-np.where(d >= 0.0, d / tp, -d / tm))))
 
-        a_guess = float(np.max(k) / shots)
+        a_guess = float(np.max(k / n))
         norm = _coincidence_fit(
             ["A", "visibility", "u0", "t_plus", "t_minus"],
             shape,
             us,
             k,
             n,
-            [a_guess, 0.8, float(us[int(np.argmin(k))]) + 0.01, 1.0, 1.0],
-            ([0.0, 0.0, us[0], 0.05, 0.05], [1.0, 1.0, us[-1], 20.0, 20.0]),
+            [a_guess, 0.8, float(us[int(np.argmin(k / n))]) + 0.01, 1.0, 1.0],
+            ([0.0, 0.0, float(np.min(us)), 0.05, 0.05], [1.0, 1.0, float(np.max(us)), 20.0, 20.0]),
         )
         x0, x0_sig = x_model + norm["u0"] * scale, norm.sigma("u0") * scale
         t_mean, t_sig = norm.propagate(lambda v: 0.5 * (v[3] + v[4]) * tau)
@@ -889,7 +900,7 @@ def hom_dip(
                 {f"{path.stage}.length": params["path_length"]},
                 (),
                 norm.chi2_red,
-                points * shots,
+                int(n.sum()),
                 {"stage_m": xs, "coincidences": k, "shots": n},
                 dof=norm.dof,
             )
@@ -914,36 +925,42 @@ def source_tuning(
     """
     out = []
     for path in _hom_paths(session.model):
-        if path.tunable is None:
+        if path.tunable is None or not session.available(path.tunable):
             continue
-        sub = LabSession(session.drivers, session.model, max(session.window_s, 4e-9))
+        sub = session.derive(window_s=max(session.window_s, 4e-9))
         delay = {}
         if path.stage is not None:
             delay = {f"{path.stage}.delay_stage": _zero_delay(sub, path, {})[0]}
         key = f"{path.tunable}.stark_voltage"
         vs = np.linspace(-v_range, v_range, coarse_points)
-        coarse = [
-            sub.measure(list(path.sources), path.detectors, {**delay, key: float(v)}, coarse_shots)
-            for v in vs
-        ]
+        srcs = list(path.sources)
+        coarse = sub.scan(
+            f"{path.tunable}:coarse",
+            srcs,
+            path.detectors,
+            [{**delay, key: float(v)} for v in vs],
+            coarse_shots,
+        )
+        vs, nc = _control(coarse, key), _shots(coarse)
         kc = np.array([c.coincidences(*path.detectors) for c in coarse], dtype=float)
         # 以三點平滑找最低點 / smoothed minimum
-        smooth = np.convolve(kc, np.ones(3) / 3.0, mode="same")
+        smooth = np.convolve(kc / nc, np.ones(3) / 3.0, mode="same")
         v_c = float(vs[int(np.argmin(smooth[1:-1])) + 1])
         tau = session.model.resolve(f"{path.tunable}.radiative_lifetime").value_si
         k0 = session.model.resolve(f"{path.tunable}.stark_tuning_coefficient").value_si
         w0 = 1.0 / (2.0 * math.pi * tau * k0)
         xs = v_c + np.linspace(-8 * w0, 8 * w0, points)
-        fine = [sub.measure(list(path.sources), path.detectors, {**delay, key: float(v)}, shots) for v in xs]
+        fine = sub.scan(path.tunable, srcs, path.detectors, [{**delay, key: float(v)} for v in xs], shots)
         sub.restore()
+        xs = _control(fine, key)
         k = np.array([c.coincidences(*path.detectors) for c in fine], dtype=float)
-        n = np.full(points, float(shots))
+        n = _shots(fine)
 
         def shape(th: NDArray[np.float64], x: NDArray[np.float64]) -> NDArray[np.float64]:
             a, vis, v0, w = th
             return np.asarray(a * (1.0 - vis * w * w / (w * w + (x - v0) ** 2)))
 
-        a_guess = float(np.max(kc) / coarse_shots)
+        a_guess = float(np.max(kc / nc))
         fit = _coincidence_fit(
             ["A", "visibility", "v_star", "width"],
             shape,
@@ -951,7 +968,7 @@ def source_tuning(
             k,
             n,
             [a_guess, 0.8, v_c, w0],
-            ([0.0, 0.0, xs[0], 0.1 * w0], [1.0, 1.0, xs[-1], 10 * w0]),
+            ([0.0, 0.0, float(np.min(xs)), 0.1 * w0], [1.0, 1.0, float(np.max(xs)), 10 * w0]),
         )
         k_fit, k_sig = fit.propagate(lambda v: 1.0 / (2.0 * math.pi * tau * v[3]))
         off, off_sig = fit.propagate(lambda v: -v[2] / (2.0 * math.pi * tau * v[3]))
@@ -973,7 +990,7 @@ def source_tuning(
                 entries,
                 (),
                 fit.chi2_red,
-                coarse_points * coarse_shots + points * shots,
+                int(nc.sum() + n.sum()),
                 {"volts": xs, "coincidences": k, "coarse_volts": vs, "coarse_coincidences": kc},
                 dof=fit.dof,
             )
@@ -1067,7 +1084,7 @@ def waveplate_offset(
 
     out = []
     for path in _pol_paths(session.model):
-        if not path.plates or len(path.plates) > 2:
+        if not path.plates or len(path.plates) > 2 or not session.available(",".join(path.plates)):
             continue
         lam = session.wavelength(path.source)
         nominal = [
@@ -1079,11 +1096,11 @@ def waveplate_offset(
         mesh = np.array(np.meshgrid(*axes, indexing="ij")).reshape(len(axes), -1).T
         dets = (path.det_t, path.det_r)
         keys = [f"{p}.fast_axis_angle" for p in path.plates]
-        counts = [
-            session.measure([path.source], dets, dict(zip(keys, map(float, row), strict=True)), shots)
-            for row in mesh
-        ]
+        plan = [dict(zip(keys, map(float, row), strict=True)) for row in mesh]
+        counts = session.scan(",".join(path.plates), [path.source], dets, plan, shots)
         session.restore()
+        mesh = np.stack([_control(counts, k) for k in keys], axis=1)
+        n = _shots(counts)
         cells = _cells(counts)
         n_pts = len(mesh)
         g = _pgf(session.model, session, path.source, {})
@@ -1117,7 +1134,7 @@ def waveplate_offset(
         def flat(
             theta: NDArray[np.float64], model: Callable[..., NDArray[np.float64]] = model
         ) -> NDArray[np.float64]:
-            return np.asarray(model(theta) / n_pts).ravel()
+            return np.asarray(model(theta) * n[:, None] / n.sum()).ravel()
 
         names = (
             [f"offset.{p}" for p in path.plates] + [f"retardance.{p}" for p in path.plates] + ["c_t", "c_r"]
@@ -1143,7 +1160,7 @@ def waveplate_offset(
                 entries,
                 (),
                 fit.chi2_red,
-                n_pts * shots,
+                int(n.sum()),
                 {"angles_rad": mesh, "cells": cells},
                 dof=fit.dof,
             )
@@ -1266,12 +1283,22 @@ def detector_efficiency(
         if path.herald is None:
             continue
         dets = (path.det_t, path.det_r, path.herald)
-        darks = session.dark_counts(dets, dark_s)
+        if not session.available(",".join(dets)):
+            continue
+        darks, dark_s = session.dark_scan(dets, dark_s)
         rates = {d: Parameter(darks[d] / dark_s, math.sqrt(max(darks[d], 1)) / dark_s, "Hz") for d in dets}
         settings = _plate_settings(session.model, path)
         cells = np.zeros(16)
-        for i, ctrl in enumerate(settings):
-            c = session.measure([path.source], dets, ctrl, shots)
+        measured = session.scan(",".join(dets), [path.source], dets, settings, shots)
+        n = _shots(measured)
+        if len(measured) != 2 or n[0] != n[1]:
+            raise CalibrationError(
+                "CAL-E002",
+                "detector_efficiency 需要兩個 shot 數相同的設定（先 H 後 V）",
+                "detector_efficiency needs two settings (H, then V) with equal shots",
+            )
+        settings = (dict(measured[0].controls), dict(measured[1].controls))
+        for i, c in enumerate(measured):
             cells[8 * i : 8 * i + 8] = [
                 c.cell(tuple(bool(code >> j & 1) for j in range(3))) for code in range(8)
             ]
@@ -1298,7 +1325,7 @@ def detector_efficiency(
                 entries,
                 (),
                 fit.chi2_red,
-                2 * shots,
+                int(n.sum()),
                 {"cells": cells, "dark_counts": darks, "settings": settings},
                 dof=fit.dof,
             )

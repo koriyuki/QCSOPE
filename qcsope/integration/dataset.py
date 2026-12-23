@@ -1,0 +1,530 @@
+"""量測資料集（spec §12.6.5）：校正掃描、暗計數與元件量測，存成一個資料夾。
+
+Measurement datasets (spec §12.6.5): calibration scans, dark counts and component metrology in one folder.
+
+格式 / format::
+
+    manifest.json
+      {"dataset_schema": "1.0", "source": "hardware", "device_id": "my_chip", "instance_id": "chip_0042",
+       "recorded_at": "2027-03-01T09:00:00Z",
+       "scans": [{"file": "scans/001.csv", "routine": "mzi_fringe", "target": "mzi_a", "sources": ["qd_a"],
+                  "detectors": ["det_a0", "det_a1"], "window_s": 2e-9}],
+       "darks": [{"routine": "detector_efficiency", "target": "det_t,det_r,det_h", "duration_s": 10,
+                  "counts": {"det_t": 1210}}],
+       "metrology": "metrology.csv"}
+
+    scans/001.csv            每列一個取樣點 / one row per point
+      shots,mzi_a.internal_phase.power,n:00,n:10,n:01,n:11
+      20000,0.001,5120,9311,5480,89
+
+``n:<位元>`` 是點擊樣式的 shot 數，位元依 ``detectors`` 的順序；控制量是 SI 值。省略 ``n:00…0`` 時由 shots
+減去其他樣式得到。``n:<bits>`` counts the shots with that click pattern, bits in ``detectors`` order; controls
+are SI values. Without ``n:00…0`` it is the remainder of ``shots``.
+
+    metrology.csv            元件量測（寫入 instance 層）/ component measurements (go to the instance layer)
+      parameter,value,uncertainty,unit,method
+      dc_a.measured_gap,302.1,0.8,nm,SEM
+
+格式錯誤、計數不一致或裝置不符都是 HW-E008 / malformed files, inconsistent counts or a wrong device are HW-E008.
+"""
+
+from __future__ import annotations
+
+import csv
+import datetime as _dt
+import hashlib
+import io
+import json
+import math
+from collections.abc import Callable, Mapping, Sequence
+from dataclasses import dataclass, field, replace
+from pathlib import Path
+from typing import Any
+
+from qcsope.backends.drivers import DriverSet
+from qcsope.calibration.session import Counts, LabSession
+from qcsope.errors import HardwareError
+from qcsope.hardware import Device, RealizedDevice
+
+__all__ = ["DATASET_SCHEMA", "DarkCounts", "MeasurementDataset", "Metrology", "Recorder", "Scan"]
+
+DATASET_SCHEMA = "1.0"
+_SOURCES = ("hardware", "mocklab", "simulation")
+
+
+def dataset_error(where: str, zh: str, en: str) -> HardwareError:
+    """HW-E008。"""
+    return HardwareError("HW-E008", f"{where}：{zh}", f"{where}: {en}")
+
+
+@dataclass(frozen=True, slots=True)
+class Scan:
+    """一次掃描 / one scan.
+
+    Attributes:
+        routine, target: 校正流程與對象 / the calibration routine and its target.
+        sources, detectors: 觸發的光源與探測器 / triggered sources and detectors.
+        window_s: 偵測視窗的最小寬度 / minimum detection-window width.
+        points: 每個取樣點的控制量與點擊統計 / controls and click statistics per point.
+    """
+
+    routine: str
+    target: str
+    sources: tuple[str, ...]
+    detectors: tuple[str, ...]
+    window_s: float
+    points: tuple[Counts, ...]
+
+    @property
+    def key(self) -> str:
+        return f"{self.routine}:{self.target}"
+
+
+@dataclass(frozen=True, slots=True)
+class DarkCounts:
+    """光源關閉時的計數 / counts with the sources off."""
+
+    routine: str
+    target: str
+    duration_s: float
+    counts: Mapping[str, int]
+
+
+@dataclass(frozen=True, slots=True)
+class Metrology:
+    """一個元件量測值 / one component measurement."""
+
+    parameter: str
+    value: float
+    uncertainty: float
+    unit: str | None
+    method: str
+
+
+@dataclass(frozen=True)
+class MeasurementDataset:
+    """一份量測資料 / one measurement dataset.
+
+    Attributes:
+        source: ``"hardware"``、``"mocklab"`` 或 ``"simulation"`` / where the data were taken.
+        device_id, design_hash: 量測的裝置；``design_hash`` 可為 None / the measured device.
+        instance_id: 實體編號 / the instance (chip) id.
+        recorded_at: ISO 8601 時間 / recording time.
+        sha256: 所有檔案內容的雜湊 / hash of every file's content.
+    """
+
+    source: str
+    device_id: str
+    instance_id: str
+    recorded_at: str
+    scans: tuple[Scan, ...]
+    darks: tuple[DarkCounts, ...] = ()
+    metrology: tuple[Metrology, ...] = ()
+    design_hash: str | None = None
+    lab: Mapping[str, str] = field(default_factory=dict)
+    sha256: str = ""
+
+    def find(self, routine: str, target: str) -> Scan | None:
+        """某流程與對象的掃描 / the scan of a routine and target."""
+        return next((s for s in self.scans if s.routine == routine and s.target == target), None)
+
+    def check_device(self, device: Device) -> None:
+        """確認資料屬於這個裝置，且用到的元件都存在 / check that the data belong to this device.
+
+        Raises:
+            HardwareError: HW-E008。
+        """
+        if self.device_id != device.id:
+            raise dataset_error(
+                "manifest.json",
+                f"資料屬於裝置 '{self.device_id}'，不是 '{device.id}'",
+                f"the data belong to device '{self.device_id}', not '{device.id}'",
+            )
+        for s in self.scans:
+            used = {*s.sources, *s.detectors, *(c.split(".", 1)[0] for p in s.points for c in p.controls)}
+            unknown = sorted(used - set(device.components))
+            if unknown:
+                raise dataset_error(
+                    s.key, f"裝置沒有元件 {unknown}", f"the device has no components {unknown}"
+                )
+
+    # -- files -------------------------------------------------------------------------------------
+    def files(self) -> dict[str, bytes]:
+        """要寫出的檔案（相對路徑 → 內容）/ the files to write (relative path → content)."""
+        manifest: dict[str, Any] = {
+            "dataset_schema": DATASET_SCHEMA,
+            "source": self.source,
+            "device_id": self.device_id,
+            "design_hash": self.design_hash,
+            "instance_id": self.instance_id,
+            "recorded_at": self.recorded_at,
+            "lab": dict(self.lab),
+            "scans": [],
+            "darks": [
+                {
+                    "routine": d.routine,
+                    "target": d.target,
+                    "duration_s": d.duration_s,
+                    "counts": dict(d.counts),
+                }
+                for d in self.darks
+            ],
+        }
+        out: dict[str, bytes] = {}
+        for i, s in enumerate(self.scans, 1):
+            name = f"scans/{i:03d}.csv"
+            out[name] = _scan_csv(s)
+            manifest["scans"].append(
+                {
+                    "file": name,
+                    "routine": s.routine,
+                    "target": s.target,
+                    "sources": list(s.sources),
+                    "detectors": list(s.detectors),
+                    "window_s": s.window_s,
+                }
+            )
+        if self.metrology:
+            manifest["metrology"] = "metrology.csv"
+            rows = [[m.parameter, repr(m.value), repr(m.uncertainty), m.unit or "", m.method]
+                    for m in self.metrology]  # fmt: skip
+            out["metrology.csv"] = _csv([["parameter", "value", "uncertainty", "unit", "method"], *rows])
+        out["manifest.json"] = (json.dumps(manifest, indent=1, ensure_ascii=False) + "\n").encode("utf-8")
+        return out
+
+    def save(self, folder: str | Path) -> MeasurementDataset:
+        """寫入資料夾；已有資料集時拒絕覆寫（量測資料無法重來）/ write to a folder; an existing dataset is
+        never overwritten, since measurements cannot be repeated.
+
+        Raises:
+            HardwareError: HW-E008。
+        """
+        root = Path(folder)
+        if (root / "manifest.json").exists():
+            raise dataset_error(str(root), "已有資料集，不覆寫", "already holds a dataset; not overwritten")
+        files = self.files()
+        for name, body in files.items():
+            p = root / name
+            p.parent.mkdir(parents=True, exist_ok=True)
+            p.write_bytes(body)
+        return replace(self, sha256=_digest(files))
+
+    @staticmethod
+    def load(path: str | Path) -> MeasurementDataset:
+        """讀取並檢查資料集 / read and check a dataset.
+
+        Raises:
+            HardwareError: HW-E008。
+        """
+        root = Path(path)
+        files: dict[str, bytes] = {}
+
+        def read(rel: str) -> bytes:
+            p = (root / rel).resolve()
+            if not p.is_relative_to(root.resolve()) or not p.is_file():
+                raise dataset_error(
+                    str(root),
+                    f"找不到 '{rel}'（須在資料夾內）",
+                    f"'{rel}' not found (must be inside the folder)",
+                )
+            files[Path(rel).as_posix()] = p.read_bytes()
+            return files[Path(rel).as_posix()]
+
+        try:
+            doc = json.loads(read("manifest.json").decode("utf-8-sig"))
+        except ValueError as exc:
+            raise dataset_error("manifest.json", f"不是 JSON（{exc}）", f"is not JSON ({exc})") from exc
+        if not isinstance(doc, Mapping) or str(doc.get("dataset_schema")) != DATASET_SCHEMA:
+            raise dataset_error(
+                "manifest.json",
+                f'需要 dataset_schema "{DATASET_SCHEMA}"',
+                f'needs dataset_schema "{DATASET_SCHEMA}"',
+            )
+        if doc.get("source") not in _SOURCES:
+            raise dataset_error(
+                "manifest.json", f"source 必須是 {_SOURCES} 之一", f"source must be one of {_SOURCES}"
+            )
+        try:
+            when = str(doc["recorded_at"])
+            if _dt.datetime.fromisoformat(when.replace("Z", "+00:00")).tzinfo is None:
+                raise ValueError("recorded_at needs a time zone")
+            scans = tuple(_scan(e, read(str(e["file"]))) for e in doc.get("scans") or [])
+            darks = tuple(
+                DarkCounts(
+                    str(d["routine"]),
+                    str(d["target"]),
+                    _positive(d["duration_s"], "duration_s"),
+                    {str(k): _count(v) for k, v in d["counts"].items()},
+                )
+                for d in doc.get("darks") or []
+            )
+            metrology = _metrology(read(str(doc["metrology"]))) if doc.get("metrology") else ()
+            out = MeasurementDataset(
+                source=str(doc["source"]),
+                device_id=str(doc["device_id"]),
+                instance_id=str(doc["instance_id"]),
+                recorded_at=when,
+                scans=scans,
+                darks=darks,
+                metrology=metrology,
+                design_hash=None if doc.get("design_hash") is None else str(doc["design_hash"]),
+                lab={str(k): str(v) for k, v in (doc.get("lab") or {}).items()},
+                sha256=_digest(files),
+            )
+        except HardwareError:
+            raise
+        except (AttributeError, KeyError, TypeError, ValueError) as exc:
+            raise dataset_error(
+                "manifest.json",
+                f"欄位缺少或格式錯誤（{type(exc).__name__}: {exc}）",
+                f"missing or malformed field ({type(exc).__name__}: {exc})",
+            ) from exc
+        if not out.scans and not out.metrology:
+            raise dataset_error(str(root), "沒有任何掃描或元件量測", "holds no scan and no metrology")
+        keys = [s.key for s in out.scans]
+        twice = sorted({k for k in keys if keys.count(k) > 1})
+        if twice:
+            raise dataset_error("manifest.json", f"重複的掃描 {twice}", f"duplicate scans {twice}")
+        return out
+
+
+def _digest(files: Mapping[str, bytes]) -> str:
+    h = hashlib.sha256()
+    for name in sorted(files):
+        # 換行字元不影響內容，與資料包的雜湊一致 / line endings do not matter, as for the data packs
+        body = files[name].replace(b"\r\n", b"\n")
+        h.update(f"{name}\0{len(body)}\0".encode())
+        h.update(body)
+    return h.hexdigest()
+
+
+def _csv(rows: Sequence[Sequence[str]]) -> bytes:
+    buf = io.StringIO()
+    csv.writer(buf, lineterminator="\n").writerows(rows)
+    return buf.getvalue().encode("utf-8")
+
+
+def _bits(n: int) -> list[tuple[bool, ...]]:
+    return [tuple(bool((c >> j) & 1) for j in range(n)) for c in range(1 << n)]
+
+
+def _scan_csv(s: Scan) -> bytes:
+    controls = sorted({k for p in s.points for k in p.controls})
+    patterns = _bits(len(s.detectors))
+    head = ["shots", *controls, *("n:" + "".join(str(int(b)) for b in p) for p in patterns)]
+    rows = [
+        [str(p.shots), *(repr(float(p.controls[k])) for k in controls), *(str(p.cell(b)) for b in patterns)]
+        for p in s.points
+    ]
+    return _csv([head, *rows])
+
+
+def _count(v: Any) -> int:
+    n = int(v)
+    if n < 0 or n != float(v):
+        raise ValueError(f"count {v!r} is not a non-negative integer")
+    return n
+
+
+def _positive(v: Any, what: str) -> float:
+    x = float(v)
+    if not math.isfinite(x) or x <= 0:
+        raise ValueError(f"{what} must be positive")
+    return x
+
+
+def _table(body: bytes, name: str) -> list[dict[str, str]]:
+    rows = list(csv.DictReader(io.StringIO(body.decode("utf-8-sig"))))
+    if not rows or any(None in r or None in r.values() for r in rows):
+        raise dataset_error(name, "沒有資料列，或欄位數不一致", "has no rows, or rows of unequal length")
+    return rows
+
+
+def _scan(entry: Mapping[str, Any], body: bytes) -> Scan:
+    name = str(entry["file"])
+    detectors = tuple(str(d) for d in entry["detectors"])
+    points = []
+    for i, row in enumerate(_table(body, name), 2):
+        try:
+            shots = _count(row["shots"])
+            pats: dict[tuple[bool, ...], int] = {}
+            controls: dict[str, float] = {}
+            for col, raw in row.items():
+                if col.startswith("n:"):
+                    bits = col[2:]
+                    if len(bits) != len(detectors) or set(bits) - {"0", "1"}:
+                        raise ValueError(f"column '{col}' does not fit {len(detectors)} detectors")
+                    pats[tuple(b == "1" for b in bits)] = _count(raw)
+                elif col != "shots":
+                    controls[col] = float(raw)
+                    if not math.isfinite(controls[col]) or "." not in col:
+                        raise ValueError(f"control '{col}' = {raw}")
+            none = (False,) * len(detectors)
+            rest = shots - sum(pats.values())
+            pats.setdefault(none, rest)
+            if shots <= 0 or rest < 0 or sum(pats.values()) != shots:
+                raise ValueError("the pattern counts do not add up to shots")
+        except (KeyError, ValueError) as exc:
+            raise dataset_error(f"{name}:{i}", str(exc), str(exc)) from exc
+        points.append(Counts(detectors, shots, {k: v for k, v in pats.items() if v}, controls))
+    window = _positive(entry.get("window_s", 2e-9), "window_s")
+    sources = tuple(str(s) for s in entry["sources"])
+    return Scan(str(entry["routine"]), str(entry["target"]), sources, detectors, window, tuple(points))
+
+
+def _metrology(body: bytes) -> tuple[Metrology, ...]:
+    out = []
+    for i, row in enumerate(_table(body, "metrology.csv"), 2):
+        try:
+            value, sigma = float(row["value"]), float(row["uncertainty"])
+            if not math.isfinite(value) or not math.isfinite(sigma) or sigma < 0:
+                raise ValueError("value and uncertainty must be finite")
+            out.append(
+                Metrology(row["parameter"], value, sigma, row.get("unit") or None, row.get("method") or "")
+            )
+        except (KeyError, ValueError) as exc:
+            raise dataset_error(f"metrology.csv:{i}", str(exc), str(exc)) from exc
+    return tuple(out)
+
+
+# ---------------------------------------------------------------------------- recording and replay
+class Recorder:
+    """把校正流程量到的每一點錄成資料集 / records every point the calibration routines measure.
+
+    用法 / usage::
+
+        rec = Recorder(drivers)
+        run_calibration(drivers, model, routines, session_factory=rec.session)
+        rec.dataset(device, source="hardware", instance_id="chip_0042").save("data/run1")
+    """
+
+    def __init__(self, drivers: DriverSet) -> None:
+        self.drivers = drivers
+        self.scans: list[Scan] = []
+        self.darks: list[DarkCounts] = []
+
+    def session(self, routine: str, model: RealizedDevice) -> LabSession:
+        """``run_calibration`` 的 ``session_factory`` / the ``session_factory`` of ``run_calibration``."""
+        return _RecordingSession(self, routine, model, 2e-9)
+
+    def dataset(self, device: Device, source: str, instance_id: str) -> MeasurementDataset:
+        """目前錄到的資料 / the data recorded so far."""
+        when = device.reference_time or _dt.datetime.now(_dt.UTC)
+        ident = {str(k): str(v) for k, v in self.drivers.timing.identify().items()}
+        return MeasurementDataset(
+            source=source,
+            device_id=device.id,
+            instance_id=instance_id,
+            recorded_at=when.astimezone(_dt.UTC).strftime("%Y-%m-%dT%H:%M:%SZ"),
+            scans=tuple(self.scans),
+            darks=tuple(self.darks),
+            design_hash=device.design_hash(),
+            lab=ident,
+        )
+
+
+class _RecordingSession(LabSession):
+    def __init__(self, rec: Recorder, routine: str, model: RealizedDevice, window_s: float) -> None:
+        super().__init__(rec.drivers, model, window_s)
+        self._rec = rec
+        self._routine = routine
+
+    def scan(
+        self,
+        target: str,
+        sources: Sequence[str],
+        detectors: Sequence[str],
+        points: Sequence[Mapping[str, float]],
+        shots: int,
+    ) -> list[Counts]:
+        out = super().scan(target, sources, detectors, points, shots)
+        self._rec.scans.append(
+            Scan(self._routine, target, tuple(sources), tuple(detectors), self.window_s, tuple(out))
+        )
+        return out
+
+    def dark_scan(self, detectors: Sequence[str], duration_s: float) -> tuple[dict[str, int], float]:
+        counts, seconds = super().dark_scan(detectors, duration_s)
+        self._rec.darks.append(DarkCounts(self._routine, ",".join(detectors), seconds, counts))
+        return counts, seconds
+
+    def derive(self, model: RealizedDevice | None = None, window_s: float | None = None) -> LabSession:
+        return self._share(
+            _RecordingSession(self._rec, self._routine, model or self.model, window_s or self.window_s)
+        )
+
+
+class ReplaySession(LabSession):
+    """以資料集回答量測請求；沒有儀器 / answers measurement requests from a dataset; no instruments.
+
+    Args:
+        data: 資料集 / the dataset.
+        routine: 執行中的流程 / the running routine.
+        used: 記下用過的掃描 / collects the scans that were used.
+    """
+
+    def __init__(
+        self,
+        data: MeasurementDataset,
+        drivers: DriverSet,
+        routine: str,
+        model: RealizedDevice,
+        used: set[str],
+        window_s: float = 2e-9,
+    ) -> None:
+        super().__init__(drivers, model, window_s)
+        self._data = data
+        self._routine = routine
+        self._used = used
+
+    def available(self, target: str) -> bool:
+        found = self._data.find(self._routine, target)
+        if found is not None:
+            self.window_s = found.window_s
+        return found is not None
+
+    def scan(
+        self,
+        target: str,
+        sources: Sequence[str],
+        detectors: Sequence[str],
+        points: Sequence[Mapping[str, float]],
+        shots: int,
+    ) -> list[Counts]:
+        found = self._data.find(self._routine, target)
+        key = f"{self._routine}:{target}"
+        if found is None:
+            raise dataset_error(key, "資料集沒有這個掃描", "the dataset has no such scan")
+        if set(found.sources) != set(sources) or found.detectors != tuple(detectors):
+            raise dataset_error(
+                key,
+                f"需要光源 {list(sources)} 與探測器 {list(detectors)}（依此順序）",
+                f"needs sources {list(sources)} and detectors {list(detectors)} (in this order)",
+            )
+        need = {k for p in points for k in p}
+        lacking = sorted(need - set.intersection(*(set(p.controls) for p in found.points)))
+        if lacking:
+            raise dataset_error(key, f"缺少控制量欄位 {lacking}", f"lacks the control columns {lacking}")
+        self._used.add(key)
+        return list(found.points)
+
+    def dark_scan(self, detectors: Sequence[str], duration_s: float) -> tuple[dict[str, int], float]:
+        for d in self._data.darks:
+            if d.routine == self._routine and set(detectors) <= set(d.counts):
+                return {k: d.counts[k] for k in detectors}, d.duration_s
+        raise dataset_error(
+            f"{self._routine}:{','.join(detectors)}", "缺少暗計數（darks）", "lacks dark counts (darks)"
+        )
+
+    def restore(self) -> None:
+        self._touched.clear()
+
+    def derive(self, model: RealizedDevice | None = None, window_s: float | None = None) -> LabSession:
+        # 視窗由資料決定，不由流程的預設值決定 / the window comes from the data, not from a routine default
+        del window_s
+        return ReplaySession(
+            self._data, self.drivers, self._routine, model or self.model, self._used, self.window_s
+        )
+
+
+SessionFactory = Callable[[str, RealizedDevice], LabSession]

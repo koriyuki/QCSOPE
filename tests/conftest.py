@@ -41,3 +41,14 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 def repo_root() -> Path:
     """專案根目錄 / repository root."""
     return REPO_ROOT
+
+
+def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item]) -> None:
+    """``hardware`` 測試會寫入真實儀器，只有設定 QCSOPE_HARDWARE=1 才執行（AC-18.6）/ ``hardware`` tests write
+    to real instruments and run only with QCSOPE_HARDWARE=1 (AC-18.6)."""
+    if os.environ.get("QCSOPE_HARDWARE") == "1":
+        return
+    skip = pytest.mark.skip(reason="needs real instruments: set QCSOPE_HARDWARE=1 (docs/hardware.md)")
+    for item in items:
+        if "hardware" in item.keywords and item.get_closest_marker("hardware") is not None:
+            item.add_marker(skip)

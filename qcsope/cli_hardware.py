@@ -5,6 +5,9 @@
 * ``qcsope bom --device D [--format csv|json] [--out F]``：物料清單 / bill of materials.
 * ``qcsope suggest --device D --objective success_probability``：零件替換建議 / part suggestions.
 * ``qcsope assemble --device D``：整機組裝檢查，有衝突時結束碼為 1 / assembly check; exit code 1 on conflicts.
+* ``qcsope lab check --device D``、``qcsope lab drivers``：儀器連線與驅動檢查 / instrument and driver checks.
+* ``qcsope twin fit --device D --data DIR --out DIR``：由量測資料建立數位分身，模型差異超過門檻時結束碼為 1 /
+  digital twin from measurement data; exit code 1 when the model may be missing physics.
 * ``qcsope layout export|check --device D --gds F``：晶片版圖 / chip layout.
 """
 
@@ -14,13 +17,18 @@ import argparse
 import json
 import re
 import sys
+from collections.abc import Sequence
+from dataclasses import replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from qcsope.errors import HardwareError, QCSOPEError
+
 if TYPE_CHECKING:
     from qcsope.hardware import Device
+    from qcsope.integration.drivers.guard import WriteRecord
 
-__all__ = ["add_parsers"]
+__all__ = ["add_parsers", "calibrate_with_lab"]
 
 _STATUS = {"real": "✓ 真實 real", "stand_in": "○ 替代 stand-in", "missing": "– 缺少 missing"}
 
@@ -215,6 +223,111 @@ def _cmd_assemble(args: argparse.Namespace) -> int:
     return 0 if asm.valid else 1
 
 
+def calibrate_with_lab(args: argparse.Namespace, dev: Device, root: Path, rid: str) -> int:
+    """在資料包的儀器上校正 / calibrate on the data pack's instruments."""
+    from qcsope.calibration import run_calibration
+    from qcsope.dashboard.bundle import write_document_bundle
+    from qcsope.dashboard.reports import calibration_report
+    from qcsope.integration.dataset import Recorder
+    from qcsope.integration.drivers import open_lab
+
+    model = dev.realize(args.seed).known()
+    routines: Any = "all" if args.routines == "all" else [r for r in args.routines.split(",") if r]
+    common = {} if args.shots is None else {"shots": args.shots}
+    with open_lab(dev, dry_run=args.dry_run) as lab:
+        rec = Recorder(lab.drivers)
+        try:
+            cal = run_calibration(
+                lab.drivers, model, routines, seed=args.seed, session_factory=rec.session, **common
+            )
+        finally:
+            if args.dry_run:
+                _print_writes(lab.log)
+        if args.dry_run:
+            print("✓ 預演完成，沒有連線任何儀器 / rehearsal done; no instrument was contacted")
+            return 0
+        if args.save_data:
+            data = rec.dataset(dev, lab.source, args.instance).save(args.save_data)
+            print(f"  資料集 / dataset → {args.save_data} (sha256 {data.sha256[:12]}…, {data.source})")
+    overlay = replace(cal.to_overlay(model), origin=lab.source)
+    after = model.with_calibration(overlay, dev.reference_time)
+    path = write_document_bundle(
+        root,
+        rid,
+        "calibration",
+        {**after.manifest_fields(), "tier": "lab", "seed": int(args.seed), "source": lab.source},
+        {"calibration": calibration_report(cal, model, None, lab.source)},
+        name=f"Calibration {dev.id} ({lab.source})",
+    )
+    cal.to_yaml(model, path / "calibration.qhdl-cal.yaml")
+    n = len(cal.results)
+    print(f"✓ {path}: {n} routine(s), {len(cal.entries())} parameter(s), {lab.source}, {after.twin_level}")
+    if lab.missing:
+        print(f"  沒有接儀器的通道 / channels without an instrument: {', '.join(lab.missing)}")
+    if cal.skipped:
+        print(f"  略過（裝置沒有對應元件）/ skipped (not applicable): {', '.join(cal.skipped)}")
+    return 0
+
+
+def _print_writes(log: Sequence[WriteRecord]) -> None:
+    """每個欄位的寫入次數與範圍 / number and range of writes per field."""
+    by_path: dict[str, list[float]] = {}
+    for r in log:
+        by_path.setdefault(r.path, []).append(0.0 if r.value is None else r.value)
+    for path, v in sorted(by_path.items()):
+        print(f"  {path:<40} × {len(v):<5} [{min(v):.6g}, {max(v):.6g}]")
+
+
+def _cmd_lab(args: argparse.Namespace) -> int:
+    from qcsope.integration.drivers import check_plugin, driver_plugins, find_plugin, open_lab
+
+    if args.action == "drivers":
+        failed = 0
+        for name in driver_plugins():
+            try:
+                plugin = find_plugin(name)
+                problems = check_plugin(plugin)
+                kinds = ", ".join(k.__name__ for k in plugin.implements)
+                print(
+                    f"{'✗' if problems else '✓'} {name} {plugin.version} (driver_api {plugin.driver_api}) — {kinds}"
+                )
+            except QCSOPEError as exc:
+                problems = [str(exc)]
+                print(f"✗ {name}")
+            for p in problems:
+                print(f"    {p}")
+            failed += bool(problems)
+        return 1 if failed else 0
+    if not args.device:
+        raise HardwareError("HW-E010", "lab check 需要 --device", "lab check needs --device")
+    with open_lab(_load(args)) as lab:
+        for i in lab.instruments:
+            kind = "模擬 simulated" if i.simulated else "真實 real"
+            print(f"  {i.id:<12} {i.plugin:<14} {i.address:<32} {kind}, {len(i.channels)} ch")
+        print(f"  身分 / identity: {dict(lab.drivers.timing.identify())}")
+        print(f"  安全限制 / safety limits: {len(lab.guard.limits.limits)}")
+        for c in lab.missing:
+            print(f"  ⚠ 沒有儀器 / no instrument: {c}")
+        print(f"✓ 連線正常，沒有寫入任何設定 / connected; nothing was written ({lab.source})")
+    return 0
+
+
+def _cmd_twin(args: argparse.Namespace) -> int:
+    from qcsope.integration.dataset import MeasurementDataset
+    from qcsope.integration.twin import TwinBuilder, write_twin
+
+    dev = _load(args)
+    data = MeasurementDataset.load(args.data)
+    routines: Any = "all" if args.routines == "all" else [r for r in args.routines.split(",") if r]
+    fit = TwinBuilder(threshold=args.threshold).fit(
+        dev.realize(args.seed).known(), data, routines, args.method
+    )
+    out = write_twin(args.out, *fit)
+    print(fit[2].text(), end="")
+    print(f"✓ → {out}")
+    return 0 if fit[2].model_is_adequate else 1
+
+
 def _device_opt(p: argparse.ArgumentParser) -> None:
     p.add_argument("--device", required=True, help="*.qhdl.yaml")
     p.add_argument("--preset", default="none", help="preset 名稱；none = 不套用 / none: no preset")
@@ -248,6 +361,21 @@ def add_parsers(sub: argparse._SubParsersAction[argparse.ArgumentParser]) -> Non
     _device_opt(p)
     p.add_argument("--out", default="", help="寫出 JSON / write the assembly as JSON")
     p.set_defaults(func=_cmd_assemble)
+    p = sub.add_parser("lab", help="儀器連線與驅動檢查 / check instrument connections and drivers")
+    p.add_argument("action", choices=("check", "drivers"))
+    p.add_argument("--device", default="", help="*.qhdl.yaml")
+    p.add_argument("--preset", default="none", help="preset 名稱；none = 不套用 / none: no preset")
+    p.set_defaults(func=_cmd_lab)
+    p = sub.add_parser("twin", help="由量測資料建立數位分身 / build a digital twin from measurement data")
+    p.add_argument("action", choices=("fit",))
+    _device_opt(p)
+    p.add_argument("--data", required=True, help="資料集資料夾 / dataset folder")
+    p.add_argument("--out", required=True, help="分身資料夾，例如 datapacks/real/twins/chip1 / twin folder")
+    p.add_argument("--routines", default="all", help="all 或逗號分隔 / all or comma-separated")
+    p.add_argument("--method", choices=("least_squares", "bayesian"), default="least_squares")
+    p.add_argument("--threshold", type=float, default=0.03, help="模型差異門檻 / model-discrepancy threshold")
+    p.add_argument("--seed", type=int, default=0)
+    p.set_defaults(func=_cmd_twin)
     p = sub.add_parser("layout", help="晶片版圖（GDS）/ chip layout (GDS)")
     p.add_argument("action", choices=("export", "check"))
     _device_opt(p)

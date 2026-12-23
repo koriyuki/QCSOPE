@@ -11,12 +11,13 @@ implement them.
     電光 EO                  "<eo_phase_modulator>"
     Stark 調諧 tuning        "<qd>"
     延遲台 delay stage       "<free_space_path>"
+    雷射 laser               "<pulsed_laser>"
     探測器 detector          "<detector>"
 
-spec §12.3 之外的擴充（以 [ext] 標示）：``EODriver``、``SourceTuningDriver``、``DelayStageDriver``
-給 §12.5 的 eo_vpi、source_tuning、hom_dip 流程使用；``TimingController.trigger`` 接受 shot 數，
+spec §12.3 之外的擴充（以 [ext] 標示）：``LaserDriver`` 對應 §12.6.4 的雷射類驅動；``EODriver``、
+``SourceTuningDriver``、``DelayStageDriver`` 給 §12.5 的 eo_vpi、source_tuning、hom_dip 流程使用；``TimingController.trigger`` 接受 shot 數，
 ``wait`` 讓實驗室時鐘前進（暗計數量測），``identify`` 回報儀器身分（含 ``twin_level``）。
-Extensions beyond spec §12.3 (marked [ext]): ``EODriver``, ``SourceTuningDriver`` and
+Extensions beyond spec §12.3 (marked [ext]): ``LaserDriver`` is the §12.6.4 laser class; ``EODriver``, ``SourceTuningDriver`` and
 ``DelayStageDriver`` serve the §12.5 eo_vpi, source_tuning and hom_dip routines;
 ``TimingController.trigger`` takes a shot count, ``wait`` advances the lab clock (dark-count runs) and
 ``identify`` reports the instrument identity (incl. ``twin_level``).
@@ -42,6 +43,7 @@ __all__ = [
     "EODriver",
     "FFRule",
     "HeaterDriver",
+    "LaserDriver",
     "PhotonDetectorDriver",
     "SourceTuningDriver",
     "SwitchDriver",
@@ -133,6 +135,22 @@ class DelayStageDriver(ABC):
     def get_position(self, channel: str) -> float: ...
 
 
+class LaserDriver(ABC):
+    """[ext] 雷射：平均功率與輸出開關 / a laser: average power and output switch."""
+
+    @abstractmethod
+    def set_power(self, channel: str, watts: float) -> None: ...
+
+    @abstractmethod
+    def get_power(self, channel: str) -> float: ...
+
+    @abstractmethod
+    def set_emission(self, channel: str, on: bool) -> None: ...
+
+    @abstractmethod
+    def get_emission(self, channel: str) -> bool: ...
+
+
 class PhotonDetectorDriver(ABC):
     """時間標記器 + 探測器 / time tagger and detectors."""
 
@@ -185,7 +203,7 @@ class DriverSet:
     Attributes:
         timing: 序列器（必要）/ sequencer (required).
         detectors: 探測器（必要）/ detectors (required).
-        heater, switch, eo, tuning, delay: 其餘驅動，可省略 / optional drivers.
+        heater, switch, eo, tuning, delay, laser: 其餘驅動，可省略 / optional drivers.
         waveplates: 波片 id → 旋轉台驅動 / wave-plate id → mount driver.
     """
 
@@ -197,6 +215,7 @@ class DriverSet:
     tuning: SourceTuningDriver | None = None
     delay: DelayStageDriver | None = None
     waveplates: Mapping[str, WaveplateDriver] = field(default_factory=dict)
+    laser: LaserDriver | None = None
 
 
 def _need(driver: object | None, kind: str, path: str) -> object:
@@ -236,6 +255,10 @@ def apply_control(drivers: DriverSet, path: str, value: float) -> None:
         delay = _need(drivers.delay, "delay-stage", path)
         assert isinstance(delay, DelayStageDriver)
         delay.set_position(cid, value)
+    elif fld == "average_power":
+        laser = _need(drivers.laser, "laser", path)
+        assert isinstance(laser, LaserDriver)
+        laser.set_power(cid, value)
     elif fld == "fast_axis_angle":
         mount = drivers.waveplates.get(cid)
         if mount is None:

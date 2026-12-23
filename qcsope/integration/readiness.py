@@ -13,9 +13,14 @@ from typing import Any, Literal
 
 from qcsope.errors import HardwareError
 from qcsope.hardware.binding import ORIGIN_REAL
+from qcsope.hardware.overlays import load_overlay
 from qcsope.hardware.registry import get_spec
 from qcsope.integration.assembly import check_assembly_file
 from qcsope.integration.datapack import PACK_FILE, DataPack, DeviceEntry, load_pack
+from qcsope.integration.drivers.lab import load_lab_file
+from qcsope.integration.drivers.plugin import find_plugin
+from qcsope.integration.drivers.safety import load_safety_file
+from qcsope.integration.drivers.transport import split_address
 from qcsope.integration.mechanical import load_cad, parse_mechanical
 from qcsope.integration.profiles import CapabilityProfile, builtin_profiles
 
@@ -98,21 +103,32 @@ def readiness(pack: DataPack) -> list[ReadinessItem]:
             "foundry PDK (layer stack, cell models, process variation)", ", ".join(p.ref for p, _ in pdks),
         )
     )  # fmt: skip
-    twins = [e.twin for e in entries if e.twin]
+    twins = {e.twin: _twin_origins(pack, e.twin) for e in entries if e.twin}
+    measured = bool(twins) and pack.is_real and all(o == {"hardware"} for o in twins.values())
     out.append(
         ReadinessItem(
-            "twin", "measurements", "real" if twins and pack.is_real else "missing",
-            "真實晶片的量測資料與數位孿生", "measurements of a real chip and its digital twin", ", ".join(twins),
+            "twin", "measurements", "real" if measured else "stand_in" if twins else "missing",
+            "真實晶片的量測資料與數位孿生", "measurements of a real chip and its digital twin",
+            ", ".join(f"{t} ({'/'.join(sorted(o))})" for t, o in twins.items()),
         )
     )  # fmt: skip
-    for key, zh, en in (
-        ("safety", "儀器安全限制", "instrument safety limits"),
-        ("drivers", "儀器連線設定", "instrument connection settings"),
-    ):
-        have_it = bool(pack.doc.get(key)) and pack.is_real
-        out.append(
-            ReadinessItem(key, "lab", "real" if have_it else "missing", zh, en, str(pack.doc.get(key) or ""))
+    safety = pack.doc.get("safety")
+    out.append(
+        ReadinessItem(
+            "safety", "lab", "missing" if not safety else "real" if pack.is_real else "stand_in",
+            "儀器安全限制", "instrument safety limits", str(safety or ""),
         )
+    )  # fmt: skip
+    lab = pack.doc.get("drivers")
+    simulated, total = _lab_addresses(pack, str(lab)) if lab else (0, 0)
+    # 連到模擬器的儀器不算真實 / instruments that are simulators do not count as real
+    out.append(
+        ReadinessItem(
+            "drivers", "lab", "missing" if not lab else "real" if pack.is_real and not simulated else "stand_in",
+            "儀器連線設定", "instrument connection settings",
+            f"{lab}: {total} 台儀器 / instruments, {simulated} 台模擬 / simulated" if lab else "",
+        )
+    )  # fmt: skip
     ref = pack.doc.get("reference") or {}
     for key, (zh, en, fmt) in REFERENCE_ITEMS.items():
         out.append(
@@ -122,6 +138,17 @@ def readiness(pack: DataPack) -> list[ReadinessItem]:
             )
         )  # fmt: skip
     return out
+
+
+def _twin_origins(pack: DataPack, rel: str) -> set[str]:
+    folder = pack.path(rel)
+    files = [folder / n for n in ("instance.yaml", "calibration.yaml") if (folder / n).is_file()]
+    return {load_overlay(f).origin for f in files}
+
+
+def _lab_addresses(pack: DataPack, rel: str) -> tuple[int, int]:
+    every = [str(i["address"]) for ins in load_lab_file(pack.path(rel)).values() for i in ins]
+    return sum(split_address(a)[0] == "sim" for a in every), len(every)
 
 
 def check_pack(root: str | Path) -> tuple[DataPack, list[str]]:
@@ -151,8 +178,12 @@ def check_pack(root: str | Path) -> tuple[DataPack, list[str]]:
         pdk = pack.pdk_for(entry)
         if pdk is not None:
             pdk[0].process_variation(pdk[1])
-        if entry.twin:
-            pack.path(entry.twin)
+        if entry.twin and not _twin_origins(pack, entry.twin):
+            raise HardwareError(
+                "HW-E010",
+                f"{pack.name}/{entry.twin} 沒有 instance.yaml 或 calibration.yaml",
+                f"{pack.name}/{entry.twin} has neither instance.yaml nor calibration.yaml",
+            )
         if (d or {}).get("assembly"):
             check_assembly_file(pack, str(d["assembly"]))
     if pack.doc.get("assembly"):
@@ -164,9 +195,13 @@ def check_pack(root: str | Path) -> tuple[DataPack, list[str]]:
                 load_cad(pack.path(spec.model), spec)
     for ref in (pack.doc.get("shapes") or {}).values():
         pack.catalog.get(str(ref))
-    for key in ("safety", "drivers"):
-        if pack.doc.get(key):
-            pack.path(str(pack.doc[key]))
+    if pack.doc.get("safety"):
+        load_safety_file(pack.path(str(pack.doc["safety"])))
+    if pack.doc.get("drivers"):
+        for instruments in load_lab_file(pack.path(str(pack.doc["drivers"]))).values():
+            for ins in instruments:
+                name, ref = ins.get("driver"), ins.get("part")
+                find_plugin(str(name) if name else None, str(ref) if ref else None)
     for key, rel in (pack.doc.get("reference") or {}).items():
         if key not in REFERENCE_ITEMS:
             warnings.append(f"reference.{key}: 不認得的項目 / unknown item")
@@ -246,10 +281,30 @@ devices:
 
 # shapes: {{snspd: "Vendor:PN@Rev"}}       # 3D 外型 / 3D shapes
 # safety: safety.yaml
-# drivers: drivers.yaml
+# drivers: lab.yaml
 # reference:
 #   chen2024_chip_unitary: reference/chen2024_unitary.csv
 #   cz_chip_dataset: measurements/cz_chip
+"""
+
+_LAB_TEMPLATE = """\
+# 儀器連線：存成資料包的 lab.yaml，並在 datapack.yaml 寫 drivers: lab.yaml
+# Instrument connections: save as lab.yaml in the pack and set drivers: lab.yaml in datapack.yaml
+#
+# 位址 / addresses: tcp://主機:埠 host:port、visa://<resource>、serial:///dev/ttyUSB0?baud=115200（Windows: serial://COM3）
+# 已安裝的驅動 / installed drivers: qcsope lab drivers
+# 序列器（TimingController）與時間標記器各需要恰好一台 / exactly one sequencer and one time tagger are needed
+lab_schema: "1.0"
+devices:
+  my_chip:                                 # QHDL device.id
+    instruments:
+      - id: heaters
+        driver: scpi-heater                # 或 part: "Vendor:PN" / or part: "Vendor:PN"
+        address: tcp://192.168.0.20:5025
+        channels: {mzi_a.internal_phase: 1, mzi_a.external_phase: 2}   # 元件通道 → 儀器通道 / component → instrument
+        options: {timeout_s: 5}
+      - {id: tagger, driver: scpi-tagger, address: "tcp://192.168.0.21:5025", channels: {det_a0: 1, det_a1: 2}}
+      - {id: fpga, driver: scpi-fpga, address: "tcp://192.168.0.22:5025"}
 """
 
 _README = """\
@@ -262,6 +317,10 @@ _README = """\
 2. 在 `datapack.yaml` 的 `bindings` 指定每種元件用哪個零件；有 PDK、量測資料時一併填入。
 3. `qcsope data check {name}`：檢查格式、單位，並列出仍缺少的真實資料。
 4. `qcsope data use {name}`：一次切換。`qcsope data use standin` 可切回替代資料。
+5. 接上儀器：由 `templates/` 複製 `lab.yaml.txt`、`safety.yaml.txt`，填入位址、通道與安全範圍，再執行
+   `qcsope lab check --device <裝置>`；`qcsope calibrate --device <裝置> --dry-run` 先列出所有寫入。
+6. 建立數位分身：`qcsope calibrate --device <裝置> --save-data <資料夾>`，再執行
+   `qcsope twin fit --device <裝置> --data <資料夾> --out {name}/twins/chip_0001`，並在 `datapack.yaml` 填 `twin:`。
 
 [EN] This folder holds all real data of a machine; no QCSOPE code or QHDL file changes. Keep NDA data local:
 `datapacks/` is git-ignored.
@@ -270,6 +329,12 @@ _README = """\
 2. Name the part of each component type under `bindings` in `datapack.yaml`; add the PDK and measurements.
 3. `qcsope data check {name}` checks formats and units and lists the real data still missing.
 4. `qcsope data use {name}` switches everything at once; `qcsope data use standin` switches back.
+5. Instruments: copy `lab.yaml.txt` and `safety.yaml.txt` from `templates/`, fill in addresses, channels and
+   safe ranges, then run `qcsope lab check --device <device>`; `qcsope calibrate --device <device> --dry-run`
+   lists every write first.
+6. Digital twin: `qcsope calibrate --device <device> --save-data <folder>`, then
+   `qcsope twin fit --device <device> --data <folder> --out {name}/twins/chip_0001`, and set `twin:` in
+   `datapack.yaml`.
 """
 
 
@@ -299,4 +364,7 @@ def init_pack(name: str, base: str | Path) -> Path:
         )
     demo = Path(__file__).parent / "datapacks" / "standin" / "pdk" / "demo_sin.pdk.yaml"
     (root / "templates" / "foundry.pdk.yaml.txt").write_text(demo.read_text("utf-8"), encoding="utf-8")
+    (root / "templates" / "lab.yaml.txt").write_text(_LAB_TEMPLATE, encoding="utf-8")
+    safety = demo.parents[1] / "safety.yaml"
+    (root / "templates" / "safety.yaml.txt").write_text(safety.read_text("utf-8"), encoding="utf-8")
     return root

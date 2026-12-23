@@ -18,6 +18,9 @@ the full contract.
 - [`qcsope.compiler`](#qcsopecompiler)
 - [`qcsope.hardware`](#qcsopehardware)
 - [`qcsope.integration`](#qcsopeintegration)
+- [`qcsope.integration.dataset`](#qcsopeintegrationdataset)
+- [`qcsope.integration.drivers`](#qcsopeintegrationdrivers)
+- [`qcsope.integration.twin`](#qcsopeintegrationtwin)
 - [`qcsope.physics`](#qcsopephysics)
 - [`qcsope.engines`](#qcsopeengines)
 - [`qcsope.channels`](#qcsopechannels)
@@ -278,6 +281,8 @@ Real-hardware integration layer (spec §12.6, CP17-CP19).
 - `qcsope.integration.bom` — 物料清單（BOM）匯出（spec §12.6.2 規則 4、``qcsope bom``）/ bill-of-materials export.
 - `qcsope.integration.catalog` — 零件目錄（spec §12.6.2）：讀取 ``*.part.yaml``、依條件搜尋、把 ``binding`` 解析成 QHDL 欄位值。
 - `qcsope.integration.datapack` — 資料包：把「替代資料」一次換成「真實資料」的開關（spec §12.6）。
+- `qcsope.integration.dataset` — 量測資料集（spec §12.6.5）：校正掃描、暗計數與元件量測，存成一個資料夾。
+- `qcsope.integration.drivers` — 真實儀器驅動（spec §12.6.4，CP18）/ real instrument drivers (spec §12.6.4, CP18).
 - `qcsope.integration.importers` — 內建的零件匯入器（entry point ``qcsope.part_importers``，spec §12.6.2 規則 3）：CSV 與 JSON。
 - `qcsope.integration.layout_io` — 晶片版圖的 GDS 匯出、匯入與一致性檢查（spec §12.6.3）。需要選配套件 ``gdstk``。
 - `qcsope.integration.mechanical` — 零件的機械外型：尺寸、安裝方式、接點與 CAD 模型（spec §12.6）。
@@ -285,6 +290,66 @@ Real-hardware integration layer (spec §12.6, CP17-CP19).
 - `qcsope.integration.profiles` — 能力描述（capability profile）的載入、檢查與版本遷移（spec §12.6.1）。
 - `qcsope.integration.readiness` — 資料包的檢查、待補清單與範本（``qcsope data check``、``qcsope data init``）。
 - `qcsope.integration.suggest` — 零件替換建議（spec §12.6.2 ``suggest_parts``）：以 §17 的敏感度預測換零件後的效果。
+- `qcsope.integration.twin` — 由量測資料建立數位分身（spec §12.6.5）/ a digital twin from measurement data (spec §12.6.5).
+
+## `qcsope.integration.dataset`
+
+量測資料集（spec §12.6.5）：校正掃描、暗計數與元件量測，存成一個資料夾。
+
+Measurement datasets (spec §12.6.5): calibration scans, dark counts and component metrology in one folder.
+
+| 名稱 / name | 種類 / kind | 摘要 / summary |
+|---|---|---|
+| `DATASET_SCHEMA` | constant | `str` |
+| `DarkCounts(routine: 'str', target: 'str', duration_s: 'float', counts: 'Mapping[str, int]') -> None` | class | 光源關閉時的計數 / counts with the sources off. |
+| `MeasurementDataset(…)` | class | 一份量測資料 / one measurement dataset. |
+| `Metrology(…)` | class | 一個元件量測值 / one component measurement. |
+| `Recorder(drivers: 'DriverSet') -> 'None'` | class | 把校正流程量到的每一點錄成資料集 / records every point the calibration routines measure. |
+| `Scan(…)` | class | 一次掃描 / one scan. |
+
+## `qcsope.integration.drivers`
+
+真實儀器驅動（spec §12.6.4，CP18）/ real instrument drivers (spec §12.6.4, CP18).
+
+| 名稱 / name | 種類 / kind | 摘要 / summary |
+|---|---|---|
+| `DRIVER_API` | constant | `str` |
+| `DriverPlugin()` | class | 一種儀器的驅動 / the driver of one kind of instrument. |
+| `LabConnection(…)` | class | 已開啟的實驗室；離開 ``with`` 時關閉連線 / an open lab; connections close when leaving ``with``. |
+| `Limit(lo: 'float', hi: 'float', source: 'str') -> None` | class | 允許範圍（SI）與來源 / the allowed range (SI) and where it comes from. |
+| `SafetyLimits(limits: 'Mapping[str, Limit]') -> 'None'` | class | 每個可寫入欄位的限制 / the limit of every writable field. |
+| `Simulator()` | class | 儀器端的協定模擬器 / the instrument side of a protocol. |
+| `Transport()` | class | 送出與接收位元組 / sends and receives bytes. |
+| `check_plugin(plugin: 'DriverPlugin') -> 'list[str]'` | function | 檢查一個外掛；回傳問題清單，空清單表示通過 / check one plug-in; an empty list means it passes. |
+| `driver_plugins() -> 'dict[str, EntryPoint]'` | function | 已安裝的驅動（名稱 → entry point，不載入）/ installed drivers (name → entry point, not loaded). |
+| `find_plugin(name: 'str \| None' = None, part: 'str \| None' = None) -> 'DriverPlugin'` | function | 依名稱或零件找驅動；依零件時必須恰好一個符合 / find a driver by name or part (exactly one match). |
+| `open_lab(…)` | function | 開啟裝置的實驗室；資料包決定是模擬器還是真實儀器 / open a device's lab; the data pack decides whether it is made of simulators or real instruments. |
+| `open_transport(address: 'str', timeout_s: 'float' = 5.0) -> 'Transport'` | function | 開啟真實儀器的連線（``sim://`` 由 :func:`~qcsope.integration.drivers.lab.open_lab` 處理）。 Open a connection to a real instrument (``sim://`` is handled by ``open_lab``). |
+
+子模組 / submodules:
+
+- `qcsope.integration.drivers.conformance` — 驅動外掛的符合性測試：不需要硬體 / conformance checks of driver plug-ins, without hardware.
+- `qcsope.integration.drivers.guard` — 受保護的驅動：每次寫入先檢查安全限制，再記錄儀器回報的狀態（spec §12.6.4 規則 3、4）。
+- `qcsope.integration.drivers.lab` — 由實驗室檔開啟一組儀器（spec §12.6.4）/ open a set of instruments from a lab file (spec §12.6.4).
+- `qcsope.integration.drivers.memory` — 只記住寫入值的實驗室：驅動符合性測試的儀器端 / a lab that only remembers what was written: the instrument side of the driver conformance tests.
+- `qcsope.integration.drivers.plugin` — 驅動外掛（spec §12.6.4）/ driver plug-ins (spec §12.6.4).
+- `qcsope.integration.drivers.reference` — 參考驅動：以 SCPI 風格的文字協定控制六類儀器（spec §12.6.4，AC-18.2）。
+- `qcsope.integration.drivers.safety` — 寫入前的安全限制（spec §12.6.4 規則 3）/ safety limits checked before every write (spec §12.6.4 rule 3).
+- `qcsope.integration.drivers.transport` — 儀器連線（spec §12.6.4）/ instrument connections (spec §12.6.4).
+
+## `qcsope.integration.twin`
+
+由量測資料建立數位分身（spec §12.6.5）/ a digital twin from measurement data (spec §12.6.5).
+
+:class:`TwinBuilder` 以 §12.5 的校正流程分析資料集（與在儀器上校正是同一份程式），結果寫成： :class:`TwinBuilder` analyses a dataset with the §12.5 calibration routines, the same code that calibrates on instruments, and writes:
+
+| 名稱 / name | 種類 / kind | 摘要 / summary |
+|---|---|---|
+| `DISCREPANCY_THRESHOLD` | constant | `float` |
+| `Estimate(…)` | class | 一個擬合參數 / one fitted parameter. |
+| `FitReport(…)` | class | 擬合報告 / the fit report. |
+| `TwinBuilder(threshold: 'float' = 0.03, check_points: 'int' = 16) -> 'None'` | class | 由資料集擬合分身 / fits a twin to a dataset. |
+| `write_twin(…)` | function | 寫出資料包可用的分身資料夾 / write a twin folder a data pack can use. |
 
 ## `qcsope.physics`
 
