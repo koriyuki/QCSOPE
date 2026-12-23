@@ -1,0 +1,14 @@
+# 替代零件：不是任何廠商的產品，數值為公開文獻的量級。換上真實資料時由你的資料包取代。
+# Stand-in part: not a product of any vendor; values are literature orders of magnitude. Your data pack
+# replaces it once real data is available.
+part_schema: "1.0"
+manufacturer: QCSOPE-StandIn
+part_number: FIBER-COUPLER
+origin: stand_in
+description: "光纖耦合器（準直器） / fibre collimator / coupler"
+datasheet: {revision: "0", date: "2026-12-23", url: "", sha256: ""}   # typical aspheric collimator
+lifecycle: active
+profile: fiber_coupler/1.0
+specs:
+  mode_overlap_efficiency: {typ: 0.85, min: 0.75, max: 0.92}
+interfaces: {optical: fc_apc}

@@ -2,6 +2,7 @@
 # Calibration results for chip_0042 on 2027-03-01 (calibration layer).
 layer: calibration
 applies_to: {design_hash: "sha256:404424963dbcd05ee4a1a9979f0bd928a42b6c12b23cf37f5f02ad27311e4807", instance_id: chip_0042}
+attestation: {origin: example}   # 示意值；使用真實資料包時略過 / illustrative; skipped with a real data pack
 entries:
   wg_003.loss: {value: 0.52, unit: dB/cm, uncertainty: 0.02, calibrated_at: "2027-03-01T09:00:00Z", routine: cutback}
   mzi_q0.internal_phase:

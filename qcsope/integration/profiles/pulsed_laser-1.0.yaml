@@ -1,0 +1,18 @@
+# 能力描述（spec §12.6.1）：一個真實的 pulsed_laser 零件必須提供的規格。
+# Capability profile (spec §12.6.1): what a real pulsed_laser part must specify.
+profile: pulsed_laser/1.0
+component_type: pulsed_laser
+required:
+  wavelength: {dimension: m}
+  repetition_rate: {dimension: Hz}
+  pulse_fwhm: {dimension: s}
+  average_power: {dimension: W}
+optional:
+  power_rms_fraction: {dimension: dimensionless}
+  max_average_power: {dimension: W}   # 只供比對與選型 / informative only
+maps_to:
+  wavelength: design.wavelength
+  repetition_rate: design.repetition_rate
+  pulse_fwhm: design.pulse_fwhm
+  average_power: design.average_power
+  power_rms_fraction: design.power_rms_fraction

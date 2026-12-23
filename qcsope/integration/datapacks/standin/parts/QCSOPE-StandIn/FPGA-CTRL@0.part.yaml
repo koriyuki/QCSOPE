@@ -1,0 +1,16 @@
+# 替代零件：不是任何廠商的產品，數值為公開文獻的量級。換上真實資料時由你的資料包取代。
+# Stand-in part: not a product of any vendor; values are literature orders of magnitude. Your data pack
+# replaces it once real data is available.
+part_schema: "1.0"
+manufacturer: QCSOPE-StandIn
+part_number: FPGA-CTRL
+origin: stand_in
+description: "FPGA 時序控制器 / FPGA timing controller"
+datasheet: {revision: "0", date: "2026-12-23", url: "", sha256: ""}   # typical UltraScale+ class board
+lifecycle: active
+profile: fpga_controller/1.0
+specs:
+  clock_frequency: {typ: 500, unit: MHz}
+  io_latency: {typ: 20, max: 40, unit: ns}
+  dac_latency: {typ: 20, max: 40, unit: ns}
+interfaces: {electrical: sma, control: {driver: standin.fpga, protocol: tcp}}

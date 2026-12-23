@@ -1,0 +1,11 @@
+# 能力描述（spec §12.6.1）：一個真實的 mzi 零件必須提供的規格。
+# Capability profile (spec §12.6.1): what a real mzi part must specify.
+profile: mzi/1.0
+component_type: mzi
+required:
+  arm_length: {dimension: m}
+optional:
+  platform: {dimension: enum, choices: [sin_on_insulator, soi, tfln, silica]}
+maps_to:
+  arm_length: design.arm_length
+  platform: design.platform

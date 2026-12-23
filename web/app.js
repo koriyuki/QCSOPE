@@ -170,10 +170,47 @@ function setupBanner(st) {
   el.hidden = msgs.length === 0;
 }
 
+// 資料包：一鍵切換替代資料與真實資料 / data packs: one-click switch between stand-in and real data
+function showPacks(doc) {
+  if (!doc) return;
+  const sel = $("#pack-select");
+  const label = (p) => p.error ? "檔案有錯 invalid" : p.origin === "real" ? "真實 real" : "替代 stand-in";
+  sel.innerHTML = doc.packs.map((p) => `<option value="${esc(p.name)}"${p.error ? " disabled" : ""}>${esc(p.name)} · ${label(p)}</option>`).join("");
+  sel.value = doc.active;
+  sel.title = doc.packs.filter((p) => p.error).map((p) => `${p.name}: ${p.error}`).join("\n");
+  const act = doc.packs.find((p) => p.name === doc.active);
+  const badge = $("#pack-badge");
+  const real = act && act.origin === "real";
+  badge.textContent = real ? `真實資料 ${doc.n_real}/${doc.readiness.length}` : "替代資料 stand-in";
+  badge.className = `layer ${real ? "layer-calibration" : "layer-experiment"}`;
+  badge.title = doc.readiness.map((r) => `${{ real: "✓", stand_in: "△", missing: "✗" }[r.status]} ${r.title_zh}`).join("\n");
+  sel.dataset.active = doc.active;
+}
+
+async function switchPack() {
+  const sel = $("#pack-select");
+  const res = await fetch("/api/datapacks", { method: "POST", headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ use: sel.value }) });
+  const doc = await res.json();
+  if (!res.ok) {
+    sel.value = sel.dataset.active;
+    throw new Error(doc.detail);
+  }
+  showPacks(doc);
+  const devices = await getJSON("/api/devices");
+  DEVICES.clear();
+  (devices || []).forEach((d) => DEVICES.set(d.hash, d));
+}
+
 async function init() {
-  const [runs, devices, st] = await Promise.all([
+  const [runs, devices, st, packs] = await Promise.all([
     getJSON("/api/runs"), getJSON("/api/devices"), getJSON("/api/status").catch(() => null),
+    getJSON("/api/datapacks").catch(() => null),
   ]);
+  showPacks(packs);
+  // 切換後重畫目前頁面 / redraw the current page after a switch
+  $("#pack-select").addEventListener("change", () => { showing = showing.then(switchPack).then(show)
+    .catch((e) => { $("#status").textContent = `錯誤 / error: ${e.message}`; console.error(e); }); });
   setupBanner(st);
   (runs || []).forEach((r) => RUNS.set(r.id, r));
   (devices || []).forEach((d) => DEVICES.set(d.hash, d));

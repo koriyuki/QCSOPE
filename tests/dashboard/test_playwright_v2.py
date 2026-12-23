@@ -282,3 +282,36 @@ def test_spec_env_012_b1_runs_carry_the_label(server: str, browser: Any, page_na
     assert not page.locator("#platform-label").is_visible()
     assert errors == []
     page.close()
+
+
+# ----------------------------------------------------------------------------------- data packs (CP17)
+def test_ac_17_header_switches_the_data_pack(
+    browser: Any, server: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """標題列的選單一次切換資料包；徽章說明是替代或真實資料 / the header menu switches the data pack and the
+    badge says whether the data is stand-in or real."""
+    from pack_helpers import SNSPD_SPECS, part_doc, use_packs, write_pack
+
+    write_pack(
+        tmp_path,
+        "my_lab",
+        {"det": part_doc("snspd", "DET-1", SNSPD_SPECS)},
+        entry={"bindings": {"type:snspd": {"part": "TestVendor:DET-1@A"}}},
+    )
+    use_packs(tmp_path, monkeypatch)
+    page, errors = _open(browser, f"{server}/?run=device-p2#twin", "twin")
+    assert "stand-in" in page.locator("#pack-badge").inner_text()
+    page.select_option("#pack-select", "my_lab")
+    page.wait_for_function(
+        "document.querySelector('#pack-badge').textContent.includes('真實')"
+        " && document.body.dataset.ready === 'twin'",
+        timeout=READY,
+    )
+    page.wait_for_function(
+        "document.querySelector('#twin-bindings').textContent.includes('DET-1')", timeout=READY
+    )
+    assert "目前資料包" in page.locator("#twin-warnings").inner_text()
+    page.select_option("#pack-select", "standin")
+    page.wait_for_function("document.querySelector('#pack-badge').textContent.includes('stand-in')")
+    assert errors == []
+    page.close()

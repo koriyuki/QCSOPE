@@ -3,6 +3,7 @@
 layer: instance
 instance_id: chip_0043
 applies_to: {design_hash: "sha256:404424963dbcd05ee4a1a9979f0bd928a42b6c12b23cf37f5f02ad27311e4807"}
+attestation: {origin: example}   # 示意值；使用真實資料包時略過 / illustrative; skipped with a real data pack
 entries:
   wg_003.measured_length: {value: 9.991, unit: mm, uncertainty: 0.001}
   wg_003.measured_width: {value: 695, unit: nm, uncertainty: 3}

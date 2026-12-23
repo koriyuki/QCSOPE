@@ -1,0 +1,16 @@
+# 替代零件：不是任何廠商的產品，數值為公開文獻的量級。換上真實資料時由你的資料包取代。
+# Stand-in part: not a product of any vendor; values are literature orders of magnitude. Your data pack
+# replaces it once real data is available.
+part_schema: "1.0"
+manufacturer: QCSOPE-StandIn
+part_number: HWP-QUARTZ
+origin: stand_in
+description: "零階石英半波片 / zero-order quartz half wave plate"
+datasheet: {revision: "0", date: "2026-12-23", url: "", sha256: ""}   # Ghosh1999 birefringence; λ/(2Δn) or λ/(4Δn) at 810 nm
+lifecycle: active
+profile: half_wave_plate/1.0
+specs:
+  material: alpha_quartz
+  thickness: {typ: 45.57, min: 44.97, max: 46.17, unit: um}
+  design_wavelength: {typ: 810, unit: nm}
+interfaces: {optical: free_space}

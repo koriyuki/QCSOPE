@@ -15,6 +15,7 @@ import datetime as _dt
 import fnmatch
 import json
 from collections.abc import Mapping, MutableMapping
+from dataclasses import replace
 from importlib.resources import files
 from pathlib import Path
 from typing import Any
@@ -23,6 +24,7 @@ import jsonschema
 import yaml
 
 from qcsope.errors import QHDLUnitError
+from qcsope.hardware.binding import DATA_PACK_KEY, bound_field_refs, has_real_data, impose_fields
 from qcsope.hardware.diagnostics import DiagnosticList
 from qcsope.hardware.environment import check_environment
 from qcsope.hardware.fieldparse import parse_layer, parse_layer_into
@@ -40,6 +42,7 @@ __all__ = [
     "load_document",
     "merge_overlay_entries",
     "parse_document",
+    "schema_diagnostics",
     "set_dotted",
 ]
 
@@ -260,7 +263,7 @@ class ParsedDocument:
         self.architecture = ""
 
 
-def _schema_diagnostics(doc: Mapping[str, Any], source: str, diags: DiagnosticList) -> None:
+def schema_diagnostics(doc: Mapping[str, Any], source: str, diags: DiagnosticList) -> None:
     validator = jsonschema.Draft202012Validator(_schema())
     for err in sorted(validator.iter_errors(doc), key=lambda e: list(e.absolute_path)):
         where = "/".join(str(p) for p in err.absolute_path)
@@ -508,6 +511,44 @@ def _parse_connections(pd: ParsedDocument, raw_list: Any, source: str, diags: Di
                 )
 
 
+def _raw_field(node: Any, dotted: str) -> Any:
+    """讀取點路徑的原始值（扁平鍵優先）/ the raw value at a dotted path (flat keys first)."""
+    if not isinstance(node, Mapping):
+        return None
+    if dotted in node:
+        return node[dotted]
+    parts = dotted.split(".")
+    for i in range(len(parts) - 1, 0, -1):
+        key = ".".join(parts[:i])
+        if key in node:
+            return _raw_field(node[key], ".".join(parts[i:]))
+    return None
+
+
+def _label_bound_fields(pd: ParsedDocument, doc: Mapping[str, Any]) -> None:
+    """把仍等於資料表值的欄位標上零件來源（使用者 override 過的欄位維持原來源）/ mark fields that still
+    hold the datasheet value with the part they came from (overridden fields keep their own source)."""
+    refs = bound_field_refs(doc)
+    if not refs:
+        return
+    raw = {str(c.get("id")): c for c in doc.get("components") or [] if isinstance(c, Mapping)}
+    for (target, layer, name), (value, ref) in refs.items():
+        comp, tmpl = pd.components.get(target), pd.templates.get(target)
+        if comp is not None:
+            fields = comp.values.get(layer, {})  # type: ignore[call-overload]
+            if name in fields and _raw_field(raw[target].get(layer), name) == value:
+                new = {**fields, name: replace(fields[name], source_ref=ref)}
+                values: dict[Layer, Mapping[str, FieldValue]] = {**comp.values, layer: new}  # type: ignore[dict-item]
+                pd.components[target] = replace(comp, values=values)
+        elif (
+            tmpl is not None
+            and name in tmpl.values
+            and _raw_field((doc.get("templates") or {}).get(target), name) == value
+        ):
+            tv = {**tmpl.values, name: replace(tmpl.values[name], source_ref=ref)}
+            pd.templates[target] = replace(tmpl, values=tv)
+
+
 def check_calibration_staleness(
     values: Mapping[str, FieldValue],
     validity_s: float,
@@ -558,10 +599,12 @@ def parse_document(
             )
         elif isinstance(presets[preset], Mapping):
             apply_overrides(doc, presets[preset], f"{source}:presets[{preset}]", diags)
+            # 資料表的值優先於 preset 的文獻值（spec §12.6）/ datasheet values beat the preset's
+            impose_fields(doc)
     if overrides:
         apply_overrides(doc, overrides, f"{source}:overrides", diags)
     pd.raw = copy.deepcopy(doc)
-    _schema_diagnostics(doc, source, diags)
+    schema_diagnostics(doc, source, diags)
     if diags.errors:
         return pd
     device = doc.get("device") or {}
@@ -601,6 +644,11 @@ def parse_document(
                     str(p),
                 )
                 continue
+            if ov.origin == "example" and has_real_data(doc):
+                # 示意的「量測值」不可蓋過真實資料表 / made-up "measurements" must not hide real datasheets
+                note = f"{rel}: 略過示意 overlay / example overlay skipped"
+                pd.raw[DATA_PACK_KEY].setdefault("warnings", []).append(note)
+                continue
             pd.overlays[layer].append(ov)
 
     # 元件與 template / components and templates
@@ -628,6 +676,8 @@ def parse_document(
             pd.templates[tmpl.id] = tmpl
     _check_refs(pd, diags)
     _parse_connections(pd, doc.get("connections"), source, diags)
+
+    _label_bound_fields(pd, doc)
 
     # fabrication overlays 併入元件 / merge fabrication overlays into components
     for ov in pd.overlays["fabrication"]:

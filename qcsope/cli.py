@@ -21,6 +21,8 @@ Command-line interface ``qcsope`` (spec §19.3).
 * ``qcsope dashboard [--port 8765] [--runs runs/] [--devices devices/] [--demo]``：啟動本機儀表板（http://127.0.0.1:8765）。
   Start the local dashboard (needs the ``dashboard`` extra).
 * ``qcsope bench``：效能預算 / performance budgets (§24.6).
+* ``qcsope data|parts|bom|suggest|layout``：真實硬體資料（資料包切換、零件、BOM、版圖），見
+  :mod:`qcsope.cli_hardware` / real-hardware data (data packs, parts, BOM, layout).
 
 電路檔 / circuit files: ``.qasm`` 以 ``qs.from_qasm3`` 讀取（spec §19.2）；``.py`` 執行後取模組層級的
 ``QuantumCircuit``（名為 ``circuit`` 或 ``qc`` 者優先，否則須恰好一個）。``.qasm`` is read with
@@ -40,6 +42,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from qcsope import __version__
+from qcsope.cli_hardware import add_parsers
 from qcsope.errors import QCSOPEError
 from qcsope.jsontypes import as_int
 
@@ -445,6 +448,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         "limit; workloads with longer budgets run the share that fits and are reported as extrapolations",
     )
     p_bench.set_defaults(func=_cmd_bench)
+    add_parsers(sub)
     args = parser.parse_args(argv)
     if "func" not in args:
         parser.print_help()

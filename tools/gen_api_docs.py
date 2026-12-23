@@ -25,6 +25,7 @@ PACKAGES = (
     "qcsope.backends",
     "qcsope.compiler",
     "qcsope.hardware",
+    "qcsope.integration",
     "qcsope.physics",
     "qcsope.engines",
     "qcsope.channels",

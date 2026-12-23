@@ -1,0 +1,16 @@
+# 替代零件：不是任何廠商的產品，數值為公開文獻的量級。換上真實資料時由你的資料包取代。
+# Stand-in part: not a product of any vendor; values are literature orders of magnitude. Your data pack
+# replaces it once real data is available.
+part_schema: "1.0"
+manufacturer: QCSOPE-StandIn
+part_number: PBS-CUBE
+origin: stand_in
+description: "偏振分光稜鏡 / polarizing beam-splitter cube"
+datasheet: {revision: "0", date: "2026-12-23", url: "", sha256: ""}   # typical catalogue cube
+lifecycle: active
+profile: polarizing_beam_splitter/1.0
+specs:
+  extinction_ratio_t: {typ: 30, min: 30, unit: dB}
+  extinction_ratio_r: {typ: 20, min: 13, unit: dB}
+  insertion_loss: {typ: 0.1, max: 0.2, unit: dB, conditions: {wavelength: {value: 810, unit: nm}}}
+interfaces: {optical: free_space}

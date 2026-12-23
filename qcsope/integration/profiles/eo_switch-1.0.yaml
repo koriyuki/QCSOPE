@@ -1,0 +1,16 @@
+# 能力描述（spec §12.6.1）：一個真實的 eo_switch 零件必須提供的規格。
+# Capability profile (spec §12.6.1): what a real eo_switch part must specify.
+profile: eo_switch/1.0
+component_type: eo_switch
+required:
+  insertion_loss: {dimension: dB, conditions: [wavelength]}
+  extinction_ratio: {dimension: dB, conditions: [wavelength]}
+  switching_time: {dimension: s}
+optional:
+  v_pi: {dimension: V}
+  max_voltage: {dimension: V}   # 只供比對與選型 / informative only
+maps_to:
+  insertion_loss: design.insertion_loss
+  extinction_ratio: design.extinction_ratio
+  switching_time: design.switching_time
+  v_pi: design.v_pi

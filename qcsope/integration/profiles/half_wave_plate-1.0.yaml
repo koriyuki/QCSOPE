@@ -1,0 +1,15 @@
+# 能力描述（spec §12.6.1）：一個真實的 half_wave_plate 零件必須提供的規格。
+# Capability profile (spec §12.6.1): what a real half_wave_plate part must specify.
+profile: half_wave_plate/1.0
+component_type: half_wave_plate
+required:
+  material: {dimension: enum, choices: [alpha_quartz, calcite, polymer]}
+  thickness: {dimension: m}
+  design_wavelength: {dimension: m}
+optional:
+  birefringence: {dimension: dimensionless}
+maps_to:
+  material: design.material
+  thickness: design.thickness
+  design_wavelength: design.design_wavelength
+  birefringence: design.birefringence

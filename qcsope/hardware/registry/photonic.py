@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import math
 from collections.abc import Mapping
+from dataclasses import replace
 from typing import Literal
 
 from qcsope.hardware.registry.fields import (
@@ -858,4 +859,19 @@ _SPECS: list[ComponentSpec] = [
     ),
 ]
 
-PHOTONIC_SPECS: Mapping[str, ComponentSpec] = {s.type_name: s for s in _SPECS}
+
+def _with_spread(spec: ComponentSpec) -> ComponentSpec:
+    """為每個沒有製程欄位的數值 design 欄位補上同名的絕對值分布，讓零件資料表的 min／typ／max 可以寫成
+    fabrication 分布（spec §12.6.2 規則 1）。
+    Give every numeric design field without a fabrication field an absolute distribution of the same
+    name, so a datasheet's min / typ / max can become a fabrication distribution (spec §12.6.2 rule 1)."""
+    covered = {f.param or name for name, f in spec.fabrication_fields.items()}
+    extra = {
+        name: absd(f.dimension, f.param, f.physical)
+        for name, f in spec.design_fields.items()
+        if f.kind in ("quantity", "dimensionless") and (f.param or name) not in covered
+    }
+    return replace(spec, fabrication_fields={**spec.fabrication_fields, **extra})
+
+
+PHOTONIC_SPECS: Mapping[str, ComponentSpec] = {s.type_name: _with_spread(s) for s in _SPECS}

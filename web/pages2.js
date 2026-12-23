@@ -381,7 +381,11 @@ async function bindShot(run, nShots) {
 export async function renderTwin(run) {
   const man = await manifestOf(run);
   const hash = man && man.device_hash;
-  const tw = hash && DEVICES.has(hash) ? await getJSON(`/api/devices/${hash}/twin`) : null;
+  // 切換資料包後雜湊會變：改用同一個裝置的目前版本並說明 / switching the data pack changes the hash:
+  // show the same device under the current pack, and say so
+  const same = [...DEVICES.values()].find((d) => man && d.id === man.device_id);
+  const use = hash && DEVICES.has(hash) ? hash : same && same.hash;
+  const tw = use ? await getJSON(`/api/devices/${use}/twin`) : null;
   const level = (man && man.twin_level) || (tw && tw.twin_level) || "—";
   cards("#twin-summary", [
     ["twin_level", level],
@@ -390,6 +394,8 @@ export async function renderTwin(run) {
     ["校正來源 calibration sources", man && man.calibration_sources ? String(man.calibration_sources.length) : "—"],
   ]);
   const warn = [];
+  if (tw && use !== hash) warn.push("⚠ 此 run 用的是另一份裝置資料；下表是目前資料包的內容 / this run used other device data; the tables show the active data pack");
+  for (const w of (tw && tw.bom_warnings) || []) warn.push(`⚠ ${w}`);
   if (level === "V3-mock") warn.push("⚠ MockLab 的假裝 V3，不是真實機器的孿生 / MockLab's pretend V3, not a twin of a real machine");
   for (const w of (tw && tw.staleness_warnings) || []) warn.push(`⚠ ${w.code} ${w.message_zh} / ${w.message_en}`);
   $("#twin-warnings").innerHTML = warn.map((w) => `<p class="warning">${esc(w)}</p>`).join("")
@@ -401,8 +407,10 @@ export async function renderTwin(run) {
   }
   table("twin-history", ["檔案 source", "實體 instance", "項目 entries", "校正時間 calibrated at", "已套用 applied"],
     tw.calibration_history.map((h) => [h.source, h.instance ?? "—", h.entries, h.calibrated_at.join(", ") || "—", h.applied ? "✓" : "—"]));
-  table("twin-bom", ["型別 type", "零件 part", "數量 count"], tw.bom.map((b) => [b.type, b.part, b.count]));
-  table("twin-bindings", ["元件 component", "型別 type", "零件 part"],
-    tw.bindings.map((b) => [b.id, b.type, b.part || "未綁定 unbound（CP17）"]));
+  const origin = { real: "真實資料 real", stand_in: "替代資料 stand-in", unbound: "文獻值 literature" };
+  table("twin-bom", ["型別 type", "廠商 maker", "料號 part no.", "版本 rev", "狀態 lifecycle", "資料來源 data", "數量 count"],
+    tw.bom.map((b) => [b.component_type, b.manufacturer || "—", b.part_number || "—", b.revision || "—", b.lifecycle || "—", origin[b.origin] || b.origin, b.quantity]));
+  table("twin-bindings", ["元件 component", "型別 type", "零件 part", "資料來源 data"],
+    tw.bindings.map((b) => [b.id, b.type, b.part || "未綁定 unbound", origin[b.origin || "unbound"]]));
 }
 

@@ -1,0 +1,14 @@
+# 替代零件：不是任何廠商的產品，數值為公開文獻的量級。換上真實資料時由你的資料包取代。
+# Stand-in part: not a product of any vendor; values are literature orders of magnitude. Your data pack
+# replaces it once real data is available.
+part_schema: "1.0"
+manufacturer: QCSOPE-StandIn
+part_number: CRYO-1K5
+origin: stand_in
+description: "1.5 K 閉循環冷凍機 / 1.5 K closed-cycle cryostat"
+datasheet: {revision: "0", date: "2026-12-23", url: "", sha256: ""}   # catalogue ranges in the vendor survey
+lifecycle: active
+profile: cryostat_stage/1.0
+specs:
+  epsilon: {typ: 1.5, max: 2.5, unit: K}
+interfaces: {control: {protocol: scpi}}

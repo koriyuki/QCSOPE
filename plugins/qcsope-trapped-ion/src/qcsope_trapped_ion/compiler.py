@@ -247,12 +247,18 @@ class TrappedIonPathGenerator(ArchitecturePathGenerator):
             return
         i, j = op.qubits
         pair = (ctx.qids[i], ctx.qids[j])
-        for sign in (1, -1):
+        # 已知模型中兩側的不保真度只差約 1e-8（最佳化器的捨入）。先捨入到 1e-6，平手時以固定的 1e-9 偏好紅側
+        # （與載波脈衝的光頻移同時存在時，Bell 同位較高）；否則選哪一側取決於 CPU 的浮點捨入。
+        # The two sides tie in the known model to ~1e-8 (optimizer round-off). Round to 1e-6 and break the
+        # tie with a fixed 1e-9 preference for the red side (with the carrier pulses' light shift its Bell
+        # parity is higher); otherwise the chosen side would depend on the CPU's floating-point rounding.
+        for sign in (-1, 1):
             key = ("ms", ctx.device_hash, pair, sign)
             if key not in _CACHE:
                 _CACHE[key] = calibrate_ms(system, pair, ctx.settings, detuning_sign=sign)
             cal: MSCalibration = _CACHE[key]
-            cost = CostVector.of(cal.infidelity, 0.0, 0.0, 0.0, cal.duration_s, {"ms_gates": 1}, False)
+            infidelity = round(float(cal.infidelity), 6) + (1e-9 if sign > 0 else 0.0)
+            cost = CostVector.of(infidelity, 0.0, 0.0, 0.0, cal.duration_s, {"ms_gates": 1}, False)
             side = "blue" if sign > 0 else "red"
             yield CandidatePath(
                 f"ms_{side}:{pair[0]}-{pair[1]}", op.index, ("ms_gate",), (*pair, system.laser), (), cost, cal

@@ -22,6 +22,7 @@ from qcsope.analysis.noise_budget import (
     probability_metric,
     sensitivity_parameters,
 )
+from qcsope.analysis.part_sensitivity import device_sensitivity
 from qcsope.analysis.qec_report import GroupScan, QECThresholdReport, qec_threshold_report
 from qcsope.analysis.tomography import (
     ProcessTomographyResult,
@@ -46,6 +47,7 @@ __all__ = [
     "applicable_groups",
     "compare_routes",
     "compare_sources",
+    "device_sensitivity",
     "excluded_groups",
     "fbqc_noise_budget",
     "fbqc_report",

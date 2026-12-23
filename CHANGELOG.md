@@ -5,6 +5,16 @@
 
 ## [Unreleased]
 
+### CP17 真實零件、PDK 與晶片版圖 · Real parts, PDK and chip layout
+
+- 新套件 `qcsope.integration`（spec §12.6）：23 個光子元件型別各有 capability profile（`snspd/1.0`…）與跨 major 遷移；`PartCatalog` 讀 `*.part.yaml`（CSV／JSON 由 `qcsope.part_importers` 外掛匯入），`spec_point` 為 typ／min／max／distribution，每個值的 `source_ref` 記錄零件版本與檔案 sha256 · part catalog with versioned capability profiles
+- **資料包（一鍵切換）**：一個資料夾放一台機器的全部外部資料（零件、PDK、量測、安全限制、參考資料），以 `qcsope data use <名稱>`、環境變數 `QCSOPE_DATAPACK` 或儀表板選單切換；程式與 QHDL 檔不用改。內建 `standin` 為替代資料，一律標示且不會使 `twin_level` 升到 V2；`qcsope data init／check／status` 建立範本、檢查並列出仍缺的真實資料；`QCSOPE_DATAPACK_STRICT=1` 或 `fallback: error` 時缺資料直接報錯 · one-step switch between stand-in and real data
+- `PDKAdapter`（`qcsope.pdks` 外掛）：層堆疊 → 材料、元件模型 → design、統計變異與製程角 → fabrication；`LayoutIO` 匯出／匯入 GDS，`check_layout_vs_qhdl` 比對元件、連線與尺寸，`check_design_rules` 檢查線寬、間隙與彎曲半徑（需要 `pip install qcsope[layout]`）· PDK adapters and GDS round trip
+- `qcsope bom`、`parts`、`suggest`、`layout`；`suggest_parts` 以 §17 的敏感度排序零件替換；run manifest 新增 `data_pack` · BOM export and part suggestions
+- 隨附的示意 overlay 標為 `attestation: {origin: example}`，使用真實資料包時略過，不會蓋過真實資料表 · example overlays never hide real datasheets
+- 修正：以 YAML anchor 共用區塊的元件，overrides／preset 改一個會連帶改變其他元件；現在各自獨立 · fixed: overriding one component changed all components sharing its YAML anchor
+- 修正：離子阱 MS 閘的紅／藍失諧在已知模型中平手（差 1e-8），選哪一側取決於 CPU 的捨入；改為固定的平手規則 · fixed: ion-trap path choice depended on floating-point rounding
+
 ### 工程缺失書 EDR-2026-001 修正 · Engineering deficiency fixes
 
 - SPEC-ENV-001：晶片與室溫漂移改為 OU 共享過程（σ = `residual_std`／`fluctuation_std`，τ = 新的 QHDL 鍵 `correlation_time`；未給時用 60 s／600 s 並記入 `EnvironmentModel.assumptions`）；振動改為同一光學桌所有自由空間／光纖元件共用的 1/f PSD 過程（`OneOverFProcess`：頻帶內對數均分的 OU 疊加，rms = `amplitude_rms`；`white` 以 OU 近似，`table` 報 PHYS-E001）；不再有每次抽樣獨立的高斯；每個過程可逐步推進，T1 以 `EnvironmentModel.stream` 讓相鄰軌跡相隔一個 shot（§7.16 規則 3），宣告 `independence_assumption` 時才用平穩抽樣 · shared OU drift and 1/f vibration

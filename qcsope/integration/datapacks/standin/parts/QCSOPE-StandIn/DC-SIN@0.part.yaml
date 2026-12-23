@@ -1,0 +1,14 @@
+# 替代零件：不是任何廠商的產品，數值為公開文獻的量級。換上真實資料時由你的資料包取代。
+# Stand-in part: not a product of any vendor; values are literature orders of magnitude. Your data pack
+# replaces it once real data is available.
+part_schema: "1.0"
+manufacturer: QCSOPE-StandIn
+part_number: DC-SIN
+origin: stand_in
+description: "SiN 方向耦合器（製程元件） / SiN directional coupler (process element)"
+datasheet: {revision: "0", date: "2026-12-23", url: "", sha256: ""}   # literature order of magnitude
+lifecycle: active
+profile: directional_coupler/1.0
+specs:
+  excess_loss: {typ: 0.02, max: 0.05, unit: dB}
+interfaces: {}

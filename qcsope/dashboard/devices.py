@@ -13,16 +13,22 @@ x = depth along the optical path, y = index within a depth, z = thermal zone (cr
 from __future__ import annotations
 
 import datetime as _dt
+import threading
 from collections import Counter, deque
 from collections.abc import Mapping
-from functools import cached_property
+from dataclasses import asdict
 from pathlib import Path
 from typing import Any
 
+from qcsope.errors import HardwareError
 from qcsope.hardware import Device, RealizedDevice, load_device
+from qcsope.hardware.binding import bound_parts, data_pack_summary
+from qcsope.integration import PartCatalog, active_pack, bom_lines, bom_warnings, open_pack
+from qcsope.integration.datapack import active_name, discover
+from qcsope.integration.readiness import readiness
 from qcsope.results import platform_label_for
 
-__all__ = ["DeviceNotFoundError", "DeviceStore", "device_layout", "device_twin"]
+__all__ = ["DeviceNotFoundError", "DeviceStore", "data_packs_doc", "device_layout", "device_twin"]
 
 _CRYO = {"qd_single_photon_source", "snspd", "cryostat_stage"}
 _ROOM = {
@@ -144,16 +150,21 @@ def device_twin(rd: RealizedDevice, now: _dt.datetime | None = None) -> dict[str
     """Twin 頁：等級、零件綁定、BOM、校正歷史與過期警告（spec §4.5、§20.2）。
     The Twin page: level, part bindings, BOM, calibration history and staleness warnings."""
     dev = rd.device
-    raw_by_id = {str(c.get("id")): c for c in dev.raw.get("components") or []}
+    records = bound_parts(dev.raw)
     bindings = []
-    bom: Counter[tuple[str, str]] = Counter()
     for cid in sorted(dev.components):
-        b = raw_by_id.get(cid, {}).get("binding")
-        part = None
-        if isinstance(b, Mapping):
-            part = str(b.get("part_number") or b.get("part") or b.get("model") or "") or None
-        bindings.append({"id": cid, "type": dev.components[cid].type, "binding": b, "part": part})
-        bom[(dev.components[cid].type, part or "—")] += 1
+        rec = records.get(cid)
+        bindings.append(
+            {
+                "id": cid,
+                "type": dev.components[cid].type,
+                "part": str(rec["part"]) if rec else None,
+                "origin": str(rec["origin"]) if rec else None,
+                "revision": str(rec.get("revision", "")) if rec else None,
+                "sha256": str(rec.get("sha256", "")) if rec else None,
+            }
+        )
+    lines = bom_lines(dev, active_pack().catalog if records else PartCatalog())
     history = []
     for ov in dev.calibration_overlays:
         stamps = sorted(
@@ -186,7 +197,9 @@ def device_twin(rd: RealizedDevice, now: _dt.datetime | None = None) -> dict[str
         "fabrication_overlays": [Path(o.source).name for o in dev.fabrication_overlays],
         "instance_overlays": [Path(o.source).name for o in dev.instance_overlays],
         "bindings": bindings,
-        "bom": [{"type": t, "part": p, "count": n} for (t, p), n in sorted(bom.items())],
+        "data_pack": data_pack_summary(dev.raw),
+        "bom": [asdict(ln) for ln in lines],
+        "bom_warnings": bom_warnings(lines),
         "calibration_history": history,
         "calibration_validity_s": dev.calibration_validity_s,
         "staleness_warnings": list(uniq.values()),
@@ -211,9 +224,24 @@ class DeviceStore:
         self.seed = int(seed)
         #: 載入失敗的檔案（檔名、錯誤）/ files that failed to load (name, error)
         self.errors: list[dict[str, str]] = []
+        self._loaded: tuple[str, dict[str, tuple[Device, RealizedDevice, str]]] | None = None
+        self._lock = threading.RLock()
 
-    @cached_property
+    @property
     def _devices(self) -> dict[str, tuple[Device, RealizedDevice, str]]:
+        """目前資料包下的裝置；切換資料包或改動其檔案後重新載入 / the devices under the active data pack,
+        reloaded once the pack is switched or its files change."""
+        try:
+            key = active_pack().sha256
+        except HardwareError as e:  # 資料包壞掉：每個裝置都會回報同一個錯誤 / every device reports it
+            key = str(e)
+        with self._lock:
+            if self._loaded is None or self._loaded[0] != key:
+                self.errors.clear()
+                self._loaded = (key, self._load())
+            return self._loaded[1]
+
+    def _load(self) -> dict[str, tuple[Device, RealizedDevice, str]]:
         out: dict[str, tuple[Device, RealizedDevice, str]] = {}
         if self.root is None or not self.root.is_dir():
             return out
@@ -272,3 +300,35 @@ class DeviceStore:
             if fname == want:
                 return rd
         raise DeviceNotFoundError(name)
+
+
+def data_packs_doc() -> dict[str, Any]:
+    """``GET /api/datapacks``：可用的資料包、目前使用的，以及哪些資料仍是替代或缺少。
+    The available data packs, the active one, and which data is still stand-in or missing."""
+    active, by = active_name()
+    packs: list[dict[str, Any]] = []
+    for name in sorted(discover()):
+        try:
+            p = open_pack(name)
+            packs.append(
+                {
+                    "name": name,
+                    "origin": p.origin,
+                    "description": p.description,
+                    "sha256": p.sha256,
+                    "error": None,
+                }
+            )
+        except HardwareError as e:
+            packs.append({"name": name, "origin": None, "description": "", "sha256": None, "error": str(e)})
+    items: list[dict[str, Any]] = []
+    if any(p["name"] == active and p["error"] is None for p in packs):
+        items = [it.to_json() for it in readiness(open_pack(active))]
+    return {
+        "schema": "qcsope.datapacks/0.1",
+        "active": active,
+        "decided_by": by,
+        "packs": packs,
+        "readiness": items,
+        "n_real": sum(it["status"] == "real" for it in items),
+    }

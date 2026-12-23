@@ -18,6 +18,9 @@ State-layer overlay files (spec §6.1, §6.3): ``*.fab.yaml``, ``*.instance.yaml
         - {heater: mzi_a.internal_phase, target: mzi_b.internal_phase,
            r_th: {value: 410, unit: K/W, uncertainty: 12}}
 
+    attestation:                             # 由量測資料擬合時（TwinBuilder 寫入）/ written by TwinBuilder
+      {origin: hardware, dataset_sha256: "…", routines: [cutback]}
+
 ``entries`` 的鍵為 ``<元件 id>.<欄位路徑>``，值與 QHDL 中該層的寫法相同。
 Entry keys are ``<component id>.<field path>``; values are written exactly as in that layer of a
 QHDL file.
@@ -47,7 +50,17 @@ __all__ = [
 
 OverlayLayer = Literal["fabrication", "instance", "calibration"]
 _OVERLAY_KEYS = frozenset(
-    {"qhdl_overlay", "layer", "applies_to", "instance_id", "lot", "entries", "description", "thermal"}
+    {
+        "qhdl_overlay",
+        "layer",
+        "applies_to",
+        "instance_id",
+        "lot",
+        "entries",
+        "description",
+        "thermal",
+        "attestation",
+    }
 )
 
 
@@ -67,7 +80,9 @@ class Overlay:
             ``RealBackend.calibrate`` 在 ``"hardware"`` / ``"simulation"`` / ``"mocklab"`` 實驗室上量得
             （spec §4.5：只有真實硬體的量測可聲稱 V3）/ where the data came from: an overlay file (no
             attestation of measurement), or a calibration run on hardware, a simulated lab or MockLab
-            (spec §4.5: only measurements of real hardware may claim V3).
+            (spec §4.5: only measurements of real hardware may claim V3). ``"example"`` 是隨附的示意值，
+            使用真實資料包時略過 / ``"example"`` marks shipped illustrative values, left out when a real
+            data pack is in use.
     """
 
     layer: OverlayLayer
@@ -135,7 +150,31 @@ def overlay_from_mapping(doc: Any, source: str, diags: DiagnosticList) -> Overla
         lot=str(doc["lot"]) if doc.get("lot") is not None else None,
         source=source,
         extra={"thermal": doc["thermal"]} if doc.get("thermal") is not None else {},
+        origin=_attested_origin(doc.get("attestation"), source, diags),
     )
+
+
+def _attested_origin(att: Any, source: str, diags: DiagnosticList) -> str:
+    """``attestation`` 說明 overlay 由哪一份量測資料擬合而得；沒有時為 ``"file"``（最多 V2）。
+    ``attestation`` names the measurement dataset the overlay was fitted to; without it the origin is
+    ``"file"`` (at most V2)."""
+    if att is None:
+        return "file"
+    if isinstance(att, Mapping) and att.get("origin") == "example":
+        return (
+            "example"  # 隨附的示意值，不是任何晶片的量測 / shipped illustrative values, measured on no chip
+        )
+    sha = att.get("dataset_sha256") if isinstance(att, Mapping) else None
+    origin = att.get("origin") if isinstance(att, Mapping) else None
+    if origin not in ("hardware", "simulation", "mocklab") or not (isinstance(sha, str) and len(sha) == 64):
+        diags.add(
+            "QHDL-E011",
+            "attestation 需要 origin（hardware／simulation／mocklab）與 dataset_sha256（64 位十六進位）",
+            "attestation needs origin (hardware / simulation / mocklab) and dataset_sha256 (64 hex digits)",
+            source,
+        )
+        return "file"
+    return str(origin)
 
 
 def load_overlay(path: str | Path) -> Overlay:

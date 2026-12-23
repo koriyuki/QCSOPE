@@ -1,0 +1,12 @@
+# 能力描述（spec §12.6.1）：一個真實的 cryostat_stage 零件必須提供的規格。
+# Capability profile (spec §12.6.1): what a real cryostat_stage part must specify.
+profile: cryostat_stage/1.0
+component_type: cryostat_stage
+required:
+  epsilon: {dimension: K}
+optional:
+  cooling_power: {dimension: W}   # 只供比對與選型 / informative only
+  cooldown_time: {dimension: s}   # 只供比對與選型 / informative only
+  temperature_stability: {dimension: K}   # 只供比對與選型 / informative only
+maps_to:
+  epsilon: design.epsilon

@@ -18,3 +18,7 @@ htmlcov/
 runs/
 .idea/
 .vscode/
+
+# 真實資料包只留在本機（可能含 NDA 資料）/ real data packs stay local (may hold NDA material)
+datapacks/*
+!datapacks/README.md

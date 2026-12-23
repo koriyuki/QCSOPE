@@ -1,0 +1,19 @@
+# 能力描述（spec §12.6.1）：一個真實的 realtime_decoder 零件必須提供的規格。
+# Capability profile (spec §12.6.1): what a real realtime_decoder part must specify.
+profile: realtime_decoder/1.0
+component_type: realtime_decoder
+required:
+  algorithm: {dimension: enum, choices: [union_find, mwpm, lookup]}
+  clock_frequency: {dimension: Hz}
+optional:
+  fixed_latency: {dimension: s}
+  cycles_c0: {dimension: dimensionless}
+  cycles_c1: {dimension: dimensionless}
+  cycles_c2: {dimension: dimensionless}
+maps_to:
+  algorithm: design.algorithm
+  clock_frequency: design.clock_frequency
+  fixed_latency: design.fixed_latency
+  cycles_c0: design.cycles_c0
+  cycles_c1: design.cycles_c1
+  cycles_c2: design.cycles_c2

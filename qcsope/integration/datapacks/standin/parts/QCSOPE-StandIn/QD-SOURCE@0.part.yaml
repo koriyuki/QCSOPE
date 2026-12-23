@@ -1,0 +1,22 @@
+# 替代零件：不是任何廠商的產品，數值為公開文獻的量級。換上真實資料時由你的資料包取代。
+# Stand-in part: not a product of any vendor; values are literature orders of magnitude. Your data pack
+# replaces it once real data is available.
+part_schema: "1.0"
+manufacturer: QCSOPE-StandIn
+part_number: QD-SOURCE
+origin: stand_in
+description: "量子點單光子源 / quantum-dot single-photon source"
+datasheet: {revision: "0", date: "2026-12-23", url: "", sha256: ""}   # Tomm2021; arXiv 2511.23232 (review)
+lifecycle: active
+profile: qd_single_photon_source/1.0
+specs:
+  wavelength: {typ: 925, min: 920, max: 930, unit: nm}
+  radiative_lifetime: {typ: 0.15, min: 0.1, max: 0.2, unit: ns}
+  cavity_outcoupling_efficiency: {typ: 0.80, min: 0.7, max: 0.9}
+  fiber_coupling_efficiency: {typ: 0.85, min: 0.7, max: 0.9, conditions: {wavelength: {value: 925, unit: nm}}}
+  beta_factor: {typ: 0.95, min: 0.9, max: 0.98}
+  pure_dephasing_rate_0K: {typ: 0.05, max: 0.1, unit: 1/ns}
+  stark_tuning_coefficient: {typ: 20, unit: GHz/V}
+  g2: {typ: 0.02, max: 0.03}
+  hom_visibility: {typ: 0.94, min: 0.90}
+interfaces: {optical: fc_apc, electrical: sma}

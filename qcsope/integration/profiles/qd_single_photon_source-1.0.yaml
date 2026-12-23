@@ -1,0 +1,71 @@
+# 能力描述（spec §12.6.1）：一個真實的 qd_single_photon_source 零件必須提供的規格。
+# Capability profile (spec §12.6.1): what a real qd_single_photon_source part must specify.
+profile: qd_single_photon_source/1.0
+component_type: qd_single_photon_source
+required:
+  wavelength: {dimension: m}
+  radiative_lifetime: {dimension: s}
+  cavity_outcoupling_efficiency: {dimension: dimensionless}
+  fiber_coupling_efficiency: {dimension: dimensionless, conditions: [wavelength]}
+optional:
+  beta_factor: {dimension: dimensionless}
+  pure_dephasing_rate_0K: {dimension: "1/s"}
+  pure_dephasing_temperature_coefficient: {dimension: Hz/K}
+  pure_dephasing_temperature_exponent: {dimension: dimensionless}
+  phonon.model: {dimension: enum, choices: [super_ohmic, none]}
+  phonon.alpha: {dimension: s^2}
+  phonon.omega_c: {dimension: "1/s"}
+  spectral_diffusion_std: {dimension: Hz}
+  spectral_diffusion_correlation_time: {dimension: s}
+  blinking.on_rate: {dimension: "1/s"}
+  blinking.off_rate: {dimension: "1/s"}
+  psb_filter: {dimension: bool}
+  laser_leakage_fraction: {dimension: dimensionless}
+  filter_efficiency: {dimension: dimensionless}
+  reexcitation_coefficient: {dimension: dimensionless}
+  stark_tuning_coefficient: {dimension: Hz/V}
+  stark_tuning_residual: {dimension: Hz}
+  biexciton_binding_energy: {dimension: Hz}
+  biexciton_lifetime: {dimension: s}
+  cavity.coupling_g: {dimension: Hz}
+  cavity.linewidth: {dimension: Hz}
+  cavity.nonresonant_linewidth: {dimension: Hz}
+  eid_coefficient: {dimension: s/K}
+  fine_structure_splitting: {dimension: Hz}
+  dipole_angle: {dimension: rad}
+  orthogonal_polarization_lifetime: {dimension: s}
+  g2: {dimension: dimensionless}   # 只供比對與選型 / informative only
+  hom_visibility: {dimension: dimensionless}   # 只供比對與選型 / informative only
+  fibered_brightness: {dimension: dimensionless}   # 只供比對與選型 / informative only
+  linewidth: {dimension: Hz}   # 只供比對與選型 / informative only
+maps_to:
+  wavelength: design.wavelength
+  radiative_lifetime: design.radiative_lifetime
+  cavity_outcoupling_efficiency: design.cavity_outcoupling_efficiency
+  fiber_coupling_efficiency: design.fiber_coupling_efficiency
+  beta_factor: design.beta_factor
+  pure_dephasing_rate_0K: design.pure_dephasing_rate_0K
+  pure_dephasing_temperature_coefficient: design.pure_dephasing_temperature_coefficient
+  pure_dephasing_temperature_exponent: design.pure_dephasing_temperature_exponent
+  phonon.model: design.phonon.model
+  phonon.alpha: design.phonon.alpha
+  phonon.omega_c: design.phonon.omega_c
+  spectral_diffusion_std: design.spectral_diffusion_std
+  spectral_diffusion_correlation_time: design.spectral_diffusion_correlation_time
+  blinking.on_rate: design.blinking.on_rate
+  blinking.off_rate: design.blinking.off_rate
+  psb_filter: design.psb_filter
+  laser_leakage_fraction: design.laser_leakage_fraction
+  filter_efficiency: design.filter_efficiency
+  reexcitation_coefficient: design.reexcitation_coefficient
+  stark_tuning_coefficient: design.stark_tuning_coefficient
+  stark_tuning_residual: design.stark_tuning_residual
+  biexciton_binding_energy: design.biexciton_binding_energy
+  biexciton_lifetime: design.biexciton_lifetime
+  cavity.coupling_g: design.cavity.coupling_g
+  cavity.linewidth: design.cavity.linewidth
+  cavity.nonresonant_linewidth: design.cavity.nonresonant_linewidth
+  eid_coefficient: design.eid_coefficient
+  fine_structure_splitting: design.fine_structure_splitting
+  dipole_angle: design.dipole_angle
+  orthogonal_polarization_lifetime: design.orthogonal_polarization_lifetime

@@ -1,0 +1,18 @@
+# 能力描述（spec §12.6.1）：一個真實的 eo_phase_modulator 零件必須提供的規格。
+# Capability profile (spec §12.6.1): what a real eo_phase_modulator part must specify.
+profile: eo_phase_modulator/1.0
+component_type: eo_phase_modulator
+required:
+  v_pi: {dimension: V}
+  insertion_loss: {dimension: dB, conditions: [wavelength]}
+optional:
+  bandwidth: {dimension: Hz}
+  length: {dimension: m}
+  rise_time: {dimension: s}
+  max_voltage: {dimension: V}   # 只供比對與選型 / informative only
+maps_to:
+  v_pi: design.v_pi
+  insertion_loss: design.insertion_loss
+  bandwidth: design.bandwidth
+  length: design.length
+  rise_time: design.rise_time

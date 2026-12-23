@@ -1,0 +1,11 @@
+# 能力描述（spec §12.6.1）：一個真實的 free_space_path 零件必須提供的規格。
+# Capability profile (spec §12.6.1): what a real free_space_path part must specify.
+profile: free_space_path/1.0
+component_type: free_space_path
+required:
+  air_index_model: {dimension: enum, choices: [ciddor, vacuum]}
+optional:
+  length: {dimension: m}
+maps_to:
+  air_index_model: design.air_index_model
+  length: design.length
