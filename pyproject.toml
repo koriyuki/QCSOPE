@@ -36,6 +36,8 @@ reference = ["qutip>=5.0", "stim>=1.13", "networkx>=3.2"]
 # 晶片版圖 GDS 匯出入（spec §12.6.3）/ chip-layout GDS import and export (spec §12.6.3)
 layout = ["gdstk>=0.9.50"]
 cad = ["cascadio>=0.1.1"]
+# 真實儀器的連線：序列埠與 VISA（TCP 不需額外套件）/ serial and VISA connections (TCP needs nothing extra)
+lab = ["pyserial>=3.5", "pyvisa>=1.14", "pyvisa-py>=0.7"]
 dev = [
     "cascadio>=0.1.1",
     "gdstk>=0.9.50",
@@ -69,6 +71,16 @@ json = "qcsope.integration.importers:import_json"
 
 [project.entry-points."qcsope.pdks"]
 qcsope-demo-sin = "qcsope.integration.pdk:demo_pdk"
+
+# spec §12.6.4：儀器驅動 / instrument drivers
+[project.entry-points."qcsope.drivers"]
+scpi-laser = "qcsope.integration.drivers.reference:ScpiLaser"
+scpi-voltage = "qcsope.integration.drivers.reference:ScpiVoltageSource"
+scpi-heater = "qcsope.integration.drivers.reference:ScpiHeater"
+scpi-rotation = "qcsope.integration.drivers.reference:ScpiRotationStage"
+scpi-delay = "qcsope.integration.drivers.reference:ScpiDelayStage"
+scpi-tagger = "qcsope.integration.drivers.reference:ScpiTimeTagger"
+scpi-fpga = "qcsope.integration.drivers.reference:ScpiFpga"
 
 [project.urls]
 Repository = "https://github.com/koriyuki/QCSOPE"

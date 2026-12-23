@@ -1,0 +1,17 @@
+# 替代的實驗室：六類儀器都是協定模擬器，背後是同一個 MockLab（隱藏的「真實」晶片）。
+# The stand-in lab: all instruments are protocol simulators wired to one MockLab (a hidden "true" chip).
+#
+# 換成真實儀器時，在自己的資料包寫一份相同格式的檔案，把 address 改成 tcp://、visa:// 或 serial://，並寫明
+# 每個 channels。For real instruments, write a file of the same format in your own pack, with tcp://, visa:// or
+# serial:// addresses and explicit channels.
+lab_schema: "1.0"
+devices:
+  "*":
+    instruments:
+      - {id: laser, driver: scpi-laser, address: "sim://mocklab?seed=4"}
+      - {id: voltages, driver: scpi-voltage, address: "sim://mocklab?seed=4"}
+      - {id: heaters, driver: scpi-heater, address: "sim://mocklab?seed=4"}
+      - {id: mounts, driver: scpi-rotation, address: "sim://mocklab?seed=4"}
+      - {id: delay, driver: scpi-delay, address: "sim://mocklab?seed=4"}
+      - {id: tagger, driver: scpi-tagger, address: "sim://mocklab?seed=4"}
+      - {id: fpga, driver: scpi-fpga, address: "sim://mocklab?seed=4"}

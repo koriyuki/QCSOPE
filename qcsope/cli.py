@@ -16,8 +16,10 @@ Command-line interface ``qcsope`` (spec §19.3).
   FBQC memory experiment (T2).
 * ``qcsope budget runs/X --method ablation``：由 bundle 的電路與裝置重跑 noise budget，寫入
   ``noise_budget.json`` / re-run the noise budget from the bundle's circuit and device.
-* ``qcsope calibrate --device D --mocklab --routines all --out runs/cal``：在 MockLab 上校正。
-  Calibrate on MockLab.
+* ``qcsope calibrate --device D [--dry-run] [--save-data DIR] --out runs/cal``：在資料包指定的儀器上校正
+  （內建資料包是模擬器）；``--mocklab`` 直接使用 MockLab。Calibrate on the data pack's instruments (simulators
+  in the built-in pack); ``--mocklab`` uses a MockLab directly.
+* ``qcsope lab check|drivers``、``qcsope twin fit``：儀器連線與數位分身 / instruments and digital twins.
 * ``qcsope dashboard [--port 8765] [--runs runs/] [--devices devices/] [--demo]``：啟動本機儀表板（http://127.0.0.1:8765）。
   Start the local dashboard (needs the ``dashboard`` extra).
 * ``qcsope bench``：效能預算 / performance budgets (§24.6).
@@ -324,20 +326,24 @@ def _cmd_budget(args: argparse.Namespace) -> int:
 def _cmd_calibrate(args: argparse.Namespace) -> int:
     from qcsope.backends.mocklab import MockLab, reveal
     from qcsope.calibration import run_calibration
+    from qcsope.cli_hardware import calibrate_with_lab
     from qcsope.dashboard.bundle import write_document_bundle
     from qcsope.dashboard.reports import calibration_report
 
-    if not args.mocklab:
+    if args.mocklab and (args.dry_run or args.save_data):
         raise _UsageError(
-            "真實硬體校正需要 HW driver plug-in（CP17 起）；目前請加 --mocklab / calibrating real hardware "
-            "needs a hardware driver plug-in (from CP17); use --mocklab for now"
+            "--dry-run 與 --save-data 用於資料包的實驗室，不能與 --mocklab 併用 / --dry-run and --save-data "
+            "belong to the data pack's lab and cannot be combined with --mocklab"
         )
     root, rid = _bundle_target(args.out)
     dev = _device(args.device, args.preset)
+    if not args.mocklab:
+        return calibrate_with_lab(args, dev, root, rid)
     lab = MockLab(dev, seed=args.lab_seed)
     model = dev.realize(args.seed).known()
     routines: Any = "all" if args.routines == "all" else [r for r in args.routines.split(",") if r]
-    cal = run_calibration(lab.drivers, model, routines, seed=args.seed)
+    common = {} if args.shots is None else {"shots": args.shots}
+    cal = run_calibration(lab.drivers, model, routines, seed=args.seed, **common)
     path = write_document_bundle(
         root,
         rid,
@@ -417,9 +423,29 @@ def main(argv: Sequence[str] | None = None) -> int:
     p_bud.set_defaults(func=_cmd_budget)
     p_cal = sub.add_parser("calibrate", help="校正流程 / calibration routines")
     _device_args(p_cal)
-    p_cal.add_argument("--mocklab", action="store_true", help="在 MockLab 上校正 / calibrate on MockLab")
+    p_cal.add_argument(
+        "--mocklab",
+        action="store_true",
+        help="直接在 MockLab 上校正，不經資料包的儀器 / on MockLab, bypassing the pack's instruments",
+    )
     p_cal.add_argument(
         "--lab-seed", type=int, default=1, dest="lab_seed", help="MockLab 隱藏實體 / hidden lab"
+    )
+    p_cal.add_argument(
+        "--dry-run",
+        action="store_true",
+        dest="dry_run",
+        help="檢查並列出每次寫入，不連線任何儀器 / check and list every write without connecting",
+    )
+    p_cal.add_argument(
+        "--save-data",
+        default="",
+        dest="save_data",
+        help="把量測存成資料集 / save the measurements as a dataset",
+    )
+    p_cal.add_argument("--instance", default="chip", help="資料集的實體編號 / instance id of the dataset")
+    p_cal.add_argument(
+        "--shots", type=int, default=None, help="每個取樣點的 shot 數（預設依流程）/ shots per point"
     )
     p_cal.add_argument("--routines", default="all", help="all 或逗號分隔 / all or comma-separated")
     p_cal.add_argument("--out", default="runs/calibration", help="runs/<run id>")

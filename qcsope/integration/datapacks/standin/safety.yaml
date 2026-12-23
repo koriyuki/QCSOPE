@@ -1,0 +1,9 @@
+# 替代的安全限制：只補 design 層沒有範圍的欄位；數值不是任何儀器的規格。
+# Stand-in safety limits for the fields without a range in the design layer; not the ratings of any instrument.
+safety_schema: "1.0"
+limits:
+  "type:qd_single_photon_source.stark_voltage": {min: -3, max: 3, unit: V}
+  "type:free_space_path.delay_stage": {min: -200, max: 200, unit: mm}
+  "type:half_wave_plate.fast_axis_angle": {min: -360, max: 360, unit: deg}
+  "type:quarter_wave_plate.fast_axis_angle": {min: -360, max: 360, unit: deg}
+  "type:thermo_optic_phase_shifter.power": {min: 0, max: 100, unit: mW}

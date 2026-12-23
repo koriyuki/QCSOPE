@@ -9,6 +9,10 @@ name: standin
 origin: stand_in
 description: "內建替代資料（文獻量級，非真實產品） / built-in stand-in data (literature orders of magnitude, no real products)"
 
+# 儀器與安全限制（CP18）：全部是模擬器 / instruments and safety limits (CP18): simulators only
+drivers: lab.yaml
+safety: safety.yaml
+
 # 其他裝置維持 QHDL 檔中的文獻值；只有示範機台使用零件綁定 / other devices keep the literature values written
 # in their QHDL files; only the demonstration bench uses part bindings
 devices:

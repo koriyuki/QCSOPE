@@ -128,15 +128,6 @@ def test_spec_api_001_calibrate_on_mocklab(tmp_path: Path) -> None:
     assert all(abs(r["z_after"]) < 3.0 for r in cmp)
 
 
-@pytest.mark.platform_b1  # 使用 B1 驗證平台（spec §5.3.1）/ uses the B1 bench
-def test_spec_api_001_calibrate_without_mocklab_explains(
-    tmp_path: Path, capsys: pytest.CaptureFixture[str]
-) -> None:
-    argv = ["calibrate", "--device", str(DEV / "b1_polarization.qhdl.yaml"), "--out", str(tmp_path / "c")]
-    assert main(argv) == 2
-    assert "--mocklab" in capsys.readouterr().err
-
-
 def test_spec_api_001_budget_needs_a_cli_bundle(tmp_path: Path) -> None:
     (tmp_path / "b").mkdir()
     assert main(["budget", str(tmp_path / "b")]) == 2

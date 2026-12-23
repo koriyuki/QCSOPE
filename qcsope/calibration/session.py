@@ -78,6 +78,38 @@ class LabSession:
         self.shots_used = 0
         self._touched: dict[str, float] = {}
 
+    # -- scan interface used by the routines -------------------------------------------------------
+    # 校正流程只透過這三個方法量測，所以同一流程可用在真實儀器、錄製與離線資料上 / routines measure only
+    # through these three methods, so the same routine runs on instruments, while recording, and on
+    # recorded data
+    def available(self, target: str) -> bool:
+        """這個對象是否有得量 / whether this target can be measured."""
+        return True
+
+    def scan(
+        self,
+        target: str,
+        sources: Sequence[str],
+        detectors: Sequence[str],
+        points: Sequence[Mapping[str, float]],
+        shots: int,
+    ) -> list[Counts]:
+        """依序量測 ``points``。流程必須使用回傳的 ``controls`` 與 ``shots``：離線資料的取樣點可能與要求的
+        不同。Measure ``points`` in order. Routines must use the returned ``controls`` and ``shots``:
+        recorded data may hold other points than the requested ones."""
+        return [self.measure(sources, detectors, p, shots) for p in points]
+
+    def derive(self, model: RealizedDevice | None = None, window_s: float | None = None) -> LabSession:
+        """同一實驗室、不同模型或視窗的工作階段 / the same lab with another model or window."""
+        out = LabSession(self.drivers, model or self.model, window_s or self.window_s)
+        return self._share(out)
+
+    def _share(self, sub: LabSession) -> LabSession:
+        # 共用「動過的控制量」，任一個 restore 都會全部還原 / share the touched controls, so that restoring
+        # either session puts everything back
+        sub._touched = self._touched
+        return sub
+
     # -- topology helpers --------------------------------------------------------------------------
     def wavelength(self, source: str) -> float:
         comp = self.model.device.components[source]
@@ -181,11 +213,26 @@ class LabSession:
 
     def dark_counts(self, detectors: Sequence[str], duration_s: float) -> dict[str, int]:
         """光源關閉時的自由計數 / free-running counts with all sources off."""
-        self.drivers.detectors.start()
-        self.drivers.timing.wait(float(duration_s))
-        self.drivers.detectors.stop()
+        return self.dark_scan(detectors, duration_s)[0]
+
+    def dark_scan(self, detectors: Sequence[str], duration_s: float) -> tuple[dict[str, int], float]:
+        """(暗計數, 實際量測秒數) / (dark counts, seconds actually measured)."""
+        laser = self.drivers.laser
+        lasers = [c for c, d in self.model.device.components.items() if d.type == "pulsed_laser"]
+        on = [c for c in lasers if laser.get_emission(c)] if laser is not None else []
+        for c in on:  # 沒有雷射驅動時，光源不觸發即為關閉 / without a laser driver, untriggered means off
+            assert laser is not None
+            laser.set_emission(c, False)
+        try:
+            self.drivers.detectors.start()
+            self.drivers.timing.wait(float(duration_s))
+            self.drivers.detectors.stop()
+        finally:
+            for c in on:
+                assert laser is not None
+                laser.set_emission(c, True)
         counts = self.drivers.detectors.get_counts()
-        return {d: int(counts.get(d, 0)) for d in detectors}
+        return {d: int(counts.get(d, 0)) for d in detectors}, float(duration_s)
 
 
 def _tally(clicked: NDArray[np.bool_]) -> dict[tuple[bool, ...], int]:

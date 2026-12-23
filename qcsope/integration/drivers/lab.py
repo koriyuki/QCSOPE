@@ -1,0 +1,449 @@
+"""由實驗室檔開啟一組儀器（spec §12.6.4）/ open a set of instruments from a lab file (spec §12.6.4).
+
+實驗室檔是資料包的 ``drivers`` 項目 / the lab file is the data pack's ``drivers`` entry::
+
+    lab_schema: "1.0"
+    devices:
+      my_chip:
+        instruments:
+          - id: heaters
+            driver: scpi-heater                 # 或 part: "Vendor:PN" / or part: "Vendor:PN"
+            address: tcp://192.168.0.20:5025
+            channels: {mzi_a.internal_phase: 1, mzi_a.external_phase: 2}
+            options: {timeout_s: 5}
+
+``channels`` 把元件通道對應到儀器通道，真實儀器必須寫明；模擬器可省略。
+``channels`` maps component channels to instrument channels. Real instruments must state it; simulators may
+omit it.
+"""
+
+from __future__ import annotations
+
+import fnmatch
+from collections.abc import Callable, Mapping
+from dataclasses import dataclass, field
+from pathlib import Path
+from types import TracebackType
+from typing import Any
+
+import yaml
+
+from qcsope.backends.drivers import (
+    DelayStageDriver,
+    DriverSet,
+    EODriver,
+    HeaterDriver,
+    LaserDriver,
+    PhotonDetectorDriver,
+    SourceTuningDriver,
+    SwitchDriver,
+    TimingController,
+    WaveplateDriver,
+)
+from qcsope.backends.lab import SimulatedLab
+from qcsope.backends.mocklab import MockLab
+from qcsope.errors import HardwareError
+from qcsope.hardware import Device, RuntimeState
+from qcsope.hardware.yamlio import safe_load
+from qcsope.integration.datapack import DataPack, active_pack
+from qcsope.integration.drivers.guard import Guard, WriteRecord, guard_drivers
+from qcsope.integration.drivers.memory import MemoryLab
+from qcsope.integration.drivers.plugin import DriverPlugin, Simulator, find_plugin
+from qcsope.integration.drivers.safety import SafetyLimits, load_safety_file
+from qcsope.integration.drivers.transport import Transport, open_transport, split_address, transport_error
+
+__all__ = ["Instrument", "LabConnection", "SimulatorTransport", "load_lab_file", "open_lab", "wiring"]
+
+LAB_SCHEMA = "1.0"
+_CHANNELLED = (HeaterDriver, EODriver, SourceTuningDriver, DelayStageDriver, WaveplateDriver, SwitchDriver,
+               LaserDriver)  # fmt: skip
+
+
+def wiring(device: Device) -> dict[type, tuple[str, ...]]:
+    """裝置需要的通道：介面 → 元件通道 / the channels a device needs: interface → component channels."""
+    out: dict[type, list[str]] = {k: [] for k in (*_CHANNELLED, PhotonDetectorDriver)}
+    for cid, comp in device.components.items():
+        t = comp.type
+        if t == "mzi":
+            out[HeaterDriver] += [f"{cid}.internal_phase", f"{cid}.external_phase"]
+        elif t == "thermo_optic_phase_shifter":
+            out[HeaterDriver].append(cid)
+        elif t == "eo_phase_modulator":
+            out[EODriver].append(cid)
+        elif t == "qd_single_photon_source" and "stark_tuning_coefficient" in comp.layer("design"):
+            out[SourceTuningDriver].append(cid)
+        elif t == "free_space_path" and "delay_stage" in comp.layer("runtime"):
+            out[DelayStageDriver].append(cid)
+        elif t in ("half_wave_plate", "quarter_wave_plate"):
+            out[WaveplateDriver].append(cid)
+        elif t in ("active_demux", "eo_switch"):
+            out[SwitchDriver].append(cid)
+        elif t == "pulsed_laser":
+            out[LaserDriver].append(cid)
+        elif t in ("snspd", "spad"):
+            out[PhotonDetectorDriver].append(cid)
+    return {k: tuple(sorted(v)) for k, v in out.items()}
+
+
+class SimulatorTransport(Transport):
+    """連到協定模擬器的 transport / a transport connected to a protocol simulator."""
+
+    def __init__(self, address: str, simulator: Simulator) -> None:
+        self.address = address
+        self._sim = simulator
+
+    def write(self, cmd: bytes) -> None:
+        self._sim.handle(cmd)
+
+    def query(self, cmd: bytes, timeout_s: float) -> bytes:
+        ans = self._sim.handle(cmd)
+        if ans is None:
+            raise transport_error(
+                self.address, f"在 {timeout_s:g} s 內沒有回應", f"no answer in {timeout_s:g} s"
+            )
+        return ans
+
+
+@dataclass(frozen=True, slots=True)
+class Instrument:
+    """一台已連線的儀器 / one connected instrument."""
+
+    id: str
+    plugin: str
+    address: str
+    simulated: bool
+    channels: Mapping[str, str]
+
+
+@dataclass
+class LabConnection:
+    """已開啟的實驗室；離開 ``with`` 時關閉連線 / an open lab; connections close when leaving ``with``.
+
+    Attributes:
+        drivers: 受安全限制保護的驅動 / the guarded drivers.
+        guard: 安全限制、執行期狀態與寫入紀錄 / limits, runtime state and the write log.
+        instruments: 已連線的儀器 / the connected instruments.
+        source: ``"hardware"``、``"mocklab"`` 或 ``"simulation"``；只有全部是真實儀器才是 hardware /
+            only a lab made of real instruments alone is ``"hardware"``.
+        dry_run: 是否為預演（沒有開啟任何儀器）/ whether this is a rehearsal (no instrument was opened).
+        missing: 沒有接儀器的通道 / channels without an instrument.
+    """
+
+    drivers: DriverSet
+    guard: Guard
+    instruments: tuple[Instrument, ...]
+    source: str
+    dry_run: bool = False
+    missing: tuple[str, ...] = ()
+    _transports: list[Transport] = field(default_factory=list)
+
+    @property
+    def runtime(self) -> RuntimeState:
+        return self.guard.runtime
+
+    @property
+    def log(self) -> list[WriteRecord]:
+        return self.guard.log
+
+    def close(self) -> None:
+        """關閉所有連線（不改變儀器設定）/ close every connection (instrument settings stay)."""
+        for t in self._transports:
+            t.close()
+        self._transports.clear()
+
+    def __enter__(self) -> LabConnection:
+        return self
+
+    def __exit__(
+        self, exc_type: type[BaseException] | None, exc: BaseException | None, tb: TracebackType | None
+    ) -> None:
+        self.close()
+
+
+def _bad(source: str, zh: str, en: str) -> HardwareError:
+    return HardwareError("HW-E010", f"{source}：{zh}", f"{source}: {en}")
+
+
+def load_lab_file(path: str | Path) -> dict[str, list[dict[str, Any]]]:
+    """讀取實驗室檔：裝置樣式 → 儀器 / read a lab file: device glob → instruments.
+
+    Raises:
+        HardwareError: HW-E010。
+    """
+    p = Path(path)
+    try:
+        doc = safe_load(p.read_text(encoding="utf-8"))
+    except (OSError, yaml.YAMLError) as exc:
+        raise _bad(p.name, f"無法讀取（{exc}）", f"cannot be read ({exc})") from exc
+    if not isinstance(doc, Mapping) or str(doc.get("lab_schema")) != LAB_SCHEMA:
+        raise _bad(p.name, f'需要 lab_schema: "{LAB_SCHEMA}"', f'needs lab_schema: "{LAB_SCHEMA}"')
+    out: dict[str, list[dict[str, Any]]] = {}
+    for pat, entry in (doc.get("devices") or {}).items():
+        instruments = entry.get("instruments") if isinstance(entry, Mapping) else None
+        if not isinstance(instruments, list) or not instruments:
+            raise _bad(p.name, f"'{pat}' 需要 instruments 清單", f"'{pat}' needs an instruments list")
+        seen: set[str] = set()
+        for ins in instruments:
+            if not isinstance(ins, Mapping):
+                raise _bad(p.name, f"'{pat}' 的儀器必須是對應表", f"'{pat}': an instrument must be a mapping")
+            iid = str(ins.get("id", ""))
+            extra = sorted(set(ins) - {"id", "driver", "part", "address", "channels", "options"})
+            if not iid or iid in seen or extra or not ins.get("address"):
+                raise _bad(
+                    p.name,
+                    f"儀器 '{iid}' 需要唯一的 id 與 address（未知鍵 {extra}）",
+                    f"instrument '{iid}' needs a unique id and an address (unknown keys {extra})",
+                )
+            if not ins.get("driver") and not ins.get("part"):
+                raise _bad(p.name, f"'{iid}' 需要 driver 或 part", f"'{iid}' needs driver or part")
+            seen.add(iid)
+        out[str(pat)] = [dict(i) for i in instruments]
+    return out
+
+
+def _instruments_for(pack: DataPack, device: Device) -> list[dict[str, Any]]:
+    rel = pack.doc.get("drivers")
+    if not rel:
+        # 真實資料包缺少儀器設定時不退回模擬器 / a real pack never falls back to the simulators
+        raise HardwareError(
+            "HW-E010",
+            f"資料包 '{pack.name}' 沒有 drivers（儀器連線設定）",
+            f"data pack '{pack.name}' has no drivers entry (instrument connections)",
+            "在 datapack.yaml 加入 drivers: lab.yaml",
+            "add drivers: lab.yaml to datapack.yaml",
+        )
+    by_device = load_lab_file(pack.path(str(rel)))
+    hits = [p for p in by_device if fnmatch.fnmatchcase(device.id, p)]
+    if not hits:
+        raise _bad(f"{pack.name}/{rel}", f"沒有裝置 '{device.id}'", f"no entry for device '{device.id}'")
+    return by_device[max(hits, key=lambda p: len(p.replace("*", "").replace("?", "")))]
+
+
+def open_lab(
+    device: Device,
+    pack: DataPack | None = None,
+    *,
+    instruments: list[dict[str, Any]] | None = None,
+    limits: SafetyLimits | None = None,
+    dry_run: bool = False,
+    opener: Callable[[str, float], Transport] = open_transport,
+) -> LabConnection:
+    """開啟裝置的實驗室；資料包決定是模擬器還是真實儀器 / open a device's lab; the data pack decides whether
+    it is made of simulators or real instruments.
+
+    Args:
+        pack: 資料包；預設為作用中的 / the data pack (default: the active one).
+        instruments: 直接給定儀器設定，不讀資料包 / instrument settings instead of the pack's.
+        limits: 安全限制；預設由 design 與資料包的 ``safety`` 檔產生 / safety limits (default: from the
+            design and the pack's ``safety`` file).
+        dry_run: 預演：檢查並記錄每次寫入，量測由控制模型模擬，不開啟任何連線 / rehearsal: every write is
+            checked and logged, measurements come from the control model, and no connection is opened.
+        opener: 開啟連線的函式（測試用）/ opens connections (for tests).
+    Raises:
+        HardwareError: HW-E001、HW-E002、HW-E003、HW-E010。
+    """
+    if pack is None and (instruments is None or limits is None):
+        pack = active_pack()
+    if instruments is None:
+        assert pack is not None
+        instruments = _instruments_for(pack, device)
+    if limits is None:
+        rel = pack.doc.get("safety") if pack is not None else None
+        extra = load_safety_file(pack.path(str(rel))) if pack is not None and rel else None
+        limits = SafetyLimits.from_device(device, extra)
+    guard = Guard(limits)
+    needs = wiring(device)
+    plan = _plan(instruments, needs)
+    wired = {(k, c) for _, plugin, ch in plan for k in plugin.implements for c in ch if c in needs.get(k, ())}
+    missing = tuple(
+        sorted(f"{k.__name__}:{c}" for k, chans in needs.items() for c in chans if (k, c) not in wired)
+    )
+    listed = tuple(
+        Instrument(str(i["id"]), pl.name, str(i["address"]), _simulated(str(i["address"])), ch)
+        for i, pl, ch in plan
+    )
+    if dry_run:
+        lab = SimulatedLab(device.realize(0).known(), identity={"lab": "DryRun", "source": "simulation"})
+        return _rehearsal(lab, guard, plan, needs, listed, missing)
+
+    conn = LabConnection(lab_placeholder(), guard, listed, "hardware", False, missing)
+    backings: dict[str, DriverSet] = {}
+    routes: dict[type, dict[str, object]] = {}
+    timing: list[TimingController] = []
+    detectors: list[PhotonDetectorDriver] = []
+    try:
+        for ins, plugin, channels in plan:
+            address = str(ins["address"])
+            config: dict[str, Any] = {
+                **(ins.get("options") or {}),
+                "channels": channels,
+                "tuning_channels": needs[SourceTuningDriver],
+            }
+            if _simulated(address):
+                backing = backings.setdefault(address, _backing(address, device, needs))
+                transport: Transport = SimulatorTransport(address, plugin.simulator(backing, config))
+            else:
+                transport = opener(address, float(config.get("timeout_s", 5.0)))
+            conn._transports.append(transport)
+            if WaveplateDriver in plugin.implements:
+                for plate, ch in channels.items():
+                    mount = plugin.create(transport, {**config, "channel": ch, "component": plate})
+                    routes.setdefault(WaveplateDriver, {})[plate] = _checked(plugin, mount)
+                if len(plugin.implements) == 1:
+                    continue
+            driver = _checked(plugin, plugin.create(transport, config))
+            for kind in plugin.implements:
+                if kind is TimingController:
+                    timing.append(driver)
+                elif kind is PhotonDetectorDriver:
+                    detectors.append(driver)
+                elif kind is not WaveplateDriver:
+                    mine = {c: driver for c in channels if c in needs.get(kind, ())}
+                    routes.setdefault(kind, {}).update(mine)
+        conn.source = _source(listed, backings)
+        conn.drivers = guard_drivers(
+            guard, timing[0], detectors[0], routes, _identity(conn.source, timing[0], backings)
+        )
+    except BaseException:
+        conn.close()
+        raise
+    return conn
+
+
+def lab_placeholder() -> DriverSet:
+    """連線完成前的空驅動 / the empty drivers used until every connection is open."""
+    return MemoryLab().drivers
+
+
+def _simulated(address: str) -> bool:
+    return split_address(address)[0] == "sim"
+
+
+def _plan(
+    instruments: list[dict[str, Any]], needs: Mapping[type, tuple[str, ...]]
+) -> list[tuple[dict[str, Any], DriverPlugin, dict[str, str]]]:
+    """每台儀器的外掛與通道；通道不可重複 / plug-in and channels of every instrument; no channel twice."""
+    out = []
+    owner: dict[tuple[type, str], str] = {}
+    kinds: dict[type, str] = {}
+    for ins in instruments:
+        iid = str(ins["id"])
+        plugin = find_plugin(
+            str(ins["driver"]) if ins.get("driver") else None, str(ins["part"]) if ins.get("part") else None
+        )
+        for kind in (TimingController, PhotonDetectorDriver):
+            if kind in plugin.implements:
+                if kind in kinds:
+                    raise _bad(
+                        iid,
+                        f"{kind.__name__} 已由 '{kinds[kind]}' 提供，一個實驗室只能有一台",
+                        f"{kind.__name__} is already provided by '{kinds[kind]}'; a lab has exactly one",
+                    )
+                kinds[kind] = iid
+        valid = [(k, c) for k in plugin.implements for c in needs.get(k, ())]
+        if ins.get("channels"):
+            channels = {str(k): str(v) for k, v in ins["channels"].items()}
+        elif _simulated(str(ins["address"])):
+            channels = {c: str(n) for n, (_, c) in enumerate(valid, 1)}
+        elif valid:
+            raise _bad(
+                iid,
+                "真實儀器必須寫明 channels（元件通道 → 儀器通道）",
+                "a real instrument must state channels (component channel → instrument channel)",
+            )
+        else:
+            channels = {}
+        unknown = sorted(set(channels) - {c for _, c in valid})
+        if unknown:
+            raise _bad(
+                iid,
+                f"裝置沒有通道 {unknown}（可用：{[c for _, c in valid]}）",
+                f"the device has no channels {unknown} (available: {[c for _, c in valid]})",
+            )
+        if len(set(channels.values())) != len(channels):
+            raise _bad(iid, "兩個元件接到同一個儀器通道", "two components share one instrument channel")
+        for key in valid:
+            if key[1] in channels:
+                if key in owner:
+                    raise _bad(
+                        iid,
+                        f"'{key[1]}' 已接到 '{owner[key]}'",
+                        f"'{key[1]}' is already wired to '{owner[key]}'",
+                    )
+                owner[key] = iid
+        out.append((ins, plugin, channels))
+    for kind in (TimingController, PhotonDetectorDriver):
+        if kind not in kinds:
+            raise _bad("instruments", f"缺少 {kind.__name__}", f"no instrument provides a {kind.__name__}")
+    return out
+
+
+def _checked(plugin: DriverPlugin, driver: Any) -> Any:
+    lacking = [k.__name__ for k in plugin.implements if not isinstance(driver, k)]
+    if lacking:
+        raise HardwareError(
+            "HW-E002",
+            f"驅動 '{plugin.name}' 沒有實作 {lacking}",
+            f"driver '{plugin.name}' does not implement {lacking}",
+        )
+    return driver
+
+
+def _backing(address: str, device: Device, needs: Mapping[type, tuple[str, ...]]) -> DriverSet:
+    _, target, opts = split_address(address)
+    if target == "mocklab":
+        seed = opts.get("seed", "1")
+        if not seed.isdigit():
+            raise transport_error(address, "seed 必須是整數", "seed must be an integer")
+        return MockLab(device, seed=int(seed)).drivers
+    if target == "memory":
+        return MemoryLab(needs[PhotonDetectorDriver], needs[WaveplateDriver]).drivers
+    raise transport_error(
+        address, "需要 sim://mocklab 或 sim://memory", "needs sim://mocklab or sim://memory"
+    )
+
+
+def _source(instruments: tuple[Instrument, ...], backings: Mapping[str, DriverSet]) -> str:
+    if not any(i.simulated for i in instruments):
+        return "hardware"
+    labs = {b.timing.identify().get("lab") for b in backings.values()}
+    return "mocklab" if labs == {"MockLab"} and all(i.simulated for i in instruments) else "simulation"
+
+
+def _identity(source: str, timing: TimingController, backings: Mapping[str, DriverSet]) -> dict[str, str]:
+    """實驗室身分；``source`` 由連線方式決定，不採信驅動自報的值 / the lab's identity; ``source`` follows from
+    the connections, never from what a driver claims."""
+    own = {str(k): str(v) for k, v in timing.identify().items() if k not in ("source", "twin_level")}
+    if source != "hardware":
+        for b in backings.values():
+            own = {**own, **b.timing.identify()}
+    return {**own, "source": source}
+
+
+def _rehearsal(
+    lab: SimulatedLab,
+    guard: Guard,
+    plan: list[tuple[dict[str, Any], DriverPlugin, dict[str, str]]],
+    needs: Mapping[type, tuple[str, ...]],
+    listed: tuple[Instrument, ...],
+    missing: tuple[str, ...],
+) -> LabConnection:
+    d = lab.drivers
+    memory = MemoryLab().drivers
+    by_kind: dict[type, object | None] = {
+        HeaterDriver: d.heater,
+        EODriver: d.eo,
+        SourceTuningDriver: d.tuning,
+        DelayStageDriver: d.delay,
+        SwitchDriver: d.switch,
+        LaserDriver: memory.laser,
+    }
+    routes: dict[type, dict[str, object]] = {}
+    for _, plugin, channels in plan:
+        for kind in plugin.implements:
+            for c in channels:
+                target = d.waveplates.get(c) if kind is WaveplateDriver else by_kind.get(kind)
+                if c in needs.get(kind, ()) and target is not None:
+                    routes.setdefault(kind, {})[c] = target
+    drivers = guard_drivers(guard, d.timing, d.detectors, routes, d.timing.identify())
+    return LabConnection(drivers, guard, listed, "simulation", True, missing)

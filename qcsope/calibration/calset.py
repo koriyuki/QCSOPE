@@ -9,8 +9,9 @@ calibrated_at and routine, spec §6.3 rule 3); ``to_yaml`` writes a ``*.cal.yaml
 
 from __future__ import annotations
 
+import contextlib
 import datetime as _dt
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Literal
@@ -20,6 +21,7 @@ import yaml
 from qcsope.backends.drivers import DriverSet
 from qcsope.calibration.routines import ROUTINES, Parameter, RoutineResult
 from qcsope.calibration.session import LabSession
+from qcsope.errors import QCSOPEError
 from qcsope.hardware import RealizedDevice
 from qcsope.hardware.overlays import Overlay
 from qcsope.hardware.thermal import CrosstalkLink
@@ -140,6 +142,7 @@ def run_calibration(
     *,
     seed: int = 0,
     options: Mapping[str, Mapping[str, Any]] | None = None,
+    session_factory: Callable[[str, RealizedDevice], LabSession] | None = None,
     **common: Any,
 ) -> CalibrationSet:
     """依序執行校正流程；每個流程的結果立即進入模型，供後續流程使用。
@@ -150,6 +153,9 @@ def run_calibration(
         model: 控制系統的模型 / the control system's model.
         routines: 流程名稱或 ``"all"`` / routine names or ``"all"``.
         options: 流程名稱 → 該流程的關鍵字參數 / per-routine keyword arguments.
+        session_factory: (流程, 模型) → 工作階段；預設為 ``drivers`` 上的 :class:`LabSession`。錄製與離線
+            資料由此接入 / (routine, model) → session; by default a :class:`LabSession` on ``drivers``.
+            Recording and recorded data plug in here.
         common: 傳給每個流程的關鍵字參數（例如 ``shots``）/ keyword arguments for every routine.
     """
     from qcsope.calibration.routines import CalibrationError
@@ -168,9 +174,16 @@ def run_calibration(
     skipped: list[str] = []
     current = model
     for name in names:
-        session = LabSession(drivers, current)
+        session = LabSession(drivers, current) if session_factory is None else session_factory(name, current)
         kw = {**common, **dict((options or {}).get(name, {}))}
-        res = ROUTINES[name](session, seed=seed, **kw)
+        try:
+            res = ROUTINES[name](session, seed=seed, **kw)
+        except BaseException:
+            # 中斷時也把儀器還原；還原失敗不掩蓋原本的錯誤 / put the instruments back on failure too,
+            # without hiding the original error
+            with contextlib.suppress(QCSOPEError):
+                session.restore()
+            raise
         session.restore()
         if not res:
             skipped.append(name)
