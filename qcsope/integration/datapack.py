@@ -27,7 +27,7 @@ top of the dashboard. Every device :func:`qcsope.load_device` loads afterwards u
     shapes: {snspd: "Vendor:PN@Rev"}   # 3D 外型的型別預設 / default 3D shape per component type
     safety: safety.yaml
     drivers: drivers.yaml
-    reference: {chen2024_chip_unitary: reference/unitary.csv}
+    reference: {chen2024_chip_unitary: reference/chen2024.yaml}
 
 規則 / rules:
 
@@ -70,7 +70,6 @@ __all__ = [
     "discover",
     "load_pack",
     "open_pack",
-    "reference_file",
     "resolve_document",
     "search_paths",
 ]
@@ -349,13 +348,6 @@ def activate(name: str, *, persist: bool = True) -> DataPack:
         f.parent.mkdir(parents=True, exist_ok=True)
         f.write_text(name + "\n", encoding="utf-8")
     return pack
-
-
-def reference_file(key: str) -> tuple[Path, DataPack] | None:
-    """作用中資料包提供的驗證參考資料；沒有時為 None / validation reference data of the active pack."""
-    pack = active_pack()
-    rel = (pack.doc.get("reference") or {}).get(key)
-    return (pack.path(str(rel)), pack) if rel else None
 
 
 # ---------------------------------------------------------------------------- resolving a document

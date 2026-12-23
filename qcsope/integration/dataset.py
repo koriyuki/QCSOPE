@@ -192,6 +192,10 @@ class MeasurementDataset:
         out["manifest.json"] = (json.dumps(manifest, indent=1, ensure_ascii=False) + "\n").encode("utf-8")
         return out
 
+    def digest(self) -> str:
+        """目前內容的雜湊，與存檔後的 ``sha256`` 相同 / hash of the content, equal to ``sha256`` once saved."""
+        return _digest(self.files())
+
     def save(self, folder: str | Path) -> MeasurementDataset:
         """寫入資料夾；已有資料集時拒絕覆寫（量測資料無法重來）/ write to a folder; an existing dataset is
         never overwritten, since measurements cannot be repeated.

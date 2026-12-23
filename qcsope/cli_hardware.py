@@ -1,6 +1,6 @@
 """真實硬體資料的子命令（spec §12.6、§19.3）/ subcommands for real-hardware data (spec §12.6, §19.3).
 
-* ``qcsope data list|status|use|check|init``：資料包的切換與檢查 / switch and check data packs.
+* ``qcsope data list|status|use|check|verify|init``：資料包的切換與檢查 / switch and check data packs.
 * ``qcsope parts <型別> [--where 規格>=值單位]``：搜尋零件 / search the part catalog.
 * ``qcsope bom --device D [--format csv|json] [--out F]``：物料清單 / bill of materials.
 * ``qcsope suggest --device D --objective success_probability``：零件替換建議 / part suggestions.
@@ -8,13 +8,18 @@
 * ``qcsope lab check --device D``、``qcsope lab drivers``：儀器連線與驅動檢查 / instrument and driver checks.
 * ``qcsope twin fit --device D --data DIR --out DIR``：由量測資料建立數位分身，模型差異超過門檻時結束碼為 1 /
   digital twin from measurement data; exit code 1 when the model may be missing physics.
+* ``qcsope loop run|status|rollback --device D [--history DIR]``：閉環校正。真實儀器一律由人在終端機確認每次寫入；
+  ``--auto`` 只能用在模擬的實驗室 / closed-loop calibration. On real instruments a person confirms every write at
+  the terminal; ``--auto`` works on simulated labs only.
 * ``qcsope layout export|check --device D --gds F``：晶片版圖 / chip layout.
 """
 
 from __future__ import annotations
 
 import argparse
+import datetime as _dt
 import json
+import math
 import re
 import sys
 from collections.abc import Sequence
@@ -26,6 +31,7 @@ from qcsope.errors import HardwareError, QCSOPEError
 
 if TYPE_CHECKING:
     from qcsope.hardware import Device
+    from qcsope.integration.closed_loop import ApprovalRequest
     from qcsope.integration.drivers.guard import WriteRecord
 
 __all__ = ["add_parsers", "calibrate_with_lab"]
@@ -75,6 +81,15 @@ def _cmd_data(args: argparse.Namespace) -> int:
         pack = open_pack(target)
         how = {"env": "QCSOPE_DATAPACK", "file": "qcsope data use", "default": "預設 default"}[by]
         print(f"目前資料包 / active data pack: {name}（{how}）")
+    if args.action == "verify":
+        from qcsope.experiment.presets import device_path
+        from qcsope.integration.reference import verify_references
+
+        found = verify_references(pack, device_path("p1_postselected_cz"))
+        marks = {"passed": "✓ 通過 passed", "failed": "✗ 不符 failed", "missing": "– 尚未驗證 not verified"}
+        for v in found:
+            print(f"  {marks[v.status]:<22} {v.key}: {v.text}")
+        return 1 if any(v.status == "failed" for v in found) else 0
     items = readiness(pack)
     print(f"{pack.name}: {_origin(pack.origin)}, sha256 {pack.sha256[:12]}")
     for it in items:
@@ -328,6 +343,79 @@ def _cmd_twin(args: argparse.Namespace) -> int:
     return 0 if fit[2].model_is_adequate else 1
 
 
+def _ask(request: ApprovalRequest) -> bool:
+    """在終端機請人確認；沒有輸入時視為不同意 / ask a person at the terminal; no input means no."""
+    print(request.text())
+    try:
+        return input("輸入 yes 確認，其他則不寫入 / type yes to approve, anything else to refuse: ") == "yes"
+    except EOFError:
+        print()
+        return False
+
+
+def _cmd_loop(args: argparse.Namespace) -> int:
+    from qcsope.backends.real import RealBackend
+    from qcsope.frontend import QuantumCircuit
+    from qcsope.integration.closed_loop import ClosedLoopCalibrator
+    from qcsope.integration.drift import DriftTracker
+    from qcsope.integration.drivers import open_lab
+    from qcsope.integration.history import CalibrationHistory
+
+    dev = _load(args)
+    folder = Path(args.history or Path("runs") / "loops" / dev.id)
+    history = CalibrationHistory(folder)
+    now = _dt.datetime.now(_dt.UTC)
+    if args.action == "rollback":
+        if args.version is None:
+            raise ValueError("rollback 需要 --version / rollback needs --version")
+        entry = history.rollback(args.version, now)
+        print(f"✓ 使用版本 {entry.version}（{entry.at}）/ now using version {entry.version}")
+        print("  儀器沒有被改變；下一次執行才會使用 / no instrument was touched; the next run uses it")
+        return 0
+    if args.action == "status":
+        active = history.active
+        for e in history.entries:
+            mark = "*" if active is not None and e.version == active.version else " "
+            print(f"{mark} {e.version:>4}  {e.at}  {e.status:<9} {len(e.parameters)} 個參數 / parameters")
+        if not history.entries:
+            print(f"沒有校正紀錄 / no calibration history: {folder}")
+        print(DriftTracker(dev.calibration_validity_s, args.tvd).schedule(history, now).text())
+        return 0
+    circuits = []
+    for name, theta in (("ry_pi_2", math.pi / 2), ("ry_pi_3", math.pi / 3)):
+        c = QuantumCircuit(1, 1, name=name)
+        c.ry(theta, 0)
+        c.measure(0, 0)
+        circuits.append(c)
+    routines: Any = "all" if args.routines == "all" else [r for r in args.routines.split(",") if r]
+    with open_lab(dev) as lab:
+        if args.auto and lab.source == "hardware":
+            raise HardwareError(
+                "HW-E009",
+                "--auto 只能用在模擬的實驗室；真實儀器的每次寫入都要由人確認",
+                "--auto works on simulated labs only; a person confirms every write to real instruments",
+            )
+        active = history.active
+        backend = RealBackend(dev, lab.drivers, calibration=() if active is None else active.overlays)
+        loop = ClosedLoopCalibrator(
+            backend,
+            backend.twin(),
+            routines,
+            circuits,
+            args.tvd,
+            not args.auto,
+            approver=_ask,
+            history=history,
+            shots=args.shots,
+            instance_id=args.instance,
+        )
+        reports = loop.run(lambda r: r.accepted, args.max_loops)
+    for r in reports:
+        print(replace(r, request=None).text())  # 內容已在詢問時印出 / the request was printed when asking
+    print(f"  紀錄 / history → {folder} ({lab.source})")
+    return 0 if reports[-1].accepted else 1
+
+
 def _device_opt(p: argparse.ArgumentParser) -> None:
     p.add_argument("--device", required=True, help="*.qhdl.yaml")
     p.add_argument("--preset", default="none", help="preset 名稱；none = 不套用 / none: no preset")
@@ -336,7 +424,7 @@ def _device_opt(p: argparse.ArgumentParser) -> None:
 def add_parsers(sub: argparse._SubParsersAction[argparse.ArgumentParser]) -> None:
     """登錄子命令 / register the subcommands."""
     p = sub.add_parser("data", help="切換或檢查資料包（替代↔真實）/ switch or check data packs")
-    p.add_argument("action", choices=("status", "list", "use", "check", "init"))
+    p.add_argument("action", choices=("status", "list", "use", "check", "verify", "init"))
     p.add_argument("name", nargs="?", help="資料包名稱 / pack name")
     p.add_argument(
         "--dir", default=None, help="init：建立位置（預設 datapacks/）/ where init creates the pack"
@@ -376,6 +464,20 @@ def add_parsers(sub: argparse._SubParsersAction[argparse.ArgumentParser]) -> Non
     p.add_argument("--threshold", type=float, default=0.03, help="模型差異門檻 / model-discrepancy threshold")
     p.add_argument("--seed", type=int, default=0)
     p.set_defaults(func=_cmd_twin)
+    p = sub.add_parser("loop", help="閉環校正 / closed-loop calibration")
+    p.add_argument("action", choices=("run", "status", "rollback"))
+    _device_opt(p)
+    p.add_argument("--history", default="", help="版本紀錄（預設 runs/loops/<裝置>）/ version history folder")
+    p.add_argument("--version", type=int, default=None, help="rollback 的版本 / version to return to")
+    p.add_argument("--routines", default="all", help="all 或逗號分隔 / all or comma-separated")
+    p.add_argument("--tvd", type=float, default=0.01, help="接受門檻 / acceptance threshold")
+    p.add_argument("--shots", type=int, default=100_000, help="每個基準電路的 shot 數 / shots per benchmark")
+    p.add_argument("--max-loops", type=int, default=5)
+    p.add_argument("--instance", default="unknown", help="晶片編號 / chip id")
+    p.add_argument(
+        "--auto", action="store_true", help="不詢問；只限模擬的實驗室 / do not ask; simulated labs only"
+    )
+    p.set_defaults(func=_cmd_loop)
     p = sub.add_parser("layout", help="晶片版圖（GDS）/ chip layout (GDS)")
     p.add_argument("action", choices=("export", "check"))
     _device_opt(p)

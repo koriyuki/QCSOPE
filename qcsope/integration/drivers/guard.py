@@ -35,7 +35,7 @@ from qcsope.errors import BackendError, HardwareError
 from qcsope.hardware import RuntimeState
 from qcsope.integration.drivers.safety import SafetyLimits
 
-__all__ = ["Guard", "WriteRecord", "guard_drivers"]
+__all__ = ["Guard", "WriteRecord", "guard_drivers", "guard_of"]
 
 
 @dataclass(frozen=True, slots=True)
@@ -293,6 +293,11 @@ class _Timing(TimingController):
 
     def identify(self) -> Mapping[str, str]:
         return dict(self._identity)
+
+
+def guard_of(drivers: DriverSet) -> Guard | None:
+    """這組驅動的安全檢查；沒有受保護時為 None / the guard of these drivers; None when they are unguarded."""
+    return drivers.timing._g if isinstance(drivers.timing, _Timing) else None
 
 
 def guard_drivers(
