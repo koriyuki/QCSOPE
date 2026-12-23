@@ -225,6 +225,7 @@ rd.manifest_fields()["twin_level"]                             # "V2"（overlay 
 ```bash
 qcsope data init my_lab                      # 建立資料包範本 datapacks/my_lab（不進 git）/ create a pack template
 qcsope data check my_lab                     # 檢查，並列出仍缺的真實資料 / check it, list what is still missing
+qcsope assemble --device devices/photonic/p1_lab_bench.qhdl.yaml   # 整機裝不裝得起來（3D 見儀表板「整機 Machine」頁）/ assembly check; 3D view on the Machine page
 qcsope data use my_lab                       # 一次切換；或用儀表板右上角的選單 / switch, or use the dashboard menu
 qcsope bom --device devices/photonic/p1_lab_bench.qhdl.yaml --out bom.csv
 qcsope parts snspd --where 'reset_time<=30ns'

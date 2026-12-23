@@ -19,7 +19,9 @@ from qcsope.dashboard.devices import (
     DeviceStore,
     component_info,
     data_packs_doc,
+    device_assembly,
     device_layout,
+    device_model,
     device_twin,
 )
 from qcsope.dashboard.jobs import JobError, JobManager
@@ -107,6 +109,7 @@ def create_app(runs: str | Path, devices: str | Path | None = DEFAULT_DEVICES) -
       ``GET /api/runs/{id}/what_if``（noise budget 滑桿 / noise-budget sliders）、
       ``GET /api/runs/{id}/shots/{k}``（單一 shot 的溯源 / one shot's provenance）
     * ``GET /api/devices``、``GET /api/devices/{hash}/layout``、``…/twin``、``…/components/{id}``
+    * ``GET /api/devices/{hash}/assembly``（整機 3D 組裝 / the 3D machine）、``…/models/{sha}``（CAD glTF）
     * ``GET /api/datapacks``、``POST /api/datapacks`` ``{"use": 名稱}``：切換替代／真實資料包 / switch
       between the stand-in and real data packs
     * ``POST /api/experiments`` → job（含 ``{"run": id, "what_if": {...}}``）、``GET /api/jobs/{id}`` →
@@ -190,6 +193,21 @@ def create_app(runs: str | Path, devices: str | Path | None = DEFAULT_DEVICES) -
         except DeviceNotFoundError as e:
             raise not_found(e) from e
 
+    def assembly(device_hash: str) -> dict[str, Any]:
+        try:
+            return device_assembly(dstore.realized(device_hash).device)
+        except DeviceNotFoundError as e:
+            raise not_found(e) from e
+        except HardwareError as e:
+            raise fastapi.HTTPException(status_code=422, detail=str(e)) from e
+
+    def model(device_hash: str, sha: str) -> Any:
+        try:
+            glb = device_model(dstore.realized(device_hash).device, sha)
+        except (DeviceNotFoundError, KeyError) as e:
+            raise not_found(e) from e
+        return responses.Response(content=glb, media_type="model/gltf-binary")
+
     def twin(device_hash: str) -> dict[str, Any]:
         try:
             return device_twin(dstore.realized(device_hash))
@@ -204,6 +222,8 @@ def create_app(runs: str | Path, devices: str | Path | None = DEFAULT_DEVICES) -
 
     app.add_api_route("/api/devices", list_devices, methods=["GET"])
     app.add_api_route("/api/devices/{device_hash}/layout", layout, methods=["GET"])
+    app.add_api_route("/api/devices/{device_hash}/assembly", assembly, methods=["GET"])
+    app.add_api_route("/api/devices/{device_hash}/models/{sha}", model, methods=["GET"])
     app.add_api_route("/api/devices/{device_hash}/twin", twin, methods=["GET"])
     app.add_api_route("/api/devices/{device_hash}/components/{cid}", component, methods=["GET"])
 

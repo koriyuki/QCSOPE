@@ -67,3 +67,15 @@ code { font-size: 0.85em; }
 .svgbox svg { max-width: 100%; height: auto; }
 table.data { border-collapse: collapse; margin: 8px 0; font-size: 13px; }
 table.data th, table.data td { border: 1px solid var(--line); padding: 2px 8px; text-align: left; }
+
+/* ---- 整機 3D · the 3D machine ---- */
+.view3d.tall { height: min(72vh, 760px); min-height: 420px; }
+.side.tall { max-height: min(72vh, 760px); }
+.split.wide { grid-template-columns: minmax(0, 4fr) minmax(220px, 1fr); }
+@media (max-width: 800px) { .split.wide { grid-template-columns: 1fr; } }
+main:has(#page-machine:not([hidden])) { max-width: 1600px; }
+#machine-params:empty { display: none; }
+.labels3d { position: absolute; inset: 0; pointer-events: none; overflow: hidden; }
+.labels3d span { position: absolute; left: 0; top: 0; padding: 1px 7px; border-radius: 4px; font-size: 0.78rem; white-space: nowrap;
+  background: rgba(20, 24, 28, 0.78); color: #fff; }
+.labels3d span.bad { background: #c02626; }

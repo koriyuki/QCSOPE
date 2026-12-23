@@ -14,3 +14,7 @@ specs:
   group_index: {typ: 1.4627}
   bend_radius: {min: 25, unit: mm}
 interfaces: {optical: fc_apc}
+mechanical:                     # 外型為替代品，非任何廠商的 CAD / stand-in shape, not a vendor's CAD
+  mount: shelf
+  size: {value: [160, 160, 40], unit: mm}
+  shape: spool

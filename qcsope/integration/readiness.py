@@ -14,7 +14,9 @@ from typing import Any, Literal
 from qcsope.errors import HardwareError
 from qcsope.hardware.binding import ORIGIN_REAL
 from qcsope.hardware.registry import get_spec
+from qcsope.integration.assembly import check_assembly_file
 from qcsope.integration.datapack import PACK_FILE, DataPack, DeviceEntry, load_pack
+from qcsope.integration.mechanical import load_cad, parse_mechanical
 from qcsope.integration.profiles import CapabilityProfile, builtin_profiles
 
 __all__ = ["REFERENCE_ITEMS", "ReadinessItem", "check_pack", "init_pack", "readiness"]
@@ -78,6 +80,17 @@ def readiness(pack: DataPack) -> list[ReadinessItem]:
                 f"vendor datasheet for {ctype}", detail,
             )
         )  # fmt: skip
+    # 晶片上的元件由版圖決定外型，不需要 CAD / on-chip parts take their shape from the layout
+    used = [pack.catalog.get(r) for refs in bound.values() for r in refs]
+    boxes = [p.ref for p in used if p.mechanical]
+    cads = [p.ref for p in used if p.mechanical.get("model")]
+    out.append(
+        ReadinessItem(
+            "shapes", "shapes", "real" if boxes else "stand_in", "零件的真實外型尺寸或 CAD（3D 整機）",
+            "real dimensions or CAD of the parts (3D machine)",
+            f"{len(boxes)}/{len(used)} 個零件有尺寸 / with dimensions, {len(cads)} CAD" if used else "",
+        )
+    )  # fmt: skip
     pdks = [p for e in entries if (p := pack.pdk_for(e)) is not None and p[0].origin == ORIGIN_REAL]
     out.append(
         ReadinessItem(
@@ -140,6 +153,15 @@ def check_pack(root: str | Path) -> tuple[DataPack, list[str]]:
             pdk[0].process_variation(pdk[1])
         if entry.twin:
             pack.path(entry.twin)
+        if (d or {}).get("assembly"):
+            check_assembly_file(pack, str(d["assembly"]))
+    if pack.doc.get("assembly"):
+        check_assembly_file(pack, str(pack.doc["assembly"]))
+    for part in pack.catalog.parts.values():
+        if part.origin == pack.origin and part.mechanical:
+            spec = parse_mechanical(part.mechanical, part.ref)
+            if spec.model is not None:
+                load_cad(pack.path(spec.model), spec)
     for ref in (pack.doc.get("shapes") or {}).values():
         pack.catalog.get(str(ref))
     for key in ("safety", "drivers"):
@@ -189,6 +211,13 @@ def part_template(profile: CapabilityProfile) -> str:
             lines.append(f"  # {name}: {body}" if not required else f"  {name}: {body}")
     lines += [
         "interfaces: {}",
+        "# 外型（3D 整機組裝用）：不填則沿用替代外型 / shape for the 3D machine; omit to keep the stand-in shape",
+        "# mechanical:",
+        "#   mount: rack               # rack | floor | cold | chip | table | shelf",
+        "#   size: {value: [440, 400, 88], unit: mm}      # 寬、深、高 / width, depth, height",
+        "#   model: cad/XYZ-1234.step  # .step / .stl / .glb，選填 / optional",
+        "#   model_unit: mm            # STL 沒有單位，必填 / STL files carry no unit",
+        "#   model_up: z               # 模型的上方 / the model's up axis: y | z",
         "extra: {}                    # 其他資料，不影響模擬 / other data, not simulated",
     ]
     return "\n".join(lines) + "\n"
@@ -213,6 +242,7 @@ devices:
     #  "det_q0_*":   {{part: "Vendor:PN2@Rev"}}
     # pdk: {{file: pdk/foundry.pdk.yaml, corner: statistical}}
     # twin: twins/chip_0001
+    # assembly: assembly/machine.yaml      # 機架、固定位置、實際晶片版圖 / racks, fixed places, the real GDS
 
 # shapes: {{snspd: "Vendor:PN@Rev"}}       # 3D 外型 / 3D shapes
 # safety: safety.yaml

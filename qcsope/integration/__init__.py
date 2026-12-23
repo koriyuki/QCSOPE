@@ -12,6 +12,7 @@ active data pack.
 from __future__ import annotations
 
 from qcsope.hardware.binding import register_binding_resolver
+from qcsope.integration.assembly import Assembly, assemble
 from qcsope.integration.bom import BomLine, bom_lines, bom_warnings, export_bom
 from qcsope.integration.catalog import PartBinding, PartCatalog, PartDefinition
 from qcsope.integration.datapack import (
@@ -28,6 +29,7 @@ from qcsope.integration.profiles import CapabilityProfile, ProfileRegistry, regi
 from qcsope.integration.suggest import PartSubstitution, suggest_parts
 
 __all__ = [
+    "Assembly",
     "BomLine",
     "CapabilityProfile",
     "DataPack",
@@ -42,6 +44,7 @@ __all__ = [
     "YamlPDK",
     "activate",
     "active_pack",
+    "assemble",
     "bom_lines",
     "bom_warnings",
     "check_design_rules",

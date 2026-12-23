@@ -12,3 +12,11 @@ profile: cryostat_stage/1.0
 specs:
   epsilon: {typ: 1.5, max: 2.5, unit: K}
 interfaces: {control: {protocol: scpi}}
+mechanical:                     # 外型為替代品，非任何廠商的 CAD / stand-in shape, not a vendor's CAD
+  mount: floor
+  size: {value: [560, 560, 1500], unit: mm}
+  shape: cryostat
+  capacity: 16
+  cavity: {value: [260, 260, 180], unit: mm, base: 700}
+  cavity_shape: cylinder
+  anchors: {fiber: {value: [0, -200, 1480], unit: mm}, cable: {value: [120, 150, 1480], unit: mm}}

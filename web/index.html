@@ -8,7 +8,10 @@
   <link rel="stylesheet" href="/static/style.css">
   <script type="importmap">
     { "imports": { "three": "/static/vendor/three-0.160.0.module.min.js",
-                   "three/addons/OrbitControls.js": "/static/vendor/OrbitControls-0.160.0.js" } }
+                   "three/addons/OrbitControls.js": "/static/vendor/OrbitControls-0.160.0.js",
+                   "three/addons/GLTFLoader.js": "/static/vendor/GLTFLoader-0.160.0.js",
+                   "three/addons/BufferGeometryUtils.js": "/static/vendor/BufferGeometryUtils-0.160.0.js",
+                   "three/addons/RoomEnvironment.js": "/static/vendor/RoomEnvironment-0.160.0.js" } }
   </script>
   <script src="/static/vendor/plotly-basic-2.35.2.min.js"></script>
   <script type="module" src="/static/app.js"></script>
@@ -21,6 +24,7 @@
       <a href="#results" data-page="results">結果 Results</a>
       <a href="#noise" data-page="noise">雜訊預算 Noise</a>
       <a href="#failures" data-page="failures">失敗率 Failures</a>
+      <a href="#machine" data-page="machine">整機 Machine</a>
       <a href="#device" data-page="device">裝置 Device</a>
       <a href="#qec" data-page="qec">QEC</a>
       <a href="#experiments" data-page="experiments">實驗 Experiments</a>
@@ -90,6 +94,35 @@
         <div id="chart-primitives" class="chart"></div>
         <div id="chart-aborts" class="chart"></div>
       </div>
+    </section>
+
+    <section id="page-machine" class="page" data-page="machine" hidden>
+      <h1>整機 · The whole machine</h1>
+      <p id="machine-standin" class="warning" hidden>外型是依常見規格畫的替代品，不是廠商 CAD；載板線路、打線與設備內部結構只是示意。換上真實資料包後會改用真實尺寸與模型。
+        Shapes are stand-ins of typical size, not vendor CAD; board traces, wire bonds and the insides of units
+        are illustrative. A real data pack replaces them.</p>
+      <div class="toolbar">
+        <label>裝置 Device <select id="machine-select" aria-label="machine device"></select></label>
+        <span id="machine-views">
+          <button type="button" data-view="all">整機 all</button>
+          <button type="button" data-view="racks">機架 racks</button>
+          <button type="button" data-view="table">光學桌 table</button>
+          <button type="button" data-view="source">光源內部 source</button>
+          <button type="button" data-view="cryo">冷凍機內部 cryostat</button>
+          <button type="button" data-view="chip">晶片 chip</button>
+        </span>
+        <label><input id="machine-covers" type="checkbox" checked> 外殼 covers</label>
+        <label><input id="machine-links" type="checkbox" checked> 線路 fibres &amp; cables</label>
+        <label><input id="machine-support" type="checkbox" checked> 支援設備 support</label>
+        <label><input id="machine-labels" type="checkbox" checked> 名稱 labels</label>
+      </div>
+      <div id="machine-conflicts" class="warning" role="alert" hidden></div>
+      <div class="split wide">
+        <div id="machine-3d" class="view3d tall" aria-label="3D machine"></div>
+        <aside id="machine-info" class="side tall"></aside>
+      </div>
+      <div id="machine-params" class="panel" aria-live="polite"></div>
+      <details class="panel"><summary>組裝紀錄 · Assembly log</summary><ul id="machine-log"></ul></details>
     </section>
 
     <section id="page-device" class="page" data-page="device" hidden>

@@ -12,3 +12,6 @@ profile: mzi/1.0
 specs:
   arm_length: {typ: 300, unit: um}
 interfaces: {electrical: wire_bond}
+mechanical:                     # 外型為替代品，非任何廠商的 CAD / stand-in shape, not a vendor's CAD
+  mount: chip
+  shape: chip

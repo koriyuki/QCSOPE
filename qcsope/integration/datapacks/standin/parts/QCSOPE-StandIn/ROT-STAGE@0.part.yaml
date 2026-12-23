@@ -14,3 +14,7 @@ specs:
   repeatability_sigma: {typ: 0.02, max: 0.05, unit: deg}
   speed: {typ: 20, unit: deg/s}
 interfaces: {control: {driver: standin.rotation, protocol: serial}}
+mechanical:                     # 外型為替代品，非任何廠商的 CAD / stand-in shape, not a vendor's CAD
+  mount: table
+  size: {value: [70, 40, 140], unit: mm}
+  shape: rotation_stage

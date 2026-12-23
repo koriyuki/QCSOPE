@@ -11,6 +11,7 @@
 - **資料包（一鍵切換）**：一個資料夾放一台機器的全部外部資料（零件、PDK、量測、安全限制、參考資料），以 `qcsope data use <名稱>`、環境變數 `QCSOPE_DATAPACK` 或儀表板選單切換；程式與 QHDL 檔不用改。內建 `standin` 為替代資料，一律標示且不會使 `twin_level` 升到 V2；`qcsope data init／check／status` 建立範本、檢查並列出仍缺的真實資料；`QCSOPE_DATAPACK_STRICT=1` 或 `fallback: error` 時缺資料直接報錯 · one-step switch between stand-in and real data
 - `PDKAdapter`（`qcsope.pdks` 外掛）：層堆疊 → 材料、元件模型 → design、統計變異與製程角 → fabrication；`LayoutIO` 匯出／匯入 GDS，`check_layout_vs_qhdl` 比對元件、連線與尺寸，`check_design_rules` 檢查線寬、間隙與彎曲半徑（需要 `pip install qcsope[layout]`）· PDK adapters and GDS round trip
 - `qcsope bom`、`parts`、`suggest`、`layout`；`suggest_parts` 以 §17 的敏感度排序零件替換；run manifest 新增 `data_pack` · BOM export and part suggestions
+- **整機 3D 組裝**：儀表板新增「整機 Machine」頁，`qcsope assemble` 在指令列檢查。由 QHDL 自動排出機架、冷凍機、光源、光學桌、晶片模組、光纖與電纜；零件 `mechanical` 區塊給尺寸與 CAD（STEP／STL／GLB，STEP 需要 `pip install qcsope[cad]`），沒給時用標明「非廠商 CAD」的替代外型。固定位置重疊、零件放不進容器、光纖太短、CAD 單位錯誤一律回報 HW-E007 與差多少 mm，不強行組裝 · the whole machine in 3D, with strict assembly checks
 - 隨附的示意 overlay 標為 `attestation: {origin: example}`，使用真實資料包時略過，不會蓋過真實資料表 · example overlays never hide real datasheets
 - 修正：以 YAML anchor 共用區塊的元件，overrides／preset 改一個會連帶改變其他元件；現在各自獨立 · fixed: overriding one component changed all components sharing its YAML anchor
 - 修正：離子阱 MS 閘的紅／藍失諧在已知模型中平手（差 1e-8），選哪一側取決於 CPU 的捨入；改為固定的平手規則 · fixed: ion-trap path choice depended on floating-point rounding

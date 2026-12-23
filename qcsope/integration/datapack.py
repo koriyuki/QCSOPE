@@ -65,6 +65,7 @@ __all__ = [
     "activate",
     "active_name",
     "active_pack",
+    "device_entry",
     "device_pdk",
     "discover",
     "load_pack",
@@ -388,7 +389,7 @@ def resolve_document(
             return None
         pack = active_pack()
     device_id = str((doc.get("device") or {}).get("id", ""))
-    entry = _entry(pack, device_id) if use_pack else DeviceEntry()
+    entry = device_entry(pack, device_id) if use_pack else DeviceEntry()
     if not explicit and not (entry.bindings or entry.pdk or entry.twin):
         return None
     new: dict[str, Any] = unshare(doc)
@@ -467,7 +468,7 @@ def _standin_pack() -> DataPack:
     return load_pack(Path(str(files("qcsope.integration") / "datapacks" / STANDIN)))
 
 
-def _entry(pack: DataPack, device_id: str) -> DeviceEntry:
+def device_entry(pack: DataPack, device_id: str) -> DeviceEntry:
     """裝置的設定；真實資料包沒有涵蓋的型別沿用替代資料包的綁定（除非 strict）/ the device's settings;
     types a real pack does not cover keep the stand-in pack's bindings (unless strict)."""
     own = pack.device_entry(device_id)
@@ -486,7 +487,7 @@ def _entry(pack: DataPack, device_id: str) -> DeviceEntry:
 def device_pdk(pack: DataPack, device_id: str) -> PDKAdapter:
     """裝置的 PDK；資料包沒有指定時為內建的示範製程 / the device's PDK, or the built-in demonstration
     process when no pack names one."""
-    found = _pdk(pack, _entry(pack, device_id), device_id)
+    found = _pdk(pack, device_entry(pack, device_id), device_id)
     return found[0] if found is not None else demo_pdk()
 
 

@@ -2,10 +2,11 @@
 import { $, RUNS, platformBanner, getDoc, getJSON, layout, plot, empty, fmt, cards, css, esc } from "./core.js";
 import { renderRun, renderWhatIf } from "./run.js";
 import { renderDevice, renderQEC, renderExperiments, renderCalibration, renderProvenance, renderTwin, DEVICES, SETUP } from "./pages2.js";
+import { renderMachine } from "./machine.js";
 
 const PAGES = {
   run: renderRun, results: renderResults, noise: renderNoise, failures: renderFailures,
-  device: renderDevice, qec: renderQEC, experiments: renderExperiments,
+  machine: renderMachine, device: renderDevice, qec: renderQEC, experiments: renderExperiments,
   calibration: renderCalibration, provenance: renderProvenance, twin: renderTwin,
 };
 
@@ -132,7 +133,7 @@ async function show() {
   const run = $("#run-select").value;
   const status = $("#status");
   delete document.body.dataset.ready;
-  const needsRun = !["device", "experiments"].includes(page);
+  const needsRun = !["machine", "device", "experiments"].includes(page);
   if (!run && needsRun) { status.textContent = "runs/ 中沒有 run bundle / no run bundles in runs/"; return; }
   // B1 驗證平台的結果在每一頁都標示（spec §5.3.1）；裝置頁依所選裝置在 renderDevice 中設定
   // B1 results are labelled on every page; the device page sets it from the selected device

@@ -15,3 +15,7 @@ specs:
   latency: {typ: 100, max: 500, unit: ns}
   n_channels: 16
 interfaces: {electrical: sma, control: {driver: standin.detector, protocol: scpi}}
+mechanical:                     # 外型為替代品，非任何廠商的 CAD / stand-in shape, not a vendor's CAD
+  mount: rack
+  size: {value: [440, 350, 88], unit: mm}
+  shape: tagger

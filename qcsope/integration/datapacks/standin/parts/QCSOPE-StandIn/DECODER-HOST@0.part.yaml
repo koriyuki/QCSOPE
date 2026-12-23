@@ -13,3 +13,7 @@ specs:
   algorithm: union_find
   clock_frequency: {typ: 100, unit: MHz}
 interfaces: {control: {protocol: tcp}}
+mechanical:                     # 外型為替代品，非任何廠商的 CAD / stand-in shape, not a vendor's CAD
+  mount: rack
+  size: {value: [440, 650, 177], unit: mm}
+  shape: server

@@ -12,3 +12,7 @@ profile: fiber_coupler/1.0
 specs:
   mode_overlap_efficiency: {typ: 0.85, min: 0.75, max: 0.92}
 interfaces: {optical: fc_apc}
+mechanical:                     # 外型為替代品，非任何廠商的 CAD / stand-in shape, not a vendor's CAD
+  mount: [table, rack]
+  size: {value: [60, 70, 130], unit: mm}
+  shape: fiber_coupler

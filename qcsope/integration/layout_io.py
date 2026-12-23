@@ -370,6 +370,39 @@ class LayoutIO:
 
         lib.write_gds(p, timestamp=_dt.datetime(2000, 1, 1))
 
+    def draw(self, device: Device, pdk: PDKAdapter) -> LayoutGraph | None:
+        """不經檔案直接產生自動版圖（3D 畫面用）；沒有晶片元件時為 None / the automatic layout without a
+        file, for the 3D view; None when the device has no on-chip parts."""
+        ids = [c for c in sorted(device.components) if device.components[c].type in ON_CHIP_TYPES]
+        if not ids:
+            return None
+        radius = max(pdk.design_rules().min_bend_radius_m / _UM, 1.0)
+        dims = {c: _dimensions(device, c, pdk) for c in ids}
+        drawn = {c: _draw(c, device.components[c].type, dims[c], radius) for c in ids}
+        plan = _Plan(device, ids, drawn, radius)
+        (x0, y0), (x1, y1) = plan.outline
+
+        def box(b: tuple[float, float, float, float], o: Point) -> tuple[float, float, float, float]:
+            return (b[0] + o[0] - x0, b[1] + o[1] - y0, b[2] + o[0] - x0, b[3] + o[1] - y0)
+
+        comps = {}
+        for c in ids:
+            d, o = drawn[c], plan.origin[c]
+            at = (o[0] - x0, o[1] - y0)
+            comps[c] = LayoutComponent(
+                c,
+                device.components[c].type,
+                {n: (p[0] + at[0], p[1] + at[1]) for n, p in d.ports.items()},
+                {},
+                tuple(LayoutPath(tuple((x + at[0], y + at[1]) for x, y in pts), w) for pts, w in d.paths),
+                tuple(box(b, o) for b in d.heaters),
+                tuple(box(b, o) for b in d.electrodes),
+            )
+        wr = min((d.paths[0][1] for d in drawn.values()), default=0.5)
+        routes = tuple(LayoutPath(tuple((x - x0, y - y0) for x, y in r), wr) for r in plan.routes)
+        facets = {n: (p[0] - x0, p[1] - y0) for n, p in plan.facets.items()}
+        return LayoutGraph(device.id, comps, frozenset(), facets, (), routes, (x1 - x0, y1 - y0))
+
     def import_gds(self, path: str | Path, pdk: PDKAdapter) -> LayoutGraph:
         """由 GDS 重建元件、連線與尺寸 / rebuild components, connections and dimensions from a GDS file.
 
