@@ -54,10 +54,13 @@ qcsope dashboard --runs runs/     # 之後只開儀表板 / afterwards just open
 from qcsope.algorithms import grover
 from qcsope.analysis import fbqc_report
 from qcsope.backends import VirtualBackend
+from qcsope.compiler.compile import CompileOptions
 from qcsope.dashboard import write_run_bundle
 
 vb = VirtualBackend("devices/photonic/p2_fbqc_small.qhdl.yaml", preset="literature_2026", tier="T1")
-rep = fbqc_report(vb, grover(2, "11"), shots=1000)
+# 預設的 multiplexing="auto" 要求每個 shot 50 % 成功率，這組參數達不到（COMP-E030），所以固定 M
+# the default multiplexing="auto" asks for a 50 % shot success, out of reach here (COMP-E030), so M is fixed
+rep = fbqc_report(vb, grover(2, "11"), shots=1000, options=CompileOptions(multiplexing=64))
 print(rep.show())                  # accepted_fraction、P(success | accepted)、TVD、資源 / resources
 write_run_bundle("runs", rep.result, ideal=rep.ideal, success_keys=rep.success_keys)
 ```
@@ -91,12 +94,14 @@ print(run_preset("E3").trend_ok("photon_survival"))  # E1–E8 預設實驗 / pr
 ```python
 from qcsope.algorithms import shor_circuit, shor_factor, shor_success_keys
 from qcsope.backends import VirtualBackend, run_resumable
+from qcsope.compiler.compile import CompileOptions
 
 vb = VirtualBackend("devices/photonic/p2_fbqc_small.qhdl.yaml", preset="literature_2026", tier="T1")
-rep = shor_factor(vb, N=15, a=7, variant="iterative")   # textbook / iterative / compiled
+opts = CompileOptions(multiplexing=64)   # 見上方儀表板範例 / see the dashboard example above
+rep = shor_factor(vb, N=15, a=7, variant="iterative", options=opts)   # textbook / iterative / compiled
 print(rep.factors, rep.success, rep.conditional_success, rep.log10_p_success_per_shot)
 # 一整晚的執行：可中斷，之後 `qcsope resume runs/shor` 繼續 / overnight run, resumable
-res = run_resumable(vb, shor_circuit(15, 7, "iterative"), 2000, "runs/shor", seed=1)
+res = run_resumable(vb, shor_circuit(15, 7, "iterative"), 2000, "runs/shor", seed=1, options=opts)
 ```
 
 **[中]** 沒有 QEC 時每個 fusion 都必須成功（shot 成功率極小），所以計數是「所有 fusion 成功」條件下的重要性抽樣，報告會明確標示；`compiled` 變體使用已知答案，只供對照。
@@ -204,6 +209,7 @@ qcsope validate devices/photonic/p1_small.qhdl.yaml   # QHDL 診斷與雜湊 / d
 D=devices/photonic/p1_single_qubit.qhdl.yaml
 qcsope compile h.qasm --device $D --out h.pir.json                       # Physical IR
 qcsope run h.qasm --device $D --shots 2000 --preset literature_2026 --tier auto --seed 3 --out runs/h
+qcsope run bell.py --device devices/photonic/p2_fbqc_small.qhdl.yaml --multiplexing 64 --shots 1000 --out runs/bell   # FBQC 多 qubit 電路 / multi-qubit circuit on FBQC
 qcsope budget runs/h --method ablation                                    # → runs/h/noise_budget.json
 qcsope qec --device devices/photonic/p2_fbqc_small.qhdl.yaml --d 3 --rounds 3 --shots 1e4 --decoder uf --out runs/qec_d3
 qcsope calibrate --device devices/photonic/b1_polarization.qhdl.yaml --mocklab --routines all --out runs/cal

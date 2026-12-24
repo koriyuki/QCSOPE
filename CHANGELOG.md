@@ -5,6 +5,12 @@
 
 ## [Unreleased]
 
+### 命令列的多工度 · Multiplexing on the command line
+
+- `qcsope run`／`qcsope compile` 新增 `--multiplexing M`：以前在 `p2_fbqc_small` 上執行多 qubit 電路一律得到 COMP-E030，因為命令列只能用 `auto`。用在非 FBQC 路線時直接報錯 · new `--multiplexing M` for `run` and `compile`; multi-qubit circuits on `p2_fbqc_small` always failed with COMP-E030 because the command line only had `auto`. Refused on non-FBQC routes
+- `qcsope budget --exact` 用在 FBQC 的 run 時給出明確訊息 · a clear message when `budget --exact` is used on an FBQC run
+- README 的 Grover 與 Shor 範例補上 `CompileOptions(multiplexing=…)`，照抄即可執行 · the README's Grover and Shor examples now pass `CompileOptions(multiplexing=…)` and run as written
+
 ### 公開真實資料包 · Public real data pack
 
 - 新增內建資料包 `public`（`qcsope data use public`）：23 種零件中有 19 種換成廠商公開型錄、產品頁或論文的規格，逐一附來源網址；沒有公開資料的 4 種沿用替代值並標示。預設仍是 `standin` · new built-in `public` pack with sourced specs for 19 of 23 part types; the default stays `standin`
