@@ -1,0 +1,13 @@
+part_schema: "1.0"
+manufacturer: imec
+part_number: "SiN300-NIR-940"
+description: "imec 200 mm 產線的 SiN 波導（論文實測）/ SiN waveguide from imec's 200 mm line (published measurement)"
+datasheet: {revision: "2608.02037", date: "2026-08", url: "https://arxiv.org/pdf/2608.02037", sha256: ""}
+lifecycle: active
+profile: waveguide/1.0
+specs:
+  loss: {typ: 0.23, unit: dB/cm, conditions: {wavelength: {value: 940, unit: nm}}}
+interfaces: {}
+extra:
+  retrieved: "2026-12-24"
+  note: "論文量測的中位數，不是代工廠保證值；300 nm x 570 nm 截面不套用，因為截面由晶片版圖決定 / the median measured in a paper, not a foundry guarantee; the 300 nm x 570 nm cross-section is not applied because your layout sets it"

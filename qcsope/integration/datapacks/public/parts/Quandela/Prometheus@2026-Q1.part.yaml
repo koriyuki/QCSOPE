@@ -1,0 +1,42 @@
+part_schema: "1.0"
+manufacturer: Quandela
+part_number: "Prometheus"
+description: "量子點單光子源整機 / standalone quantum-dot single-photon source"
+datasheet: {revision: "2026-Q1", date: "2026-02", url: "https://www.quandela.com/wp-content/uploads/2026/02/Product-catalogue-Quandela-Q12026.pdf", sha256: ""}
+lifecycle: active
+profile: qd_single_photon_source/1.0
+specs:
+  wavelength: {typ: 927, min: 922, max: 932, unit: nm}
+  radiative_lifetime: {typ: 150, min: 100, max: 200, unit: ps}
+  # 型錄只保證「濾波後的光纖端亮度 > 40 %」這個乘積；下面四項的乘積等於 0.40，各項的分配是任意的
+  # the catalogue guarantees only the product (fibred brightness > 40 % after filtering); the four factors below
+  # multiply to 0.40 and the split between them is arbitrary
+  cavity_outcoupling_efficiency: {typ: 0.6325, derived: "brightness 0.40 split equally with fiber_coupling_efficiency"}
+  fiber_coupling_efficiency: {typ: 0.6325, conditions: {wavelength: {value: 927, unit: nm}}, derived: "brightness 0.40 split equally with cavity_outcoupling_efficiency"}
+  beta_factor: {typ: 1.0, derived: "already inside the 0.40 brightness"}
+  filter_efficiency: {typ: 1.0, derived: "already inside the 0.40 brightness"}
+  pure_dephasing_rate_0K: {typ: 0.213, max: 0.370, unit: 1/ns, derived: "(1/tau)(1/V - 1)/2 with tau = 150 ps and V = 0.94 typical, 0.90 guaranteed"}
+  # 型錄的 HOM、g2 與亮度已包含下列效應；設為 0 以免重複計算 / the catalogue's HOM, g2 and brightness already
+  # contain the effects below; they are set to zero so that they are not counted twice
+  phonon.model: none
+  pure_dephasing_temperature_coefficient: {typ: 0, unit: Hz/K, derived: "already inside the HOM figure"}
+  spectral_diffusion_std: {typ: 0, unit: Hz, derived: "already inside the HOM figure"}
+  blinking.off_rate: {typ: 0, unit: 1/s, derived: "already inside the brightness"}
+  reexcitation_coefficient: {typ: 0, derived: "already inside the g2 figure"}
+  laser_leakage_fraction: {typ: 0.01, max: 0.015, derived: "g2 / 2 with g2 = 0.02 typical, 0.03 guaranteed"}
+  g2: {typ: 0.02, max: 0.03}
+  hom_visibility: {typ: 0.94, min: 0.90}
+  fibered_brightness: {min: 0.40}
+  linewidth: {typ: 1.2, min: 0.8, max: 1.6, unit: GHz}
+interfaces: {optical: 780-HP}
+mechanical:
+  mount: floor
+  size: {value: [800, 1000, 1400], unit: mm}      # 型錄 / catalogue: 140 (h) x 100 (d) x 80 (w) cm
+  shape: source_cabinet
+  # 光纖出口位置未公開，沿用替代外型的位置 / the fibre outlet is not published; the stand-in position is used
+  anchors: {fiber: {value: [380, -450, 1000], unit: mm}}
+extra:
+  retrieved: "2026-12-24"
+  weight_kg: 200
+  cooldown_h: 12
+  repetition_rate_MHz: 79

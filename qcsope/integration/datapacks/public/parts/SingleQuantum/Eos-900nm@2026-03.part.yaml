@@ -1,0 +1,19 @@
+part_schema: "1.0"
+manufacturer: SingleQuantum
+part_number: "Eos-900nm"
+description: "900 nm 最佳化的 SNSPD / SNSPD optimised for 900 nm"
+datasheet: {revision: "2026-03", date: "2026-03", url: "https://www.singlequantum.com/wp-content/uploads/2026/03/SQ_combined_brochure_with_specs-1.pdf", sha256: ""}
+lifecycle: active
+profile: snspd/1.0
+specs:
+  system_efficiency: {min: 0.90, conditions: {wavelength: {value: 900, unit: nm}}}
+  dark_count_rate: {max: 1, unit: Hz, conditions: {temperature: {value: 2.5, unit: K}}}
+  reset_time: {max: 12.5, unit: ns, derived: "1 / (maximum count rate of at least 80 MHz); the brochure states no recovery time"}
+  timing_jitter_fwhm: {max: 15, unit: ps}
+  max_count_rate: {min: 8.0e+7, unit: Hz}
+  operating_temperature: {typ: 2.5, unit: K}
+  n_channels: 12
+interfaces: {optical: fiber}
+extra:
+  retrieved: "2026-12-24"
+  note: "型錄註明並非所有規格可同時達成 / the brochure says not all specs can be achieved simultaneously"

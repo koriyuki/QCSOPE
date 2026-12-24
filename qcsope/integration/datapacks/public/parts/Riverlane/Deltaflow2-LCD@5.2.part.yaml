@@ -1,0 +1,16 @@
+part_schema: "1.0"
+manufacturer: Riverlane
+part_number: "Deltaflow2-LCD"
+description: "FPGA 即時解碼器 / FPGA real-time decoder"
+datasheet: {revision: "5.2", date: "2026-05", url: "https://www.riverlane.com/media/bmkitiy4/digital-a4_df-2-technical-datasheet_v5-2-may-2026.pdf", sha256: ""}
+lifecycle: active
+profile: realtime_decoder/1.0
+specs:
+  algorithm: union_find   # Local Clustering Decoder，以 union-find 為基礎 / based on union-find
+  clock_frequency: {typ: 285, unit: MHz}   # arXiv 2411.10343（VU19P）
+interfaces: {}
+extra:
+  retrieved: "2026-12-24"
+  latency: "每輪 < 1 us，碼距到 11 / < 1 us per round up to distance 11"
+  size: "1U 19 吋機架，深度未列 / 1U 19-inch, depth not stated"
+  clock_source: "https://arxiv.org/abs/2411.10343"

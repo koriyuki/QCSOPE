@@ -118,6 +118,8 @@ class PartDefinition:
         origin: ``real``（資料表）或 ``stand_in``（替代資料，不得當成真實規格）/ ``real`` (a datasheet)
             or ``stand_in`` (placeholder values that must never pass for real specs).
         sha256: 零件檔內容的雜湊，記入 provenance / hash of the part file, recorded in provenance.
+        derived: 不是資料表直接寫的規格 → 如何推算（規格的 ``derived:`` 鍵）/ specs the datasheet does not
+            state → how they were computed (the ``derived:`` key of a spec).
         unknown_specs: profile 不認得的規格（保留，不影響模擬）/ specs the profile does not know (kept,
             no effect on the simulation).
     """
@@ -136,6 +138,7 @@ class PartDefinition:
     operating_points: Mapping[str, Mapping[str, Any]] = field(default_factory=dict)
     mechanical: Mapping[str, Any] = field(default_factory=dict)
     alias: Mapping[str, str] = field(default_factory=dict)
+    derived: Mapping[str, str] = field(default_factory=dict)
     unknown_specs: tuple[str, ...] = ()
     warnings: tuple[str, ...] = ()
 
@@ -228,6 +231,8 @@ def parse_part(
     unknown, warnings = profile.check_specs(migrated, source)
     if unknown:
         warnings.append(f"未使用的規格 / unused specs: {', '.join(unknown)}")
+    derived = {k: str(v["derived"]) for k, v in migrated.items() if isinstance(v, Mapping) and "derived" in v}
+    warnings.extend(f"{k}: 推算值，非資料表原文 / derived, not stated: {how}" for k, how in derived.items())
     ops = doc.get("operating_points") or {}
     for name, over in ops.items():
         profile.check_specs({**migrated, **over}, f"{source}:operating_points[{name}]")
@@ -252,6 +257,7 @@ def parse_part(
         operating_points={str(k): dict(v) for k, v in ops.items()},
         mechanical=dict(doc.get("mechanical") or {}),
         alias=alias,
+        derived=derived,
         unknown_specs=tuple(unknown),
         warnings=tuple(warnings),
     )

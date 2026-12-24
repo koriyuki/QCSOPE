@@ -1,0 +1,18 @@
+part_schema: "1.0"
+manufacturer: Newport
+part_number: "10RP02-46"
+description: "800 nm 零階石英半波片 / zero-order quartz half-wave plate, 800 nm"
+datasheet: {revision: "2026-12", date: "2026-12-24", url: "https://www.newport.com/p/10RP02-46", sha256: ""}
+lifecycle: active
+profile: half_wave_plate/1.0
+specs:
+  material: alpha_quartz
+  thickness: {typ: 44.97, min: 44.67, max: 45.27, unit: um, derived: "thickness difference of the two air-spaced plates, lambda/(2 dn) at 800 nm, retardance within lambda/300"}
+  design_wavelength: {typ: 800, unit: nm}
+interfaces: {optical: free_space}
+mechanical:
+  mount: table
+  size: {value: [25.4, 7.92, 25.4], unit: mm}
+  shape: waveplate
+extra:
+  retrieved: "2026-12-24"

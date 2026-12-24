@@ -1,0 +1,20 @@
+part_schema: "1.0"
+manufacturer: Thorlabs
+part_number: "NLCK2"
+description: "405 → 810 nm Type-II PPKTP 晶體 / Type-II PPKTP crystal, 405 to 810 nm"
+datasheet: {revision: "2026-12", date: "2026-12-24", url: "https://www.thorlabs.com/item/NLCK2", sha256: ""}
+lifecycle: active
+profile: spdc_source/1.0
+specs:
+  pump_wavelength: {typ: 405, unit: nm}
+  crystal_length: {typ: 30, unit: mm}
+  crystal: ppktp
+  phase_matching: type_ii
+interfaces: {optical: free_space}
+extra:
+  retrieved: "2026-12-24"
+  poling_period: "9.925 um"
+  phase_matching_temperature: "60 +- 10 C"
+  not_applied: "模型的 KTP 色散在 60 C 需要 10.144 um，與 9.925 um 差 2 %，直接套用會算成完全失配；廠商說明晶體以溫度調到匹配點，所以沿用裝置檔的匹配點 / the KTP dispersion in the model needs 10.144 um at 60 C, 2 % off 9.925 um, and would report a full mismatch; the vendor has the crystal temperature-tuned to its match, so the matched point of the device file is kept"
+  note: "只是晶體：泵浦雷射、烤箱與濾光片需另購 / the crystal only: pump laser, oven and filters are bought separately"
+  temperature_source: "https://lastek.com.au/home/principals/optics/5778-thorlabs-ppktp-crystals-for-spontaneous-parametric-down-conversion-spdc"

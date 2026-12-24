@@ -1,0 +1,22 @@
+part_schema: "1.0"
+manufacturer: SwabianInstruments
+part_number: "TimeTaggerX"
+description: "20 通道時間標記器 / 20-channel time tagger"
+datasheet: {revision: "D", date: "2026-06-26", url: "https://www.swabianinstruments.com/static/downloads/TimeTaggerSeries.pdf", sha256: ""}
+lifecycle: active
+profile: time_tagger/1.0
+specs:
+  resolution: {typ: 1, unit: ps}
+  jitter_rms: {typ: 2, unit: ps}
+  latency: {max: 100, unit: ns}   # 直接輸出 / direct outputs
+  n_channels: 20
+interfaces: {electrical: sma}
+mechanical:
+  mount: rack
+  # 型錄為 380 x 480 x 90 mm（2U）；480 mm 是含機架耳的面板寬，機身寬 440 mm 是依 19 吋機架推定
+  # the brochure says 380 x 480 x 90 mm (2U); 480 mm is taken as the panel with rack ears, so the body is
+  # assumed to be 440 mm wide, as in any 19-inch rack
+  size: {value: [440, 380, 90], unit: mm}
+  shape: tagger
+extra:
+  retrieved: "2026-12-24"

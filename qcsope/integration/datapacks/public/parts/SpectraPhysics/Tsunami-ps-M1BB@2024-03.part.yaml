@@ -1,0 +1,16 @@
+part_schema: "1.0"
+manufacturer: SpectraPhysics
+part_number: "Tsunami-ps-M1BB"
+description: "皮秒鈦藍寶石雷射 / picosecond Ti:sapphire laser"
+datasheet: {revision: "2024-03", date: "2024-03", url: "https://sp.p1.mks.com/medias/sys_master/resources/he9/h2c/9954706063390/Tsunami-Datasheet/Tsunami-Datasheet.pdf", sha256: ""}
+lifecycle: active
+profile: pulsed_laser/1.0
+specs:
+  wavelength: {min: 700, max: 980, unit: nm, typ: 925, derived: "925 nm is the setting chosen inside the tuning range"}
+  repetition_rate: {typ: 80, unit: MHz}
+  pulse_fwhm: {min: 2, max: 100, typ: 5, unit: ps, derived: "5 ps is the setting chosen inside the range"}
+  average_power: {min: 0.7, unit: W}   # 800 nm，衰減前的雷射輸出 / at 800 nm, laser output before attenuation
+  power_rms_fraction: {max: 0.002}
+interfaces: {optical: free_space}
+extra:
+  retrieved: "2026-12-24"

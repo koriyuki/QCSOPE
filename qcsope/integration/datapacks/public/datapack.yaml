@@ -1,0 +1,40 @@
+# 公開真實資料：數值來自廠商公開的型錄、產品頁或論文，每個零件檔的 datasheet.url 是來源。
+# Public real data: values from catalogues, product pages or papers anyone can read; each part file's
+# datasheet.url names its source.
+#
+# 標有 derived 的欄位不是資料表直接寫的，而是由它推算（或由文獻材料常數計算）；`qcsope data check public` 會列出。
+# Fields marked `derived` are not printed in the datasheet but computed from it (or from material constants);
+# `qcsope data check public` lists them.
+#
+# 沒有公開資料、仍用替代資料的型別：directional_coupler、mzi、thermo_optic_phase_shifter（需要晶圓廠 PDK）、
+# free_space_path（空氣，沒有資料表）。
+# No public data, still stand-in: directional_coupler, mzi, thermo_optic_phase_shifter (these need a foundry
+# PDK) and free_space_path (air has no datasheet).
+datapack_schema: "1.0"
+name: public
+origin: real
+description: "廠商公開資料表的真實零件 / real parts from public vendor datasheets"
+fallback: stand_in
+
+devices:
+  "*":
+    bindings:
+      "type:qd_single_photon_source": {part: "Quandela:Prometheus@2026-Q1"}
+      "type:snspd": {part: "SingleQuantum:Eos-900nm@2026-03"}
+      "type:cryostat_stage": {part: "SingleQuantum:Eos-R12-cryostat@2026-03"}
+      "type:active_demux": {part: "Quandela:Q-DMX-6@2024-05"}
+      "type:waveguide": {part: "imec:SiN300-NIR-940@2608.02037"}
+      "type:eo_phase_modulator": {part: "Exail:NIR-MPX950-LN-10@2021-01"}
+      "type:eo_switch": {part: "Agiltron:NSSW-1x2-NIR@2023-06"}
+      "type:fiber_delay_line": {part: "Coherent:780-HP@NU0016"}
+      "type:half_wave_plate": {part: "Newport:10RP02-46@2026-12"}
+      "type:quarter_wave_plate": {part: "Newport:10RP04-46@2026-12"}
+      "type:polarizing_beam_splitter": {part: "Newport:10FC16PB.5@2026-12"}
+      "type:rotation_stage": {part: "Newport:PR50CC@2026-12"}
+      "type:fiber_coupler": {part: "SchaefterKirchhoff:60SMF@2024-09"}
+      "type:spad": {part: "Excelitas:SPCM-AQRH-14@2023-1"}
+      "type:spdc_source": {part: "Thorlabs:NLCK2@2026-12"}
+      "type:time_tagger": {part: "SwabianInstruments:TimeTaggerX@D"}
+      "type:fpga_controller": {part: "QuantumMachines:OPXplus@2026-12"}
+      "type:realtime_decoder": {part: "Riverlane:Deltaflow2-LCD@5.2"}
+      "type:pulsed_laser": {part: "SpectraPhysics:Tsunami-ps-M1BB@2024-03"}
