@@ -29,12 +29,13 @@ from qcsope.compiler.dialects import (
     compile_architecture,
 )
 from qcsope.compiler.provenance import STATIC_PLUGIN_ENV, op_traces
+from qcsope.engines.t0.network import FIBER_CONNECTIONS
 from qcsope.errors import BackendError, SimulationError
 from qcsope.hardware import RealizedDevice
 from qcsope.physics.env_model import EnvironmentModel
 from qcsope.physics.environment import EnvironmentSample
 from qcsope.physics.literature import literature_manifest_fields
-from qcsope.physics.models import validity_manifest_fields
+from qcsope.physics.models import override_error, validity_manifest_fields
 from qcsope.provenance.manifest import run_manifest
 from qcsope.provenance.version import qcsope_version
 from qcsope.results import Result
@@ -55,17 +56,23 @@ _SUM_TOL = 1e-6
 
 
 def check_overrides(rd: RealizedDevice, overrides: Mapping[str, Mapping[str, float]] | None) -> None:
-    """單次執行覆寫的元件須在裝置上（spec §5.5）/ per-run overrides must name components on the device.
+    """單次執行覆寫的元件與參數須存在，拼錯時報錯而不是沒有作用（spec §3 P8、§5.5）/ per-run overrides
+    must name components on the device and parameters they have; a misspelt one is an error, not a no-op.
 
     Raises:
-        BackendError: BACK-E003，未知的元件 / unknown component.
+        BackendError: BACK-E003，未知的元件或參數 / unknown component or parameter.
     """
-    unknown = sorted(c for c in (overrides or {}) if c not in rd.device.components)
-    if unknown:
+    bad = [
+        why
+        for c, params in (overrides or {}).items()
+        if not (c == FIBER_CONNECTIONS and set(params) <= {"loss"})
+        and (why := override_error(rd, c, params)) is not None
+    ]
+    if bad:
         raise BackendError(
             "BACK-E003",
-            f"overrides 指向裝置上不存在的元件 {unknown}",
-            f"overrides name components that are not on the device: {unknown}",
+            f"overrides 指向不存在的元件或參數：{'; '.join(bad)}",
+            f"overrides name unknown components or parameters: {'; '.join(bad)}",
         )
 
 
@@ -81,7 +88,7 @@ def outcome(
     the plug-in through the extractor.
 
     Raises:
-        BackendError: BACK-E003，覆寫指向未知元件 / overrides name an unknown component.
+        BackendError: BACK-E003，覆寫指向未知元件或參數 / overrides name an unknown component or parameter.
         SimulationError: SIM-E011，機率總和不為 1 / probabilities do not sum to one.
     """
     check_overrides(rd, overrides)

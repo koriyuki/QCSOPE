@@ -30,6 +30,7 @@ import json
 import math
 import multiprocessing
 import os
+import re
 import time
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import replace
@@ -70,6 +71,8 @@ __all__ = [
 
 JOB_SCHEMA = "qcsope.job/0.1"
 PROGRESS_SCHEMA = "qcsope.progress/0.1"
+_JOB_FIELDS = ("device_doc", "preset", "overrides", "backend", "circuit", "options", "shots", "seed",
+               "chunk_shots", "mode", "max_live", "pir_sha256")  # fmt: skip
 _SPAWN = (8, 1)  # T1 執行串流 (8,) 之下的區塊子串流 / chunk streams under the T1 run stream (8,)
 
 
@@ -86,7 +89,8 @@ def t1_to_json(r: T1Result) -> dict[str, Any]:
         "weights": None if r.weights is None else dict(sorted(r.weights.items())),
         "weight_sq_sum": r.weight_sq_sum,
         "weights_sq": None if r.weights_sq is None else dict(sorted(r.weights_sq.items())),
-        "log_presurvival": r.log_presurvival,
+        # −inf（沒有軌跡能被預告）在嚴格 JSON 中寫成 null / −inf (nothing can be heralded) is null in JSON
+        "log_presurvival": r.log_presurvival if math.isfinite(r.log_presurvival) else None,
         "log_weight_scale": r.log_weight_scale,
         "independence_assumption": r.independence_assumption,
     }
@@ -104,38 +108,60 @@ def t1_from_json(d: Mapping[str, Any]) -> T1Result:
         None if d.get("weights") is None else {str(k): float(v) for k, v in d["weights"].items()},
         float(d.get("weight_sq_sum", 0.0)),
         None if d.get("weights_sq") is None else {str(k): float(v) for k, v in d["weights_sq"].items()},
-        float(d.get("log_presurvival", 0.0)),
+        -math.inf if d.get("log_presurvival", 0.0) is None else float(d.get("log_presurvival", 0.0)),
         float(d.get("log_weight_scale", 0.0)),
         bool(d.get("independence_assumption", False)),
     )
 
 
+def _as_weighted(r: T1Result) -> T1Result:
+    """每個被接受 shot 權重 1 的加權形式 / the weighted form, every accepted shot with weight one."""
+    ones = {k: float(v) for k, v in r.counts.items()}
+    return replace(r, weights=ones, weights_sq=dict(ones), weight_sq_sum=float(r.accepted))
+
+
 def merge_t1_results(parts: Sequence[T1Result]) -> T1Result:
-    """依序合併區塊結果（同一程式；presurvival 是解析值，各區塊相同）/ merge chunk results in order.
+    """依序合併區塊結果（同一程式）/ merge chunk results in order.
+
+    ``presurvival`` 是該區塊各軌跡存活機率的最大值；環境逐軌跡抽樣（閃爍、泵浦漂移）時各區塊不同，因此
+    以最大者為共同基準，其餘區塊的權重乘上 exp(ln s_c − ln s_max)。未加權的區塊此時改為帶權重。
+    ``presurvival`` is the largest survival among a chunk's trajectories; with a per-trajectory
+    environment (blinking, pump drift) it differs between chunks, so the largest one becomes the common
+    reference and the other chunks' weights are multiplied by exp(ln s_c − ln s_max); unweighted chunks
+    then become weighted.
 
     Raises:
-        ValueError: 沒有區塊、或區塊的 presurvival / 加權方式不一致 / no parts, or inconsistent parts.
+        ValueError: 沒有區塊、或區塊的加權方式不一致 / no parts, or parts sampled in different ways.
     """
     if not parts:
         raise ValueError("沒有區塊可合併 / no chunks to merge")
     first = parts[0]
     weighted = first.weights is not None
     if any(
-        (p.weights is not None) != weighted
-        or p.presurvival != first.presurvival
-        or p.independence_assumption != first.independence_assumption
+        (p.weights is not None) != weighted or p.independence_assumption != first.independence_assumption
         for p in parts
     ):
         raise ValueError("區塊不一致 / inconsistent chunks")
+    ref = max(parts, key=lambda p: p.log_presurvival)
+    if not weighted and any(p.log_presurvival != ref.log_presurvival for p in parts):
+        parts = [_as_weighted(p) for p in parts]
+        weighted = True
+    # 各區塊的權重單位：自己的 scale 加上存活機率與最大者的比 / each chunk's weight unit: its own scale
+    # times its survival relative to the largest
+    units = [
+        p.log_weight_scale
+        + (0.0 if p.log_presurvival == ref.log_presurvival else p.log_presurvival - ref.log_presurvival)
+        for p in parts
+    ]
     counts: dict[str, int] = {}
     aborts: dict[str, int] = {}
     weights: dict[str, float] = {}
     weights_sq: dict[str, float] = {}
     wsq = 0.0
     # 各區塊的權重單位不同，換到最大的單位 / chunks store weights in different units; use the largest
-    scale = max((p.log_weight_scale for p in parts if p.weights), default=0.0)
-    for p in parts:
-        f = math.exp(p.log_weight_scale - scale) if weighted else 1.0
+    scale = max((u for p, u in zip(parts, units, strict=True) if p.weights), default=0.0)
+    for p, u in zip(parts, units, strict=True):
+        f = math.exp(u - scale) if p.weights else 1.0
         for k, v in p.counts.items():
             counts[k] = counts.get(k, 0) + v
         for k, v in p.aborts.items():
@@ -151,11 +177,11 @@ def merge_t1_results(parts: Sequence[T1Result]) -> T1Result:
         aborts,
         max(p.max_live for p in parts),
         (),
-        first.presurvival,
+        ref.presurvival,
         weights if weighted else None,
         wsq,
         weights_sq if weighted else None,
-        first.log_presurvival,
+        ref.log_presurvival,
         scale if weighted else 0.0,
         first.independence_assumption,
     )
@@ -169,11 +195,47 @@ def _write_atomic(path: Path, doc: Mapping[str, Any]) -> None:
 
 
 def read_progress(bundle: str | Path) -> dict[str, Any]:
-    """讀取 ``progress.json`` / read ``progress.json``."""
-    doc = json.loads((Path(bundle) / "progress.json").read_text("utf-8"))
-    if doc.get("schema") != PROGRESS_SCHEMA:
-        raise BackendError("BACK-E003", "progress.json 的 schema 不符", "progress.json has the wrong schema")
-    return dict(doc)
+    """讀取 ``progress.json`` / read ``progress.json``.
+
+    Raises:
+        BackendError: BACK-E003，檔案不存在、損壞或 schema 不符 / missing, damaged or of another schema.
+    """
+    return _read_document(Path(bundle), "progress.json", PROGRESS_SCHEMA)
+
+
+def _read_document(bundle: Path, name: str, schema: str) -> dict[str, Any]:
+    try:
+        doc = json.loads((bundle / name).read_text("utf-8"))
+    except FileNotFoundError as e:
+        raise BackendError("BACK-E003", f"{bundle} 沒有 {name}", f"{bundle} has no {name}") from e
+    except (OSError, ValueError) as e:  # JSONDecodeError、UnicodeDecodeError 是 ValueError
+        raise _damaged(name, str(e)) from e
+    if not isinstance(doc, dict) or doc.get("schema") != schema:
+        raise BackendError("BACK-E003", f"{name} 的 schema 不符", f"{name} has the wrong schema")
+    return doc
+
+
+def _damaged(name: str, why: str) -> BackendError:
+    return BackendError(
+        "BACK-E003",
+        f"{name} 損壞，無法續跑（{why}）",
+        f"{name} is damaged; the run cannot be resumed ({why})",
+        "從備份還原檔案，或以新的資料夾重新執行",
+        "restore the file from a backup, or run again into a new folder",
+    )
+
+
+def _parts_from(progress: Mapping[str, Any], job: Mapping[str, Any]) -> list[T1Result]:
+    """``progress.json`` 中已完成的區塊；與工作不符時為 BACK-E003 / the finished chunks in
+    ``progress.json``, checked against the job (BACK-E003 when they do not fit)."""
+    shots, chunk = int(job["shots"]), int(job["chunk_shots"])
+    try:
+        parts = [t1_from_json(p) for p in progress["parts"]]
+    except (KeyError, TypeError, ValueError, AttributeError) as e:
+        raise _damaged("progress.json", f"{type(e).__name__}: {e}") from e
+    if any(p.shots != min(chunk, shots - c * chunk) for c, p in enumerate(parts)):
+        raise _damaged("progress.json", "chunks do not match job.json / 區塊與 job.json 不符")
+    return parts
 
 
 def _options_json(opts: CompileOptions) -> dict[str, Any]:
@@ -242,7 +304,7 @@ def _run_chunks(
 
     shots, chunk, seed, mode = int(job["shots"]), int(job["chunk_shots"]), int(job["seed"]), job["mode"]
     n_chunks = math.ceil(shots / chunk)
-    parts = [t1_from_json(p) for p in progress["parts"]]
+    parts = _parts_from(progress, job)
     settings = settings_from_json(job.get("settings"))
     overrides = settings.overrides if settings is not None else {}
     environment = settings.environment if settings is not None else None
@@ -398,11 +460,29 @@ def run_resumable(
     Returns:
         完成時的 ``Result``；被停下時 None / the result, or None when stopped early.
     Raises:
-        BackendError: BACK-E003（shots 或區塊大小不合法、程式不是 MBQC）。
+        BackendError: BACK-E003（shots 或區塊大小不合法、程式不是 MBQC、``bundle`` 已有另一次執行）/
+            invalid shots or chunk size, not an MBQC program, or ``bundle`` already holds a run.
     """
     if int(shots) <= 0 or int(chunk_shots) <= 0:
         raise BackendError(
             "BACK-E003", "shots 與 chunk_shots 必須為正", "shots and chunk_shots must be positive"
+        )
+    out = Path(bundle)
+    if (out / "job.json").exists():
+        raise BackendError(
+            "BACK-E003",
+            f"{out} 已有一個可續跑的工作，不覆寫它的進度",
+            f"{out} already holds a resumable job; its progress is not overwritten",
+            "以 resume() 或 `qcsope resume` 續跑，或使用新的資料夾",
+            "continue it with resume() or `qcsope resume`, or use a new folder",
+        )
+    if (out / "manifest.json").exists():
+        raise BackendError(
+            "BACK-E003",
+            f"{out} 已有另一次執行的結果",
+            f"{out} already holds the result of another run",
+            "使用新的資料夾",
+            "use a new folder",
         )
     opts = options or CompileOptions()
     prog = backend.compile(circuit, opts)
@@ -412,7 +492,6 @@ def run_resumable(
             "可續跑的執行只支援 T1 / MBQC 程式",
             "resumable runs support T1 / MBQC programs only",
         )
-    out = Path(bundle)
     out.mkdir(parents=True, exist_ok=True)
     run_seed = backend.seed if seed is None else int(seed)
     job = job_document(backend, prog, int(shots), run_seed, int(chunk_shots), int(max_live), settings)
@@ -503,7 +582,9 @@ def job_document(
 ) -> dict[str, Any]:
     """``job.json``：重建工作所需的一切（含 calibration overlay）/ everything needed to rebuild the job
     (calibration overlays included)."""
-    dev = backend.device
+    # 模擬的實體可能與後端的裝置不同（with_realized、Experiment、模型不確定度的實體）/ the simulated
+    # instance may differ from the backend's device (with_realized, Experiment, uncertainty instances)
+    dev = backend.realized.device
     opts = prog.options if isinstance(prog.options, CompileOptions) else CompileOptions()
     return {
         "schema": JOB_SCHEMA,
@@ -521,6 +602,7 @@ def job_document(
             "calibration": [_overlay_json(ov) for ov in backend._calibration],
             "model_calibration": [_overlay_json(ov) for ov in backend._model_calibration],
         },
+        "realized": backend.realized.state_json(),
         "circuit": prog.logical_ir.to_json(),
         "options": _options_json(opts),
         "shots": int(shots),
@@ -545,6 +627,12 @@ def _new_progress(job: Mapping[str, Any]) -> dict[str, Any]:
         "chunks_done": 0,
         "parts": [],
     }
+
+
+def _safe_name(name: str) -> str:
+    """電路名稱中可放進任何檔案系統的部分（名稱可來自匯入的電路）/ the part of a circuit name that is
+    safe in a folder name on every file system (names can come from imported circuits)."""
+    return re.sub(r"[^A-Za-z0-9._-]+", "_", name)[:40].strip("._-") or "run"
 
 
 def runs_dir() -> Path:
@@ -580,7 +668,7 @@ def run_checkpointed(
 
     def make_bundle() -> Path:
         stamp = _dt.datetime.now(_dt.UTC).strftime("%Y%m%dT%H%M%SZ")
-        out = runs_dir() / f"{stamp}-{prog.logical_ir.name or 'run'}-{key}"
+        out = runs_dir() / f"{stamp}-{_safe_name(prog.logical_ir.name)}-{key}"
         out.mkdir(parents=True, exist_ok=True)
         return out
 
@@ -608,19 +696,17 @@ def resume(
     """從 ``bundle`` 的 job.json 與 progress.json 續跑（``qcsope resume``）/ resume a run.
 
     Raises:
-        BackendError: BACK-E003（檔案缺漏，或重新編譯的 PIR 與原本不同）/ missing files, or the
-            recompiled PIR differs from the original.
+        BackendError: BACK-E003（檔案缺漏或損壞，或重建的裝置實體、重新編譯的 PIR 與原本不同）/ missing
+            or damaged files, or the rebuilt instance or the recompiled PIR differs from the original.
     """
     from qcsope.backends.virtual import VirtualBackend
 
     out = Path(bundle)
-    try:
-        job = json.loads((out / "job.json").read_text("utf-8"))
-    except FileNotFoundError as e:
-        raise BackendError("BACK-E003", f"{out} 沒有 job.json", f"{out} has no job.json") from e
-    if job.get("schema") != JOB_SCHEMA:
-        raise BackendError("BACK-E003", "job.json 的 schema 不符", "job.json has the wrong schema")
+    job = _read_document(out, "job.json", JOB_SCHEMA)
     progress = read_progress(out)
+    missing = [k for k in _JOB_FIELDS if k not in job]
+    if missing:
+        raise _damaged("job.json", f"missing / 缺少 {', '.join(missing)}")
     base = Path(job["device_base_dir"]) if job.get("device_base_dir") else None
     dev = device_from_mapping(
         job["device_doc"], preset=job["preset"], overrides=job["overrides"], base_dir=base
@@ -636,6 +722,15 @@ def resume(
         calibration=[_overlay_from_json(o) for o in b.get("calibration", [])],
     )
     backend._model_calibration = tuple(_overlay_from_json(o) for o in b.get("model_calibration", []))
+    state = job.get("realized")  # 舊的 job.json 沒有 / absent from older job.json files
+    if state is not None and state["realized_hash"] != backend.realized.hash():
+        backend._realized = backend.realized.with_state(state)
+        if backend.realized.hash() != state["realized_hash"]:
+            raise BackendError(
+                "BACK-E003",
+                "重建的裝置實體與原本執行的不同，無法續跑",
+                "the rebuilt device instance differs from the one the run started on; cannot resume",
+            )
     opts = CompileOptions(**job["options"])
     prog = backend.compile(LogicalIR.from_json(job["circuit"]), opts)
     sha = hashlib.sha256(prog.physical_ir.dumps().encode("utf-8")).hexdigest()

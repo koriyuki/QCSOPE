@@ -9,7 +9,7 @@ silently drops ExecutionSettings (spec §9.5, §10.1, §13.3, §15, §17).
 from __future__ import annotations
 
 import pytest
-from logical_helpers import SHOTS, device, run_dir, t3_backend
+from logical_helpers import SHOTS, device, model, run_dir, t3_backend
 
 import qcsope.backends.t3 as t3_mod
 from qcsope.backends import ExecutionSettings
@@ -29,8 +29,8 @@ def _circuit() -> QuantumCircuit:
     return qc
 
 
-def _prog() -> tuple[object, LogicalProgram]:
-    be = t3_backend()
+def _prog(*, supplied: bool = True) -> tuple[object, LogicalProgram]:
+    be = t3_backend(supplied=supplied)
     assert be.qec is not None
     prog = be.compile(_circuit(), CompileOptions(qec=be.qec))
     assert isinstance(prog, LogicalProgram)
@@ -92,16 +92,18 @@ def test_spec_qec_011_logical_program_trace_expands_to_t0() -> None:
 
 
 def test_spec_qec_011_logical_runs_have_rerun_on_fresh_instances(monkeypatch: pytest.MonkeyPatch) -> None:
-    be, prog = _prog()
-    res = be.run(prog, 20, seed=1).result()  # type: ignore[attr-defined]
-    assert res.rerun is not None
+    be, prog = _prog(supplied=False)
     seen: list[object] = []
 
     def fake(rd: object, qec: QECOptions, overrides: object = None) -> object:
         seen.append(rd)
-        return be.logical_error_model(prog.qec)  # type: ignore[attr-defined]
+        return model()
 
     monkeypatch.setattr(t3_mod, "logical_model_for", fake)
+    res = be.run(prog, 20, seed=1).result()  # type: ignore[attr-defined]
+    assert res.rerun is not None
+    assert seen == [be.realized]  # type: ignore[attr-defined]
+    seen.clear()
     r5 = res.rerun(5)
     # 另一個實體推導自己的邏輯錯誤模型，不沿用名目實體的快取 / the other instance derives its own model
     assert len(seen) == 1
@@ -112,19 +114,19 @@ def test_spec_qec_011_logical_runs_have_rerun_on_fresh_instances(monkeypatch: py
 
 
 def test_spec_exp_006_t3_applies_overrides_and_rejects_the_rest(monkeypatch: pytest.MonkeyPatch) -> None:
-    be, prog = _prog()
+    be, prog = _prog(supplied=False)
     got: list[object] = []
 
     def fake(rd: object, qec: QECOptions, overrides: object = None) -> object:
         got.append(overrides)
-        return be.logical_error_model(prog.qec)  # type: ignore[attr-defined]
+        return model()
 
     monkeypatch.setattr(t3_mod, "logical_model_for", fake)
-    ov = {"bf_d0": {"system_efficiency": 1.0}}
+    ov = {"bf_d10": {"system_efficiency": 1.0}}
     res = be.run(prog, 20, seed=1, settings=ExecutionSettings(overrides=ov)).result()  # type: ignore[attr-defined]
     assert got == [ov]
     assert res.manifest["execution_settings"] == {"overrides": ov}
-    for bad in (ExecutionSettings(fidelity={"bf_d0": "L0"}), ExecutionSettings(spectral_bins=4)):
+    for bad in (ExecutionSettings(fidelity={"bf_d10": "L0"}), ExecutionSettings(spectral_bins=4)):
         with pytest.raises(BackendError) as ei:
             be.run(prog, 20, seed=1, settings=bad)  # type: ignore[attr-defined]
         assert ei.value.code == "BACK-E003"

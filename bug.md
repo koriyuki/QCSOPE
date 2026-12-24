@@ -26,9 +26,9 @@
 | COMP-01 | Critical | 後選擇 CZ 路線沒對「未量測的 qubit」做後選擇，分布錯誤且無警告 | fixed |
 | COMP-02 | High | `multiplexing="auto"` 在 M=1 就定死路徑，誤報 COMP-E030 | fixed |
 | COMP-03 | High | 同一個古典位元寫兩次時計數錯誤，或在前饋時 AssertionError | fixed |
-| ENG-01 | High | 量子點閃爍或泵浦漂移時，T1 超過 64 shots 就在最後當掉 | open |
-| ENG-02 | High | `configure()` 換裝置後仍沿用舊裝置的邏輯錯誤模型 | open |
-| ENG-03 | High | 續跑「故障注入」的執行時，故障默默消失 | open |
+| ENG-01 | High | 量子點閃爍或泵浦漂移時，T1 超過 64 shots 就在最後當掉 | fixed |
+| ENG-02 | High | `configure()` 換裝置後仍沿用舊裝置的邏輯錯誤模型 | fixed |
+| ENG-03 | High | 續跑「故障注入」的執行時，故障默默消失 | fixed |
 | PHYS-01 | High | 自然相位失配為負時，填正確的極化週期反而得到約 0 對光子 | open |
 | PHYS-02 | High | L3 波導／MZI 的群折射率與色散被隨波長改變的網格破壞 | open |
 | PHYS-03 | High | 量子點光譜擴散被算了兩次，相關時間沒有作用 | open |
@@ -58,11 +58,11 @@
 | COMP-08 | Medium | 有未用的 CZ 層時，provenance 指到錯的旋轉單元 | fixed |
 | COMP-09 | Medium | 產生器用總量而非每時槽限制，可行的程式被拒且錯誤碼不對 | fixed |
 | COMP-11 | Medium | 不合法的 `CompileOptions` 值與拼錯的 key 被默默接受 | fixed |
-| ENG-04 | Medium | 精確結果（無 shots）的成功率為 0、保真度為 NaN | open |
-| ENG-05 | Medium | 預設自動光譜模式對量子點光子沒收斂 | open |
-| ENG-06 | Medium | 電路名稱未經處理就放進 checkpoint 路徑（路徑穿越、Windows 不合法字元） | open |
-| ENG-07 | Medium | `run_resumable` 寫進既有資料夾會清掉進度，又留下舊結果 | open |
-| ENG-08 | Medium | T0/T1 默默忽略部分執行設定，拼錯的 override 也被接受 | open |
+| ENG-04 | Medium | 精確結果（無 shots）的成功率為 0、保真度為 NaN | fixed |
+| ENG-05 | Medium | 預設自動光譜模式對量子點光子沒收斂 | fixed |
+| ENG-06 | Medium | 電路名稱未經處理就放進 checkpoint 路徑（路徑穿越、Windows 不合法字元） | fixed |
+| ENG-07 | Medium | `run_resumable` 寫進既有資料夾會清掉進度，又留下舊結果 | fixed |
+| ENG-08 | Medium | T0/T1 默默忽略部分執行設定，拼錯的 override 也被接受 | fixed |
 | PHYS-05 | Medium | JSA 縮窗只看 signal 軸，把 idler 切掉 | open |
 | PHYS-06 | Medium | `eo_switch` 的切換時間沒算進前饋延遲 | open |
 | PHYS-07 | Medium | `qd_spin_cluster` 設定忽略單位與未知 key（1 ns 被當成 1 s） | open |
@@ -84,7 +84,7 @@
 | QEC-04 | Medium | 不同邏輯模型共用同一個 bundle id 並互相覆寫 | open |
 | QEC-05 | Medium | `memory_experiment(sweep=…)` 忽略未知參數與解碼器／控制器參數 | open |
 | QEC-06 | Medium | `noise_budget(method="inclusion")` 選部分群組時回傳的是 ablation 值 | open |
-| QEC-07 | Medium | 後端自帶的 `logical_error_model` 在 T3 noise budget 被默默換掉 | open |
+| QEC-07 | Medium | 後端自帶的 `logical_error_model` 在 T3 noise budget 被默默換掉 | fixed |
 | QEC-08 | Medium | `shor_factor` 預設參數高估每 shot 成功率（0.689，應為 0.5） | open |
 | PLUG-04 | Medium | 無法辨識的擬合被當成有效校正（σ = 0 或 68 km） | open |
 | PLUG-05 | Medium | 離子 L2 光頻移說有補償，其實沒有（每個 MS 閘 3.6 %） | open |
@@ -120,13 +120,13 @@
 | COMP-16 | Low | 單 qubit 自動路線誤報「未知的閘 reset」，蓋掉真正原因 | fixed |
 | COMP-17 | Low | 直接傳入的 `LogicalIR` 沒有驗證 | fixed |
 | COMP-18 | Low | 單 qubit 電路在閘模型晶片上預設無法編譯 | fixed |
-| ENG-09 | Low | 把結果存回裝置來源的 bundle 時中途當掉 | open |
-| ENG-10 | Low | 覆寫既有 bundle 時殘留舊事件檔 | open |
-| ENG-11 | Low | `mesolve` 在次皮秒動態時失敗 | open |
-| ENG-12 | Low | 損壞的 checkpoint 噴原始 Python 錯誤 | open |
-| ENG-13 | Low | 外掛架構把 `shots` 強制轉型而不檢查 | open |
-| ENG-14 | Low | 使用者給的 `logical_error_model` 在 `with_realized`／`experiment()` 後遺失 | open |
-| ENG-15 | Low | `model_uncertainty(n_ensemble=0)` 噴 IndexError | open |
+| ENG-09 | Low | 把結果存回裝置來源的 bundle 時中途當掉 | fixed |
+| ENG-10 | Low | 覆寫既有 bundle 時殘留舊事件檔 | fixed |
+| ENG-11 | Low | `mesolve` 在次皮秒動態時失敗 | fixed |
+| ENG-12 | Low | 損壞的 checkpoint 噴原始 Python 錯誤 | fixed |
+| ENG-13 | Low | 外掛架構把 `shots` 強制轉型而不檢查 | fixed |
+| ENG-14 | Low | 使用者給的 `logical_error_model` 在 `with_realized`／`experiment()` 後遺失 | fixed |
+| ENG-15 | Low | `model_uncertainty(n_ensemble=0)` 噴 IndexError | fixed |
 | PHYS-14 | Low | 負的相位目標在 L1/L2 被默默夾成 0 | open |
 | PHYS-15 | Low | 恢復型偵測器 `count_rate` 在零計數率當掉、高計數率算錯 | open |
 | PHYS-16 | Low | 空氣濕度沒檢查範圍，帶單位或文字的值被丟掉 | open |
@@ -148,7 +148,7 @@
 | HW-22 | Low | 空的 overlay 檔被默默忽略 | open |
 | QEC-09 | Low | 未知的 Shor variant 被接受，並建出不同的電路 | open |
 | QEC-10 | Low | 斷層掃描丟掉古典條件，條件閘一律執行 | open |
-| QEC-11 | Low | what-if 中拼錯的元件或參數被默默忽略 | open |
+| QEC-11 | Low | what-if 中拼錯的元件或參數被默默忽略 | fixed |
 | QEC-12 | Low | `Experiment.inject` 不檢查物理範圍 | open |
 | QEC-13 | Low | `erase_or_flip` 群組的邊際機率算錯 | open |
 | QEC-14 | Low | `qcsope qec --decoder lookup` 永遠不可能成功 | open |

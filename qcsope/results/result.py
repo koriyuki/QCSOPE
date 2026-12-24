@@ -549,8 +549,14 @@ class Result:
         return {k: v / n_acc for k, v in counts.items()} if n_acc else {}
 
     def success_probability(self, predicate: Callable[[str], bool]) -> Estimate:
-        """accepted shot 中滿足條件的比例（Wilson 95 %；加權時以比例估計量的 delta 方法）/ fraction of
-        accepted shots satisfying predicate (Wilson 95 %; delta method for weighted results)."""
+        """accepted shot 中滿足條件的比例（Wilson 95 %；加權時以比例估計量的 delta 方法；只有精確機率時沒有
+        統計誤差）/ fraction of accepted shots satisfying predicate (Wilson 95 %; delta method for weighted
+        results; no statistical error for exact ones)."""
+        if self.exact_only:
+            probs = self.probabilities()
+            if not probs:  # 沒有任何結果被接受 / nothing is accepted
+                return Estimate(0.0, 0.0, 1.0, 1.0, 0, "exact")
+            return _exact(math.fsum(v for k, v in probs.items() if predicate(k)))
         if self.weights is not None:
             tot = sum(w for w, _ in self.weights.values())
             if tot <= 0:
@@ -569,9 +575,13 @@ class Result:
         """某分類佔全部 shot 的比例 / fraction of all shots in a class."""
         if name not in SHOT_CLASSES:
             raise ValueError(f"unknown shot class {name!r}")
+        if self.exact_only:
+            return _exact(self.accepted_fraction if name == "accepted" else (self.exact or {}).get(name, 0.0))
         return Estimate.proportion(self.shot_classes[name], self.n_shots)
 
     def _bootstrap(self, stat: Callable[[Mapping[str, float]], float]) -> Estimate:
+        if self.exact_only and (exact := self.probabilities()):
+            return _exact(float(stat(exact)))
         counts = self.counts
         if self.weights is not None:
             probs = self.probabilities()
@@ -607,8 +617,11 @@ class Result:
             metric: Result → 數值；預設為最常見位元串的機率 / Result → value; defaults to the
                 probability of the most frequent key.
         Raises:
-            ValueError: 此結果不是由可重跑的後端產生 / the result has no re-run hook.
+            ValueError: 此結果不是由可重跑的後端產生，或 ``n_ensemble`` < 1 / the result has no re-run
+                hook, or ``n_ensemble`` < 1.
         """
+        if int(n_ensemble) < 1:
+            raise ValueError(f"n_ensemble 必須 ≥ 1 / n_ensemble must be ≥ 1 (got {n_ensemble!r})")
         if self.rerun is None:
             raise ValueError(
                 "此 Result 沒有重跑函式（只有後端產生的結果可估計模型不確定度）/ this Result has no re-run hook"
@@ -641,7 +654,10 @@ class Result:
         )
 
     def _stat_error(self, metric: Callable[[Result], float]) -> float:
-        """以 bootstrap 估計指標的統計誤差 / bootstrap statistical error of a metric."""
+        """以 bootstrap 估計指標的統計誤差（精確結果為 0）/ bootstrap statistical error of a metric (0 for
+        an exact result)."""
+        if self.exact_only:
+            return 0.0
         probs = self.probabilities()
         keys = sorted(probs)
         if not keys:
@@ -710,6 +726,11 @@ class Result:
         from qcsope.results.bundle import load_result
 
         return load_result(path)
+
+
+def _exact(value: float) -> Estimate:
+    """沒有統計誤差的估計 / an estimate without statistical error."""
+    return Estimate(value, value, value, 0.0, 0, "exact")
 
 
 def _seed(seed: int | None, origin: RunOrigin) -> int:

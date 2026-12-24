@@ -112,11 +112,36 @@ def _bundled_device_doc(device: Any, d: Path) -> dict[str, Any]:
             src = Path(p) if Path(p).is_absolute() else src_dir / p
             rel = Path("overlays") / str(kind) / src.name
             (d / rel).parent.mkdir(parents=True, exist_ok=True)
-            shutil.copyfile(src, d / rel)
+            if not ((d / rel).exists() and src.samefile(d / rel)):  # 裝置就是從這個 bundle 載入的
+                shutil.copyfile(src, d / rel)
             moved.append(rel.as_posix())
         out[kind] = moved
     doc["overlays"] = out
     return doc
+
+
+def _is_same_run(d: Path, manifest: Mapping[str, Any]) -> bool:
+    """``d`` 是空的，或已存著同一次執行（舊 manifest 含新 manifest 的全部欄位）/ ``d`` holds no run, or
+    the same one (its manifest contains every field of the new manifest)."""
+    f = d / BUNDLE_LAYOUT["manifest"]
+    if not f.exists():
+        return True
+    try:
+        old = json.loads(f.read_text(encoding="utf-8"))
+    except ValueError:
+        return False
+    return isinstance(old, dict) and all(k in old and old[k] == v for k, v in _clean(manifest).items())
+
+
+def _remove_stale(d: Path) -> None:
+    """移除另一次執行的選用檔案：新結果沒有寫的檔案會被當成它的一部分讀回 / remove another run's optional
+    files, which would otherwise load as part of the new result."""
+    for name in ("device", "realized_device", "circuit", "program", "events"):
+        (d / BUNDLE_LAYOUT[name]).unlink(missing_ok=True)
+    for f in (d / "channels").glob("*.npz"):
+        f.unlink()
+    if not (d / "job.json").exists():
+        (d / BUNDLE_LAYOUT["progress"]).unlink(missing_ok=True)
 
 
 def _dump(path: Path, doc: Mapping[str, Any]) -> None:
@@ -240,13 +265,18 @@ def save_result(
                 # model the control system uses (the digital twin) and mark its role
                 realized = origin.noise_backend.realized
                 role = "control_model"
+    # overlay 先複製（來源可能就在這個 bundle 中），再清掉另一次執行的檔案 / copy the overlays first (their
+    # source may be this very bundle), then clear another run's files
+    device_doc = _bundled_device_doc(device, d) if device is not None else None
+    if not _is_same_run(d, result.manifest):
+        _remove_stale(d)
     _dump(
         d / BUNDLE_LAYOUT["manifest"],
         {"schema": RUN_MANIFEST_SCHEMA, **result.manifest, **dict(manifest_extra or {})},
     )
-    if device is not None:
+    if device_doc is not None:
         (d / BUNDLE_LAYOUT["device"]).write_text(
-            yaml.safe_dump(_bundled_device_doc(device, d), sort_keys=False, allow_unicode=True),
+            yaml.safe_dump(device_doc, sort_keys=False, allow_unicode=True),
             encoding="utf-8",
         )
     if realized is not None:
