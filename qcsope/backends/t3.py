@@ -83,7 +83,7 @@ def lowered(ir: LogicalIR, clifford_t: CliffordTProgram | None = None) -> tuple[
     return low, tuple(origin[j] for j in sub)
 
 
-#: (裝置 hash, 實體, 校正來源, QEC 選項) → 邏輯錯誤模型（trace 用）/ logical models for traces
+#: (``simulation_hash``, QEC 選項) → 邏輯錯誤模型（trace 用）/ logical models for traces
 _TRACE_MODELS: dict[tuple[Any, ...], LogicalErrorModel] = {}
 
 
@@ -100,7 +100,7 @@ def logical_program_trace(program: LogicalProgram, op_index: int) -> ProvenanceT
         raise LookupError("program has no compile model / 程式沒有編譯模型")
     if not 0 <= int(op_index) < len(program.ir.ops):
         raise LookupError(f"no logical op {op_index} / 沒有第 {op_index} 個邏輯操作")
-    key = (rd.device.hash(), rd.instance_id, tuple(rd.calibration_sources), program.qec)
+    key = (rd.simulation_hash(), program.qec)
     model = _TRACE_MODELS.get(key)
     if model is None:
         model = _TRACE_MODELS[key] = logical_model_for(rd, program.qec)

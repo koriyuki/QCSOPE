@@ -147,6 +147,12 @@ class ThermalNetwork:
         return {f"{i}.crosstalk_delta_T": float(v) for i, v in zip(self.ids, dt, strict=True)}
 
 
+def _positive_phase(target: float) -> float:
+    """加熱器只能增加相位：負的目標改用等價的 target mod 2π（捨入造成的極小負值視為 0）/ a heater only adds
+    phase: a negative target is replaced by the equivalent target mod 2π (round-off negatives become 0)."""
+    return target if target >= 0.0 else target % (2.0 * math.pi) if target < -1e-9 else 0.0
+
+
 def heater_phase(
     fidelity: str,
     heater: HeaterModel | None,
@@ -161,14 +167,17 @@ def heater_phase(
 ) -> float:
     """相移器相位（MZI 與獨立相移器共用）/ shifter phase (shared by MZI and standalone shifter).
 
-    ``power_w`` 缺少時，由 ``target`` 以（校正或名義）P_π 換算為驅動功率——代表控制器以其校正值驅動。
-    Without ``power_w`` the drive power is derived from ``target`` using the (calibrated or nominal)
-    P_π, i.e. the controller drives with its own calibration.
+    驅動功率優先於相位指令 ``target``。唯一的例外是 L0 的 0 W：理想相移器沒有「未加熱」的誤差，0 W
+    （裝置檔的初始值）視為沒有驅動，採用相位指令。/ A drive power takes precedence over the phase
+    command ``target``. The one exception is 0 W at L0 (the initial value in device files): it counts as
+    undriven and the ideal shifter follows the phase command.
+
+    沒有驅動功率時，由 ``target`` 以（校正或名義）P_π 換算為驅動功率——代表控制器以其校正值驅動。
+    Without a drive power, the drive power is derived from ``target`` using the (calibrated or nominal)
+    P_π, i.e. the controller drives with its own calibration; negative targets wrap modulo 2π.
     """
     if fidelity == "L0":
-        # 與 L1 相同，明確的驅動功率優先於相位指令 / as at L1, an explicit drive power takes precedence
-        # over the phase command
-        if power_w is not None and heater is not None:
+        if power_w and heater is not None:
             return math.pi * power_w / heater.power_per_pi(wavelength_m)
         return target if target is not None else 0.0
     if heater is None and cal_power_per_pi is None:
@@ -184,7 +193,7 @@ def heater_phase(
         if p_pi_ctrl is None:
             assert heater is not None
             p_pi_ctrl = heater.power_per_pi(wavelength_m)
-        power = max((target or 0.0) / math.pi * p_pi_ctrl, 0.0)
+        power = _positive_phase(target or 0.0) / math.pi * p_pi_ctrl
     if cal_power_per_pi is not None:
         phi = (cal_offset or 0.0) + math.pi * power / cal_power_per_pi
     else:

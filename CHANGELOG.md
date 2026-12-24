@@ -5,6 +5,29 @@
 
 ## [Unreleased]
 
+### 裝置與物理修正 · Device and physics fixes
+
+- 快取 key 包含全部模擬輸入（`runtime:` 的值、環境、完整的基元定義）；舊的快取檔不再被讀取。manifest 新增 `simulation_hash` 與 `runtime_settings`；`Device.hash()` 不變 · cache keys hold every simulation input (`runtime:` values, environment, the whole primitive definition), old cache files are never read again, and the manifest records `simulation_hash` and `runtime_settings`; `Device.hash()` is unchanged (HW-01, PHYS-08)
+- `environment` 區塊完整驗證：單位錯、裸數字、拼錯的 key、非物理值都是錯誤，不再默默忽略 · the `environment` block is fully validated; wrong units, bare numbers, misspelt keys and unphysical values are errors instead of being dropped (HW-02, PHYS-16)
+- SPDC：自然相位失配為負時極化方向正確；聯合光譜的網格依兩軸各自的寬度並加密到能解析泵浦與相位匹配（純度不再高估）；不支援的相位匹配型式為 PHYS-E002；未給溫度時以 293.15 K 計 · SPDC: correct poling order for a negative natural mismatch, a joint-spectrum grid that resolves both axes (purity no longer overestimated), PHYS-E002 for unsupported phase-matching types (PHYS-01, 04, 05, 20)
+- L3 波導與 MZI 的群折射率、色散使用不隨波長改變的網格（約移動 0.2 %）；MZI 計入 `waveguide.absorption`；驅動功率在 L0 也優先於相位指令；負的相位指令改用等價的 mod 2π；PBS 的 0 dB 消光比為 50/50 · L3 group index and dispersion use a wavelength-independent mesh (about 0.2 % change), the MZI includes `waveguide.absorption`, a drive power beats the phase command at L0 too, negative phase commands wrap modulo 2π, and a 0 dB PBS splits 50/50 (PHYS-02, 09, 13, 14, 18)
+- 量子點給了 `spectral_diffusion_correlation_time` 時，頻譜擴散只以頻率漂移計一次，不再同時降低 M；沒有激發時 g2 = 0、M = 1 而不是除以零 · with `spectral_diffusion_correlation_time` given, a quantum dot's spectral diffusion counts once, as a frequency drift; nothing excited gives g2 = 0, M = 1 instead of a division by zero (PHYS-03, 12)
+- 前饋鏈的 EO 級取最慢的零件，含 `eo_switch.switching_time`；`qd_spin_cluster` 設定接受 `{value, unit}` 並拒絕未知 key；頻譜格點計入 SPDC 的溫度失諧 · the EO stage of the feed-forward chain takes the slowest part including `eo_switch.switching_time`; `qd_spin_cluster` settings honour units and refuse unknown keys; spectral grids include the SPDC temperature detuning (PHYS-06, 07, 11)
+- 通道萃取：`photon_g2` 的分支權重總和為 1；超出 [0, 1] 的機率、長度不符與未知控制 key 為 `ValueError`；環境軸的重複格點自動去除；恢復型探測器的 `count_rate` 在零與極高計數率都正確 · extraction: `photon_g2` branches sum to 1, invalid probabilities, lengths and control keys raise `ValueError`, repeated grid points are dropped, and `count_rate` of recovery detectors is right at zero and very high rates (PHYS-10, 15, 17, 19)
+
+### QHDL 與電路前端修正 · QHDL and circuit front-end fixes
+
+以前被默默接受的 QHDL 檔現在可能報錯；`qcsope validate <檔案>` 會列出所有問題。
+QHDL files that used to be accepted silently may now be refused; `qcsope validate <file>` lists every problem.
+
+- YAML 依 1.2：重複的 key 是錯誤（以前後者勝出）、`010` 是 10、`0o17` 是 15、`12:30` 是字串；非 UTF-8 或損壞的檔案回報檔名與 QHDL-E011，不再噴出 traceback · YAML follows 1.2: duplicate keys are errors (the last used to win), `010` is 10, `0o17` is 15 and `12:30` a string; non-UTF-8 and malformed files give a QHDL-E011 naming the file (HW-07, 08, 20)
+- `include`：對應表區塊逐 key 合併、主檔優先；兩個 include 對同一項給不同的值為 QHDL-E002（presets 仍是後者勝出）；被 include 的檔案所列的 overlay 以該檔的資料夾為準；空的 overlay 檔為 QHDL-E011 · includes merge key by key with the including file winning, two includes that disagree are QHDL-E002 (later presets still win), overlay paths follow the file that lists them, and an empty overlay is QHDL-E011 (HW-09, 10, 22)
+- 一個光學輸出接到兩個輸入為 QHDL-E005（雷射與電訊號可以分接）；`thermal.crosstalk` 在載入時檢查，包含相移器是否存在；`validate` 也檢查每個 preset · one optical output feeding two inputs is QHDL-E005 (lasers and electrical signals may fan out), `thermal.crosstalk` is checked at load including that the shifters exist, and `validate` checks every preset (HW-03, 06, 13)
+- 製程抽樣不會離開物理範圍（超出時重抽；範圍內的樣本不變），分布的中心值也必須合乎物理 · fabrication samples stay in the physical range (redrawn when outside, samples inside are unchanged) and a distribution's centre must be physical (HW-04, 18)
+- 沒寫單位的 `range` 以數量的單位計入 hash；沒有時區的時間一律視為 UTC；`dB / cm` 可以有空格 · a `range` without a unit enters the hash in the quantity's unit, naive times are UTC everywhere, and `dB / cm` may contain spaces (HW-12, 19, 21)
+- `QuantumCircuit` 接受 NumPy 整數，拒絕非整數或超出範圍的索引（含 `barrier`）與錯誤的 clbit 數；`compose` 保留較大的 clbit 數與兩邊的 metadata · `QuantumCircuit` takes NumPy integers and refuses non-integer or out-of-range indices (`barrier` too) and wrong clbit counts; `compose` keeps the larger clbit count and both metadata (HW-05, 11, 14)
+- `from_qasm3`：兩種註解不再互相吃掉程式；壞角度為 `QASMUnsupported`；接受 `ℇ` 與 `rx(pi/2)q[0];`。manifest 的 `git_commit` 不再記錄使用者自己的 repo · `from_qasm3` handles mixed comments, refuses bad angles with `QASMUnsupported` and accepts `ℇ` and `rx(pi/2)q[0];`; `git_commit` in the manifest is never the user's own repository (HW-15, 16, 17)
+
 ### 執行與結果修正 · Execution and result fixes
 
 - 量子點閃爍或泵浦漂移時，超過 64 shots 的 T1 執行不再於合併時當掉；各區塊換到共同的存活機率再合併，此時結果帶權重 · T1 runs of more than 64 shots work with a blinking source or pump drift; chunks are merged on a common survival probability and the result is then weighted (ENG-01)

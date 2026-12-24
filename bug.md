@@ -29,12 +29,12 @@
 | ENG-01 | High | 量子點閃爍或泵浦漂移時，T1 超過 64 shots 就在最後當掉 | fixed |
 | ENG-02 | High | `configure()` 換裝置後仍沿用舊裝置的邏輯錯誤模型 | fixed |
 | ENG-03 | High | 續跑「故障注入」的執行時，故障默默消失 | fixed |
-| PHYS-01 | High | 自然相位失配為負時，填正確的極化週期反而得到約 0 對光子 | open |
-| PHYS-02 | High | L3 波導／MZI 的群折射率與色散被隨波長改變的網格破壞 | open |
-| PHYS-03 | High | 量子點光譜擴散被算了兩次，相關時間沒有作用 | open |
-| PHYS-04 | High | SPDC L2 聯合光譜網格太粗，純度嚴重高估 | open |
-| HW-01 | High | 通道快取的 key 沒包含 QHDL 的 `runtime:`，改了泵浦脈衝面積仍拿到舊結果 | open |
-| HW-02 | High | `environment` 區塊沒驗證：單位錯、裸數字、拼錯字都被默默丟掉並改變結果 | open |
+| PHYS-01 | High | 自然相位失配為負時，填正確的極化週期反而得到約 0 對光子 | fixed |
+| PHYS-02 | High | L3 波導／MZI 的群折射率與色散被隨波長改變的網格破壞 | fixed |
+| PHYS-03 | High | 量子點光譜擴散被算了兩次，相關時間沒有作用 | fixed |
+| PHYS-04 | High | SPDC L2 聯合光譜網格太粗，純度嚴重高估 | fixed |
+| HW-01 | High | 通道快取的 key 沒包含 QHDL 的 `runtime:`，改了泵浦脈衝面積仍拿到舊結果 | fixed |
+| HW-02 | High | `environment` 區塊沒驗證：單位錯、裸數字、拼錯字都被默默丟掉並改變結果 | fixed |
 | QEC-01 | High | T3 後端的 `noise_budget` 用預設群組必定失敗 | open |
 | QEC-02 | High | 兩個碼距都零失敗時，`crossing_threshold` 把第一個掃描點當成閾值 | open |
 | PLUG-01 | High | 離子阱 MS 閘校正受捨入誤差影響，不同電腦選到不同失諧（Windows nightly 失敗的原因） | open |
@@ -63,23 +63,23 @@
 | ENG-06 | Medium | 電路名稱未經處理就放進 checkpoint 路徑（路徑穿越、Windows 不合法字元） | fixed |
 | ENG-07 | Medium | `run_resumable` 寫進既有資料夾會清掉進度，又留下舊結果 | fixed |
 | ENG-08 | Medium | T0/T1 默默忽略部分執行設定，拼錯的 override 也被接受 | fixed |
-| PHYS-05 | Medium | JSA 縮窗只看 signal 軸，把 idler 切掉 | open |
-| PHYS-06 | Medium | `eo_switch` 的切換時間沒算進前饋延遲 | open |
-| PHYS-07 | Medium | `qd_spin_cluster` 設定忽略單位與未知 key（1 ns 被當成 1 s） | open |
-| PHYS-08 | Medium | 萃取快取的 key 只有基元名稱，自訂基元拿到內建的結果 | open |
-| PHYS-09 | Medium | MZI 忽略 `waveguide.absorption` | open |
-| PHYS-10 | Medium | `photon_g2` 的多光子分支沒有正規化，總機率 > 1 | open |
-| PHYS-11 | Medium | `spectral_bins` 模式忽略 SPDC 溫度造成的頻率偏移 | open |
-| PHYS-12 | Medium | 脈衝面積為 0 時，量子點 L2 模型除以零 | open |
-| PHYS-13 | Medium | 同時給功率與相位目標時，MZI 的 L0 與 L1 相位不同 | open |
-| HW-03 | Medium | 一個光學輸出接到兩個輸入也會被接受，光子被憑空複製 | open |
-| HW-04 | Medium | 製程抽樣不管物理範圍：效率 > 1、負損耗、無限長度 | open |
-| HW-05 | Medium | `qc.measure(i)` 用 NumPy 整數時，任何執行都會當掉 | open |
-| HW-06 | Medium | `thermal.crosstalk` 載入時沒檢查，格式錯會直接丟 KeyError/TypeError | open |
-| HW-07 | Medium | 非 UTF-8（cp950、UTF-16）或部分壞檔讓 `validate` 直接噴 traceback | open |
-| HW-08 | Medium | YAML 重複的 key 被默默接受，後者蓋掉前者 | open |
-| HW-09 | Medium | `include` 會丟掉整個區塊，而且後面的檔案不只在 preset 上獲勝 | open |
-| HW-11 | Medium | `QuantumCircuit.compose` 保留不存在的 clbit，並丟掉第二個電路的 metadata | open |
+| PHYS-05 | Medium | JSA 縮窗只看 signal 軸，把 idler 切掉 | fixed |
+| PHYS-06 | Medium | `eo_switch` 的切換時間沒算進前饋延遲 | fixed |
+| PHYS-07 | Medium | `qd_spin_cluster` 設定忽略單位與未知 key（1 ns 被當成 1 s） | fixed |
+| PHYS-08 | Medium | 萃取快取的 key 只有基元名稱，自訂基元拿到內建的結果 | fixed |
+| PHYS-09 | Medium | MZI 忽略 `waveguide.absorption` | fixed |
+| PHYS-10 | Medium | `photon_g2` 的多光子分支沒有正規化，總機率 > 1 | fixed |
+| PHYS-11 | Medium | `spectral_bins` 模式忽略 SPDC 溫度造成的頻率偏移 | fixed |
+| PHYS-12 | Medium | 脈衝面積為 0 時，量子點 L2 模型除以零 | fixed |
+| PHYS-13 | Medium | 同時給功率與相位目標時，MZI 的 L0 與 L1 相位不同 | fixed |
+| HW-03 | Medium | 一個光學輸出接到兩個輸入也會被接受，光子被憑空複製 | fixed |
+| HW-04 | Medium | 製程抽樣不管物理範圍：效率 > 1、負損耗、無限長度 | fixed |
+| HW-05 | Medium | `qc.measure(i)` 用 NumPy 整數時，任何執行都會當掉 | fixed |
+| HW-06 | Medium | `thermal.crosstalk` 載入時沒檢查，格式錯會直接丟 KeyError/TypeError | fixed |
+| HW-07 | Medium | 非 UTF-8（cp950、UTF-16）或部分壞檔讓 `validate` 直接噴 traceback | fixed |
+| HW-08 | Medium | YAML 重複的 key 被默默接受，後者蓋掉前者 | fixed |
+| HW-09 | Medium | `include` 會丟掉整個區塊，而且後面的檔案不只在 preset 上獲勝 | fixed |
+| HW-11 | Medium | `QuantumCircuit.compose` 保留不存在的 clbit，並丟掉第二個電路的 metadata | fixed |
 | QEC-03 | Medium | 只有一種延遲線長度時，解碼緩衝損耗默默變成 0 | open |
 | QEC-04 | Medium | 不同邏輯模型共用同一個 bundle id 並互相覆寫 | open |
 | QEC-05 | Medium | `memory_experiment(sweep=…)` 忽略未知參數與解碼器／控制器參數 | open |
@@ -127,25 +127,25 @@
 | ENG-13 | Low | 外掛架構把 `shots` 強制轉型而不檢查 | fixed |
 | ENG-14 | Low | 使用者給的 `logical_error_model` 在 `with_realized`／`experiment()` 後遺失 | fixed |
 | ENG-15 | Low | `model_uncertainty(n_ensemble=0)` 噴 IndexError | fixed |
-| PHYS-14 | Low | 負的相位目標在 L1/L2 被默默夾成 0 | open |
-| PHYS-15 | Low | 恢復型偵測器 `count_rate` 在零計數率當掉、高計數率算錯 | open |
-| PHYS-16 | Low | 空氣濕度沒檢查範圍，帶單位或文字的值被丟掉 | open |
-| PHYS-17 | Low | 通道萃取接受非物理的穿透率、純度與未知控制 key | open |
-| PHYS-18 | Low | PBS 消光比 0 dB 被當成無限大 | open |
-| PHYS-19 | Low | `extract_instrument_family` 網格值重複時除以零 | open |
-| PHYS-20 | Low | 不支援或拼錯的 SPDC 相位匹配類型默默變成 type II | open |
-| HW-10 | Low | 被 include 的檔案裡，overlay 路徑以主檔資料夾為準 | open |
-| HW-12 | Low | `range` 沒寫單位時，不同裝置得到相同 hash | open |
-| HW-13 | Low | preset 根本載不進來的檔案，`qcsope validate` 仍說 OK | open |
-| HW-14 | Low | 電路前端接受不合法的 qubit／clbit 編號 | open |
-| HW-15 | Low | `from_qasm3`：`//` 註解裡的 `/*` 會默默吃掉後面的閘 | open |
-| HW-16 | Low | `from_qasm3`：壞角度噴原始 Python 錯誤，部分合法寫法被拒 | open |
-| HW-17 | Low | manifest 的 `git_commit` 可能是使用者自己的無關 repo | open |
-| HW-18 | Low | `truncated_normal` 可能回傳範圍外的值 | open |
-| HW-19 | Low | `dB / cm`（有空格）被拒，但 `kW / m^2` 可以 | open |
-| HW-20 | Low | 八進位與六十進位數字仍照 YAML 1.1 解讀 | open |
-| HW-21 | Low | 沒有時區的時間戳讓 hash 隨電腦時區改變，或丟 TypeError | open |
-| HW-22 | Low | 空的 overlay 檔被默默忽略 | open |
+| PHYS-14 | Low | 負的相位目標在 L1/L2 被默默夾成 0 | fixed |
+| PHYS-15 | Low | 恢復型偵測器 `count_rate` 在零計數率當掉、高計數率算錯 | fixed |
+| PHYS-16 | Low | 空氣濕度沒檢查範圍，帶單位或文字的值被丟掉 | fixed |
+| PHYS-17 | Low | 通道萃取接受非物理的穿透率、純度與未知控制 key | fixed |
+| PHYS-18 | Low | PBS 消光比 0 dB 被當成無限大 | fixed |
+| PHYS-19 | Low | `extract_instrument_family` 網格值重複時除以零 | fixed |
+| PHYS-20 | Low | 不支援或拼錯的 SPDC 相位匹配類型默默變成 type II | fixed |
+| HW-10 | Low | 被 include 的檔案裡，overlay 路徑以主檔資料夾為準 | fixed |
+| HW-12 | Low | `range` 沒寫單位時，不同裝置得到相同 hash | fixed |
+| HW-13 | Low | preset 根本載不進來的檔案，`qcsope validate` 仍說 OK | fixed |
+| HW-14 | Low | 電路前端接受不合法的 qubit／clbit 編號 | fixed |
+| HW-15 | Low | `from_qasm3`：`//` 註解裡的 `/*` 會默默吃掉後面的閘 | fixed |
+| HW-16 | Low | `from_qasm3`：壞角度噴原始 Python 錯誤，部分合法寫法被拒 | fixed |
+| HW-17 | Low | manifest 的 `git_commit` 可能是使用者自己的無關 repo | fixed |
+| HW-18 | Low | `truncated_normal` 可能回傳範圍外的值 | fixed |
+| HW-19 | Low | `dB / cm`（有空格）被拒，但 `kW / m^2` 可以 | fixed |
+| HW-20 | Low | 八進位與六十進位數字仍照 YAML 1.1 解讀 | fixed |
+| HW-21 | Low | 沒有時區的時間戳讓 hash 隨電腦時區改變，或丟 TypeError | fixed |
+| HW-22 | Low | 空的 overlay 檔被默默忽略 | fixed |
 | QEC-09 | Low | 未知的 Shor variant 被接受，並建出不同的電路 | open |
 | QEC-10 | Low | 斷層掃描丟掉古典條件，條件閘一律執行 | open |
 | QEC-11 | Low | what-if 中拼錯的元件或參數被默默忽略 | fixed |

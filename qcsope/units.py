@@ -184,12 +184,12 @@ def _parse_term(term: str) -> tuple[float, _Dim]:
 @lru_cache(maxsize=512)
 def _parse_unit(expr: str) -> tuple[float, _Dim]:
     """解析單位運算式 → (SI 係數, 維度)。 / Parse a unit expression → (SI factor, dimension)."""
-    text = expr.strip()
+    text = expr.strip().replace(" ", "")
     if not text:
         raise _err("單位字串為空", "empty unit string")
     if text in _SPECIAL:
         return _SPECIAL[text]
-    tokens = re.split(r"([*/])", text.replace(" ", ""))
+    tokens = re.split(r"([*/])", text)
     factor = 1.0
     dim = list(_DIMLESS)
     sign = 1
@@ -199,8 +199,13 @@ def _parse_unit(expr: str) -> tuple[float, _Dim]:
             continue
         if tok == "":
             raise _err(f"單位運算式 '{expr}' 格式錯誤", f"malformed unit expression '{expr}'")
-        f, dm = _parse_term(tok)
-        factor = factor * f if sign > 0 else factor / f
+        try:
+            f, dm = _parse_term(tok)
+            factor = factor * f if sign > 0 else factor / f
+        except ArithmeticError:
+            factor = math.inf
+        if not 0.0 < factor < math.inf:
+            raise _err(f"單位 '{expr}' 的指數太大", f"the exponents of unit '{expr}' are too large")
         for j in range(len(dim)):
             dim[j] += sign * dm[j]
     return factor, (dim[0], dim[1], dim[2], dim[3], dim[4], dim[5], dim[6], dim[7], dim[8])
@@ -225,7 +230,10 @@ def _dim_str(dim: _Dim) -> str:
 def _as_float(value: Any, what: str) -> float:
     if isinstance(value, bool) or not isinstance(value, int | float):
         raise _err(f"{what} 不是數字：{value!r}", f"{what} is not a number: {value!r}")
-    v = float(value)
+    try:
+        v = float(value)
+    except OverflowError as exc:
+        raise _err(f"{what} 太大", f"{what} is too large") from exc
     if math.isnan(v):
         raise _err(f"{what} 為 NaN", f"{what} is NaN")
     return v

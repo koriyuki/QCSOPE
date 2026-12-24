@@ -518,7 +518,7 @@ class VirtualBackend(QuantumBackend):
         rd = self.realized
         # 控制量由控制系統的模型反解，含 calibrate() 的結果（spec §12.5）/ controls are inverted with
         # the control system's model, calibrate() results included
-        key = (rd.hash(), len(self._model_calibration))
+        key = (rd.simulation_hash(), len(self._model_calibration))
         if self._mods is None or self._mods[0] != key:
             self._mods = (key, ModuleInstruments(rd, known=self.model, cache_dir=self.cache_dir))
         return self._mods[1]

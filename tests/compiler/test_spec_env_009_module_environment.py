@@ -130,9 +130,8 @@ def test_spec_env_009_crosstalk_from_another_module() -> None:
 
 
 def test_spec_env_009_crosstalk_target_must_exist() -> None:
-    rd = p2_device("ideal", edit=_thermal("no_such_ps"), overrides=L2)
-    with pytest.raises(QHDLError) as exc:
-        rd.crosstalk_links()
+    with pytest.raises(QHDLError) as exc:  # 載入時就報錯（HW-06）/ refused when loading (HW-06)
+        p2_device("ideal", edit=_thermal("no_such_ps"), overrides=L2)
     assert exc.value.code == "QHDL-E012"
 
 

@@ -22,7 +22,7 @@ import numpy as np
 from qcsope.errors import PhysicsError
 from qcsope.hardware.registry import ValidityDomain
 from qcsope.physics.base import C_LIGHT, T_REF_K, ModeTransfer, ParamMap, PhysicalComponent
-from qcsope.physics.em.geometry import ChannelGeometry, dispersion_numeric, eim_neff, fd_neff
+from qcsope.physics.em.geometry import ChannelGeometry, dispersion_numeric, eim_neff, fd_neff, fd_padding
 from qcsope.physics.environment import EnvironmentSample
 from qcsope.physics.materials import get_material
 
@@ -51,8 +51,12 @@ def waveguide_neff(
     wavelength_m: float,
     temperature_k: float,
     prefix: str = "cross_section",
+    padding_m: float | None = None,
 ) -> float:
     """依精度層級計算 n_eff（供波導、MZI 臂、耦合器共用）/ n_eff per fidelity (shared helper).
+
+    ``padding_m``：L3 網格的留白；對 λ 差分時固定為中心波長的 :func:`fd_padding` / L3 grid padding, held at
+    the centre wavelength's :func:`fd_padding` when differentiating in λ.
 
     Raises:
         PhysicsError: PHYS-E001，缺少幾何或材料 / missing geometry or materials.
@@ -69,7 +73,7 @@ def waveguide_neff(
     geom = channel_geometry(params, settings, prefix)
     t = temperature_k if fidelity != "L1" else None
     if fidelity == "L3":
-        return fd_neff(geom, wavelength_m, t)
+        return fd_neff(geom, wavelength_m, t, padding_m=padding_m)
     n = eim_neff(geom, wavelength_m, t)
     if fidelity == "L1":
         n += get_material(geom.core).dn_dT() * (temperature_k - T_REF_K)
@@ -151,10 +155,21 @@ class Waveguide(PhysicalComponent):
     }
     failure_modes_: ClassVar[tuple[str, ...]] = ("waveguide_loss", "absorption", "timing_offset")
 
-    def n_eff(self, params: ParamMap, env: EnvironmentSample, wavelength_m: float) -> float:
-        """有效折射率 / effective index."""
+    def n_eff(
+        self,
+        params: ParamMap,
+        env: EnvironmentSample,
+        wavelength_m: float,
+        padding_m: float | None = None,
+    ) -> float:
+        """有效折射率（``padding_m`` 見 :func:`waveguide_neff`）/ effective index."""
         return waveguide_neff(
-            self.fidelity, params, dict(self.settings), wavelength_m, self.temperature(params, env)
+            self.fidelity,
+            params,
+            dict(self.settings),
+            wavelength_m,
+            self.temperature(params, env),
+            padding_m=padding_m,
         )
 
     def derive_dynamics(self, params: ParamMap, env: EnvironmentSample, wavelength_m: float) -> ModeTransfer:
@@ -164,7 +179,8 @@ class Waveguide(PhysicalComponent):
         # α = 散射等傳播損耗 + 材料吸收 / propagation loss plus material absorption
         alpha = (_pick(params, "loss") or 0.0) + (_pick(params, "absorption") or 0.0)
         neff = self.n_eff(params, env, wavelength_m)
-        ng, beta2 = dispersion_numeric(lambda lam: self.n_eff(params, env, lam), wavelength_m)
+        pad = fd_padding(wavelength_m)
+        ng, beta2 = dispersion_numeric(lambda lam: self.n_eff(params, env, lam, pad), wavelength_m)
         phase = 2.0 * math.pi * neff * length / wavelength_m
         amp = math.exp(-alpha * length / 2.0)
         return self._transfer(

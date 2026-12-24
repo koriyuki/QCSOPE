@@ -36,7 +36,7 @@ from typing import Any, Literal
 import yaml
 
 from qcsope.hardware.diagnostics import DiagnosticList
-from qcsope.hardware.yamlio import safe_load
+from qcsope.hardware.yamlio import load_file
 from qcsope.jsontypes import JSONObject
 
 __all__ = [
@@ -183,7 +183,7 @@ def load_overlay(path: str | Path) -> Overlay:
     p = Path(path)
     diags = DiagnosticList()
     try:
-        doc = safe_load(p.read_text(encoding="utf-8"))
+        doc = load_file(p)
     except (OSError, yaml.YAMLError) as exc:
         diags.add("QHDL-E011", f"無法讀取 overlay：{exc}", f"cannot read overlay: {exc}", str(p))
         diags.raise_if_errors()

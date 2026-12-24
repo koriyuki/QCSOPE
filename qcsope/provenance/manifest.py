@@ -58,26 +58,29 @@ _DEFAULTS: dict[str, Any] = {
 
 @functools.cache
 def git_commit() -> str:
-    """產生結果的程式碼版本：``QCSOPE_GIT_COMMIT`` 環境變數，否則為套件所在 git 工作樹的 HEAD；
-    已安裝的 wheel（沒有 git）回傳 ``"unknown"``。
-    The code revision: ``QCSOPE_GIT_COMMIT`` if set, else HEAD of the git work tree holding the package;
-    ``"unknown"`` for an installed wheel without git."""
+    """產生結果的程式碼版本：``QCSOPE_GIT_COMMIT`` 環境變數，否則為追蹤本套件原始碼的 git 工作樹的 HEAD；
+    已安裝的 wheel 回傳 ``"unknown"``，即使它位於使用者自己的 repo 內（例如專案中的 venv）。
+    The code revision: ``QCSOPE_GIT_COMMIT`` if set, else HEAD of the git work tree that tracks this
+    package's source; ``"unknown"`` for an installed wheel, even inside the user's own repository (a
+    venv in a project folder)."""
     env = os.environ.get("QCSOPE_GIT_COMMIT", "").strip()
     if env:
         return env
-    here = Path(__file__).resolve().parents[2]
-    try:
+    here = Path(__file__).resolve()
+
+    def git(*args: str) -> str | None:
         out = subprocess.run(
-            ["git", "-C", str(here), "rev-parse", "HEAD"],
-            capture_output=True,
-            text=True,
-            timeout=5,
-            check=False,
+            ["git", "-C", str(here.parent), *args], capture_output=True, text=True, timeout=5, check=False
         )
+        return out.stdout.strip() if out.returncode == 0 else None
+
+    try:
+        if git("ls-files", "--error-unmatch", here.name) is None:
+            return "unknown"
+        sha = git("rev-parse", "HEAD")
     except (OSError, subprocess.SubprocessError):
         return "unknown"
-    sha = out.stdout.strip()
-    return sha if out.returncode == 0 and len(sha) == 40 else "unknown"
+    return sha if sha is not None and len(sha) == 40 else "unknown"
 
 
 def host_platform() -> str:

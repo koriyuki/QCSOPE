@@ -14,6 +14,7 @@ import copy
 import datetime as _dt
 import fnmatch
 import json
+import os
 from collections.abc import Mapping, MutableMapping
 from dataclasses import replace
 from importlib.resources import files
@@ -23,7 +24,7 @@ from typing import Any
 import jsonschema
 import yaml
 
-from qcsope.errors import QHDLUnitError
+from qcsope.errors import QHDLError, QHDLUnitError
 from qcsope.hardware.binding import DATA_PACK_KEY, bound_field_refs, has_real_data, impose_fields
 from qcsope.hardware.diagnostics import DiagnosticList
 from qcsope.hardware.environment import check_environment
@@ -31,7 +32,8 @@ from qcsope.hardware.fieldparse import parse_layer, parse_layer_into
 from qcsope.hardware.model import ComponentDecl, Connection, FieldValue, OpticalGraph, TemplateDecl
 from qcsope.hardware.overlays import Overlay, overlay_from_mapping
 from qcsope.hardware.registry import LAYERS, REGISTRY, Layer, PortSpec, get_spec
-from qcsope.hardware.yamlio import safe_load
+from qcsope.hardware.thermal import parse_crosstalk
+from qcsope.hardware.yamlio import load_file
 from qcsope.units import parse_quantity
 
 __all__ = [
@@ -68,7 +70,7 @@ def _schema() -> Mapping[str, Any]:
 # ---------------------------------------------------------------------------- YAML + include
 def _read_yaml(path: Path, diags: DiagnosticList) -> Any:
     try:
-        return safe_load(path.read_text(encoding="utf-8"))
+        return load_file(path)
     except OSError as exc:
         diags.add("QHDL-E011", f"無法讀取檔案：{exc}", f"cannot read file: {exc}", str(path))
     except yaml.YAMLError as exc:
@@ -76,26 +78,92 @@ def _read_yaml(path: Path, diags: DiagnosticList) -> Any:
     return None
 
 
-def _merge_include(base: dict[str, Any], inc: Mapping[str, Any]) -> None:
-    """把 include 的內容併入 base：清單串接、對應表補缺；presets 後者覆蓋。
-    Merge an included document: lists concatenate, mappings fill gaps; later presets win."""
+#: 逐 key 合併的層數；未列出的對應表區塊為 1 / levels merged key by key; other mapping blocks: 1
+_MERGE_DEPTH: Mapping[str, int] = {"environment": 2, "fbqc": 2}
+#: 區塊中串接而非取代的清單 / lists inside blocks that concatenate instead of being replaced
+_MERGE_LISTS = frozenset({"overlays.fabrication", "overlays.instance", "overlays.calibration"})
+_MERGE_LISTS |= {"thermal.crosstalk"}
+
+
+def _merge_block(
+    base: MutableMapping[str, Any], inc: Mapping[str, Any], path: str, depth: int, conflicts: list[str]
+) -> None:
+    """把 ``inc`` 補進 ``base``（base 優先）；同一路徑的值不同時記入 ``conflicts``。帶 ``value`` 的數量不可分割。
+    Fill ``base`` from ``inc`` (base wins) and note paths whose values differ; a quantity is atomic."""
     for key, val in inc.items():
-        if key in ("include", "qhdl_version"):
+        here = f"{path}.{key}"
+        mine = base.get(key)
+        if mine is None:
+            base[key] = copy.deepcopy(val)
+        elif here in _MERGE_LISTS and isinstance(mine, list) and isinstance(val, list):
+            base[key] = copy.deepcopy(val) + mine
+        elif (
+            depth > 1
+            and isinstance(mine, MutableMapping)
+            and isinstance(val, Mapping)
+            and not {"value", "nominal"} & (set(mine) | set(val))
+        ):
+            _merge_block(mine, val, here, depth - 1, conflicts)
+        elif val is not None and mine != val:
+            conflicts.append(here)
+
+
+def _merge_include(base: dict[str, Any], inc: Mapping[str, Any]) -> list[str]:
+    """把 include 的內容併入 base：清單串接、對應表逐 key 補缺（base 優先），presets 也由 base 勝出。回傳兩邊
+    值不同的路徑。/ Merge an included document: lists concatenate, mappings fill gaps key by key (base
+    wins), and base's presets win. Returns the paths where both sides differ."""
+    conflicts: list[str] = []
+    for key, val in inc.items():
+        if key in ("include", "qhdl_version") or val is None:
             continue
         if key in ("components", "connections"):
-            base.setdefault(key, [])
-            base[key] = list(val or []) + list(base[key] or [])
-        elif key == "templates":
-            merged = dict(val or {})
-            for tid, t in (base.get("templates") or {}).items():
-                merged[tid] = t
-            base["templates"] = merged
+            base[key] = list(val) + list(base.get(key) or [])
         elif key == "presets":
-            merged = dict(val or {})
-            merged.update(base.get("presets") or {})
-            base["presets"] = merged
-        elif key not in base:
-            base[key] = copy.deepcopy(val)
+            base[key] = {**val, **(base.get(key) or {})}
+        elif not isinstance(base.get(key), MutableMapping) or not isinstance(val, Mapping):
+            if base.get(key) is None:
+                base[key] = copy.deepcopy(val)
+            elif base[key] != val:
+                conflicts.append(key)
+        else:
+            _merge_block(base[key], val, key, _MERGE_DEPTH.get(key, 1), conflicts)
+    return conflicts
+
+
+def _has_path(doc: Mapping[str, Any], path: str) -> bool:
+    node: Any = doc
+    for part in path.split("."):
+        if not isinstance(node, Mapping) or node.get(part) is None:
+            return False
+        node = node[part]
+    return True
+
+
+def _check_sections(doc: dict[str, Any], source: str, diags: DiagnosticList) -> None:
+    """合併前移除型別錯誤的區塊並回報（QHDL-E011）/ drop and report blocks of the wrong type before merging."""
+    for key in [k for k in doc if k not in ("include", "qhdl_version") and doc[k] is not None]:
+        want: type = list if key in ("components", "connections") else Mapping
+        if not isinstance(doc[key], want):
+            zh, en = ("清單", "a list") if want is list else ("對應表", "a mapping")
+            diags.add("QHDL-E011", f"'{key}' 必須是{zh}", f"'{key}' must be {en}", f"{source}:{key}")
+            del doc[key]
+
+
+def _relocate_overlays(doc: dict[str, Any], folder: Path, root: Path) -> None:
+    """被 include 的檔案所列的 overlay 以該檔的資料夾為準；改寫成相對於主檔資料夾的路徑。
+    Overlay paths of an included file are relative to that file; rewrite them relative to the main file."""
+    lists = doc.get("overlays")
+    if folder == root or not isinstance(lists, Mapping):
+        return
+
+    def moved(rel: Any) -> str:
+        target = (folder / str(rel)).resolve()
+        try:
+            return Path(os.path.relpath(target, root)).as_posix()
+        except ValueError:  # Windows：不同磁碟機 / another drive
+            return str(target)
+
+    doc["overlays"] = {k: [moved(r) for r in v] if isinstance(v, list) else v for k, v in lists.items()}
 
 
 def load_document(path: str | Path, diags: DiagnosticList, _stack: tuple[Path, ...] = ()) -> dict[str, Any]:
@@ -122,14 +190,28 @@ def load_document(path: str | Path, diags: DiagnosticList, _stack: tuple[Path, .
     if not isinstance(includes, list):
         diags.add("QHDL-E011", "include 必須是清單", "include must be a list", str(p))
         includes = []
-    # include 依序合併：較早者先，後者的 presets 覆蓋 / merged in order; later presets win
+    # include 依序合併：後者的 presets 覆蓋；其他區塊的值不同就是錯誤（spec §6.1）/ merged in order: later
+    # presets win, any other block that differs is an error (spec §6.1)
+    result = dict(doc)
+    result.pop("include", None)
+    if includes or _stack:
+        _check_sections(result, str(p), diags)
+    if _stack:
+        _relocate_overlays(result, p.parent, _stack[0].parent)
     merged_includes: dict[str, Any] = {}
     for inc in includes:
         sub = load_document(p.parent / str(inc), diags, (*_stack, p))
-        _merge_include(sub, merged_includes)
+        for path_ in _merge_include(sub, merged_includes):
+            if not _has_path(result, path_):  # 主檔自己定義時以主檔為準 / this file's own value settles it
+                diags.add(
+                    "QHDL-E002",
+                    f"多個 include 對 '{path_}' 給了不同的值",
+                    f"several includes define '{path_}' differently",
+                    f"{p}:include[{inc}]",
+                    "只留一份，或在主檔中定義",
+                    "keep one of them, or define it in the including file",
+                )
         merged_includes = sub
-    result = dict(doc)
-    result.pop("include", None)
     _merge_include(result, merged_includes)
     return result
 
@@ -435,6 +517,7 @@ def _check_refs(pd: ParsedDocument, diags: DiagnosticList) -> None:
 
 def _parse_connections(pd: ParsedDocument, raw_list: Any, source: str, diags: DiagnosticList) -> None:
     inputs_used: dict[str, int] = {}
+    outputs_used: dict[str, str] = {}
     for i, raw in enumerate(raw_list or []):
         loc = f"{source}:connections[{i}]"
         if (
@@ -481,6 +564,19 @@ def _parse_connections(pd: ParsedDocument, raw_list: Any, source: str, diags: Di
                 f"輸入埠 '{raw['to']}' 有多於一條連線",
                 f"input port '{raw['to']}' has more than one connection",
                 loc,
+            )
+        # 被動連線不能複製光子模式；電訊號與雷射的古典光束可以分接 / a passive connection cannot copy a
+        # photon mode; electrical signals and a laser's classical beam may fan out
+        first = outputs_used.setdefault(raw["from"], raw["to"])
+        laser = pd.components[raw["from"].partition(".")[0]].type.endswith("laser")
+        if s_family == "optical" and not laser and first != raw["to"]:
+            diags.add(
+                "QHDL-E005",
+                f"光學輸出埠 '{raw['from']}' 同時接到 '{first}' 與 '{raw['to']}'",
+                f"optical output port '{raw['from']}' feeds both '{first}' and '{raw['to']}'",
+                loc,
+                "分光請使用耦合器或分束器元件",
+                "split light with a coupler or beam-splitter component",
             )
         medium = raw.get("medium")
         mtype: str | None = None
@@ -556,7 +652,10 @@ def check_calibration_staleness(
     location: str,
     diags: DiagnosticList,
 ) -> None:
-    """校正值過期時發出 QHDL-W003（spec §6.3 規則 3）/ QHDL-W003 for stale calibration values."""
+    """校正值過期時發出 QHDL-W003（spec §6.3 規則 3）；沒有時區的 ``now`` 視為 UTC / QHDL-W003 for stale
+    calibration values; a naive ``now`` is UTC."""
+    if now.tzinfo is None:
+        now = now.replace(tzinfo=_dt.UTC)
     for fv in values.values():
         stamp = fv.meta.get("calibrated_at")
         if stamp is None:
@@ -632,7 +731,9 @@ def parse_document(
             p = (base_dir / str(rel)).resolve()
             sub = DiagnosticList()
             raw_ov = _read_yaml(p, sub)
-            ov = overlay_from_mapping(raw_ov, str(p), sub) if raw_ov is not None else None
+            # 空檔也是錯誤：校正會無聲無息地消失 / an empty file is an error too, or the data it should
+            # hold would silently be missing
+            ov = overlay_from_mapping(raw_ov, str(p), sub) if not sub.errors else None
             diags.extend(sub.items)
             if ov is None:
                 continue
@@ -676,6 +777,11 @@ def parse_document(
             pd.templates[tmpl.id] = tmpl
     _check_refs(pd, diags)
     _parse_connections(pd, doc.get("connections"), source, diags)
+
+    try:
+        parse_crosstalk(doc.get("thermal"), "design", pd.components)
+    except QHDLError as exc:
+        diags.add(exc.code, exc.message_zh, exc.message_en, f"{source}:thermal.crosstalk")
 
     _label_bound_fields(pd, doc)
 

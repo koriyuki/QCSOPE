@@ -595,7 +595,13 @@ class QuantumDotSource(PhysicalComponent):
                 (),
                 internal={"indistinguishability": 1.0},
             )
-        p = self.properties(params, env)
+        # 有相關時間時，頻譜擴散是環境的 OU 過程 ``<id>.frequency_offset``（發射頻率隨它移動），不可再算進 M；
+        # 同一個 shot 內的光子共用該值。沒有相關時間時沒有這個過程，M 含完整的擴散損失。
+        # With a correlation time, spectral diffusion is the environment's OU process
+        # ``<id>.frequency_offset`` (it moves the emission frequency) and must not enter M again; photons of
+        # one shot share its value. Without one there is no such process and M carries the full loss.
+        ou = self._opt(params, "spectral_diffusion_correlation_time") is not None
+        p = self.properties(params, env, delay_s=0.0 if ou else None)
         if env.scalar(f"{self.id}.blink_state", 1.0) < 0.5:
             dist: dict[tuple[int, ...], float] = {(0,): 1.0}
         else:

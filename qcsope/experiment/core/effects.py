@@ -402,6 +402,7 @@ EFFECTS: Mapping[str, Effect] = {
             "material absorption coefficient α_abs (its own ``absorption`` parameter; total "
             "attenuation α = loss + absorption)",
             Target("waveguide", "absorption", default=0.0, levels=("L1", "L2", "L3")),
+            Target("mzi", "waveguide.absorption", default=0.0, levels=("L1", "L2", "L3")),
             Target("fiber_delay_line", "absorption", default=0.0, levels=("L1", "L2")),
         ),
         _e(

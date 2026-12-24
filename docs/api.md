@@ -228,7 +228,7 @@ QHDL hardware description: parsing, validation, five-layer state resolution (spe
 | `get_spec(type_name: 'str') -> 'ComponentSpec \| None'` | function | 依 type 名稱取得規格；未知時先載入 plugin，仍未知則回傳 None。 Spec by type name; on a miss the plug-ins are loaded once, then None if still unknown. |
 | `load_device(…)` | function | 載入並驗證 QHDL 裝置（spec §6.6）。有錯誤時拋出 QHDLValidationError；警告存於 ``device.diagnostics``。 Load and validate a QHDL device (spec §6.6). Raises QHDLValidationError on errors; warnings are kept in ``device.diagnostics``. |
 | `load_overlay(path: 'str \| Path') -> 'Overlay'` | function | 載入 overlay 檔；格式錯誤時拋出 QHDLValidationError。 Load an overlay file; raises QHDLValidationError on malformed input. |
-| `validate_qhdl(path: 'str \| Path', *, now: '_dt.datetime \| None' = None) -> 'list[Diagnostic]'` | function | 回傳 QHDL 檔的全部診斷（不拋出例外），包含 overlay 與 realize(0) 的檢查。 Return every diagnostic of a QHDL file (never raises), including overlay and realize(0) checks. |
+| `validate_qhdl(path: 'str \| Path', *, now: '_dt.datetime \| None' = None) -> 'list[Diagnostic]'` | function | 回傳 QHDL 檔的全部診斷（不拋出例外），包含 overlay、realize(0) 與每個 preset 的檢查（preset 只列錯誤， 位置以 ``presets[<名稱>]`` 開頭）。 Return every diagnostic of a QHDL file (never raises), including overlay and realize(0) checks and every preset (errors only, their location starts with ``presets[<name>]``). |
 
 子模組 / submodules:
 
@@ -243,7 +243,7 @@ QHDL hardware description: parsing, validation, five-layer state resolution (spe
 - `qcsope.hardware.qhdl_parser` — QHDL 載入與驗證（spec §6.1、§6.6）。
 - `qcsope.hardware.registry` — 元件型別註冊表（spec §6.4）。以明確字典實作；plugin 於邊界登錄（spec §5.5、§23.5）。
 - `qcsope.hardware.thermal` — 晶片熱串擾網路的資料（spec §7.4）：由 QHDL ``thermal`` 區塊與加熱功率求鄰近相移器的溫升。
-- `qcsope.hardware.yamlio` — QHDL 的 YAML 讀取：YAML 1.2 數字規則的 safe loader。
+- `qcsope.hardware.yamlio` — QHDL 的 YAML 讀取：YAML 1.2 數字規則、不接受重複 key 的 safe loader。
 
 ## `qcsope.integration`
 

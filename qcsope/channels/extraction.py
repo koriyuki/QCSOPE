@@ -323,7 +323,7 @@ def extract_measurement(
     key = sha256_of(
         {
             "kind": "single_photon_measurement",
-            "device": rd.hash(),
+            "device": rd.simulation_hash(),
             "fidelity": dict(rd.device.fidelity_levels()),
             "rail_ports": [list(x) for x in rail_ports],
             "rails": list(rails),
@@ -436,7 +436,7 @@ def extract_rotation(
     key = sha256_of(
         {
             "kind": "single_photon_rotation",
-            "device": rd.hash(),
+            "device": rd.simulation_hash(),
             "fidelity": dict(rd.device.fidelity_levels()),
             "rail_ports": [list(x) for x in rail_ports],
             "out_ports": list(out_ports),

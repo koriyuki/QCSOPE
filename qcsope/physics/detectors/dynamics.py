@@ -53,15 +53,23 @@ def count_rate_paralyzable(absorbed_rate: float, dead_time_s: float) -> float:
 
 
 def count_rate_recovery(absorbed_rate: float, reset_time_s: float) -> float:
-    """指數恢復的更新過程計數率 / renewal count rate with exponential recovery."""
+    """指數恢復的更新過程計數率 / renewal count rate with exponential recovery.
+
+    極限 / limits: r τ ≪ 1 → r；r τ ≫ 1 → √(2 r / (π τ))。
+    """
     r, tau = absorbed_rate, reset_time_s
+    if r <= 0.0 or tau <= 0.0:
+        return max(r, 0.0)
 
     def surv(t: float) -> float:
         return math.exp(-r * (t + tau * math.expm1(-t / tau)))
 
-    scale = tau + 1.0 / r
-    mean, _ = quad(surv, 0.0, 60.0 * scale, limit=400)
-    return 1.0 / mean
+    # 兩次點擊的平均間隔量級：慢速率為 1/r，快速率為 √(τ/r)（S ≈ e^{−r t²/2τ}）；以它為單位積分
+    # the mean interval is of order 1/r at low and √(τ/r) at high rate (S ≈ e^{−r t²/2τ}): integrate in
+    # units of it
+    scale = 1.0 / r + math.sqrt(tau / r)
+    mean, _ = quad(lambda x: surv(x * scale), 0.0, 60.0, limit=400, points=(1.0, 5.0))
+    return min(1.0 / (mean * scale), r)
 
 
 def count_rate(resp: DetectorPOVM, incident_rate: float) -> float:

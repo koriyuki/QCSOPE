@@ -22,11 +22,13 @@ The result reaches the shifter models as ``<target>.crosstalk_delta_T`` (effecti
 
 from __future__ import annotations
 
+import math
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
 
 from qcsope.errors import QHDLError
+from qcsope.hardware.model import ComponentDecl
 from qcsope.units import parse_quantity
 
 __all__ = ["CrosstalkLink", "crosstalk_environment", "parse_crosstalk"]
@@ -61,11 +63,44 @@ class CrosstalkLink:
         return out
 
 
-def parse_crosstalk(block: Any, source_layer: str, components: Sequence[str]) -> tuple[CrosstalkLink, ...]:
+def _is_shifter(path: str, components: Mapping[str, ComponentDecl]) -> bool:
+    """``path`` 是裝置上可加熱的相移器：有 ``power`` 控制的元件或 MZI 臂 / a heated shifter on the device:
+    a component, or an MZI's shifter, that has a ``power`` control."""
+    cid, _, shifter = path.partition(".")
+    comp = components.get(cid)
+    return comp is not None and (f"{shifter}.power" if shifter else "power") in comp.spec.layer_fields(
+        "runtime"
+    )
+
+
+def _r_th(raw: Any, source_layer: str) -> tuple[float, float | None]:
+    if not isinstance(raw, Mapping):
+        raise QHDLError(
+            "QHDL-E011",
+            f"r_th 必須是 {{value, unit: K/W}}：{raw!r}",
+            f"r_th must be {{value, unit: K/W}}, got {raw!r}",
+        )
+    r = parse_quantity(raw, "K/W")
+    unc = None
+    if "uncertainty" in raw:
+        unc = parse_quantity({"value": raw["uncertainty"], "unit": raw.get("unit", "1")}, "K/W")
+    # 量測值在雜訊內可略小於 0；設計值不可 / a measured value may lie below 0 within its noise, a design
+    # value may not
+    floor = -5.0 * (unc or 0.0) if source_layer == "calibration" else 0.0
+    if not floor <= r < math.inf or (unc is not None and not 0.0 <= unc < math.inf):
+        raise QHDLError("QHDL-E006", f"r_th = {r:g} K/W 不合物理", f"r_th = {r:g} K/W is not physical")
+    return r, unc
+
+
+def parse_crosstalk(
+    block: Any, source_layer: str, components: Mapping[str, ComponentDecl]
+) -> tuple[CrosstalkLink, ...]:
     """解析 ``thermal`` 區塊 / parse a ``thermal`` block.
 
     Raises:
-        QHDLError: QHDL-E012，參照不存在的元件或格式錯誤 / unknown component or malformed entry.
+        QHDLError: QHDL-E012，參照不存在的元件或相移器、或格式錯誤；QHDL-E010／E011，``r_th`` 的單位或寫法；
+            QHDL-E006，負的 ``r_th`` / unknown component or shifter, or malformed entry (E012); unit or
+            form of ``r_th`` (E010 / E011); negative ``r_th`` (E006).
     """
     if block is None:
         return ()
@@ -83,29 +118,15 @@ def parse_crosstalk(block: Any, source_layer: str, components: Sequence[str]) ->
         for key in ("heater", "target"):
             # <元件>.<相移器>（MZI 內的相移器）或獨立相移器的 <元件> / <component>.<shifter> (a shifter
             # inside an MZI) or the <component> id of a standalone phase shifter
-            cid = str(it[key]).split(".", 1)[0]
-            if cid not in components:
+            if not _is_shifter(str(it[key]), components):
                 raise QHDLError(
                     "QHDL-E012",
                     f"thermal.crosstalk 的 {key} '{it[key]}' 不是 <元件>.<相移器> 或獨立相移器 <元件>",
                     f"thermal.crosstalk {key} '{it[key]}' is not <component>.<shifter> or a standalone "
                     "shifter <component>",
                 )
-        r = it["r_th"]
-        unc = (
-            parse_quantity({"value": r["uncertainty"], "unit": r["unit"]}, "K/W")
-            if "uncertainty" in r
-            else None
-        )
-        out.append(
-            CrosstalkLink(
-                str(it["heater"]),
-                str(it["target"]),
-                parse_quantity({"value": r["value"], "unit": r["unit"]}, "K/W"),
-                unc,
-                source_layer,
-            )
-        )
+        r, unc = _r_th(it["r_th"], source_layer)
+        out.append(CrosstalkLink(str(it["heater"]), str(it["target"]), r, unc, source_layer))
     return tuple(out)
 
 

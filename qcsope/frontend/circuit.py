@@ -11,6 +11,7 @@
 from __future__ import annotations
 
 import math
+import operator
 from collections.abc import Iterator
 from contextlib import contextmanager
 from typing import Any
@@ -19,6 +20,20 @@ from qcsope.errors import CircuitError
 from qcsope.frontend.ir import GATE_ARITY, ClassicalCondition, LogicalIR, LogicalOp
 
 __all__ = ["QuantumCircuit"]
+
+
+#: 每個操作的 clbit 數；未列出者為 0 / clbits per operation; 0 when not listed
+_CLBITS = {"measure": 1, "rz_if": 1}
+
+
+def _index(value: Any, what: str) -> int:
+    """整數索引（接受 NumPy 整數，拒絕 0.9 這類浮點數）/ an integer index (NumPy integers too, no floats)."""
+    try:
+        return operator.index(value)
+    except TypeError as exc:
+        raise CircuitError(
+            "CIRC-E001", f"{what} 必須是整數：{value!r}", f"{what} must be an integer, got {value!r}"
+        ) from exc
 
 
 class QuantumCircuit:
@@ -31,10 +46,12 @@ class QuantumCircuit:
     """
 
     def __init__(self, n_qubits: int, n_clbits: int | None = None, name: str = "circuit") -> None:
-        if n_qubits < 1:
+        self.n_qubits = _index(n_qubits, "n_qubits")
+        self.n_clbits = self.n_qubits if n_clbits is None else _index(n_clbits, "n_clbits")
+        if self.n_qubits < 1:
             raise CircuitError("CIRC-E001", "qubit 數必須 ≥ 1", "need at least one qubit")
-        self.n_qubits = int(n_qubits)
-        self.n_clbits = int(n_qubits if n_clbits is None else n_clbits)
+        if self.n_clbits < 0:
+            raise CircuitError("CIRC-E001", "clbit 數不得為負", "the number of clbits cannot be negative")
         self.name = name
         self._ops: list[LogicalOp] = []
         self._condition: ClassicalCondition | None = None
@@ -56,8 +73,11 @@ class QuantumCircuit:
         :meth:`if_bit` block's condition applies.
 
         Raises:
-            CircuitError: CIRC-E001 索引超出範圍、CIRC-E002 參數數目或數值錯誤。
+            CircuitError: CIRC-E001 索引超出範圍或不是整數、clbit 數目錯誤；CIRC-E002 參數數目或數值錯誤 /
+                invalid index or clbit count (E001); wrong parameter count or value (E002).
         """
+        qubits = tuple(_index(q, "qubit") for q in qubits)
+        clbits = tuple(_index(c, "clbit") for c in clbits)
         arity = GATE_ARITY.get(name)
         if name != "barrier" and arity is None:
             raise CircuitError("CIRC-E002", f"未知操作 '{name}'", f"unknown operation '{name}'")
@@ -76,8 +96,13 @@ class QuantumCircuit:
             raise CircuitError(
                 "CIRC-E001", "同一操作的 qubit 不可重複", "qubits of one operation must differ"
             )
-        if name == "measure" and len(clbits) != 1:
-            raise CircuitError("CIRC-E001", "measure 需要剛好一個 clbit", "measure takes exactly one clbit")
+        if len(clbits) != _CLBITS.get(name, 0):
+            n_c = _CLBITS.get(name, 0)
+            raise CircuitError(
+                "CIRC-E001",
+                f"{name} 需要剛好 {n_c} 個 clbit",
+                f"{name} takes {'exactly one clbit' if n_c == 1 else 'no clbit'}",
+            )
         for c in clbits:
             if not (0 <= c < self.n_clbits):
                 raise CircuitError("CIRC-E001", f"clbit {c} 超出範圍", f"clbit {c} out of range")
@@ -85,17 +110,17 @@ class QuantumCircuit:
             if not math.isfinite(p):
                 raise CircuitError("CIRC-E002", "角度必須是有限實數", "angles must be finite reals")
         cond = condition if condition is not None else self._condition
+        if name == "barrier":
+            cond = None  # 只排序，沒有條件可言 / ordering only: nothing to condition
+        elif cond is not None:
+            cond = ClassicalCondition(_index(cond.clbit, "clbit"), _index(cond.value, "value"))
         if cond is not None and not (0 <= cond.clbit < self.n_clbits and cond.value in (0, 1)):
             raise CircuitError(
                 "CIRC-E002",
                 "古典條件需要有效的 clbit 與值 0/1",
                 "a classical condition needs a valid clbit and a value of 0 or 1",
             )
-        self._ops.append(
-            LogicalOp(
-                name, tuple(int(q) for q in qubits), tuple(float(p) for p in params), tuple(clbits), cond
-            )
-        )
+        self._ops.append(LogicalOp(name, qubits, tuple(float(p) for p in params), clbits, cond))
         return self
 
     @contextmanager
@@ -111,7 +136,7 @@ class QuantumCircuit:
         """
         if self._condition is not None:
             raise CircuitError("CIRC-E002", "if_bit 區塊不可巢狀", "if_bit blocks cannot be nested")
-        self._condition = ClassicalCondition(int(clbit), int(value))
+        self._condition = ClassicalCondition(_index(clbit, "clbit"), _index(value, "value"))
         try:
             yield self
         finally:
@@ -198,8 +223,7 @@ class QuantumCircuit:
 
     def barrier(self, *qubits: int) -> QuantumCircuit:
         """Barrier（無作用，僅排序）/ ordering only."""
-        self._ops.append(LogicalOp("barrier", tuple(qubits) or tuple(range(self.n_qubits))))
-        return self
+        return self.append("barrier", tuple(qubits) or tuple(range(self.n_qubits)))
 
     def measure(self, q: int, c: int | None = None) -> QuantumCircuit:
         """Z 基底量測 qubit q 到 clbit c（預設 c = q）/ Z measurement of q into clbit c."""
@@ -229,10 +253,16 @@ class QuantumCircuit:
         return qc
 
     def compose(self, other: QuantumCircuit) -> QuantumCircuit:
-        """回傳 self 之後接 other 的新電路 / new circuit: self followed by other."""
+        """回傳 self 之後接 other 的新電路 / new circuit: self followed by other.
+
+        clbit 數取兩者較大者（編號不變）；metadata 合併，同名時以 self 為準 / the result has the larger
+        clbit count (indices unchanged) and both metadata; self wins on equal keys.
+        """
         if other.n_qubits != self.n_qubits:
             raise CircuitError("CIRC-E001", "qubit 數不同", "qubit counts differ")
         qc = self.copy()
+        qc.n_clbits = max(self.n_clbits, other.n_clbits)
+        qc.metadata = {**other.metadata, **self.metadata}
         qc._ops.extend(other._ops)
         return qc
 

@@ -60,7 +60,7 @@ __all__ = ["DEFAULT_WAVELENGTH_M", "FBQCInventory", "ModuleInstruments", "invent
 DEFAULT_WAVELENGTH_M = 925e-9
 
 C_LIGHT = 299_792_458.0
-#: 跨實例的萃取快取（鍵含裝置雜湊）/ cross-instance extraction cache keyed by the device hash.
+#: 跨實例的萃取快取（鍵含 ``simulation_hash``）/ cross-instance extraction cache keyed by ``simulation_hash``.
 _SHARED: dict[tuple[str, ...], Any] = {}
 _SHARED_MAX = 256
 
@@ -301,6 +301,7 @@ class ModuleInstruments:
         held_controls: Mapping[str, float] | None = None,
     ) -> None:
         self.rd = rd
+        self._rd_key = rd.simulation_hash()
         self.cache_dir = cache_dir
         # 其他模組加熱器的控制量（跨模組熱串擾，§7.4）；None = 各模組停在角度 0 的偏壓
         # other modules' heater settings (cross-module thermal crosstalk); None = each at its angle-0 bias
@@ -580,13 +581,13 @@ class ModuleInstruments:
             name = self.inv.generators[kind][0].split(":", 1)[1]
             cfg = self.inv.generator_config.get(kind, {})
             self._prep[kind] = _shared(
-                ("plugin", self.rd.hash(), name, repr(sorted(cfg.items())), self._ov_key),
+                ("plugin", self._rd_key, name, repr(sorted(cfg.items())), self._ov_key),
                 lambda: resource_state(self.rd, name, cfg, self._env_nominal),
             )
         if kind not in self._prep:
             prim = self.inv.generators[kind][0]
             self._prep[kind] = _shared(
-                ("prep", self.rd.hash(), prim, repr(self.wavelength_m), self._ov_key),
+                ("prep", self._rd_key, prim, repr(self.wavelength_m), self._ov_key),
                 lambda: extract_preparation(
                     self.rd,
                     P1_PRIMITIVES[prim],
@@ -609,7 +610,7 @@ class ModuleInstruments:
         if kind not in self._fus:
             prim = self.inv.fusion[kind][0]
             self._fus[kind] = _shared(
-                ("fusion", self.rd.hash(), prim, repr(self.wavelength_m), self._ov_key),
+                ("fusion", self._rd_key, prim, repr(self.wavelength_m), self._ov_key),
                 lambda: extract_instrument(
                     self.rd,
                     P1_PRIMITIVES[prim],
@@ -627,7 +628,7 @@ class ModuleInstruments:
         prim = self.inv.fusion[kind][0]
         key = tuple(sorted((k, float(np.ravel(v)[0])) for k, v in env.values.items()))
         out: Instrument = _shared(
-            ("fusion_at", self.rd.hash(), prim, repr(self.wavelength_m), self._ov_key, repr(key)),
+            ("fusion_at", self._rd_key, prim, repr(self.wavelength_m), self._ov_key, repr(key)),
             lambda: extract_instrument(
                 self.rd,
                 P1_PRIMITIVES[prim],

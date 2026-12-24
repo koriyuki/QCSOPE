@@ -289,7 +289,7 @@ def _compile(
     g = lower_rotation_cz(ir, route="trapped-ion gate-model")
     lir, czs, measured = g.ir, g.czs, g.measured
     qids = tuple(system.ions[: ir.n_qubits])
-    ctx = IonCompileContext(system, qids, settings, known.hash())
+    ctx = IonCompileContext(system, qids, settings, known.simulation_hash())
     paths: list[dict[str, Any]] = []
     n_op = 0
 

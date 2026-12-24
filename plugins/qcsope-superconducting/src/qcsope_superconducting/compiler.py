@@ -403,7 +403,7 @@ def _compile(
     g = lower_rotation_cz(ir, route="superconducting gate-model")
     lir, segments, czs, measured = g.ir, g.segments, g.czs, g.measured
     qids = tuple(system.qubits[k].id for k in range(ir.n_qubits))
-    ctx = SCCompileContext(system, qids, settings, known.hash())
+    ctx = SCCompileContext(system, qids, settings, known.simulation_hash())
     frames = [0.0] * ir.n_qubits
     t = 0.0
     instr: list[dict[str, Any]] = []
