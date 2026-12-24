@@ -1,0 +1,14 @@
+part_schema: "1.0"
+manufacturer: Newport
+part_number: "PR50CC"
+description: "馬達旋轉台 / motorised rotation stage"
+datasheet: {revision: "2026-12", date: "2026-12-24", url: "https://www.newport.com/p/PR50CC", sha256: ""}
+lifecycle: active
+profile: rotation_stage/1.0
+specs:
+  resolution: {typ: 0.02, unit: deg}   # 最小增量運動 / minimum incremental motion
+  repeatability_sigma: {typ: 0.03, max: 0.075, unit: deg, derived: "bidirectional repeatability +-0.030 deg typical, +-0.075 deg guaranteed, taken as one sigma"}
+  speed: {max: 20, unit: deg/s}
+interfaces: {}
+extra:
+  retrieved: "2026-12-24"

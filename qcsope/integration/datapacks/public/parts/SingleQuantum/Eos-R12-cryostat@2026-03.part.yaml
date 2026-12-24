@@ -1,0 +1,14 @@
+part_schema: "1.0"
+manufacturer: SingleQuantum
+part_number: "Eos-R12-cryostat"
+description: "12 通道 SNSPD 機架式冷凍機 / rack-mounted cryostat for 12 SNSPD channels"
+datasheet: {revision: "2026-03", date: "2026-03", url: "https://www.singlequantum.com/wp-content/uploads/2026/03/SQ_combined_brochure_with_specs-1.pdf", sha256: ""}
+lifecycle: active
+profile: cryostat_stage/1.0
+specs:
+  epsilon: {typ: 2.5, unit: K}
+interfaces: {}
+extra:
+  retrieved: "2026-12-24"
+  rack_height: "3U cryostat; 5U with driver and vacuum pump"
+  missing: "深度與內部可用空間未公開 / depth and usable inner space are not published"

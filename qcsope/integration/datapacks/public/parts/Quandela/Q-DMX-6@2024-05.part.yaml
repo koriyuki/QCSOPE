@@ -1,0 +1,18 @@
+part_schema: "1.0"
+manufacturer: Quandela
+part_number: "Q-DMX-6"
+description: "6 輸出主動解多工器 / active demultiplexer with 6 outputs"
+datasheet: {revision: "2024-05", date: "2024-05", url: "https://www.quandela.com/wp-content/uploads/2024/05/Product-catalogue_Quandela_V6_spreads.pdf", sha256: ""}
+lifecycle: active
+profile: active_demux/1.0
+specs:
+  n_outputs: 6   # 6 到 12 可選 / 6 to 12 available
+  stage_loss: {typ: 0.416, max: 0.516, unit: dB, conditions: {wavelength: {value: 925, unit: nm}}, derived: "channel transmission 75 % typical, 70 % guaranteed, over the 3 switch stages of the model"}
+  switching_time: {typ: 50, unit: ns}
+interfaces: {optical: fiber}
+mechanical:
+  mount: table                    # 寬 49 cm，放不進 19 吋機架 / 49 cm wide, too wide for a 19-inch rack
+  size: {value: [490, 470, 150], unit: mm}      # 型錄 / catalogue: 15 (h) x 49 (w) x 47 (d) cm
+  shape: instrument
+extra:
+  retrieved: "2026-12-24"

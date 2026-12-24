@@ -1,0 +1,18 @@
+part_schema: "1.0"
+manufacturer: Excelitas
+part_number: "SPCM-AQRH-14"
+description: "矽單光子計數模組 / silicon single-photon counting module"
+datasheet: {revision: "2023-1", date: "2023", url: "https://www.excelitas.com/sites/default/files/assets/product/document/27464.pdf", sha256: ""}
+lifecycle: active
+profile: spad/1.0
+specs:
+  system_efficiency: {typ: 0.45, min: 0.35, conditions: {wavelength: {value: 830, unit: nm}, bias_fraction: 1}}
+  dark_count_rate: {max: 100, unit: Hz, conditions: {bias_fraction: 1, temperature: {value: 295, unit: K}}}   # 外殼 22 C / case at 22 C
+  dead_time: {typ: 22, unit: ns}
+  timing_jitter_fwhm: {typ: 350, unit: ps}   # 825 nm
+  afterpulse_probability: {typ: 0.005, max: 0.01}
+  active_diameter: {typ: 180, min: 170, unit: um}
+interfaces: {optical: fc, electrical: bnc}
+extra:
+  retrieved: "2026-12-24"
+  check: "表格欄位由 PDF 抽出的文字對應，採購前請對照原檔 / table columns were matched from text extracted from the PDF; compare with the original before buying"

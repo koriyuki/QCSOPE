@@ -1,0 +1,17 @@
+part_schema: "1.0"
+manufacturer: Agiltron
+part_number: "NSSW-1x2-NIR"
+description: "NanoSpeed 光纖光開關 / NanoSpeed fibre-optic switch"
+datasheet: {revision: "2023-06", date: "2023-06-12", url: "https://www.lasercomponents.com/fileadmin/user_upload/home/Datasheets/diverse-fiber-optics/passive-components/ns-switch-1x2.pdf", sha256: ""}
+lifecycle: active
+profile: eo_switch/1.0
+specs:
+  insertion_loss: {typ: 0.8, max: 1.3, unit: dB, conditions: {wavelength: {value: 980, unit: nm}}}   # 860-1100 nm
+  extinction_ratio: {typ: 25, min: 18, max: 35, unit: dB, conditions: {wavelength: {value: 980, unit: nm}}}   # 資料表的 crosstalk / the datasheet's crosstalk
+  switching_time: {max: 300, unit: ns}
+interfaces: {optical: fiber}
+extra:
+  retrieved: "2026-12-24"
+  check: "表格欄位由 PDF 抽出的文字對應，採購前請對照原檔 / table columns were matched from text extracted from the PDF; compare with the original before buying"
+  repetition_rate_kHz: 300
+  note: "最高重複頻率 300 kHz，遠低於 80 MHz 單光子源 / at most 300 kHz, far below an 80 MHz source"

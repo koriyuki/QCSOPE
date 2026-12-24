@@ -225,6 +225,7 @@ def part_template(profile: CapabilityProfile) -> str:
         "# 廠商用的名稱不同時：廠商名稱 → 標準名稱 / vendor names → standard names",
         "alias: {}",
         "specs:                       # typ / min / max + unit",
+        '  # 資料表沒有直接寫、由你推算的值請加 derived: "怎麼算的" / add derived: "how" to values you computed',
     ]
     spec = get_spec(profile.component_type)
     assert spec is not None

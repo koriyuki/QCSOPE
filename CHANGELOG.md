@@ -5,6 +5,11 @@
 
 ## [Unreleased]
 
+### 公開真實資料包 · Public real data pack
+
+- 新增內建資料包 `public`（`qcsope data use public`）：23 種零件中有 19 種換成廠商公開型錄、產品頁或論文的規格，逐一附來源網址；沒有公開資料的 4 種沿用替代值並標示。預設仍是 `standin` · new built-in `public` pack with sourced specs for 19 of 23 part types; the default stays `standin`
+- 零件規格可寫 `derived: "怎麼算的"`：標出資料表沒有直接寫、而是推算的值，`PartDefinition.derived` 保留說明，`qcsope data check` 逐一列出 · specs can be marked `derived`, and `qcsope data check` lists them
+
 ### CP19 閉環校正 · Closed-loop calibration
 
 - `qcsope.integration.closed_loop.ClosedLoopCalibrator`：量測 → 擬合 → 更新校正 → 重新編譯 → 以基準電路驗證，真實與虛擬結果的 TVD 低於門檻才接受；變差時退回原本的校正 · the measure–fit–recompile–verify loop

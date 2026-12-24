@@ -1,0 +1,18 @@
+part_schema: "1.0"
+manufacturer: Exail
+part_number: "NIR-MPX950-LN-10"
+description: "950 nm 鈮酸鋰相位調變器（光纖模組）/ 950 nm LiNbO3 phase modulator (fibre module)"
+datasheet: {revision: "2021-01", date: "2021-01", url: "https://lasercomponents.com/fileadmin/user_upload/home/Datasheets/ixblue/nir-mpx950-ln-modulators.pdf", sha256: ""}
+lifecycle: active
+profile: eo_phase_modulator/1.0
+specs:
+  v_pi: {typ: 4.5, max: 5.5, unit: V}
+  insertion_loss: {typ: 3.5, max: 5.5, unit: dB, conditions: {wavelength: {value: 950, unit: nm}}}   # 不含接頭 / without connectors
+  bandwidth: {typ: 12, min: 10, unit: GHz}
+  rise_time: {typ: 29, max: 35, unit: ps, derived: "0.35 / bandwidth"}
+  max_voltage: {max: 20, unit: V}
+interfaces: {optical: fiber}
+extra:
+  retrieved: "2026-12-24"
+  check: "表格欄位由 PDF 抽出的文字對應，採購前請對照原檔 / table columns were matched from text extracted from the PDF; compare with the original before buying"
+  note: "V_pi 於 50 kHz 量測 / V_pi measured at 50 kHz"

@@ -1,0 +1,13 @@
+part_schema: "1.0"
+manufacturer: SchaefterKirchhoff
+part_number: "60SMF"
+description: "單模光纖耦合器 / single-mode fibre coupler"
+datasheet: {revision: "2024-09", date: "2024-09", url: "https://exhibitors.world-of-photonics.com/download/1121_1_1_2061_1_1_178/laser-world-of-photonics_fiberoptics_09-2024_e_webpdf.pdf", sha256: ""}
+lifecycle: active
+profile: fiber_coupler/1.0
+specs:
+  mode_overlap_efficiency: {min: 0.80, max: 0.85}   # 圓形光束 M2 < 1.05 / round beam, M2 < 1.05
+interfaces: {optical: fc_apc}
+extra:
+  retrieved: "2026-12-24"
+  size: "外徑 25 mm，長度未列 / outer diameter 25 mm, length not stated"

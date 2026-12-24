@@ -1,0 +1,18 @@
+part_schema: "1.0"
+manufacturer: Newport
+part_number: "10FC16PB.5"
+description: "620-1000 nm 寬頻偏振分光稜鏡 / broadband polarising cube, 620-1000 nm"
+datasheet: {revision: "2026-12", date: "2026-12-24", url: "https://www.newport.com/f/broadband-polarizing-cube-beamsplitters", sha256: ""}
+lifecycle: active
+profile: polarizing_beam_splitter/1.0
+specs:
+  extinction_ratio_t: {typ: 30, min: 27, unit: dB}   # Tp/Ts 1000:1 平均 / average, > 500:1
+  extinction_ratio_r: {typ: 10, min: 7, unit: dB, derived: "worst case Rs / (1 - Tp) with Rs = 0.995 and Tp = 0.90 average, 0.80 minimum; Rp is not published"}
+  insertion_loss: {typ: 0.022, unit: dB, conditions: {wavelength: {value: 810, unit: nm}}, derived: "Rs = 99.5 % average; the lost 10 % of Tp is counted in extinction_ratio_r"}
+interfaces: {optical: free_space}
+mechanical:
+  mount: table
+  size: {value: [25.4, 25.4, 25.4], unit: mm}
+  shape: cube
+extra:
+  retrieved: "2026-12-24"

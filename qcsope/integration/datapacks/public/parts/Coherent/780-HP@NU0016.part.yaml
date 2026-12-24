@@ -1,0 +1,14 @@
+part_schema: "1.0"
+manufacturer: Coherent
+part_number: "780-HP"
+description: "780-970 nm 單模光纖 / single-mode fibre for 780-970 nm"
+datasheet: {revision: "NU0016", date: "2020-11-12", url: "https://coherent.com/resources/datasheet/components-and-accessories/specialty-optical-fibers/780_hp_spec_202011122125.pdf", sha256: ""}
+lifecycle: active
+profile: fiber_delay_line/1.0
+specs:
+  loss: {max: 3.5, unit: dB/km, conditions: {wavelength: {value: 850, unit: nm}}}   # 925 nm 未列 / 925 nm is not specified
+  group_index: {typ: 1.464, derived: "fused-silica Sellmeier group index at 925 nm; the datasheet states none"}
+  bend_radius: {min: 13, unit: mm}
+interfaces: {optical: bare_fiber}
+extra:
+  retrieved: "2026-12-24"

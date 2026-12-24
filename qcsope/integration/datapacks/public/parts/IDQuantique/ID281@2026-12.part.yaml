@@ -1,0 +1,19 @@
+part_schema: "1.0"
+manufacturer: IDQuantique
+part_number: "ID281"
+description: "SNSPD 系統（備選）/ SNSPD system (alternative, not bound)"
+datasheet: {revision: "2026-12", date: "2026-12-23", url: "https://www.idquantique.com/quantum-detection-systems/products/id281-snspd-system/", sha256: ""}
+lifecycle: active
+profile: snspd/1.0
+specs:
+  system_efficiency: {min: 0.80, max: 0.95}   # 各波長的值須洽廠商 / per-wavelength values on request
+  dark_count_rate: {min: 1, max: 5, unit: Hz}   # < 500 nm - 950 nm
+  reset_time: {max: 30, unit: ns}
+  timing_jitter_fwhm: {typ: 30, min: 20, max: 40, unit: ps}
+  max_count_rate: {min: 3.0e+7, unit: Hz}
+  n_channels: 16
+interfaces: {optical: fc_pc, electrical: sma}
+extra:
+  retrieved: "2026-12-24"
+  cryostat_size: "63 cm x 30 cm x 30 cm"
+  base_temperature: "< 1 K (ID281 SO), > 2 K (ID281 CO)"
