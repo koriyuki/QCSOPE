@@ -72,14 +72,14 @@
 | PHYS-11 | Medium | `spectral_bins` 模式忽略 SPDC 溫度造成的頻率偏移 | fixed |
 | PHYS-12 | Medium | 脈衝面積為 0 時，量子點 L2 模型除以零 | fixed |
 | PHYS-13 | Medium | 同時給功率與相位目標時，MZI 的 L0 與 L1 相位不同 | fixed |
-| HW-03 | Medium | 一個光學輸出接到兩個輸入也會被接受，光子被憑空複製 | open |
-| HW-04 | Medium | 製程抽樣不管物理範圍：效率 > 1、負損耗、無限長度 | open |
-| HW-05 | Medium | `qc.measure(i)` 用 NumPy 整數時，任何執行都會當掉 | open |
-| HW-06 | Medium | `thermal.crosstalk` 載入時沒檢查，格式錯會直接丟 KeyError/TypeError | open |
-| HW-07 | Medium | 非 UTF-8（cp950、UTF-16）或部分壞檔讓 `validate` 直接噴 traceback | open |
-| HW-08 | Medium | YAML 重複的 key 被默默接受，後者蓋掉前者 | open |
-| HW-09 | Medium | `include` 會丟掉整個區塊，而且後面的檔案不只在 preset 上獲勝 | open |
-| HW-11 | Medium | `QuantumCircuit.compose` 保留不存在的 clbit，並丟掉第二個電路的 metadata | open |
+| HW-03 | Medium | 一個光學輸出接到兩個輸入也會被接受，光子被憑空複製 | fixed |
+| HW-04 | Medium | 製程抽樣不管物理範圍：效率 > 1、負損耗、無限長度 | fixed |
+| HW-05 | Medium | `qc.measure(i)` 用 NumPy 整數時，任何執行都會當掉 | fixed |
+| HW-06 | Medium | `thermal.crosstalk` 載入時沒檢查，格式錯會直接丟 KeyError/TypeError | fixed |
+| HW-07 | Medium | 非 UTF-8（cp950、UTF-16）或部分壞檔讓 `validate` 直接噴 traceback | fixed |
+| HW-08 | Medium | YAML 重複的 key 被默默接受，後者蓋掉前者 | fixed |
+| HW-09 | Medium | `include` 會丟掉整個區塊，而且後面的檔案不只在 preset 上獲勝 | fixed |
+| HW-11 | Medium | `QuantumCircuit.compose` 保留不存在的 clbit，並丟掉第二個電路的 metadata | fixed |
 | QEC-03 | Medium | 只有一種延遲線長度時，解碼緩衝損耗默默變成 0 | open |
 | QEC-04 | Medium | 不同邏輯模型共用同一個 bundle id 並互相覆寫 | open |
 | QEC-05 | Medium | `memory_experiment(sweep=…)` 忽略未知參數與解碼器／控制器參數 | open |
@@ -134,18 +134,18 @@
 | PHYS-18 | Low | PBS 消光比 0 dB 被當成無限大 | fixed |
 | PHYS-19 | Low | `extract_instrument_family` 網格值重複時除以零 | fixed |
 | PHYS-20 | Low | 不支援或拼錯的 SPDC 相位匹配類型默默變成 type II | fixed |
-| HW-10 | Low | 被 include 的檔案裡，overlay 路徑以主檔資料夾為準 | open |
-| HW-12 | Low | `range` 沒寫單位時，不同裝置得到相同 hash | open |
-| HW-13 | Low | preset 根本載不進來的檔案，`qcsope validate` 仍說 OK | open |
-| HW-14 | Low | 電路前端接受不合法的 qubit／clbit 編號 | open |
-| HW-15 | Low | `from_qasm3`：`//` 註解裡的 `/*` 會默默吃掉後面的閘 | open |
-| HW-16 | Low | `from_qasm3`：壞角度噴原始 Python 錯誤，部分合法寫法被拒 | open |
-| HW-17 | Low | manifest 的 `git_commit` 可能是使用者自己的無關 repo | open |
-| HW-18 | Low | `truncated_normal` 可能回傳範圍外的值 | open |
-| HW-19 | Low | `dB / cm`（有空格）被拒，但 `kW / m^2` 可以 | open |
-| HW-20 | Low | 八進位與六十進位數字仍照 YAML 1.1 解讀 | open |
-| HW-21 | Low | 沒有時區的時間戳讓 hash 隨電腦時區改變，或丟 TypeError | open |
-| HW-22 | Low | 空的 overlay 檔被默默忽略 | open |
+| HW-10 | Low | 被 include 的檔案裡，overlay 路徑以主檔資料夾為準 | fixed |
+| HW-12 | Low | `range` 沒寫單位時，不同裝置得到相同 hash | fixed |
+| HW-13 | Low | preset 根本載不進來的檔案，`qcsope validate` 仍說 OK | fixed |
+| HW-14 | Low | 電路前端接受不合法的 qubit／clbit 編號 | fixed |
+| HW-15 | Low | `from_qasm3`：`//` 註解裡的 `/*` 會默默吃掉後面的閘 | fixed |
+| HW-16 | Low | `from_qasm3`：壞角度噴原始 Python 錯誤，部分合法寫法被拒 | fixed |
+| HW-17 | Low | manifest 的 `git_commit` 可能是使用者自己的無關 repo | fixed |
+| HW-18 | Low | `truncated_normal` 可能回傳範圍外的值 | fixed |
+| HW-19 | Low | `dB / cm`（有空格）被拒，但 `kW / m^2` 可以 | fixed |
+| HW-20 | Low | 八進位與六十進位數字仍照 YAML 1.1 解讀 | fixed |
+| HW-21 | Low | 沒有時區的時間戳讓 hash 隨電腦時區改變，或丟 TypeError | fixed |
+| HW-22 | Low | 空的 overlay 檔被默默忽略 | fixed |
 | QEC-09 | Low | 未知的 Shor variant 被接受，並建出不同的電路 | open |
 | QEC-10 | Low | 斷層掃描丟掉古典條件，條件閘一律執行 | open |
 | QEC-11 | Low | what-if 中拼錯的元件或參數被默默忽略 | fixed |

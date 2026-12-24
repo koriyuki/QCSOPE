@@ -15,6 +15,19 @@
 - 前饋鏈的 EO 級取最慢的零件，含 `eo_switch.switching_time`；`qd_spin_cluster` 設定接受 `{value, unit}` 並拒絕未知 key；頻譜格點計入 SPDC 的溫度失諧 · the EO stage of the feed-forward chain takes the slowest part including `eo_switch.switching_time`; `qd_spin_cluster` settings honour units and refuse unknown keys; spectral grids include the SPDC temperature detuning (PHYS-06, 07, 11)
 - 通道萃取：`photon_g2` 的分支權重總和為 1；超出 [0, 1] 的機率、長度不符與未知控制 key 為 `ValueError`；環境軸的重複格點自動去除；恢復型探測器的 `count_rate` 在零與極高計數率都正確 · extraction: `photon_g2` branches sum to 1, invalid probabilities, lengths and control keys raise `ValueError`, repeated grid points are dropped, and `count_rate` of recovery detectors is right at zero and very high rates (PHYS-10, 15, 17, 19)
 
+### QHDL 與電路前端修正 · QHDL and circuit front-end fixes
+
+以前被默默接受的 QHDL 檔現在可能報錯；`qcsope validate <檔案>` 會列出所有問題。
+QHDL files that used to be accepted silently may now be refused; `qcsope validate <file>` lists every problem.
+
+- YAML 依 1.2：重複的 key 是錯誤（以前後者勝出）、`010` 是 10、`0o17` 是 15、`12:30` 是字串；非 UTF-8 或損壞的檔案回報檔名與 QHDL-E011，不再噴出 traceback · YAML follows 1.2: duplicate keys are errors (the last used to win), `010` is 10, `0o17` is 15 and `12:30` a string; non-UTF-8 and malformed files give a QHDL-E011 naming the file (HW-07, 08, 20)
+- `include`：對應表區塊逐 key 合併、主檔優先；兩個 include 對同一項給不同的值為 QHDL-E002（presets 仍是後者勝出）；被 include 的檔案所列的 overlay 以該檔的資料夾為準；空的 overlay 檔為 QHDL-E011 · includes merge key by key with the including file winning, two includes that disagree are QHDL-E002 (later presets still win), overlay paths follow the file that lists them, and an empty overlay is QHDL-E011 (HW-09, 10, 22)
+- 一個光學輸出接到兩個輸入為 QHDL-E005（雷射與電訊號可以分接）；`thermal.crosstalk` 在載入時檢查，包含相移器是否存在；`validate` 也檢查每個 preset · one optical output feeding two inputs is QHDL-E005 (lasers and electrical signals may fan out), `thermal.crosstalk` is checked at load including that the shifters exist, and `validate` checks every preset (HW-03, 06, 13)
+- 製程抽樣不會離開物理範圍（超出時重抽；範圍內的樣本不變），分布的中心值也必須合乎物理 · fabrication samples stay in the physical range (redrawn when outside, samples inside are unchanged) and a distribution's centre must be physical (HW-04, 18)
+- 沒寫單位的 `range` 以數量的單位計入 hash；沒有時區的時間一律視為 UTC；`dB / cm` 可以有空格 · a `range` without a unit enters the hash in the quantity's unit, naive times are UTC everywhere, and `dB / cm` may contain spaces (HW-12, 19, 21)
+- `QuantumCircuit` 接受 NumPy 整數，拒絕非整數或超出範圍的索引（含 `barrier`）與錯誤的 clbit 數；`compose` 保留較大的 clbit 數與兩邊的 metadata · `QuantumCircuit` takes NumPy integers and refuses non-integer or out-of-range indices (`barrier` too) and wrong clbit counts; `compose` keeps the larger clbit count and both metadata (HW-05, 11, 14)
+- `from_qasm3`：兩種註解不再互相吃掉程式；壞角度為 `QASMUnsupported`；接受 `ℇ` 與 `rx(pi/2)q[0];`。manifest 的 `git_commit` 不再記錄使用者自己的 repo · `from_qasm3` handles mixed comments, refuses bad angles with `QASMUnsupported` and accepts `ℇ` and `rx(pi/2)q[0];`; `git_commit` in the manifest is never the user's own repository (HW-15, 16, 17)
+
 ### 執行與結果修正 · Execution and result fixes
 
 - 量子點閃爍或泵浦漂移時，超過 64 shots 的 T1 執行不再於合併時當掉；各區塊換到共同的存活機率再合併，此時結果帶權重 · T1 runs of more than 64 shots work with a blinking source or pump drift; chunks are merged on a common survival probability and the result is then weighted (ENG-01)

@@ -23,6 +23,7 @@ from __future__ import annotations
 import ast
 import math
 import re
+import unicodedata
 from collections.abc import Callable
 
 from qcsope.errors import QASMUnsupported
@@ -43,6 +44,9 @@ _Z_ANGLE: dict[str, float | None] = {
     "rz": None, "p": None, "phase": None, "u1": None,
 }  # fmt: skip
 _CONST = {"pi": math.pi, "π": math.pi, "tau": math.tau, "τ": math.tau, "euler": math.e, "ℇ": math.e}
+# ``ast`` 會把識別字正規化成 NFKC（ℇ 變成另一個字元）/ ``ast`` NFKC-normalizes identifiers (ℇ becomes
+# another character)
+_CONST |= {unicodedata.normalize("NFKC", k): v for k, v in _CONST.items()}
 _BINOPS: dict[type[ast.operator], Callable[[float, float], float]] = {
     ast.Add: lambda a, b: a + b,
     ast.Sub: lambda a, b: a - b,
@@ -56,7 +60,10 @@ _DECL2 = re.compile(r"^(qreg|creg)\s+([A-Za-z_]\w*)\s*\[\s*(\d+)\s*\]$")
 _MEAS3 = re.compile(r"^(.+?)\s*=\s*measure\s+(.+)$")
 _MEAS2 = re.compile(r"^measure\s+(.+?)\s*->\s*(.+)$")
 _IF = re.compile(r"^if\s*\(\s*([^)=!<>]+?)\s*(?:==\s*(\d+|true|false))?\s*\)\s*(.+)$")
-_CALL = re.compile(r"^([A-Za-z_]\w*)\s*(?:\((.*)\))?\s+(.+)$")
+_CALL = re.compile(r"^([A-Za-z_]\w*)\s*(?:\((.*)\)\s*|\s)(.+)$")
+# 字串與兩種註解由同一個樣式掃描，先出現者優先 / one pattern scans strings and both comment kinds, so
+# whichever starts first wins
+_COMMENT = re.compile(r'"[^"\n]*"|//[^\n]*|/\*.*?\*/', re.S)
 _REF = re.compile(r"^([A-Za-z_]\w*)\s*(?:\[\s*(\d+)\s*\])?$")
 
 
@@ -73,7 +80,7 @@ def _unsupported(what: str, line: int) -> QASMUnsupported:
 def _angle(text: str, line: int) -> float:
     try:
         tree = ast.parse(text.strip(), mode="eval")
-    except SyntaxError as exc:
+    except (SyntaxError, ValueError, RecursionError, MemoryError) as exc:
         raise _unsupported(text, line) from exc
 
     def ev(node: ast.AST) -> float:
@@ -87,10 +94,18 @@ def _angle(text: str, line: int) -> float:
             v = ev(node.operand)
             return -v if isinstance(node.op, ast.USub) else v
         if isinstance(node, ast.BinOp) and type(node.op) in _BINOPS:
-            return _BINOPS[type(node.op)](ev(node.left), ev(node.right))
+            out = _BINOPS[type(node.op)](ev(node.left), ev(node.right))
+            if isinstance(out, float):  # 負數的分數次方是複數 / a fractional power of a negative is complex
+                return out
         raise _unsupported(text, line)
 
-    return ev(tree)
+    try:
+        value = ev(tree)
+    except (ArithmeticError, RecursionError) as exc:  # 除以零、溢位 / division by zero, overflow
+        raise _unsupported(text, line) from exc
+    if not math.isfinite(value):
+        raise _unsupported(text, line)
+    return value
 
 
 def _split_top(text: str) -> list[str]:
@@ -148,12 +163,16 @@ class _Registers:
 
 def _statements(text: str) -> list[tuple[int, str]]:
     """去除註解後以分號切出敘述（保留起始行號）/ statements split on ``;`` with their line numbers."""
-    text = re.sub(r"/\*.*?\*/", lambda m: "\n" * m.group(0).count("\n"), text, flags=re.S)
+
+    def blank(m: re.Match[str]) -> str:
+        tok = m.group(0)
+        return tok if tok.startswith('"') else "\n" * tok.count("\n") or " "
+
+    text = _COMMENT.sub(blank, text)
     out: list[tuple[int, str]] = []
     buf = ""
     start = 1
-    for ln, raw in enumerate(text.splitlines(), start=1):
-        line = raw.split("//", 1)[0]
+    for ln, line in enumerate(text.splitlines(), start=1):
         for ch in line:
             if not buf.strip():
                 start = ln
