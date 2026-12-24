@@ -68,6 +68,7 @@ from qcsope.provenance.manifest import run_manifest
 from qcsope.provenance.trace import ApproximationStep, ProvenanceTrace
 from qcsope.provenance.vocabulary import check_effects
 from qcsope.qec.blocks import (
+    BlockErrorModel,
     LogicalBlock,
     block_error_model,
     cnot_block,
@@ -82,6 +83,7 @@ from qcsope.qec.decoders import Decoder, MWPMDecoder, UnionFindDecoder
 from qcsope.qec.experiment import (
     DeviceQECModel,
     LogicalFailureSamples,
+    check_shots,
     device_qec_model,
     lattice_model,
     logical_failure_samples,
@@ -117,6 +119,7 @@ FACTORY_15TO1_CYCLES = 6.0
 W001 = "QEC-W001: above threshold — 邏輯錯誤模型由高於閾值的參數得到 / the logical error model comes from above-threshold parameters"
 W002 = "QEC-W002: threshold inconclusive — 碼距 d 與 d+2 的差異不顯著 / d vs d+2 not significant"
 _DECODERS: dict[str, type[Decoder]] = {"union_find": UnionFindDecoder, "mwpm": MWPMDecoder}
+_DISTILLATIONS = ("none", "15to1")
 
 
 def distill_15to1(p_in: float) -> tuple[float, float]:
@@ -502,6 +505,20 @@ def _save_bundle(
     return bid
 
 
+def _digest(*parts: Any) -> str:
+    """數值（取 12 位小數，不受捨入誤差影響）與文字的 SHA-256 / SHA-256 of numbers (12 decimals, so
+    round-off does not matter) and text."""
+
+    def plain(x: Any) -> Any:
+        if isinstance(x, np.ndarray | float | np.floating):
+            return (np.round(np.asarray(x, dtype=float), 12) + 0.0).tolist()
+        if isinstance(x, tuple | list):
+            return [plain(y) for y in x]
+        return x if x is None or isinstance(x, str | bool) else int(x)
+
+    return "sha256:" + hashlib.sha256(json.dumps(plain(parts)).encode("utf-8")).hexdigest()
+
+
 def _rates(s: LogicalFailureSamples) -> dict[str, float]:
     ps, ds = s.spatial()
     tp, td = s.temporal()
@@ -526,6 +543,7 @@ def _bundle(
     wall_time_s: float,
     layer_period_s: float,
     instruments: Sequence[Instrument | PreparationInstrument],
+    settings: Mapping[str, Any],
 ) -> tuple[str, Estimate]:
     ps, ds = s.spatial()
     k = int(np.sum(ps | ds))
@@ -541,6 +559,17 @@ def _bundle(
         "resource": lattice.resource,
         "decoder": decoder.name,
         "fusion_kind": fusion_kind,
+        # 裝置之外決定結果的輸入：單次執行的覆寫，與實際抽樣的錯誤模型 / the inputs beyond the device:
+        # per-run overrides and the error model that was sampled
+        **({"execution_settings": dict(settings)} if settings else {}),
+        "error_model_hash": _digest(
+            s.lattice_model.joint,
+            [
+                (g.p_event, g.effect, g.cause, np.asarray(g.p_conditional), len(g.edges))
+                for g in s.lattice_model.groups
+            ],
+            s.lattice_model.iid,
+        ),
         "seed": int(seed),
         "shots_requested": s.shots,
         "shots_completed": s.shots,
@@ -587,6 +616,9 @@ def _block_bundle(
     root: Path,
     device: RealizedDevice,
     block: LogicalBlock,
+    resource: str,
+    model: BlockErrorModel,
+    settings: Mapping[str, Any],
     errors: Mapping[str, float],
     shots: int,
     decoder: Decoder,
@@ -605,8 +637,13 @@ def _block_bundle(
         "experiment": f"fbqc_logical_block:{block.name}",
         "d": block.d,
         "rounds": block.layers,
+        "resource": resource,
         "decoder": decoder.name,
         "fusion_kind": fusion_kind,
+        **({"execution_settings": dict(settings)} if settings else {}),
+        "error_model_hash": _digest(
+            model.joint, model.single, model.groups, model.joint_long, model.groups_long_conditional
+        ),
         "seed": int(seed),
         "shots_requested": shots,
         "shots_completed": shots,
@@ -747,8 +784,19 @@ def build_logical_error_model(
         shots: 每個記憶實驗的 shot 數 / shots per memory experiment.
         run_dir: 記憶實驗 run bundle 寫入的目錄 / where the memory-experiment bundles are written.
         model: 預先計算的 :class:`DeviceQECModel`（重用）/ a precomputed device model.
+
+    Raises:
+        ValueError: ``shots`` < 1，或未知的解碼器、蒸餾方式 / ``shots`` < 1, or an unknown decoder or
+            distillation.
     """
+    check_shots(shots)
+    if distillation not in _DISTILLATIONS:
+        raise ValueError(
+            f"未知的蒸餾方式 / unknown distillation {distillation!r} ({' | '.join(_DISTILLATIONS)})"
+        )
     if isinstance(decoder, str):
+        if decoder not in _DECODERS:
+            raise ValueError(f"未知的解碼器 / unknown decoder {decoder!r} ({' | '.join(_DECODERS)})")
         dec: Decoder = _DECODERS[decoder]()
     else:
         dec = decoder if decoder is not None else UnionFindDecoder()
@@ -765,8 +813,10 @@ def build_logical_error_model(
     w2 = time.perf_counter() - t0 - w1
     fusion = mi.fusion(fusion_kind)
     prep = mi.preparation("ghz3")
-    b1, pl1 = _bundle(root, device, s1, lat, dec, seed, fusion_kind, w1, mdl.layer_period_s, (fusion, prep))
-    b2, pl2 = _bundle(root, device, s2, lat2, dec, seed, fusion_kind, w2, mdl.layer_period_s, (fusion, prep))
+    used, applied = (fusion, prep), mi.settings_json()
+    period = mdl.layer_period_s
+    b1, pl1 = _bundle(root, device, s1, lat, dec, seed, fusion_kind, w1, period, used, applied)
+    b2, pl2 = _bundle(root, device, s2, lat2, dec, seed, fusion_kind, w2, period, used, applied)
     pe, pf = s1.lattice_model.marginals()
     verdict = threshold_verdict({d: pl1, d + 2: pl2}, float(pe.mean()), (d, d + 2))
 
@@ -809,6 +859,9 @@ def build_logical_error_model(
             root,
             device,
             blk,
+            resource,
+            bmodel,
+            applied,
             err,
             shots,
             dec,

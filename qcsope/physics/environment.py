@@ -88,6 +88,11 @@ class EnvironmentSample:
         """是否含此鍵 / whether the key is present."""
         return name in self.values
 
+    def key(self) -> tuple[tuple[str, float], ...]:
+        """各過程第一個時間點的值，排序後可當快取 key / the first value of every process, sorted, for use as
+        a cache key."""
+        return tuple(sorted((k, float(np.ravel(v)[0])) for k, v in self.values.items() if np.size(v)))
+
 
 NOMINAL_ENVIRONMENT = EnvironmentSample()
 

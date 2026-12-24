@@ -692,8 +692,10 @@ class LatticeErrorModel:
                 elif g.effect == "flip":
                     pf[g.edges] = pf[g.edges] + hit - 2 * pf[g.edges] * hit
                 else:
+                    # 抹除（hit/2）與翻轉（hit/2）互斥：以未抹除為條件的翻轉機率 / erase (hit/2) and
+                    # flip (hit/2) exclude each other: the flip probability given "not erased"
                     keep[g.edges] *= 1.0 - hit / 2
-                    q = hit / 2
+                    q = (hit / 2) / (1.0 - hit / 2)
                     pf[g.edges] = pf[g.edges] + q - 2 * pf[g.edges] * q
             out = (1.0 - keep, pf)
             self._marg.marginals = out

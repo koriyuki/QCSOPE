@@ -30,6 +30,7 @@ from qcsope.engines.t3.entry import t3_engine
 from qcsope.frontend import LogicalIR, QuantumCircuit, prepare_circuit
 from qcsope.hardware import RealizedDevice
 from qcsope.logical import LogicalErrorModel, build_logical_error_model, lower_ir, op_cost
+from qcsope.physics.environment import EnvironmentSample
 from qcsope.physics.literature import literature_manifest_fields
 from qcsope.physics.models import validity_manifest_fields
 from qcsope.provenance.manifest import run_manifest
@@ -45,15 +46,22 @@ _PRIORITY = ("cnot", "t", "rz_synth", "measure", "h", "s")
 
 
 def logical_model_for(
-    rd: RealizedDevice, qec: QECOptions, overrides: Mapping[str, Mapping[str, float]] | None = None
+    rd: RealizedDevice,
+    qec: QECOptions,
+    overrides: Mapping[str, Mapping[str, float]] | None = None,
+    environment: EnvironmentSample | None = None,
 ) -> LogicalErrorModel:
     """依 :class:`QECOptions` 由裝置推導邏輯錯誤模型 / derive the logical model per the options.
 
     ``overrides``（元件 → 參數 → SI 值，``ExecutionSettings.overrides``）在萃取模組 instrument 時套用，
     noise budget 的理想化因此一路傳到邏輯錯誤率 / ``overrides`` apply when the module instruments
     are extracted, so noise-budget idealizations reach the logical error rates.
+    ``environment``（``ExecutionSettings.environment``）：在這個固定環境下推導，沒有環境漂移 /
+    ``environment`` derives the model in that fixed environment, without environment drift.
     """
-    mods = ModuleInstruments(rd, known=rd.known(), overrides=overrides) if overrides else None
+    mods = None
+    if overrides or environment is not None:
+        mods = ModuleInstruments(rd, known=rd.known(), overrides=overrides, environment=environment)
     return build_logical_error_model(
         rd,
         qec.d,

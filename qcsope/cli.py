@@ -276,27 +276,23 @@ def _cmd_run(args: argparse.Namespace) -> int:
     return 0
 
 
-_DECODERS = ("uf", "mwpm", "lookup")
+#: ``LookupDecoder`` 只能用於 E ≤ 16 的測試圖（spec §14.4）；最小的 FBQC 晶格已有 48 條邊 / only for test
+#: graphs with E ≤ 16 (spec §14.4); the smallest FBQC lattice already has 48 edges
+_DECODERS = ("uf", "mwpm")
 
 
 def _cmd_qec(args: argparse.Namespace) -> int:
     from qcsope.dashboard.bundle import write_document_bundle
     from qcsope.dashboard.reports import qec_doc
     from qcsope.physics.literature import literature_manifest_fields
-    from qcsope.qec import LookupDecoder, MWPMDecoder, UnionFindDecoder
+    from qcsope.qec import MWPMDecoder, UnionFindDecoder
     from qcsope.qec.decoders import Decoder
 
     root, rid = _bundle_target(args.out)
     shots = int(float(args.shots))
     if shots < 1 or shots != float(args.shots):
         raise _UsageError(f"--shots 必須是正整數 / --shots must be a positive integer: {args.shots}")
-    decoder: Decoder = (
-        UnionFindDecoder()
-        if args.decoder == "uf"
-        else MWPMDecoder()
-        if args.decoder == "mwpm"
-        else LookupDecoder()
-    )
+    decoder: Decoder = UnionFindDecoder() if args.decoder == "uf" else MWPMDecoder()
     rd = _device(args.device, args.preset).realize(args.seed)
     doc = qec_doc(rd, args.d, args.rounds, shots, args.seed, decoder=decoder, detail_shots=args.detail_shots)
     path = write_document_bundle(

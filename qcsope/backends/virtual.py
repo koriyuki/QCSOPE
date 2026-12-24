@@ -371,42 +371,49 @@ class VirtualBackend(QuantumBackend):
 
     # -- QEC / T3 (CP12) ----------------------------------------------------------------------------
     def logical_error_model(
-        self, qec: QECOptions | None = None, overrides: Mapping[str, Mapping[str, float]] | None = None
+        self,
+        qec: QECOptions | None = None,
+        overrides: Mapping[str, Mapping[str, float]] | None = None,
+        environment: EnvironmentSample | None = None,
     ) -> Any:
         """T3 使用的 :class:`~qcsope.logical.LogicalErrorModel`（第一次呼叫時由模擬的裝置推導並快取）。
         The logical error model used by T3 (derived from the simulated device on first use, cached).
 
         ``qec`` 與後端的 QEC 選項不同時（``CompileOptions.qec`` 編譯的程式）另外推導並快取 / a ``qec``
         that differs from the backend's (a program compiled with ``CompileOptions.qec``) gets its own
-        cached model. ``overrides``（``ExecutionSettings.overrides``）另外推導並快取 / overrides get
-        their own cached model too. 建構時給了 ``logical_error_model`` 就用它；它不隨元件參數改變，所以
-        拒絕 overrides / a ``logical_error_model`` given to the constructor is used as is; it does not
-        depend on component parameters, so overrides are refused.
+        cached model. ``overrides`` 與固定的 ``environment``（``ExecutionSettings`` 的同名欄位）另外推導並
+        快取 / ``overrides`` and a fixed ``environment`` (the ``ExecutionSettings`` fields) get their own
+        cached model too. 建構時給了 ``logical_error_model`` 就用它；它不隨元件參數與環境改變，所以拒絕這兩者
+        / a ``logical_error_model`` given to the constructor is used as is; it depends on neither
+        component parameters nor the environment, so both are refused.
 
         Raises:
-            BackendError: BACK-E003，overrides 與自帶的模型並用、或指向未知元件／參數 / overrides together
-                with a supplied model, or naming an unknown component or parameter.
+            BackendError: BACK-E003，overrides 或固定環境與自帶的模型並用，或 overrides 指向未知元件／參數
+                / overrides or a fixed environment together with a supplied model, or overrides naming
+                an unknown component or parameter.
         """
         own = self.qec or QECOptions()
         opts = qec if qec is not None else own
         if self._supplied_model is not None:
-            if overrides:
+            if overrides or environment is not None:
                 raise BackendError(
                     "BACK-E003",
-                    "後端使用自帶的 logical_error_model，元件 overrides 對它沒有作用",
+                    "後端使用自帶的 logical_error_model，元件 overrides 與固定環境對它沒有作用",
                     "the backend uses the logical_error_model it was given, on which component overrides "
-                    "have no effect",
+                    "and a fixed environment have no effect",
                     "不給 logical_error_model，讓後端由裝置推導",
                     "omit logical_error_model so that the backend derives one from the device",
                 )
             if opts == own:
                 return self._supplied_model
         check_overrides(self.realized, overrides)
-        key = (opts, repr(sorted((c, sorted(v.items())) for c, v in (overrides or {}).items())))
+        env_key = None if environment is None else environment.key()
+        key = (opts, repr((env_key, sorted((c, sorted(v.items())) for c, v in (overrides or {}).items()))))
         if key not in self._qec_models:
             from qcsope.backends.t3 import logical_model_for
 
-            self._qec_models[key] = logical_model_for(self.realized, opts, overrides or None)
+            fixed = {} if environment is None else {"environment": environment}
+            self._qec_models[key] = logical_model_for(self.realized, opts, overrides or None, **fixed)
         return self._qec_models[key]
 
     def _run_t3(
@@ -422,10 +429,15 @@ class VirtualBackend(QuantumBackend):
 
         run_seed = self.seed if seed is None else int(seed)
         opts = qec if qec is not None else (self.qec or QECOptions())
-        _reject_settings(settings, "T3", ("overrides",))
+        _reject_settings(settings, "T3", ("overrides", "environment"))
         overrides = dict(settings.overrides) if settings is not None else {}
-        model = self.logical_error_model(opts, overrides)
-        applied = {"overrides": {c: dict(v) for c, v in overrides.items()}} if overrides else None
+        env = settings.environment if settings is not None else None
+        model = self.logical_error_model(opts, overrides, env)
+        applied: dict[str, Any] = {}
+        if overrides:
+            applied["overrides"] = {c: dict(v) for c, v in overrides.items()}
+        if env is not None:
+            applied["environment"] = dict(env.key())
         res = run_t3(
             self.realized, model, circuit, int(shots), run_seed, opts, self.platform, clifford_t, applied
         )
@@ -658,7 +670,17 @@ class VirtualBackend(QuantumBackend):
                 "這個操作只適用於光量子程式",
                 "this operation applies to photonic programs only",
             )
-        out: CompiledProgram | PostselectedProgram = self.compile(program)
+        out = program if isinstance(program, MBQCProgram | LogicalProgram) else self.compile(program)
+        if not isinstance(out, CompiledProgram | PostselectedProgram):
+            route = "FBQC (T1)" if isinstance(out, MBQCProgram) else "T3"
+            raise BackendError(
+                "BACK-E003",
+                f"這個操作（例如 shots=None 的精確機率）只適用於 T0 程式；這個電路在 {route} 路線以抽樣執行",
+                f"this operation (e.g. exact probabilities with shots=None) needs a T0 program; this "
+                f"circuit runs on the {route} route, which is sampled",
+                "給定 shots",
+                "give a number of shots",
+            )
         return out
 
     def physics(
