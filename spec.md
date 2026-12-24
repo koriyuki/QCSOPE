@@ -4,7 +4,7 @@
 
 | 欄位 Field | 值 Value |
 |---|---|
-| 文件版本 Document version | 0.2.7 (plug-in override channel; §19.1 Shor output, see §27.G) |
+| 文件版本 Document version | 0.2.8 (data packs, whole-machine assembly, see §27.G) |
 | 日期 Date | 2026-12-18 |
 | 狀態 Status | 待審核 Under review |
 | 授權 License | MIT |
@@ -624,6 +624,7 @@ effective(p) = runtime(p)      if defined          # e.g. current temperature, m
 5. 每個有效值都記得它來自哪一層（`ResolvedParam.source_layer`），並寫入 provenance trace（§9.5）。
 6. 某一層不得寫入屬於其他層的欄位（例如在 `design` 寫 `measured_length`）：QHDL-E013。
 7. `experiment` 層只由 `RealizedDevice.with_injections()` 在記憶體中建立（§18），不得出現在 design / fabrication / instance / calibration 檔案；`RealizedDevice.known()`（控制系統所知的裝置，供編譯器反解控制量）MUST 剝除 `experiment` 層與 `fabrication_sampled` 值，使注入的故障對編譯器而言是未知的。所有讀取 `source_layer` 的程式 MUST 依上列完整優先序處理，不得只檢查 `calibration` 而忽略 `experiment`。
+8. overlay 檔可帶 `attestation`：`origin`（`hardware`／`mocklab`／`simulation`）、`dataset_sha256`（64 位十六進位）與 `routines`，說明它由哪一份量測資料擬合而得；沒有 `attestation` 的檔案最多使 `twin_level` 升到 V2，只有 `origin: hardware` 可為 V3。`origin: example` 標示隨附的示意值，使用真實資料包（§12.6.7）時 MUST 略過。
 
 **[EN]** Rules:
 1. `design` uses `nominal`; `fabrication` uses `distribution` (`normal`, `lognormal`, `uniform`, `truncated_normal`, `table`) for deviations or absolute values, optionally with `lot` and `correlation` (e.g. a common gap offset for all couplers on one wafer, §7.16).
@@ -633,6 +634,7 @@ effective(p) = runtime(p)      if defined          # e.g. current temperature, m
 5. Every effective value remembers its source layer (`ResolvedParam.source_layer`), recorded in the provenance trace (§9.5).
 6. A layer MUST NOT contain fields belonging to another layer (e.g. `measured_length` in `design`): QHDL-E013.
 7. The `experiment` layer is created only in memory by `RealizedDevice.with_injections()` (§18) and MUST NOT appear in design / fabrication / instance / calibration files; `RealizedDevice.known()` (the device as the control system knows it, used by the compiler to invert controls) MUST strip the `experiment` layer and `fabrication_sampled` values, so injected faults are unknown to the compiler. Any code reading `source_layer` MUST honour the full precedence above and MUST NOT check only `calibration` while ignoring `experiment`.
+8. An overlay file may carry an `attestation` with `origin` (`hardware` / `mocklab` / `simulation`), `dataset_sha256` (64 hex digits) and `routines`, naming the measurement dataset it was fitted to. A file without one raises `twin_level` to V2 at most; only `origin: hardware` may give V3. `origin: example` marks shipped illustrative values, which MUST be skipped when a real data pack (§12.6.7) is in use.
 
 ```python
 @dataclass(frozen=True, slots=True)
@@ -1876,6 +1878,43 @@ class ClosedLoopCalibrator:
 
 **[EN]** On real hardware the loop by default requires human approval (`require_human_approval=True`) before writing new controls; on MockLab it runs automatically and serves as the CI test of the loop.
 
+**[中]** 規則：(1) 人工確認分兩次：校正掃描前（列出會動到的控制量與安全範圍）與寫入新控制量前（列出舊值與新值）；一次確認只對該份內容有效一次；範圍外的寫入由驅動層拒絕（HW-E009）；(2) 每次循環是一個帶時間戳的版本（overlay、報告、資料集），紀錄只增不減，可回到任一版本；(3) 下一次校正取「校正過期（QHDL-W003）」與「量測到的漂移到達容許值」兩者中較早的；漂移率未達 3σ 時不算漂移。
+
+**[EN]** Rules: (1) approval is asked twice, before the calibration scans (with the controls they move and their safe ranges) and before new controls are written (with old and new values); an approval covers exactly that content, once, and the driver layer refuses writes outside it (HW-E009); (2) every loop is a time-stamped version (overlay, report, dataset) in an append-only history, and any version can be restored; (3) the next calibration is due at the earlier of expiry (QHDL-W003) and the measured drift reaching its tolerance; a rate below 3σ is not a drift.
+
+#### 12.6.7 資料包與一鍵切換 · Data Packs and the One-Step Switch
+
+**[中]** 一台機器的全部外部資料（零件、PDK、量測分身、儀器連線、安全限制、3D 外型、驗證參考資料）放在一個資料夾：資料包。切換資料包 MUST 不需要修改程式或 QHDL 檔。
+
+**[EN]** All external data of one machine (parts, PDK, measured twin, instrument connections, safety limits, 3D shapes, reference data) live in one folder, the data pack. Switching packs MUST NOT require any change to code or QHDL files.
+
+```yaml
+# datapack.yaml
+datapack_schema: "1.0"
+name: my_lab
+origin: real                           # real | stand_in
+fallback: stand_in                     # components without data: stand_in | error
+devices:
+  "*":                                 # glob on the QHDL device.id
+    bindings: {"type:snspd": {part: "Vendor:PN@Rev", spec_point: typ}}
+    pdk: {file: pdk/foundry.pdk.yaml, corner: statistical}
+    twin: twins/chip_0042              # written by TwinBuilder
+    assembly: assembly/machine.yaml    # §12.6.8
+drivers: lab.yaml                      # instruments: driver, address, channels
+safety: safety.yaml                    # may tighten, never widen, the design ranges
+reference: {chen2024_chip_unitary: reference/chen2024.yaml}
+```
+
+**[中]** 規則：(1) 內建的 `standin` 資料包是替代資料：MUST 在介面、BOM 與 manifest（`data_pack` 欄位）標示，且不得使 `twin_level` 升到 V2；(2) 選用順序為環境變數 `QCSOPE_DATAPACK`、`qcsope data use <名稱>`、`standin`；(3) 真實資料包缺少儀器設定時 MUST 報錯（HW-E010），不得退回模擬器；`QCSOPE_DATAPACK_STRICT=1` 或 `fallback: error` 時，任何缺少的資料都報錯；(4) 使用者的資料包放在 `datapacks/`，不進版本控制；(5) 已儲存的 run bundle 在 QHDL 的 `data_pack` 區塊保留當時的數值與來源，不受切換影響；(6) `qcsope data check` MUST 列出仍待真實資料的項目。
+
+**[EN]** Rules: (1) the built-in `standin` pack is placeholder data: it MUST be labelled in the UI, the BOM and the manifest (`data_pack` field) and never raises `twin_level` to V2; (2) the active pack is the environment variable `QCSOPE_DATAPACK`, else `qcsope data use <name>`, else `standin`; (3) a real pack without instrument settings MUST raise HW-E010 and never falls back to simulators; with `QCSOPE_DATAPACK_STRICT=1` or `fallback: error` any missing data is an error; (4) user packs live in `datapacks/`, outside version control; (5) saved run bundles keep the values they were made with and their origin in the `data_pack` block of their QHDL, whatever pack is active later; (6) `qcsope data check` MUST list what still waits for real data.
+
+#### 12.6.8 整機 3D 組裝 · Whole-Machine 3D Assembly
+
+**[中]** 由 QHDL 自動排出整台機器：機架、冷凍機、光源、光學桌、晶片模組、光纖與電纜。零件檔的 `mechanical` 給尺寸與 CAD（STEP／STL／GLB）；沒有時使用標明「非廠商 CAD」的替代外型。零件重疊、放不進容器、光纖太短或 CAD 單位錯誤 MUST 以 HW-E007 回報相關零件與差多少 mm，不得自動移動使用者固定的位置，也不得強行組裝。
+
+**[EN]** The whole machine is laid out from the QHDL file: racks, cryostats, sources, optical table, chip module, fibres and cables. A part's `mechanical` block states its size and CAD file (STEP / STL / GLB); without one a stand-in shape labelled "not vendor CAD" is used. Overlaps, parts that do not fit their container, fibres that are too short and wrong CAD units MUST be reported as HW-E007 with the parts and the amount in mm; places fixed by the user are never moved and an assembly is never forced.
+
 ---
 
 ## 13. 量測與結果處理 · Measurement and Result Processing (`qcsope.results`)
@@ -2259,7 +2298,13 @@ qcsope resume   runs/X
 qcsope qec      --device D --d 3 --rounds 3 --shots 1e6 --decoder uf --out runs/qec_d3
 qcsope budget   runs/X --method ablation
 qcsope dashboard [--port 8765] [--runs runs/]           # opens http://127.0.0.1:8765
+qcsope calibrate --device D [--dry-run] [--save-data DIR] --routines all   # on the data pack's instruments (§12.6.7)
 qcsope calibrate --device D --mocklab --routines all
+qcsope data     list|status|use|check|verify|init [name]   # data packs (§12.6.7)
+qcsope parts|bom|suggest|layout|assemble …             # §12.6.2, §12.6.3, §12.6.8
+qcsope lab      check|drivers                          # §12.6.4
+qcsope twin     fit --device D --data DIR --out DIR    # §12.6.5
+qcsope loop     run|status|rollback --device D         # §12.6.6
 qcsope bench                                           # performance benchmarks (§24.6)
 ```
 
@@ -2291,6 +2336,7 @@ qcsope bench                                           # performance benchmarks 
 | QEC | syndrome 圖 3D、erasure 與錯誤、解碼器 cluster 動畫、p_L vs p 曲線（d=3、5）、解碼延遲分布 · syndrome graph, decoder clusters, p_L vs p, decoder latency |
 | Experiments | 故障注入掃描結果；ε 旋鈕；溫度旋鈕 · fault-injection sweeps; ε knob; temperature knob |
 | Calibration | MockLab 校正前後比較 · MockLab before/after calibration |
+| Machine | 整機 3D（§12.6.8）、零件資料與組裝衝突 · the whole machine in 3D, part data and assembly conflicts |
 
 ```
 REST API (all JSON):
@@ -2451,6 +2497,7 @@ QCSOPE/
 | 核心 Core | numpy ≥ 2.0, scipy ≥ 1.13, pyyaml, jsonschema | 必要 · required |
 | Dashboard | fastapi, uvicorn | extra `[dashboard]` |
 | Reference | qutip, stim, networkx | extra `[reference]`；只在 `tests/reference/` 使用，核心不得匯入 · tests only; core MUST NOT import |
+| Hardware | gdstk（版圖）、cascadio（STEP）、pyserial／pyvisa（儀器）· layout, CAD, instruments | extras `[layout]`、`[cad]`、`[lab]`；只在 `qcsope.integration` 使用 · only in `qcsope.integration` |
 | Dev | pytest, pytest-xdist, hypothesis, ruff, mypy, import-linter, playwright, httpx, pytest-benchmark | extra `[dev]` |
 
 **[中]** Python 3.11 與 3.12。不使用 numba/cython（避免阻礙 Mojo 移植）；C++ 只在 `cpp/` 與 kernel registry 介面。
@@ -2887,6 +2934,8 @@ VirtualBackend("devices/photonic/b1_polarization.qhdl.yaml").run(qc, shots=10_00
 | AC-17.5 | PDKAdapter 範例 plugin（開放的示範製程參數）：layer stack → 材料模型；process corners → fabrication 層 · PDK adapter |
 | AC-17.6 | GDS 匯出再匯入往返後拓樸不變；`check_layout_vs_qhdl` 能偵測故意斷開的連線 · layout round trip and LVS check |
 | AC-17.7 | V2 run 的 manifest 為 `twin_level = "V2"`，`suggest_parts` 依 §17 敏感度提出替換建議 · V2 runs and part suggestions |
+| AC-17.8 | 一鍵切換：同一個 QHDL 檔與同一組指令，切換資料包後零件、PDK、分身、儀器與 BOM 全部改用新資料，切回後裝置雜湊不變；替代資料一律標示 · one-step switch to real data and back, with stand-in data always labelled |
+| AC-17.9 | 整機 3D：由 QHDL 組出整台機器；放不下、重疊、光纖太短時回報 HW-E007 與差多少 mm · whole machine in 3D with strict conflict reports |
 
 #### CP18 — 真實 Driver 與資料孿生（V3）· Real Drivers and Data Twin (V3)
 
@@ -3000,7 +3049,7 @@ Fiber delay           L = c Δt / n_g
 | EXP-E002 | 實驗模式：元件缺少效果所需的參數，無法求得目前值 · experiment mode: the component lacks the parameter the effect needs | §18 |
 | EXP-E003 | 實驗模式：注入值超出物理範圍（例如負溫度、非正頻寬、負 g2）· experiment mode: injected value outside the physical range | §18 |
 | EXP-E004 | 實驗模式：注入路徑由 runtime 層決定，注入會被覆蓋 · experiment mode: the path is set by the runtime layer and the injection would be shadowed | §18 |
-| HW-E001..E010 | 安全限制、driver 版本、transport、零件綁定、profile 不符 · safety limit, driver version, transport, part binding, profile mismatch | §12.6 |
+| HW-E001..E010 | E001 安全限制、E002 driver 版本、E003 transport、E004 零件綁定、E005 profile 不符、E006 零件檔、E007 PDK／版圖／組裝、E008 量測資料集、E009 未經人工確認、E010 資料包 · safety limit, driver version, transport, part binding, profile mismatch, part file, PDK / layout / assembly, measurement dataset, missing approval, data pack | §12.6 |
 | IdealLeakError | 物理層呼叫理想閘 · ideal gate called from a physical tier | §24.3 |
 
 ### C. 名詞對照 · Glossary
@@ -3107,6 +3156,7 @@ Fiber delay           L = c Δt / n_g
 | 0.2.5 | 2026-12-18 | 錯誤碼總表補齊 · error-code index completed: §27.B 登記程式已使用但未列出的 23 個碼（BACK-E002–E006、CAL-E001–E002、CIRC-E001–E002、COMP-E071、COMP-W050、COMP-W060–W062、COMP-W070、KERNEL-E001、PHYS-E001–E004、QEC-W002、SIM-E010–E011），意義不變；新增 invariant 測試要求程式碼用到的每個碼都在 §27.B · registers in §27.B the 23 codes the code already raised but the index did not list, with unchanged meanings; a new invariant test requires every code used in the code to be in §27.B (audit SPEC-API-013) |
 | 0.2.6 | 2026-12-18 | §19.1 範例改寫為可原樣執行 · §19.1 example made runnable as written: 改用 `p2_fbqc_small`、以 `min_success_probability` 明確降低成功率門檻、Shor 走 `CompileOptions.qec` 邏輯路徑、注入目標改為 p2 的探測器 `fz_d1a`、註解改為實際輸出並說明原因；行為規則不變 · uses `p2_fbqc_small`, lowers the success target explicitly, runs Shor on the logical route, injects into p2's detector `fz_d1a`, and shows real outputs with the reasons; no rule changes (audit SPEC-API-002) |
 | 0.2.7 | 2026-12-22 | Plugin override 通道 · plug-in override channel（§5.5）：noise budget 的理想化與單次執行的參數覆寫經 `simulate(program, rd, env, overrides)`、`model(rd, env, overrides)` 與 `component_params(..., overrides=)` 作用在 plugin 架構，不再被拒絕；plugin 可登錄命名空間 noise budget 群組 `ComponentPlugin.noise_groups`；§19.1 Shor 註解改為實際輸出 `(3, 5) 1.0` 並說明 `p_success_per_shot` 是經驗估計 · noise-budget idealizations and per-run parameter overrides reach plug-in architectures through the extractor/model signatures and `component_params(..., overrides=)` instead of being refused; plug-ins may register namespaced noise-budget groups; §19.1 Shor comment shows the real output `(3, 5) 1.0` and explains that `p_success_per_shot` is an empirical estimate (audit SPEC-EXP-006, SPEC-API-002) |
+| 0.2.8 | 2026-12-24 | 真實硬體整合層的補充 · additions to the real-hardware layer：資料包與一鍵切換（§12.6.7）、整機 3D 組裝（§12.6.8）、閉環校正的確認／版本／排程規則（§12.6.6）、overlay `attestation`（§6.3 規則 8）、HW-E001..E010 逐項定義（§27.B）、CLI（§19.3）、Machine 頁（§20.2）、選用套件（§23.2）、AC-17.8 與 17.9 · data packs and the one-step switch, whole-machine assembly, approval / history / scheduling rules of the closed loop, overlay `attestation`, HW error codes one by one, CLI, Machine page, extras, AC-17.8 and 17.9 |
 
 ### H. Provenance 受控詞彙 · Provenance Controlled Vocabulary
 
