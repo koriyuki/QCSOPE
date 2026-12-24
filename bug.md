@@ -35,11 +35,11 @@
 | PHYS-04 | High | SPDC L2 聯合光譜網格太粗，純度嚴重高估 | fixed |
 | HW-01 | High | 通道快取的 key 沒包含 QHDL 的 `runtime:`，改了泵浦脈衝面積仍拿到舊結果 | fixed |
 | HW-02 | High | `environment` 區塊沒驗證：單位錯、裸數字、拼錯字都被默默丟掉並改變結果 | fixed |
-| QEC-01 | High | T3 後端的 `noise_budget` 用預設群組必定失敗 | open |
-| QEC-02 | High | 兩個碼距都零失敗時，`crossing_threshold` 把第一個掃描點當成閾值 | open |
-| PLUG-01 | High | 離子阱 MS 閘校正受捨入誤差影響，不同電腦選到不同失諧（Windows nightly 失敗的原因） | open |
-| PLUG-02 | High | θ > 45° 的 MZI，`mzi_fringe` 寫出錯誤分支的耦合角 | open |
-| PLUG-03 | High | 外掛模擬器忽略真實頻率與編譯頻率的差 | open |
+| QEC-01 | High | T3 後端的 `noise_budget` 用預設群組必定失敗 | fixed |
+| QEC-02 | High | 兩個碼距都零失敗時，`crossing_threshold` 把第一個掃描點當成閾值 | fixed |
+| PLUG-01 | High | 離子阱 MS 閘校正受捨入誤差影響，不同電腦選到不同失諧（Windows nightly 失敗的原因） | fixed |
+| PLUG-02 | High | θ > 45° 的 MZI，`mzi_fringe` 寫出錯誤分支的耦合角 | fixed |
+| PLUG-03 | High | 外掛模擬器忽略真實頻率與編譯頻率的差 | fixed |
 | INT-01 | High | 校正時儀器一次回答太慢，加熱器會一直開著，使用者也不知道 | open |
 | INT-02 | High | `restore()` 遇到第一個失敗就停，其他正常儀器仍通電 | open |
 | INT-03 | High | 安全檔裡對不到任何通道的限制被默默忽略 | open |
@@ -80,17 +80,17 @@
 | HW-08 | Medium | YAML 重複的 key 被默默接受，後者蓋掉前者 | fixed |
 | HW-09 | Medium | `include` 會丟掉整個區塊，而且後面的檔案不只在 preset 上獲勝 | fixed |
 | HW-11 | Medium | `QuantumCircuit.compose` 保留不存在的 clbit，並丟掉第二個電路的 metadata | fixed |
-| QEC-03 | Medium | 只有一種延遲線長度時，解碼緩衝損耗默默變成 0 | open |
-| QEC-04 | Medium | 不同邏輯模型共用同一個 bundle id 並互相覆寫 | open |
-| QEC-05 | Medium | `memory_experiment(sweep=…)` 忽略未知參數與解碼器／控制器參數 | open |
-| QEC-06 | Medium | `noise_budget(method="inclusion")` 選部分群組時回傳的是 ablation 值 | open |
+| QEC-03 | Medium | 只有一種延遲線長度時，解碼緩衝損耗默默變成 0 | fixed |
+| QEC-04 | Medium | 不同邏輯模型共用同一個 bundle id 並互相覆寫 | fixed |
+| QEC-05 | Medium | `memory_experiment(sweep=…)` 忽略未知參數與解碼器／控制器參數 | fixed |
+| QEC-06 | Medium | `noise_budget(method="inclusion")` 選部分群組時回傳的是 ablation 值 | fixed |
 | QEC-07 | Medium | 後端自帶的 `logical_error_model` 在 T3 noise budget 被默默換掉 | fixed |
-| QEC-08 | Medium | `shor_factor` 預設參數高估每 shot 成功率（0.689，應為 0.5） | open |
-| PLUG-04 | Medium | 無法辨識的擬合被當成有效校正（σ = 0 或 68 km） | open |
-| PLUG-05 | Medium | 離子 L2 光頻移說有補償，其實沒有（每個 MS 閘 3.6 %） | open |
-| PLUG-06 | Medium | Stark 係數為負時 `source_tuning` 當掉 | open |
-| PLUG-07 | Medium | CZ 相位錯 1.5 rad 的外掛仍通過一致性測試 | open |
-| PLUG-08 | Medium | `energy_relaxation` 群組把 T1 衰減變成額外去相位，貢獻可為負 | open |
+| QEC-08 | Medium | `shor_factor` 預設參數高估每 shot 成功率（0.689，應為 0.5） | fixed: `p_success_per_shot` 依 spec §19.1 是「到第一次成功為止」的經驗比例，值不變；新增計入停止規則的 95 % 區間並更正文件 · per spec §19.1 the value is the empirical fraction up to the first success and stays; added 95 % intervals that account for the stopping rule and corrected the docs |
+| PLUG-04 | Medium | 無法辨識的擬合被當成有效校正（σ = 0 或 68 km） | fixed |
+| PLUG-05 | Medium | 離子 L2 光頻移說有補償，其實沒有（每個 MS 閘 3.6 %） | fixed |
+| PLUG-06 | Medium | Stark 係數為負時 `source_tuning` 當掉 | fixed |
+| PLUG-07 | Medium | CZ 相位錯 1.5 rad 的外掛仍通過一致性測試 | fixed |
+| PLUG-08 | Medium | `energy_relaxation` 群組把 T1 衰減變成額外去相位，貢獻可為負 | needs decision: spec §5.5 寫明此群組「sets the transmon T1 to infinity」，現在的實作照做並固定 T2（1/T_φ = 1/T2 − 1/(2·T1)），所以理想化後純去相位變快。要決定的是固定 T2 還是固定 T_φ。literature_2026 的 `energy_relaxation` 貢獻：Bell P00+P11 為 +3.331e-3（固定 T2）或 +3.765e-3（固定 T_φ）；H·CZ⁶·H 的 P(00) 為 −4.773e-5（固定 T2）或 +2.074e-3（固定 T_φ）。未改程式 · spec §5.5 says "sets the transmon T1 to infinity"; the code does so at fixed T2. Decide whether T2 or T_φ is held (numbers above). No code change |
 | INT-07 | Medium | 驅動程式把 numpy 數值送成 `np.float64(0.0005)` | open |
 | INT-08 | Medium | `typ` 是文字時被丟掉改用 min/max，還附錯誤說明 | open |
 | INT-09 | Medium | `data check` 放行其實載不進來或數值不可能的資料包 | open |
@@ -146,21 +146,21 @@
 | HW-20 | Low | 八進位與六十進位數字仍照 YAML 1.1 解讀 | fixed |
 | HW-21 | Low | 沒有時區的時間戳讓 hash 隨電腦時區改變，或丟 TypeError | fixed |
 | HW-22 | Low | 空的 overlay 檔被默默忽略 | fixed |
-| QEC-09 | Low | 未知的 Shor variant 被接受，並建出不同的電路 | open |
-| QEC-10 | Low | 斷層掃描丟掉古典條件，條件閘一律執行 | open |
+| QEC-09 | Low | 未知的 Shor variant 被接受，並建出不同的電路 | fixed |
+| QEC-10 | Low | 斷層掃描丟掉古典條件，條件閘一律執行 | fixed |
 | QEC-11 | Low | what-if 中拼錯的元件或參數被默默忽略 | fixed |
-| QEC-12 | Low | `Experiment.inject` 不檢查物理範圍 | open |
-| QEC-13 | Low | `erase_or_flip` 群組的邊際機率算錯 | open |
-| QEC-14 | Low | `qcsope qec --decoder lookup` 永遠不可能成功 | open |
-| QEC-15 | Low | shots ≤ 0 時丟出無關的 numpy 錯誤 | open |
-| QEC-16 | Low | `compare_sources` 的泵浦掃描缺文件所寫的 `p_multi` | open |
-| QEC-17 | Low | `fbqc_noise_budget(step=0)` 除以零 | open |
-| PLUG-09 | Low | T2 > 2·T1 被接受並默默改掉 | open |
-| PLUG-10 | Low | 外掛 override 接受未知參數、NaN、負時間 | open |
-| PLUG-11 | Low | `max_coupling: 0` 除以零 | open |
-| PLUG-12 | Low | `thermal_crosstalk` 校正把加熱器推過宣告的範圍 | open |
-| PLUG-13 | Low | `LiteratureDatum.deviation()` 對數量級資料除以零 | open |
-| PLUG-14 | Low | nightly 從未上傳任何 run bundle | open |
+| QEC-12 | Low | `Experiment.inject` 不檢查物理範圍 | fixed |
+| QEC-13 | Low | `erase_or_flip` 群組的邊際機率算錯 | fixed |
+| QEC-14 | Low | `qcsope qec --decoder lookup` 永遠不可能成功 | fixed |
+| QEC-15 | Low | shots ≤ 0 時丟出無關的 numpy 錯誤 | fixed |
+| QEC-16 | Low | `compare_sources` 的泵浦掃描缺文件所寫的 `p_multi` | fixed |
+| QEC-17 | Low | `fbqc_noise_budget(step=0)` 除以零 | fixed |
+| PLUG-09 | Low | T2 > 2·T1 被接受並默默改掉 | fixed |
+| PLUG-10 | Low | 外掛 override 接受未知參數、NaN、負時間 | fixed |
+| PLUG-11 | Low | `max_coupling: 0` 除以零 | fixed |
+| PLUG-12 | Low | `thermal_crosstalk` 校正把加熱器推過宣告的範圍 | fixed |
+| PLUG-13 | Low | `LiteratureDatum.deviation()` 對數量級資料除以零 | fixed |
+| PLUG-14 | Low | nightly 從未上傳任何 run bundle | fixed |
 | INT-20 | Low | `QCSOPE_DATAPACK` 仍優先時，`data use` 照樣回報成功 | open |
 | INT-21 | Low | `data init standin` 會遮蔽內建資料包 | open |
 | INT-22 | Low | 一個壞資料包讓 `data list` 全部失敗 | open |

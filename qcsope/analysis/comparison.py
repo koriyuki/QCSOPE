@@ -279,19 +279,25 @@ def compare_routes(
 
 
 # ----------------------------------------------------------------------------------- AC-14.1
-def source_multiphoton(backend: VirtualBackend, source: str, herald: str | None = None) -> dict[str, float]:
+def source_multiphoton(
+    backend: VirtualBackend,
+    source: str,
+    herald: str | None = None,
+    overrides: Mapping[str, Mapping[str, float]] | None = None,
+) -> dict[str, float]:
     """光源每次（預告）發射的光子數統計 / photon statistics per (heralded) emission.
 
     QD：P(n ≥ 2 | n ≥ 1)。SPDC：以預告探測器的效率與暗計數條件化信號光子數
     P_h(n) ∝ p(n) [1 − (1 − p_d)(1 − η_h)^n]（spec §7.11）。
     QD: P(n ≥ 2 | n ≥ 1). SPDC: the signal number conditioned on the herald detector's click.
+    ``overrides`` 為單次執行的參數覆寫（例如泵浦功率）/ per-run parameter overrides (e.g. the pump power).
 
     Returns:
         ``{"p_emit"或"p_herald", "p_multi", "mean_pairs"}``。
     """
     rd = backend.realized
     env = EnvironmentModel.from_device(rd).nominal()
-    nb = NetworkBuilder(rd, rd.device.runtime_state(), env, 925e-9)
+    nb = NetworkBuilder(rd, rd.device.runtime_state(), env, 925e-9, overrides)
     em = nb.action(source)
     assert isinstance(em, SourceEmission)
     dist = dict(em.distribution)
@@ -364,7 +370,8 @@ class SourceComparison:
     Attributes:
         runs: 每個（光源, 電路）/ per (source, circuit).
         pump_sweep: SPDC 泵浦功率掃描：{pump_power_w, mean_pairs, p_multi, accepted_fraction, success,
-            success_single}（每個電路）/ SPDC pump sweep per circuit.
+            success_single, multiphoton_effect}（每個電路；``p_multi`` 為該功率下的值）/ SPDC pump sweep per
+            circuit (``p_multi`` at that pump power).
     """
 
     runs: tuple[SourceRun, ...]
@@ -419,7 +426,7 @@ def _source_run(
     s_single = sum(v for k, v in single.distribution.items() if k in sel)
     lay = prog.layout
     heralds = dict(zip(lay.sources, lay.heralds, strict=False)) if lay.heralds else {}
-    p_multi = max(source_multiphoton(backend, s, heralds.get(s))["p_multi"] for s in lay.sources)
+    p_multi = max(source_multiphoton(backend, s, heralds.get(s), ov)["p_multi"] for s in lay.sources)
     return SourceRun(
         label,
         str(backend.device.raw.get("device", {}).get("id", "")),
@@ -467,6 +474,7 @@ def compare_sources(
                 {
                     "pump_power_w": float(p),
                     "mean_pairs": mu,
+                    "p_multi": r.p_multi,
                     "accepted_fraction": r.accepted_fraction,
                     "success": r.success,
                     "success_single": r.success_single,

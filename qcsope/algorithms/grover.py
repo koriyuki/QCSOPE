@@ -24,9 +24,21 @@ def optimal_iterations(n_qubits: int) -> int:
     return max(1, math.floor(math.pi / (4 * theta)))
 
 
+def _iterations(n_qubits: int, iterations: int | None) -> int:
+    """迭代次數（預設為最佳值），必須是非負整數 / the number of iterations, a non-negative integer."""
+    if iterations is None:
+        return optimal_iterations(n_qubits)
+    k = int(iterations)
+    if k != iterations or k < 0:
+        raise ValueError(
+            f"iterations 必須是非負整數 / iterations must be a non-negative integer, got {iterations!r}"
+        )
+    return k
+
+
 def theoretical_success(n_qubits: int, iterations: int | None = None) -> float:
     """單一標記值的理想成功機率 sin²((2k + 1)θ) / ideal success probability for one marked value."""
-    k = optimal_iterations(n_qubits) if iterations is None else int(iterations)
+    k = _iterations(n_qubits, iterations)
     theta = math.asin(2.0 ** (-n_qubits / 2))
     return math.sin((2 * k + 1) * theta) ** 2
 
@@ -48,13 +60,14 @@ def grover(n_qubits: int, marked: str, iterations: int | None = None) -> Quantum
             the marked bitstring; character i is qubit i (and clbit i, as in ``Result.counts`` keys).
         iterations: 迭代次數；預設為最佳值（n = 2 → 1，n = 3 → 2）/ defaults to the optimum.
     Raises:
-        ValueError: n 不是 2 或 3，或 marked 不合法 / unsupported n or invalid marked string.
+        ValueError: n 不是 2 或 3，marked 不合法，或 iterations 不是非負整數 / unsupported n, invalid marked
+            string, or iterations not a non-negative integer.
     """
     if n_qubits not in (2, 3):
         raise ValueError("目前只支援 2 或 3 qubit（需要 cz / ccz）/ only 2 or 3 qubits are supported")
     if len(marked) != n_qubits or set(marked) - {"0", "1"}:
         raise ValueError(f"marked 必須是長度 {n_qubits} 的位元串 / marked must be a {n_qubits}-bit string")
-    k = optimal_iterations(n_qubits) if iterations is None else int(iterations)
+    k = _iterations(n_qubits, iterations)
     qc = QuantumCircuit(n_qubits, n_qubits, name=f"grover{n_qubits}_{marked}")
     zeros = [q for q in range(n_qubits) if marked[q] == "0"]
     for q in range(n_qubits):

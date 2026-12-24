@@ -19,6 +19,7 @@ boundary, through :func:`load_model_plugins`.
 from __future__ import annotations
 
 import difflib
+import math
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import replace
 from typing import Any
@@ -132,19 +133,45 @@ def component_settings(rd: RealizedDevice, component_id: str) -> dict[str, str]:
     return out
 
 
-def _numeric_names(spec: ComponentSpec, depth: int = 0) -> set[str]:
-    """型別的數值參數名，含 template 欄位（``coupler_a.waveguide.loss``，最多兩層）/ a type's numeric
-    parameter names, template fields included (two levels at most)."""
-    out: set[str] = set()
+#: 參數名 → 物理範圍（SI，含端點；未宣告為 None）/ parameter → physical range (SI, inclusive; None if undeclared)
+_Ranges = dict[str, tuple[float, float] | None]
+
+
+def _numeric_params(spec: ComponentSpec, depth: int = 0) -> _Ranges:
+    """型別的數值參數與物理範圍，含 template 欄位（``coupler_a.waveguide.loss``，最多兩層）/ a type's numeric
+    parameters and their physical ranges, template fields included (two levels at most)."""
+    out: _Ranges = {}
     for layer in LAYERS:
         for name, f in spec.layer_fields(layer).items():
             if f.kind == "ref":
                 sub = get_spec(f.ref_type) if f.ref_type and depth < 2 else None
                 if sub is not None:
-                    out |= {f"{name}.{p}" for p in _numeric_names(sub, depth + 1)}
+                    out.update({f"{name}.{p}": r for p, r in _numeric_params(sub, depth + 1).items()})
             elif f.kind not in ("string", "enum", "bool", "component_ref", "timestamp"):
-                out.add(f.param or name)
+                key = f.param or name
+                # 偏差欄位的範圍不是參數本身的範圍 / a deviation field's range is not the parameter's
+                known = None if f.mode == "deviation" else f.physical
+                out[key] = out.get(key) or known
     return out
+
+
+def _device_params(rd: RealizedDevice, component_id: str) -> _Ranges:
+    """元件可覆寫的參數與物理範圍：型別的欄位、裝置實際帶有的參數（plugin、runtime）、它所參照 template
+    （致動器）的欄位 / the parameters of a component that can be overridden: the type's fields, those the
+    device itself carries (plug-ins, runtime) and the fields of the templates (actuators) it refers to."""
+    comp = rd.device.components[component_id]
+    spec = get_spec(comp.type)
+    out: _Ranges = dict.fromkeys(component_params(rd, component_id))
+    for head, _fv, tmpl in _walk_templates(rd, comp.layer("design"), "", 1):
+        if (sub := get_spec(tmpl.type)) is not None:
+            out.update({f"{head}{p}": r for p, r in _numeric_params(sub).items()})
+    out.update(_numeric_params(spec) if spec is not None else {})
+    return out
+
+
+def physical_range(rd: RealizedDevice, component_id: str, name: str) -> tuple[float, float] | None:
+    """參數的物理範圍（SI，含端點）；沒有宣告時為 None / a parameter's physical range, None if undeclared."""
+    return _device_params(rd, component_id).get(name)
 
 
 def override_error(rd: RealizedDevice, component_id: str, names: Iterable[str]) -> str | None:
@@ -154,22 +181,34 @@ def override_error(rd: RealizedDevice, component_id: str, names: Iterable[str]) 
     if comp is None:
         near = difflib.get_close_matches(component_id, rd.device.components, 3)
         return f"{component_id} (no such component{_near(near)})"
-    spec = get_spec(comp.type)
-    known = _numeric_names(spec) if spec is not None else set()
+    known = _device_params(rd, component_id)
     bad = [n for n in names if n not in known]
-    if bad:  # 裝置實際帶有的參數（plugin、runtime）與它所參照 template（致動器）的欄位 / parameters the
-        # device itself carries and the fields of the templates (actuators) it refers to
-        known |= set(component_params(rd, component_id))
-        for head, _fv, tmpl in _walk_templates(rd, comp.layer("design"), "", 1):
-            if (sub := get_spec(tmpl.type)) is not None:
-                known |= {f"{head}{p}" for p in _numeric_names(sub)}
-        bad = [n for n in bad if n not in known]
     if not bad:
         return None
     return ", ".join(
         f"{component_id}.{n} ({comp.type} has no such parameter{_near(difflib.get_close_matches(n, known, 3))})"
         for n in bad
     )
+
+
+def override_value_error(rd: RealizedDevice, component_id: str, params: Mapping[str, float]) -> str | None:
+    """覆寫值不是有限的物理值時的說明（宣告的範圍含端點，例如 T1 = ∞）；都正確為 None。
+    Why an override value is not physical (declared ranges include their end points, e.g. T1 = ∞), None
+    when every value is."""
+    known = _device_params(rd, component_id)
+    bad = []
+    for name, value in params.items():
+        limits = known.get(name)
+        v = float(value)
+        if limits is not None and not limits[0] <= v <= limits[1]:
+            low = (
+                "> 0" if 0.0 < limits[0] < 1e-200 else f"≥ {limits[0]:g}"
+            )  # 1e-300：嚴格大於 0 / strictly > 0
+            high = "" if math.isinf(limits[1]) else f", ≤ {limits[1]:g}"
+            bad.append(f"{component_id}.{name} = {v:g} (must be {low}{high})")
+        elif limits is None and not math.isfinite(v):
+            bad.append(f"{component_id}.{name} = {v:g} (must be finite)")
+    return ", ".join(bad) or None
 
 
 def _near(names: Sequence[str]) -> str:

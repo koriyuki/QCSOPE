@@ -288,6 +288,9 @@ class ModuleInstruments:
             parameter overrides applied to every extraction (noise-budget idealization).
         cache_dir: 萃取的磁碟快取目錄（spec §9.3 步驟 5；``None`` = 預設目錄，``False`` 不快取）/ disk
             cache of the extractions (None: the default directory, False: off).
+        environment: 固定的環境：所有萃取都在此環境下進行，隨機環境過程（泵浦漂移、晶片溫度…）視為
+            不存在 / a fixed environment: every extraction uses it and the stochastic environment
+            processes (pump drift, chip temperature, …) are treated as absent.
     """
 
     def __init__(
@@ -299,6 +302,7 @@ class ModuleInstruments:
         overrides: Mapping[str, Mapping[str, float]] | None = None,
         cache_dir: CacheDir = None,
         held_controls: Mapping[str, float] | None = None,
+        environment: EnvironmentSample | None = None,
     ) -> None:
         self.rd = rd
         self._rd_key = rd.simulation_hash()
@@ -317,6 +321,12 @@ class ModuleInstruments:
         self.wavelength_m = wavelength_m
         self.env_model = EnvironmentModel.from_device(rd)
         self._env_nominal = self.env_model.nominal()
+        self.fixed_environment = environment
+        if environment is not None:
+            self.env_model = replace(self.env_model, processes=(), stds={})
+            if environment.key() != self._env_nominal.key():
+                self._env_nominal = environment
+                self._ov_key += repr(environment.key())  # 行程內快取的 key / the in-process cache key
         self.env_points = env_points
         self._prep: dict[str, PreparationInstrument] = {}
         self._fus: dict[str, Instrument] = {}
@@ -626,9 +636,8 @@ class ModuleInstruments:
         """在指定環境樣本下萃取的 fusion instrument（不內插）/ the fusion instrument extracted in a
         given environment sample (no interpolation)."""
         prim = self.inv.fusion[kind][0]
-        key = tuple(sorted((k, float(np.ravel(v)[0])) for k, v in env.values.items()))
         out: Instrument = _shared(
-            ("fusion_at", self._rd_key, prim, repr(self.wavelength_m), self._ov_key, repr(key)),
+            ("fusion_at", self._rd_key, prim, repr(self.wavelength_m), self._ov_key, repr(env.key())),
             lambda: extract_instrument(
                 self.rd,
                 P1_PRIMITIVES[prim],
@@ -900,6 +909,16 @@ class ModuleInstruments:
     def delay_transmission(self, component: str) -> float:
         return _transmission(self.rd, component, self.wavelength_m, overrides=self.overrides.get(component))
 
+    def settings_json(self) -> dict[str, Any]:
+        """萃取所用的覆寫與固定環境（manifest 的 ``execution_settings``；沒有時為空）/ the overrides and fixed
+        environment of the extractions (``execution_settings`` of a manifest; empty without any)."""
+        out: dict[str, Any] = {}
+        if self.overrides:
+            out["overrides"] = {c: dict(v) for c, v in sorted(self.overrides.items())}
+        if self.fixed_environment is not None:
+            out["environment"] = dict(self.fixed_environment.key())
+        return out
+
     def buffer_transmission(self, duration_s: float) -> float:
         """在最短的延遲線型式中等待 ``duration_s`` 的功率透射（重試的緩衝，spec §10.5）；以該線的損耗
         依長度比例換算 / power transmission of waiting ``duration_s`` in the shortest delay-line type (the
@@ -925,7 +944,7 @@ class ModuleInstruments:
         # （EDR DEF-PHYS-001）/ the §5.4 chain read from the QHDL components
         ff = self._ff.get(route)
         if ff is None:  # 每條路線讀一次（排程每個跳躍都會查詢）/ read once per route; queried per hop
-            ff = self._ff[route] = device_feedforward(self.rd, route)
+            ff = self._ff[route] = device_feedforward(self.rd, route, self.overrides)
         lat = ff.readout_s + ff.tagger_s + ff.dac_s
         lat += ff.decoder_fixed_s if ff.controller_s == 0.0 else ff.controller_s
         if actuator == "thermo":

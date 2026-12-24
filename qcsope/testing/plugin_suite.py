@@ -21,8 +21,13 @@ plugin 作者在自己的測試中呼叫 / a plug-in calls this from its own tes
 4. ``pir``：Bell 電路的 PIR 通過方言 schema，方言名稱即架構，編譯是確定性的（相同 sha256），且
    ``plan["paths"]`` 記錄每個原生操作選中的候選路徑（§10.6）/ the chosen candidate paths are recorded.
 5. ``probabilities``：結果機率非負、總和為 1。
-6. ``ideal``：``ideal`` preset（全部 L0）下 Bell 結果為理想 Bell 態（容差 ``ideal_tol``）。
+6. ``ideal``：``ideal`` preset（全部 L0）下 Bell 結果為理想 Bell 態，且 X、Y 基底與干涉電路（對相位敏感）的
+   分布正確（容差 ``ideal_tol``）/ under ``ideal`` the Bell result is the ideal Bell state, and the
+   phase-sensitive circuits (Bell in the X and Y bases, two CZs, two S gates) give the exact distributions.
 7. ``imperfect``：實際 preset 下保真度 < 1（物理效應確實作用）/ the realistic preset is imperfect.
+
+因前面的失敗而沒有執行的檢查列為 ``skipped``，不算通過 / a check that an earlier failure kept from running is
+``skipped``, not passed.
 """
 
 from __future__ import annotations
@@ -53,22 +58,25 @@ __all__ = ["PluginReport", "bell_circuit", "check_plugin", "run_plugin_suite"]
 
 @dataclass(frozen=True, slots=True)
 class PluginReport:
-    """套件結果：每項檢查的失敗訊息 / suite results: failure messages per check."""
+    """套件結果：每項檢查的失敗訊息；``skipped`` 為沒有執行的檢查 / suite results: failure messages per
+    check; ``skipped`` lists the checks that did not run."""
 
     architecture: str
     failures: Mapping[str, tuple[str, ...]] = field(default_factory=dict)
     passed: tuple[str, ...] = ()
     data: JSONObject = field(default_factory=dict)
+    skipped: tuple[str, ...] = ()
 
     @property
     def ok(self) -> bool:
-        return not any(self.failures.values())
+        return not any(self.failures.values()) and not self.skipped
 
     def summary(self) -> str:
         lines = [f"plugin suite for {self.architecture}: {'PASS' if self.ok else 'FAIL'}"]
         lines += [f"  ✓ {c}" for c in self.passed]
         for c, errs in self.failures.items():
             lines += [f"  ✗ {c}: {e}" for e in errs]
+        lines += [f"  – {c}: 沒有執行 / not run" for c in self.skipped]
         return "\n".join(lines)
 
 
@@ -80,6 +88,48 @@ def bell_circuit() -> QuantumCircuit:
     qc.measure(0, 0)
     qc.measure(1, 1)
     return qc
+
+
+def _phase_circuits() -> tuple[tuple[QuantumCircuit, dict[str, float]], ...]:
+    """對相位敏感的電路與理想分布（Z 基底的 Bell 同位看不到相位錯誤與古典混合）/ phase-sensitive circuits
+    and their ideal distributions; the Z-basis Bell parity sees neither phase errors nor a mixture."""
+
+    def circuit(name: str, *ops: tuple[str, int]) -> QuantumCircuit:
+        qc = QuantumCircuit(2, 2, name=name)
+        for op, q in ops:
+            if op == "cz":
+                qc.cz(0, 1)
+            elif op == "bell":
+                qc.h(0).cx(0, 1)
+            else:
+                qc.append(op, (q,))
+        qc.measure(0, 0)
+        qc.measure(1, 1)
+        return qc
+
+    x_basis = (("h", 0), ("h", 1))
+    return (
+        (circuit("bell_x", ("bell", 0), *x_basis), {"00": 0.5, "11": 0.5}),
+        (circuit("bell_y", ("bell", 0), ("sdg", 0), ("sdg", 1), *x_basis), {"01": 0.5, "10": 0.5}),
+        (circuit("cz_cz", *x_basis, ("cz", 0), ("cz", 0), *x_basis), {"00": 1.0}),
+        (circuit("s_s", *x_basis, ("s", 0), ("s", 0), ("s", 1), ("s", 1), *x_basis), {"11": 1.0}),
+    )
+
+
+def _check_phases(vb: Any, tol: float) -> list[str]:
+    """L0 下的干涉電路 / the interference circuits at L0."""
+    errs = []
+    for qc, expected in _phase_circuits():
+        try:
+            probs = dict(vb.exact(vb.compile(qc)))
+        except Exception as exc:
+            errs.append(f"{qc.name}: {type(exc).__name__}: {exc}")
+            continue
+        worst = max(abs(probs.get(k, 0.0) - expected.get(k, 0.0)) for k in ("00", "01", "10", "11"))
+        if worst > tol:
+            shown = {k: round(v, 6) for k, v in sorted(probs.items())}
+            errs.append(f"L0 {qc.name}: {shown}, expected {expected} (phase error?)")
+    return errs
 
 
 def _check_registered(arch: str) -> list[str]:
@@ -220,13 +270,15 @@ def check_plugin(
     load_model_plugins()
     failures: dict[str, tuple[str, ...]] = {}
     passed: list[str] = []
+    skipped: list[str] = []
+    ran: set[str] = set()
     data: dict[str, JSONValue] = {}
 
-    def record(check: str, errors: list[str]) -> None:
+    def record(check: str, errors: list[str], done: bool = True) -> None:
         if errors:
             failures[check] = tuple(errors)
         else:
-            passed.append(check)
+            (passed if done else skipped).append(check)
 
     record("registered", _check_registered(architecture))
     record("specs", _check_specs(architecture))
@@ -262,6 +314,7 @@ def check_plugin(
         except Exception as exc:
             pir_errs.append(f"{preset}: {type(exc).__name__}: {exc}")
             continue
+        ran.add(preset)
         data[f"{preset}.probabilities"] = probs
         data[f"{preset}.pir_sha256"] = prog.physical_ir.sha256()
         total = sum(probs.values())
@@ -270,16 +323,18 @@ def check_plugin(
         both, diff = _bell_quality(probs)
         if preset == "ideal" and (1.0 - both > ideal_tol or diff > ideal_tol):
             ideal_errs.append(f"L0 Bell not ideal: P00+P11={both:.6f}, |P00−P11|={diff:.2e}")
+        if preset == "ideal":
+            ideal_errs.extend(_check_phases(vb, ideal_tol))
         if preset == "literature_2026" and both >= 1.0 - 1e-12:
             imperfect_errs.append("the realistic preset gives a perfect Bell state")
         if preset == "literature_2026":
             override_errs.extend(_check_overrides(vb, prog, probs))
     record("pir", pir_errs)
-    record("probabilities", prob_errs)
-    record("ideal", ideal_errs)
-    record("imperfect", imperfect_errs)
-    record("overrides", override_errs)
-    return PluginReport(architecture, failures, tuple(passed), data)
+    record("probabilities", prob_errs, len(ran) == 2)
+    record("ideal", ideal_errs, "ideal" in ran)
+    record("imperfect", imperfect_errs, "literature_2026" in ran)
+    record("overrides", override_errs, "literature_2026" in ran)
+    return PluginReport(architecture, failures, tuple(passed), data, tuple(skipped))
 
 
 def run_plugin_suite(architecture: str, device: str | Path, **kwargs: Any) -> PluginReport:

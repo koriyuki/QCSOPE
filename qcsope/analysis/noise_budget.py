@@ -20,6 +20,7 @@ from typing import Any
 import numpy as np
 
 from qcsope.backends import ExecutionSettings, VirtualBackend
+from qcsope.compiler.logical_route import LogicalProgram
 from qcsope.compiler.mbqc import MBQCProgram
 from qcsope.engines.t0.network import FIBER_CONNECTIONS
 from qcsope.frontend import LogicalIR, QuantumCircuit
@@ -311,6 +312,31 @@ def ideal_settings(rd: RealizedDevice, groups: Iterable[str], env_batches: int =
     )
 
 
+#: 在 T3 與 FBQC 路線上不計算的群組的原因：邏輯錯誤模型由含 fusion 失敗的 syndrome 抽樣推導 / why these
+#: groups are not computed at T3 and on the FBQC route: the logical error model comes from syndrome
+#: samples that include fusion failure
+_NO_T3_FUSION = (
+    "T3 的邏輯錯誤模型沒有 fusion 不失敗的反事實 / the T3 logical error model has no counterfactual "
+    "without fusion failure"
+)
+_NO_OCCUPATION_CAP = (
+    "SPDC 的光子數上限只適用於 T0 / the SPDC occupation cap that idealizes this group exists at T0 only"
+)
+
+
+def _excluded_on_route(backend: VirtualBackend, program: Any, groups: Sequence[str]) -> dict[str, str]:
+    """``program`` 的路線上不計算的群組與原因 / groups not computed on the program's route, and why."""
+    rd = backend.realized
+    fusions = isinstance(program, MBQCProgram) and bool(program.network.fusions)
+    out = excluded_groups(rd, groups, fusions=fusions)
+    logical = isinstance(program, LogicalProgram | LogicalIR)
+    if logical:
+        out.update({g: _NO_T3_FUSION for g in groups if g in INTRINSIC_GROUPS})
+    if "source_multiphoton" in groups and _has_spdc(rd) and (logical or isinstance(program, MBQCProgram)):
+        out["source_multiphoton"] = _NO_OCCUPATION_CAP
+    return out
+
+
 #: ``NoiseBudget.show()`` 開啟儀表板的函式（儀表板層匯入時登錄，因為 analysis 在 dashboard 之下）/
 #: the function ``NoiseBudget.show()`` uses to open the dashboard (registered by the dashboard layer,
 #: which sits above analysis)
@@ -486,6 +512,16 @@ def _diff(a: Estimate, b: Estimate) -> Estimate:
     return Estimate(v, v - 1.96 * se, v + 1.96 * se, se, min(a.n, b.n), a.method)
 
 
+def check_step(step: float) -> None:
+    """靈敏度的 ln 步長必須在 (0, 1) 內 / the ln step of a sensitivity must be in (0, 1).
+
+    Raises:
+        ValueError: 步長不在範圍內 / the step is out of range.
+    """
+    if not (math.isfinite(step) and 0.0 < step < 1.0):
+        raise ValueError(f"step 必須在 (0, 1) 內 / step must be in (0, 1), got {step!r}")
+
+
 def derivative(plus: Estimate, minus: Estimate, span: float, kind: str) -> Estimate:
     v = (plus.value - minus.value) / span
     se = math.hypot(plus.std_error, minus.std_error) / span
@@ -550,7 +586,11 @@ def noise_budget(
             probability metrics with :func:`probability_metric`.
         method: ``ablation``：Δ_g = metric(g 理想) − metric(完整)；``inclusion``：Δ_g =
             metric(全理想) − metric(只開 g)；``sensitivity``：∂metric/∂ln(param) 的中央差分。
-        shots: None 時使用精確機率 / None uses exact probabilities.
+        shots: None 時使用精確機率，只適用於 T0 的程式 / None uses exact probabilities, which exist for
+            T0 programs only.
+        groups: 要列出的群組；預設為裝置上所有群組。``ideal`` 與 ``inclusion`` 的基準不受它影響，永遠是
+            所有適用群組都理想 / the groups to list (default: all of the device). ``ideal`` and the
+            ``inclusion`` baseline do not depend on it: they idealize every applicable group.
         what_if: 名稱 → overrides 的情境 / named override scenarios.
         params: ``sensitivity`` 的參數（``型別.參數``）；預設為群組內裝置上非零的參數 / parameters
             for ``sensitivity`` (``type.param``); defaults to the non-zero ones of the groups.
@@ -558,11 +598,11 @@ def noise_budget(
 
     Raises:
         ValueError: 未知方法或群組 / unknown method or group.
+        BackendError: BACK-E003，``shots=None`` 用在 FBQC 或 T3 / ``shots=None`` on the FBQC route or T3.
     """
     if method not in METHODS:
         raise ValueError(f"unknown method {method!r} ({' | '.join(METHODS)})")
-    if not (math.isfinite(step) and 0.0 < step < 1.0):
-        raise ValueError(f"step must be in (0, 1), got {step!r}")
+    check_step(step)
     rd = backend.realized
     asked = tuple(groups) if groups is not None else device_groups(rd)
     # 先編譯一次：路線決定 fusion_failure 是否適用（FBQC 路線以 ideal_fusion 反事實計算；T0／postselected
@@ -570,12 +610,16 @@ def noise_budget(
     # (the FBQC route uses the ideal_fusion counterfactual; T0 / post-selected routes have no fusions)
     if isinstance(circuit, QuantumCircuit | LogicalIR):
         circuit = backend.compile(circuit)
-    fusions = isinstance(circuit, MBQCProgram) and bool(circuit.network.fusions)
-    excluded = excluded_groups(rd, asked, fusions=fusions)
+    excluded = _excluded_on_route(backend, circuit, asked)
     gs = tuple(g for g in asked if g not in excluded)
+    # ideal 與 inclusion 的基準永遠把所有群組設為理想，``groups`` 只限制要列出的貢獻（與
+    # fbqc_noise_budget 相同）/ ``ideal`` and the inclusion baseline always idealize every group;
+    # ``groups`` only limits which contributions are listed (as in fbqc_noise_budget)
+    skip = _excluded_on_route(backend, circuit, device_groups(rd))
+    every = tuple(g for g in device_groups(rd) if g not in skip)
     eb = backend.env_batches
     full = _evaluate(backend, circuit, metric, ExecutionSettings(env_batches=eb), shots, seed)
-    ideal = _evaluate(backend, circuit, metric, ideal_settings(rd, gs, eb), shots, seed)
+    ideal = _evaluate(backend, circuit, metric, ideal_settings(rd, every, eb), shots, seed)
     contrib: dict[str, Estimate] = {}
     if method == "sensitivity":
         ps = tuple(params) if params is not None else sensitivity_parameters(rd, gs)
@@ -587,7 +631,12 @@ def noise_budget(
                 contrib[g] = _diff(e, full)
             else:
                 e = _evaluate(
-                    backend, circuit, metric, ideal_settings(rd, [h for h in gs if h != g], eb), shots, seed
+                    backend,
+                    circuit,
+                    metric,
+                    ideal_settings(rd, [h for h in every if h != g], eb),
+                    shots,
+                    seed,
                 )
                 contrib[g] = _diff(ideal, e)
     wi = {

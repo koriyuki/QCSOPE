@@ -6,6 +6,9 @@ probability p(x; θ)::
 
     r_i = (k_i − N_i p_i) / √(N_i p_i (1 − p_i))          （Pearson 殘差 / residuals）
     Cov(θ) = (Jᵀ J)⁻¹ · max(1, χ²/ν)                       （J 以固定權重的中央差分求得）
+    J 的各欄正規化後，最大與最小奇異值之比超過 ``MAX_CONDITION`` 時參數不可辨識 → CAL-E001
+    CAL-E001 (unidentifiable) when the singular values of J with normalised columns span more than
+    ``MAX_CONDITION``
 
 χ²/ν > 1 時（例如實驗室的環境雜訊在點之間造成額外散佈）以 χ²/ν 放大協方差，使報告的不確定度
 仍然誠實。When χ²/ν > 1 (e.g. lab environment noise scattering the points) the covariance is scaled by
@@ -23,12 +26,24 @@ from scipy.optimize import least_squares
 
 from qcsope.errors import QCSOPEError
 
-__all__ = ["POOL_MIN_EXPECTED", "CountFit", "FitError", "fit_counts", "multinomial_fit", "pooled_pearson"]
+__all__ = [
+    "MAX_CONDITION",
+    "POOL_MIN_EXPECTED",
+    "CountFit",
+    "FitError",
+    "fit_counts",
+    "multinomial_fit",
+    "pooled_pearson",
+]
 
 Model = Callable[[NDArray[np.float64]], NDArray[np.float64]]
 _P_FLOOR = 1e-12
 # Cochran：期望計數低於 5 的格子合併後才計入 χ² / cells expected below 5 are pooled before the χ² test
 POOL_MIN_EXPECTED = 5.0
+#: 正規化後 Jacobian 的條件數上限：再大時最弱的參數組合只剩差分的捨入誤差，算出的 σ 沒有意義 / largest
+#: condition number of the normalised Jacobian; beyond it the weakest parameter combination is only the
+#: round-off of the finite differences and its σ means nothing
+MAX_CONDITION = 1e5
 
 
 class FitError(QCSOPEError):
@@ -96,15 +111,25 @@ def _finish(
     dof: int,
 ) -> CountFit:
     jac = _jacobian(expected, x, w, 1e-6)
-    info = jac.T @ jac
-    try:
-        cov = np.linalg.inv(info)
-    except np.linalg.LinAlgError as exc:
+    norm = np.linalg.norm(jac, axis=0)
+    cond, vt, sv = np.inf, np.eye(x.size), np.ones(x.size)
+    if jac.shape[0] >= x.size and np.all(np.isfinite(norm)) and np.all(norm > 0.0):
+        _, sv, vt = np.linalg.svd(jac / norm, full_matrices=False)
+        cond = float(sv[0] / sv[-1]) if sv[-1] > 0.0 else np.inf
+    if not cond <= MAX_CONDITION:
+        weak = [nm for nm, v in zip(names, norm, strict=True) if not v > 0.0] or [
+            nm for nm, v in zip(names, vt[-1], strict=True) if abs(v) > 0.1
+        ]
         raise FitError(
             "CAL-E001",
-            "擬合的 Fisher 矩陣奇異（參數不可辨識）",
-            "singular Fisher matrix (unidentifiable parameters)",
-        ) from exc
+            f"資料無法決定參數 {', '.join(weak)}（Fisher 矩陣奇異，條件數 {cond:.1e}）",
+            f"the data do not determine {', '.join(weak)} (singular Fisher matrix, condition number {cond:.1e})",
+            hint_zh="增加掃描點或 shots，或擴大掃描範圍",
+            hint_en="use more scan points or shots, or a wider scan",
+        )
+    # (JᵀJ)⁻¹ = D⁻¹ V S⁻² Vᵀ D⁻¹，對角線必為正 / positive on the diagonal by construction
+    half = (vt.T / sv) / norm[:, None]
+    cov = half @ half.T
     scale = max(1.0, chi2 / dof) if dof > 0 else 1.0
     return CountFit(tuple(names), x, cov * scale, float(chi2), int(dof))
 

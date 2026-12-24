@@ -102,6 +102,8 @@ class Effect:
         targets: 可作用的元件型別與參數 / component types and parameters.
         description_zh / description_en: 對應的物理參數 / the physical parameter affected.
         environment_key: 環境效果的鍵（作用在 ``"environment"``）/ key of an environment effect.
+        limits: 效果值的範圍（含端點）；元件參數自己的範圍由 QHDL schema 檢查 / inclusive range of the
+            effect value; the component parameter's own range is checked against the QHDL schema.
     """
 
     name: str
@@ -110,6 +112,7 @@ class Effect:
     description_zh: str
     description_en: str
     environment_key: str | None = None
+    limits: tuple[float, float] = (-math.inf, math.inf)
 
     def target_for(self, component_type: str, fidelity: str | None = None) -> Target | None:
         """型別（與精度層級）對應的目標 / the target for a type (and fidelity level)."""
@@ -120,6 +123,27 @@ class Effect:
                 if t.component_type == component_type and (fidelity is None or t.applies_at(fidelity))
             ),
             None,
+        )
+
+    def check(self, cid: str, x: float) -> None:
+        """效果值本身的物理範圍（``limits``；不得為 NaN 或無限大，∞ dB 的理想消光除外）/ the physical range of
+        the effect value itself (``limits``; never NaN, nor infinite except ∞ dB, perfect extinction).
+
+        Raises:
+            ExperimentError: EXP-E003，值不合物理 / unphysical value.
+        """
+        lo, hi = self.limits
+        if lo <= x <= hi and (math.isfinite(x) or self.dimension == "decibel"):
+            return
+        zh, en = (
+            ("是有限值", "finite") if math.isinf(lo) else (f"是 ≥ {lo:g} 的有限值", f"finite and ≥ {lo:g}")
+        )
+        if math.isfinite(hi):
+            zh, en = f"在 [{lo:g}, {hi:g}] 內", f"in [{lo:g}, {hi:g}]"
+        raise ExperimentError(
+            "EXP-E003",
+            f"{cid} 的 {self.name} 必須{zh}（得到 {x:g}）",
+            f"{self.name} of {cid} must be {en} (got {x:g})",
         )
 
     # -- effect space ↔ parameter space --------------------------------------------------------------
@@ -182,8 +206,6 @@ class Effect:
         if t.encoding == "time_to_length":
             return _length_for_delay(rd, base, cid, t.param, x)
         if t.encoding == "g2_to_reexcitation":
-            if x < 0.0:
-                raise ExperimentError("EXP-E003", "g2 不得為負", "g2 must be non-negative")
             return x / _pulse_over_lifetime(rd, cid)
         if t.encoding == "g2_to_pulse_width":
             return _pulse_width_for_g2(rd, cid, x)
@@ -352,8 +374,16 @@ def _chip_temperature(rd: RealizedDevice) -> float:
     return float(EnvironmentModel.from_device(rd).nominal().scalar("chip_temperature", 293.15))
 
 
-def _e(name: str, dim: str, zh: str, en: str, *targets: Target, env: str | None = None) -> Effect:
-    return Effect(name, dim, tuple(targets), zh, en, env)
+def _e(
+    name: str,
+    dim: str,
+    zh: str,
+    en: str,
+    *targets: Target,
+    env: str | None = None,
+    limits: tuple[float, float] = (-math.inf, math.inf),
+) -> Effect:
+    return Effect(name, dim, tuple(targets), zh, en, env, limits)
 
 
 _DET = ("snspd", "spad")
@@ -424,6 +454,7 @@ EFFECTS: Mapping[str, Effect] = {
                 "qd_single_photon_source", "reexcitation_coefficient", "g2_to_reexcitation", levels=("L1",)
             ),
             Target("qd_single_photon_source", "excitation.pulse_fwhm", "g2_to_pulse_width", levels=("L2",)),
+            limits=(0.0, 1.0),  # 模型把 g2 截在 1：更大的值會靜默無效 / the model caps g2 at 1
         ),
         _e(
             "source_dephasing",
@@ -516,6 +547,7 @@ EFFECTS: Mapping[str, Effect] = {
             "環境振動 rms 光程位移",
             "environment vibration rms path displacement",
             env="vibration_amplitude",
+            limits=(0.0, math.inf),
         ),
     )
 }

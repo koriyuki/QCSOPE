@@ -89,6 +89,15 @@ class DecoderLatencyModel:
         return self.cycles(growth_steps, clusters, work) / self.f_clk_hz
 
     def scaled_clock(self, factor: float) -> DecoderLatencyModel:
+        """時脈乘上 ``factor`` 的模型 / the model with its clock multiplied by ``factor``.
+
+        Raises:
+            ValueError: ``factor`` 不是正的有限值 / ``factor`` is not positive and finite.
+        """
+        if not 0.0 < factor < math.inf:
+            raise ValueError(
+                f"時脈倍率必須為正 / the clock factor must be positive and finite, got {factor!r}"
+            )
         return replace(self, f_clk_hz=self.f_clk_hz * factor)
 
     def on_hardware(self, hardware: DecoderLatencyModel) -> DecoderLatencyModel:

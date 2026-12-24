@@ -1,9 +1,13 @@
-"""超導 PIR 方言 ``qcsope.pir.superconducting/0.1``（spec §5.5 ``qcsope.pir_dialects``）。
+"""超導 PIR 方言 ``qcsope.pir.superconducting/0.2``（spec §5.5 ``qcsope.pir_dialects``）。
 
-The superconducting PIR dialect ``qcsope.pir.superconducting/0.1``.
+The superconducting PIR dialect ``qcsope.pir.superconducting/0.2``.
 
-指令（時間為絕對秒；脈衝在各 qubit 閒置頻率的旋轉框架中描述）/ instructions (absolute seconds;
-pulses described in each qubit's idle-frequency frame):
+``frame_frequencies_hz`` 是每個 qubit 控制線的參考頻率（編譯器假設的閒置頻率）；脈衝在以它旋轉的框架中
+描述，所以實際頻率不同的 qubit 會看到失諧的驅動。``frame_frequencies_hz`` holds the reference frequency of
+each qubit's control line (the idle frequency the compiler assumed). Pulses are described in the frame
+rotating at it, so a qubit whose actual frequency differs sees a detuned drive.
+
+指令（時間為絕對秒）/ instructions (absolute seconds):
 
 * ``drag_pulse``：高斯 DRAG 微波脈衝（峰值 Rabi 頻率、相位、σ、DRAG 係數、失諧）。
 * ``flux_pulse``：磁通平台（目標 Φ/Φ0、餘弦上升時間）。
@@ -32,15 +36,24 @@ def _op(name: str, required: list[str], props: dict[str, Any]) -> dict[str, Any]
 
 SCHEMA: dict[str, Any] = {
     "$schema": "https://json-schema.org/draft/2020-12/schema",
-    "$id": "https://qcsope.dev/schema/pir-superconducting-0.1.json",
-    "title": "QCSOPE Physical IR — superconducting dialect 0.1",
+    "$id": "https://qcsope.dev/schema/pir-superconducting-0.2.json",
+    "title": "QCSOPE Physical IR — superconducting dialect 0.2",
     "type": "object",
     "additionalProperties": False,
-    "required": ["schema", "dialect", "device_hash", "instructions", "readout", "metadata"],
+    "required": [
+        "schema",
+        "dialect",
+        "device_hash",
+        "frame_frequencies_hz",
+        "instructions",
+        "readout",
+        "metadata",
+    ],
     "properties": {
-        "schema": {"const": "qcsope.pir.superconducting/0.1"},
+        "schema": {"const": "qcsope.pir.superconducting/0.2"},
         "dialect": {"const": "superconducting"},
         "device_hash": {"type": "string", "pattern": "^sha256:[0-9a-f]{64}$"},
+        "frame_frequencies_hz": {"type": "object", "additionalProperties": _POS},
         "instructions": {
             "type": "array",
             "items": {

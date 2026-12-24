@@ -34,6 +34,7 @@ from qcsope.analysis.noise_budget import (
     INTRINSIC_GROUPS,
     METHODS,
     NoiseBudget,
+    check_step,
     derivative,
     excluded_groups,
     group_overrides,
@@ -293,9 +294,14 @@ def fbqc_noise_budget(
     no component parameter: it is computed as a counterfactual (fusion weight = probability of "not
     erased", ``ideal_fusion``), so it mainly changes the accepted fraction; P(success | accepted) does
     not depend on heralded failures.
+
+    Raises:
+        ValueError: 未知方法或群組，或 ``step`` 不在 (0, 1) 內 / unknown method or group, or ``step`` outside
+            (0, 1).
     """
     if method not in METHODS:
         raise ValueError(f"unknown method {method!r} ({' | '.join(METHODS)})")
+    check_step(step)
     ir = _ir(circuit)
     keys = _success_keys(ideal_distribution(ir), success_keys)
     prog = program if program is not None else compile_mbqc(ir, backend.model, options)

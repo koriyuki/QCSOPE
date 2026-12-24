@@ -251,26 +251,30 @@ class FeedForwardTiming:
         )
 
 
-def _timing(rd: RealizedDevice, cid: str) -> ClassicalTiming:
+#: 元件 → 參數 → SI 值 / component → parameter → SI value
+_Overrides = Mapping[str, Mapping[str, float]]
+
+
+def _timing(rd: RealizedDevice, cid: str, overrides: _Overrides | None = None) -> ClassicalTiming:
     from qcsope.physics.models import build_component  # 避免循環匯入 / avoid an import cycle
 
-    act = build_component(rd, cid).derive_dynamics(_params(rd, cid), EnvironmentSample(), 0.0)
+    act = build_component(rd, cid).derive_dynamics(_params(rd, cid, overrides), EnvironmentSample(), 0.0)
     assert isinstance(act, ClassicalTiming)
     return act
 
 
-def _params(rd: RealizedDevice, cid: str) -> ParamMap:
+def _params(rd: RealizedDevice, cid: str, overrides: _Overrides | None = None) -> ParamMap:
     from qcsope.physics.models import component_params
 
-    return component_params(rd, cid)
+    return component_params(rd, cid, overrides=overrides)
 
 
-def _readout(rd: RealizedDevice) -> tuple[float, str]:
+def _readout(rd: RealizedDevice, overrides: _Overrides | None = None) -> tuple[float, str]:
     """探測器讀出放大延遲：取所有探測器 ``readout_latency`` 的最大值 / the slowest detector readout."""
     best: tuple[float, str] | None = None
     for cid, comp in rd.device.components.items():
         if comp.type in ("snspd", "spad"):
-            p = _params(rd, cid)
+            p = _params(rd, cid, overrides)
             if comp.fidelity == "L0" or "readout_latency" in p:
                 # L0 理想探測器讀出瞬時 / an L0 (ideal) detector reads out instantaneously
                 v = 0.0 if comp.fidelity == "L0" else float(p["readout_latency"].value_si)
@@ -279,7 +283,9 @@ def _readout(rd: RealizedDevice) -> tuple[float, str]:
     return best if best is not None else (DEFAULT_CHAIN_S["readout"], "spec_default")
 
 
-def device_feedforward(rd: RealizedDevice, route: str | None = None) -> FeedForwardTiming:
+def device_feedforward(
+    rd: RealizedDevice, route: str | None = None, overrides: _Overrides | None = None
+) -> FeedForwardTiming:
     """由 QHDL 讀出 feed-forward 鏈：探測器讀出 → 時間標記器 → 控制器 → DAC → EO（§5.4）。
     Read the feed-forward chain from the QHDL: readout → tagger → controller → DAC → EO.
 
@@ -291,13 +297,14 @@ def device_feedforward(rd: RealizedDevice, route: str | None = None) -> FeedForw
 
     Args:
         route: QHDL ``feedforward`` 的路線名；None 時取 ``fpga``，否則第一條 / route name.
+        overrides: 元件 → 參數 → SI 值的覆寫 / per-component parameter overrides.
     """
     raw = rd.device.raw.get("fbqc")
     routes: Mapping[str, Mapping[str, str]] = (
         (raw.get("feedforward") or {}) if isinstance(raw, Mapping) else {}
     )
     src: dict[str, str] = {}
-    readout, src["readout"] = _readout(rd)
+    readout, src["readout"] = _readout(rd, overrides)
     tagger_s, ctrl_s, dac_s = DEFAULT_CHAIN_S["tagger"], 0.0, DEFAULT_CHAIN_S["dac"]
     src.update({"tagger": "spec_default", "controller": "none", "dac": "spec_default"})
     dec_fixed, dec_clk, algo = 0.0, 250e6, "union_find"
@@ -305,9 +312,9 @@ def device_feedforward(rd: RealizedDevice, route: str | None = None) -> FeedForw
     name = route if route is not None else ("fpga" if "fpga" in routes else next(iter(routes), ""))
     if name and name in routes:
         tagger, ctrl = str(routes[name]["tagger"]), str(routes[name]["controller"])
-        tt = _timing(rd, tagger)
+        tt = _timing(rd, tagger, overrides)
         tagger_s, src["tagger"] = tt.latency_s, tagger
-        ct = _timing(rd, ctrl)
+        ct = _timing(rd, ctrl, overrides)
         dec_clk = ct.clock_hz
         if rd.device.components[ctrl].type == "realtime_decoder":
             # 主機／專用解碼器路線：解碼器即控制器 / host or dedicated decoder route
@@ -317,7 +324,7 @@ def device_feedforward(rd: RealizedDevice, route: str | None = None) -> FeedForw
         else:
             ctrl_s, dac_s = ct.latency_s, ct.dac_s
             src["controller"] = ctrl
-            dac_given = "dac_latency" in _params(rd, ctrl)
+            dac_given = "dac_latency" in _params(rd, ctrl, overrides)
             src["dac"] = ctrl if dac_given else "spec_default"
             dec_fixed = ct.latency_s
             src["decoder"] = ctrl
@@ -327,7 +334,7 @@ def device_feedforward(rd: RealizedDevice, route: str | None = None) -> FeedForw
     for cid, comp in sorted(rd.device.components.items()):
         if comp.type not in _EO_TIME:
             continue
-        given = _params(rd, cid).get(_EO_TIME[comp.type])
+        given = _params(rd, cid, overrides).get(_EO_TIME[comp.type])
         if comp.fidelity == "L0":
             t, origin = 0.0, cid
         elif given is not None:

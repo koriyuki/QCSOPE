@@ -34,7 +34,8 @@ from qcsope.compiler.provenance import lattice_trace
 from qcsope.engines.t1 import ExecutablePattern, FuseStep, PrepStep, T1Engine
 from qcsope.engines.t1.engine import KrausInstrument
 from qcsope.hardware import RealizedDevice
-from qcsope.physics.electronics import device_feedforward
+from qcsope.physics.electronics import FeedForwardTiming, device_feedforward
+from qcsope.physics.models import override_error, override_value_error
 from qcsope.provenance.trace import ApproximationStep, ProvenanceTrace
 from qcsope.qec.decoders import Decoder, UnionFindDecoder, decode_batch
 from qcsope.qec.errors import (
@@ -92,7 +93,8 @@ class DeviceQECModel:
         prep_pauli: GHZ-3 每個 qubit 的 (p_x, p_y, p_z) / per-qubit preparation Pauli rates.
         false_herald_fraction: 假預告比例（視為光子遺失）/ false heralds (treated as photon loss).
         eta_upstream: 來源之後、延遲線之前的透射（開關樹）/ transmission after the source, before delays.
-        alpha_db_per_m: 光纖延遲線的損耗（由兩條延遲線的透射反推）/ fiber loss from two delay lines.
+        alpha_db_per_m: 光纖延遲線的損耗（由最短延遲線的透射與長度得到）/ fiber loss from the
+            transmission and length of the shortest delay line.
         group_index: 光纖群折射率 / fiber group index.
         layer_period_s: 一層 fusion 的時間（1/f_rep）/ one fusion layer per pump period.
         latency: 解碼器時序模型 / decoder timing model.
@@ -151,6 +153,20 @@ def _opt(rd: RealizedDevice, path: str, default: float = 0.0) -> float:
         return default
 
 
+def _decoder_latency(ff: FeedForwardTiming, algorithm: str) -> DecoderLatencyModel:
+    c0, c1, c2 = (
+        dflt if math.isnan(v) else v for v, dflt in zip(ff.decoder_cycles, (1.0, 1.0, 0.25), strict=True)
+    )
+    return DecoderLatencyModel(
+        t_fixed_s=ff.decoder_fixed_s,
+        f_clk_hz=ff.decoder_clock_hz,
+        c0=c0,
+        c1=c1,
+        c2=c2,
+        algorithm=algorithm,
+    )
+
+
 def device_qec_model(
     rd: RealizedDevice,
     *,
@@ -184,12 +200,12 @@ def device_qec_model(
     eta_sw = float(mi.switch_transmission()) ** stages
     lines = sorted(mi.inv.delay_lines, key=lambda d: d.length_m)
     n_g = lines[0].group_index if lines else 1.468
+    # 緩衝與 ModuleInstruments.buffer_transmission 一樣用最短的延遲線 / buffering uses the shortest delay
+    # line, as ModuleInstruments.buffer_transmission does
     alpha = 0.0
-    if len(lines) >= 2:
-        t1, t2 = mi.delay_transmission(lines[0].component), mi.delay_transmission(lines[-1].component)
-        dl = lines[-1].length_m - lines[0].length_m
-        if t1 > 0 and t2 > 0 and dl > 0:
-            alpha = max(0.0, 10.0 * math.log10(t1 / t2) / dl)
+    if lines and lines[0].length_m > 0:
+        t = max(mi.delay_transmission(lines[0].component), 1e-300)
+        alpha = max(0.0, -10.0 * math.log10(t) / lines[0].length_m)
     f_rep = _opt(rd, "timing.f_rep", 0.0)
     raw_timing = rd.device.raw.get("timing") or {}
     if not f_rep and isinstance(raw_timing, Mapping) and "f_rep" in raw_timing:
@@ -199,18 +215,8 @@ def device_qec_model(
     period = 1.0 / f_rep if f_rep else 12.5e-9
     # feed-forward 鏈與解碼器時序全部由 QHDL 元件讀取（§5.4、§7.15；EDR DEF-PHYS-001）/ the whole
     # chain and the decoder timing come from the QHDL components
-    ff = device_feedforward(rd, feedforward_route)
-    c0, c1, c2 = (
-        dflt if math.isnan(v) else v for v, dflt in zip(ff.decoder_cycles, (1.0, 1.0, 0.25), strict=True)
-    )
-    latency = DecoderLatencyModel(
-        t_fixed_s=ff.decoder_fixed_s,
-        f_clk_hz=ff.decoder_clock_hz,
-        c0=c0,
-        c1=c1,
-        c2=c2,
-        algorithm=decoder_algorithm,
-    )
+    ff = device_feedforward(rd, feedforward_route, mi.overrides)
+    latency = _decoder_latency(ff, decoder_algorithm)
     chain = FeedForwardChain(
         t_detector_readout_s=ff.readout_s,
         t_tagger_s=ff.tagger_s,
@@ -602,6 +608,16 @@ class _Decoded:
 _SHOT_BATCH = 20_000
 
 
+def check_shots(shots: int) -> None:
+    """shot 數必須是正整數 / the number of shots must be a positive integer.
+
+    Raises:
+        ValueError: ``shots`` < 1 / ``shots`` < 1.
+    """
+    if shots < 1:
+        raise ValueError(f"shots 必須是正整數 / shots must be a positive integer, got {shots!r}")
+
+
 def _decode_both(
     lattice: FBQCLattice,
     lem: LatticeErrorModel,
@@ -611,6 +627,7 @@ def _decode_both(
     use_weights: bool,
     cut: Sequence[int],
 ) -> _Decoded:
+    check_shots(shots)
     wp, wd = (m.weights() for m in lem.edge_models()) if use_weights else (None, None)
     lps, lds, sp, sd = [], [], [], []
     wall = 0.0
@@ -945,14 +962,22 @@ def memory_experiment(
         decoder: 預設 :class:`UnionFindDecoder` / defaults to union-find.
         sweep: ``{"元件.參數": [SI 值, …]}`` 或 ``{"decoder.f_clk_scale": [...]}``；給定時對每個值以
             ``sweep_distances`` 兩個碼距執行並估計閾值交點 / per-value runs at two distances and the
-            threshold crossing.
+            threshold crossing. 掃描解碼器或 feed-forward 鏈的元件參數時，延遲跟著改變 / sweeping a
+            parameter of the decoder or the feed-forward chain changes the latency.
         resource: ``ring6``、``ring6_encoded22``（預設，見 spec §14.1）或 ``rhg``.
         correlated: False = 宣告的 i.i.d. 對照模型（§7.16 (c)）/ declared i.i.d. comparison model.
         model: 預先計算的 :class:`DeviceQECModel`（掃描時重用）/ precomputed device model.
         latency: 取代裝置的解碼器時序模型 / replaces the device's decoder timing model.
+
+    Raises:
+        ValueError: ``shots`` < 1，或 ``sweep`` 的元件、參數或數值不正確、對實驗沒有作用 / ``shots`` < 1, or a
+            component, parameter or value of ``sweep`` is wrong or has no effect on the experiment.
     """
+    check_shots(shots)
     dec = decoder if decoder is not None else UnionFindDecoder()
     rng = make_generator(int(seed))
+    for name, values in (sweep or {}).items():
+        _check_sweep(device, name, values)
     mdl = model if model is not None else device_qec_model(device, fusion_kind=fusion_kind)
     if latency is not None:
         mdl = mdl.with_latency(latency)
@@ -1036,6 +1061,36 @@ def memory_experiment(
     )
 
 
+#: 只透過 feed-forward 鏈影響記憶實驗的元件型別 / types that act on the experiment only through the chain
+_CHAIN_TYPES = ("time_tagger", "fpga_controller", "realtime_decoder")
+
+
+def _check_sweep(device: RealizedDevice, name: str, values: Sequence[float]) -> None:
+    """掃描的參數必須存在、數值合乎物理，且對實驗有作用 / a swept parameter must exist, take physical
+    values and act on the experiment."""
+    vals = [float(v) for v in values]
+    if not vals:
+        raise ValueError(f"sweep[{name!r}] 沒有數值 / has no values")
+    if name == "decoder.f_clk_scale":
+        bad = [v for v in vals if not (math.isfinite(v) and v > 0.0)]
+        why = f"{bad} (must be > 0)" if bad else None
+    else:
+        cid, _, param = name.partition(".")
+        why = override_error(device, cid, [param])
+        if why is None:
+            why = "; ".join(filter(None, (override_value_error(device, cid, {param: v}) for v in vals)))
+        if not why and device.device.components[cid].type in _CHAIN_TYPES:
+            ff = device_feedforward(device)
+            if cid not in ff.sources.values():
+                used = sorted({s for s in ff.sources.values() if s in device.device.components})
+                why = (
+                    f"{cid} 不在模擬的 feed-forward 路線 {ff.route!r} 上 / is not on the simulated "
+                    f"feed-forward route {ff.route!r} (used: {', '.join(used)})"
+                )
+    if why:
+        raise ValueError(f"sweep[{name!r}]: {why}")
+
+
 def _sweep_point(
     device: RealizedDevice,
     name: str,
@@ -1055,10 +1110,16 @@ def _sweep_point(
         mdl = base.with_latency(base.latency.scaled_clock(value))
     else:
         comp, _, param = name.partition(".")
-        mdl = replace(
-            device_qec_model(device, fusion_kind=fusion_kind, overrides={comp: {param: value}}),
-            latency=base.latency,
-        )
+        mdl = device_qec_model(device, fusion_kind=fusion_kind, overrides={comp: {param: value}})
+        nominal = _decoder_latency(device_feedforward(device), base.latency.algorithm)
+        if mdl.latency.for_algorithm(base.latency.algorithm) == nominal:
+            mdl = mdl.with_latency(base.latency)  # 掃描不影響解碼器：沿用給定的時序 / keep the given timing
+        elif base.latency != nominal:
+            raise ValueError(
+                f"{name} 改變解碼器時序，但呼叫者已指定另一個時序模型；請改掃 decoder.f_clk_scale，或不給 "
+                f"latency / {name} changes the decoder timing, but the caller gave another timing model; "
+                "sweep decoder.f_clk_scale instead, or do not give a latency"
+            )
     pls: dict[int, Estimate] = {}
     pe = pf = 0.0
     for dd in distances:
@@ -1070,6 +1131,13 @@ def _sweep_point(
 
 
 # ------------------------------------------------------------------------------ thresholds
+#: 交點兩側各需有一點的差異達到這個顯著性（σ）。只差一次失敗（0 對 1）是 1/√2 σ，不算證據；其餘的統計
+#: 不確定度由 bootstrap 回報 / each side of a crossing needs a point with a difference of this many σ. A
+#: difference of a single failure (0 vs 1) is 1/√2 σ and no evidence; beyond that the bootstrap reports the
+#: statistical uncertainty
+_CROSSING_SIGMAS = 0.75
+
+
 def crossing_threshold(
     x: NDArray[np.float64],
     p_small: NDArray[np.float64],
@@ -1082,34 +1150,48 @@ def crossing_threshold(
 ) -> Estimate | None:
     """兩個碼距的 p_L 曲線交點（線性內插 p_large − p_small 的變號）；以參數 bootstrap 求不確定度。
     Crossing of two p_L curves (linear interpolation of the sign change of the difference), with a
-    parametric-bootstrap uncertainty. 回傳 None 表示掃描範圍內沒有交點 / None when no crossing."""
+    parametric-bootstrap uncertainty.
+
+    兩個估計相等的點（例如都是零失敗或都飽和）不帶資訊，不算交點。有多個變號時取兩側證據最強的一個；
+    兩側都要有差異達 ``_CROSSING_SIGMAS`` 的點，否則是統計起伏。
+    Points where both estimates are equal (both without failures, or both saturated) carry no
+    information and are no crossing. Of several sign changes the one with the strongest evidence on
+    both sides counts; each side needs a point that differs by ``_CROSSING_SIGMAS``, otherwise the
+    sign change is a statistical fluctuation.
+
+    回傳 None 表示掃描範圍內沒有交點 / None when the scan shows no crossing."""
     xs = np.asarray(x, dtype=float)
     order = np.argsort(xs)
     xs = xs[order]
     a, b = np.asarray(p_small, dtype=float)[order], np.asarray(p_large, dtype=float)[order]
 
-    def cross(pa: NDArray[np.float64], pb: NDArray[np.float64]) -> float:
-        diff = pb - pa
-        if diff[0] == 0:
-            return float(xs[0])
-        cand = [i for i in range(len(diff) - 1) if diff[i] * diff[i + 1] < 0 or diff[i + 1] == 0]
-        if not cand:
-            return math.nan
-        i = cand[0]
-        if diff[i + 1] == 0:
-            return float(xs[i + 1])
-        t = diff[i] / (diff[i] - diff[i + 1])
-        return float(xs[i] + t * (xs[i + 1] - xs[i]))
+    def cross(pa: NDArray[np.float64], pb: NDArray[np.float64]) -> tuple[float, float]:
+        """(交點, 較弱一側的顯著性) / (crossing, significance of its weaker side)."""
+        keep = pb != pa
+        xk, diff = xs[keep], (pb - pa)[keep]
+        sa = np.maximum(np.sqrt(np.clip(pa * (1.0 - pa), 0.0, None) / n_small), 1.0 / n_small)[keep]
+        sb = np.maximum(np.sqrt(np.clip(pb * (1.0 - pb), 0.0, None) / n_large), 1.0 / n_large)[keep]
+        z = diff / np.hypot(sa, sb)
+        best, where = 0.0, math.nan
+        for i in range(len(diff) - 1):
+            if diff[i] * diff[i + 1] >= 0:
+                continue
+            side = math.copysign(1.0, diff[i])
+            weaker = min(float(np.max(side * z[: i + 1])), float(np.max(-side * z[i + 1 :])))
+            if weaker > best:
+                t = diff[i] / (diff[i] - diff[i + 1])
+                best, where = weaker, float(xk[i] + t * (xk[i + 1] - xk[i]))
+        return where, best
 
-    v = cross(a, b)
-    if not np.isfinite(v):
+    v, evidence = cross(a, b)
+    if not np.isfinite(v) or evidence < _CROSSING_SIGMAS:
         return None
     g = rng if rng is not None else make_generator(12345)
     boots = []
     for _ in range(n_boot):
         ra = g.binomial(n_small, np.clip(a, 0, 1)) / n_small
         rb = g.binomial(n_large, np.clip(b, 0, 1)) / n_large
-        c = cross(ra, rb)
+        c, _ = cross(ra, rb)
         if np.isfinite(c):
             boots.append(c)
     if len(boots) < 10:
@@ -1134,6 +1216,7 @@ def erasure_only_threshold(
 
     ``graph_builder(size)`` 回傳 :class:`~qcsope.qec.graph.SyndromeGraph`；失敗 = 任一切面奇偶為 1。
     """
+    check_shots(shots)
     dec = decoder if decoder is not None else UnionFindDecoder()
     rng = make_generator(int(seed))
     curves: dict[int, list[Estimate]] = {}

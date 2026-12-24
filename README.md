@@ -176,7 +176,7 @@ bell = QuantumCircuit(2, 2, name="bell")
 bell.h(0); bell.cx(0, 1); bell.measure(0, 0); bell.measure(1, 1)
 sc = VirtualBackend("devices/superconducting/sc_minimal.qhdl.yaml", fabrication="known")
 ion = VirtualBackend("devices/trapped_ion/ion_minimal.qhdl.yaml", fabrication="known")
-prog = ion.compile(bell)                 # PIR 方言 qcsope.pir.trapped_ion/0.1：raman_pulse、ms_gate、detect
+prog = ion.compile(bell)                 # PIR 方言 qcsope.pir.trapped_ion/0.2：raman_pulse、ms_gate、detect
 print(ion.exact(prog))                   # Lindblad（自旋去相位、聲子加熱、Raman 散射）+ 泊松偵測
 print(run_plugin_suite("superconducting", "devices/superconducting/sc_minimal.qhdl.yaml").summary())
 ```
