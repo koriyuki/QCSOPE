@@ -146,6 +146,7 @@ def bell_qasm(tmp_path: Path) -> Path:
     return p
 
 
+@pytest.mark.slow  # 約 50 s / about 50 s
 def test_spec_api_001_run_fbqc_with_multiplexing(
     tmp_path: Path, bell_qasm: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
