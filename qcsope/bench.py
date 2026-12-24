@@ -29,12 +29,12 @@ from typing import Any, Literal
 import numpy as np
 
 from qcsope.jsontypes import as_list, as_str
+from qcsope.resources import data_dir
 from qcsope.rng import make_generator
 
 __all__ = ["WORKLOADS", "BenchResult", "Workload", "run_bench", "write_report"]
 
-ROOT = Path(__file__).resolve().parents[1]
-DEVICES = ROOT / "devices" / "photonic"
+DEVICES = data_dir("devices") / "photonic"
 Mode = Literal["quick", "full"]
 
 

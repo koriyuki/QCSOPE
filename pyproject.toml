@@ -88,12 +88,16 @@ Repository = "https://github.com/koriyuki/QCSOPE"
 [tool.hatch.build.targets.wheel]
 packages = ["qcsope"]
 
-# 儀表板前端的原始碼在 web/（spec §23.1），wheel 中放在套件內 / the dashboard front end lives in web/
+# 這些資料夾的原始碼在 repo 根目錄（spec §23.1），wheel 中放在套件內；devices/ 與 data/ 由 qcsope.resources
+# 尋找 / these folders live in the repository root and go inside the package in a wheel; qcsope.resources
+# finds devices/ and data/
 [tool.hatch.build.targets.wheel.force-include]
 "web" = "qcsope/dashboard/static"
+"devices" = "qcsope/_data/devices"
+"data/literature" = "qcsope/_data/data/literature"
 
 [tool.hatch.build.targets.sdist]
-include = ["qcsope", "web", "tests", "spec.md", "README.md", "LICENSE", "CHANGELOG.md", "CONTRIBUTING.md"]
+include = ["qcsope", "web", "/devices", "/data/literature", "tests", "spec.md", "README.md", "LICENSE", "CHANGELOG.md", "CONTRIBUTING.md"]
 
 # ---------------------------------------------------------------- pytest
 [tool.pytest.ini_options]

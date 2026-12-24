@@ -32,6 +32,7 @@ from qcsope.hardware.registry import BIBLIOGRAPHY
 from qcsope.hardware.registry.photonic import PHOTONIC_SPECS
 from qcsope.hardware.yamlio import safe_load
 from qcsope.physics.materials.sellmeier import MATERIALS_FILE
+from qcsope.resources import data_dir
 from qcsope.units import parse_quantity
 
 __all__ = [
@@ -45,8 +46,8 @@ __all__ = [
     "unverified_constants",
 ]
 
-DEFAULT_PRESET_DIR = Path(__file__).resolve().parents[2] / "devices" / "photonic" / "presets"
-LITERATURE_DIR = Path(__file__).resolve().parents[2] / "data" / "literature"
+DEFAULT_PRESET_DIR = data_dir("devices") / "photonic" / "presets"
+LITERATURE_DIR = data_dir("data") / "literature"
 
 
 @dataclass(frozen=True, slots=True)

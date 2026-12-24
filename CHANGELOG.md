@@ -5,6 +5,10 @@
 
 ## [Unreleased]
 
+### 命令列、儀表板與文件修正 · Command-line, dashboard and documentation fixes
+
+- **以 wheel 安裝（不是 editable）也能使用**：`devices/` 與 `data/literature/` 隨套件附上（wheel 中為 `qcsope/_data/`，以 `qcsope.resources.data_dir("devices")` 取得位置），CI 在 Windows 與 Linux 上實際建置、安裝並在 repo 之外執行 · **a wheel install (not editable) works**: `devices/` and `data/literature/` come with the package (`qcsope/_data/` in the wheel; `qcsope.resources.data_dir("devices")` gives the folder), and CI builds, installs and runs it outside the repository on Windows and Linux (UI-01)
+
 ### 真實硬體整合修正 · Real-hardware integration fixes
 
 - 儀器失敗之後：連線作廢並在下一個指令重新開啟；每個動過的控制量都會還原，一台儀器失敗不影響其他台；沒有還原的控制量逐一列在錯誤訊息（`NOT restored`，命令列也會印出）。還原時只寫回初始值。觸發失敗時停止時間標記器並恢復雷射輸出；閉環校正失敗時，基準電路設定的控制量也會寫回初始值。新增 `LabSession.touched`、`RealBackend.restore()` · after an instrument failure the connection is reopened by the next command, every touched control is restored even when one instrument keeps failing, and controls that could not be restored are named in the error (`NOT restored`, also on the command line). Recovery only writes the initial values. A failed trigger stops the time tagger and brings laser emission back; a failed closed loop also puts back the controls set by its benchmarks. New: `LabSession.touched`, `RealBackend.restore()` (INT-01, 02, 31, 34)

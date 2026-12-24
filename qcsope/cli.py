@@ -493,7 +493,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     p_dash.add_argument(
         "--devices",
         default=None,
-        help="QHDL 裝置目錄（預設 ./devices，否則為套件旁的 devices/）/ QHDL device directory",
+        help="QHDL 裝置目錄（預設 ./devices，否則用隨套件附上的）/ QHDL device directory (default ./devices, else "
+        "the devices that come with the package)",
     )
     p_dash.add_argument(
         "--demo", action="store_true", help="先產生示範 run（每頁都有內容）/ write demo runs first"

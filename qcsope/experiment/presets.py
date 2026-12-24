@@ -41,12 +41,13 @@ from qcsope.hardware.yamlio import safe_load
 from qcsope.jsontypes import JSONObject
 from qcsope.physics.env_model import EnvironmentModel
 from qcsope.physics.models import build_component, component_params
+from qcsope.resources import data_dir
 from qcsope.validation import circuit_unitary
 
 __all__ = ["PRESETS", "PresetResult", "device_path", "run_preset"]
 
 Trend = Literal["decreasing", "increasing"]
-_DEVICES = Path(__file__).resolve().parents[2] / "devices" / "photonic"
+_DEVICES = data_dir("devices") / "photonic"
 C_LIGHT = 299_792_458.0
 
 

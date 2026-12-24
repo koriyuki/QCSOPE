@@ -27,6 +27,7 @@ from qcsope.dashboard.devices import (
 from qcsope.dashboard.jobs import JobError, JobManager
 from qcsope.errors import HardwareError
 from qcsope.integration.datapack import activate, discover
+from qcsope.resources import data_dir
 
 __all__ = [
     "DEFAULT_DEVICES",
@@ -41,8 +42,8 @@ __all__ = [
 
 #: 伺服器只綁定本機 / the server binds to localhost only.
 HOST = "127.0.0.1"
-#: 原始碼樹中的裝置目錄（安裝版可用 ``devices=`` 指定）/ the source tree's device directory.
-DEFAULT_DEVICES = Path(__file__).resolve().parents[2] / "devices"
+#: 隨套件附上的裝置目錄（repo 或 wheel）/ the device directory that comes with the package.
+DEFAULT_DEVICES = data_dir("devices")
 
 #: 沒有資料時建議的指令 / commands suggested when there is no data
 HINTS = {
@@ -55,7 +56,7 @@ def resolve_devices(devices: str | Path | None) -> Path:
     """裝置目錄：明確指定者優先，其次是目前資料夾的 ``devices/``，最後是隨套件的 ``devices/``。
 
     The device directory: an explicit path wins, then ``./devices`` if it holds QHDL files, then the
-    ``devices/`` folder next to the installed package (an editable install of the repository).
+    ``devices/`` that comes with the package.
     """
     if devices is not None:
         return Path(devices).expanduser().resolve()

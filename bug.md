@@ -46,7 +46,7 @@
 | INT-04 | High | 匯出的 GDS 把不同波導疊在一起，LVS／DRC 卻說沒問題 | fixed |
 | INT-05 | High | 波導或加熱器被切斷、刪除、縮放時，LVS 回報 0 個問題 | fixed |
 | INT-06 | High | `calibrate --save-data` 寫進既有資料夾時，量完才失敗並丟掉全部資料 | fixed |
-| UI-01 | High | 用 wheel 安裝後什麼都跑不了（沒打包 `devices/`、`data/`） | open |
+| UI-01 | High | 用 wheel 安裝後什麼都跑不了（沒打包 `devices/`、`data/`） | fixed |
 | UI-02 | High | `runs/` 裡一個壞的 `manifest.json` 讓整個儀表板停擺 | open |
 | UI-03 | High | 切換資料包後，實驗旋鈕與預設實驗仍用第一個資料包 | open |
 | UI-04 | High | 照 docs/hardware.md 操作會建出錯的 twin（預設 preset 不一致） | open |

@@ -104,6 +104,67 @@ jobs:
           name: coverage-xml
           path: coverage.xml
 
+  # 安裝 wheel（由 sdist 建置，不是 editable）後在 repo 之外執行：檢查 devices/、data/ 與前端都有打包（UI-01）
+  # Install the wheel (built from the sdist, not editable) and work outside the repository: devices/, data/
+  # and the front end must be packaged (UI-01)
+  wheel:
+    name: wheel (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    defaults:
+      run:
+        shell: bash
+    env:
+      PYTHONIOENCODING: utf-8
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: pyproject.toml
+      - name: Build the sdist and the wheels
+        run: |
+          python -m pip install --upgrade pip build
+          python -m build --outdir dist .
+          python -m build --wheel --outdir dist plugins/qcsope-superconducting
+          python -m build --wheel --outdir dist plugins/qcsope-trapped-ion
+      - name: Install the wheels
+        run: pip install "$(ls dist/qcsope-*.whl)[dashboard]" dist/qcsope_*.whl
+      - name: Run circuits outside the repository
+        run: |
+          cd "$RUNNER_TEMP"
+          python -c "import qcsope; assert 'site-packages' in qcsope.__file__, qcsope.__file__"
+          python -c "from qcsope.calibration.literature import load_literature; assert load_literature()"
+          printf 'OPENQASM 3.0;\nqubit[2] q;\nbit[2] c;\nh q[0];\ncx q[0], q[1];\nc = measure q;\n' > bell.qasm
+          printf 'OPENQASM 3.0;\nqubit[1] q;\nbit[1] c;\nh q[0];\nc[0] = measure q[0];\n' > h.qasm
+          DEVICES=$(python -c "from qcsope.resources import data_dir; print(data_dir('devices').as_posix())")
+          qcsope run h.qasm --device "$DEVICES/photonic/p1_single_qubit.qhdl.yaml" --shots 200 --out runs/h
+          qcsope run bell.qasm --device "$DEVICES/trapped_ion/ion_minimal.qhdl.yaml" --shots 200 --out runs/ion
+          qcsope run bell.qasm --device "$DEVICES/superconducting/sc_minimal.qhdl.yaml" --shots 200 --out runs/sc
+      - name: Open the dashboard outside the repository
+        run: |
+          cd "$RUNNER_TEMP"
+          cat > wheel_dashboard.py <<'PY'
+          import json, threading, time, urllib.request
+          import uvicorn
+          from qcsope.dashboard.server import create_app
+
+          server = uvicorn.Server(uvicorn.Config(create_app("runs"), host="127.0.0.1", port=8765, log_level="warning"))
+          threading.Thread(target=server.run, daemon=True).start()
+          while not server.started:
+              time.sleep(0.05)
+          get = lambda path: urllib.request.urlopen("http://127.0.0.1:8765" + path, timeout=60).read()
+          assert b"QCSOPE" in get("/") and len(get("/static/app.js")) > 1000
+          status = json.loads(get("/api/status"))
+          assert status["runs"]["n_runs"] == 3 and status["devices"]["n_devices"] > 10, status
+          PY
+          python wheel_dashboard.py
+
   e2e:
     name: e2e (dashboard Playwright, AC-09.4, AC-13.3–13.5)
     runs-on: ubuntu-latest

@@ -14,6 +14,7 @@ from typing import Any
 
 from qcsope.hardware.yamlio import safe_load
 from qcsope.jsontypes import JSONObject
+from qcsope.resources import data_dir
 
 __all__ = [
     "DEFAULT_LITERATURE_DIR",
@@ -23,7 +24,7 @@ __all__ = [
     "load_literature",
 ]
 
-DEFAULT_LITERATURE_DIR = Path(__file__).resolve().parents[2] / "data" / "literature"
+DEFAULT_LITERATURE_DIR = data_dir("data") / "literature"
 #: 只要求量級的容差文字 / tolerance texts that ask only for the order of magnitude
 _ORDER = ("order", "order_of_magnitude")
 
