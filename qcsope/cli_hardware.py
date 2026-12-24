@@ -191,6 +191,12 @@ def _cmd_suggest(args: argparse.Namespace) -> int:
     return 0
 
 
+def _write_json(path: str, data: Any, indent: int | None = None) -> None:
+    out = Path(path)
+    out.parent.mkdir(parents=True, exist_ok=True)
+    out.write_text(json.dumps(data, ensure_ascii=False, indent=indent), encoding="utf-8")
+
+
 def _cmd_layout(args: argparse.Namespace) -> int:
     from qcsope.integration import LayoutIO, active_pack, check_design_rules, check_layout_vs_qhdl
     from qcsope.integration.datapack import device_pdk
@@ -210,8 +216,12 @@ def _cmd_layout(args: argparse.Namespace) -> int:
         f"{len(layout.edges)} 條連線 / connections, {w / 1000:.2f} × {h / 1000:.2f} mm, {pdk.ref}"
     )
     if args.adopt:
-        Path(args.adopt).write_text(json.dumps(layout.design_overrides(), indent=1), encoding="utf-8")
+        overrides = layout.design_overrides()
+        _write_json(args.adopt, overrides, indent=1)
         print(f"  版圖尺寸 / as-drawn dimensions → {args.adopt}")
+        # 採用後仍不一致的，逐項說明 / say what still differs once these values are used
+        for d in check_layout_vs_qhdl(layout, dev.with_overrides(overrides)) if diags else []:
+            print(f"  ✗ 採用後仍未解決 / not settled by adopting them: {d.render()}")
     return 1 if diags else 0
 
 
@@ -233,7 +243,7 @@ def _cmd_assemble(args: argparse.Namespace) -> int:
     for c in asm.conflicts:
         print(c.diagnostic().render())
     if args.out:
-        Path(args.out).write_text(json.dumps(asm.to_json(), ensure_ascii=False), encoding="utf-8")
+        _write_json(args.out, asm.to_json())
     ok = "✓ 裝得起來 / can be assembled" if asm.valid else f"✗ {len(asm.conflicts)} 項衝突 / conflicts"
     print(ok)
     return 0 if asm.valid else 1

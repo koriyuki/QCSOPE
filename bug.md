@@ -43,8 +43,8 @@
 | INT-01 | High | 校正時儀器一次回答太慢，加熱器會一直開著，使用者也不知道 | fixed |
 | INT-02 | High | `restore()` 遇到第一個失敗就停，其他正常儀器仍通電 | fixed |
 | INT-03 | High | 安全檔裡對不到任何通道的限制被默默忽略 | fixed |
-| INT-04 | High | 匯出的 GDS 把不同波導疊在一起，LVS／DRC 卻說沒問題 | open |
-| INT-05 | High | 波導或加熱器被切斷、刪除、縮放時，LVS 回報 0 個問題 | open |
+| INT-04 | High | 匯出的 GDS 把不同波導疊在一起，LVS／DRC 卻說沒問題 | fixed |
+| INT-05 | High | 波導或加熱器被切斷、刪除、縮放時，LVS 回報 0 個問題 | fixed |
 | INT-06 | High | `calibrate --save-data` 寫進既有資料夾時，量完才失敗並丟掉全部資料 | fixed |
 | UI-01 | High | 用 wheel 安裝後什麼都跑不了（沒打包 `devices/`、`data/`） | open |
 | UI-02 | High | `runs/` 裡一個壞的 `manifest.json` 讓整個儀表板停擺 | open |
@@ -103,7 +103,7 @@
 | INT-16 | Medium | `loop run` 把不同晶片的校正歷史混在一起 | open |
 | INT-17 | Medium | `parts --where` 用一般文字或未知規格時，默默找不到 | open |
 | INT-18 | Medium | `import_json` 遇到 BOM 或壞 JSON 噴原始錯誤 | open |
-| INT-19 | Medium | 「採用繪製值」不會採用 MZI 耦合器尺寸 | open |
+| INT-19 | Medium | 「採用繪製值」不會採用 MZI 耦合器尺寸 | fixed |
 | UI-06 | Medium | 任何網頁都能改變儀表板狀態（CSRF、DNS rebinding） | open |
 | UI-07 | Medium | run bundle 裡的文字會被當成腳本執行 | open |
 | UI-08 | Medium | `qcsope run` 的 bundle 缺儀表板需要的檔案，Run 頁因此說錯話 | open |
