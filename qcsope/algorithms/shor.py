@@ -31,6 +31,9 @@ from dataclasses import dataclass, field, replace
 from fractions import Fraction
 from typing import Any, Literal
 
+from scipy.optimize import brentq
+from scipy.special import bdtr
+
 from qcsope.algorithms.revsynth import append_mct, modmul_permutation, tbs
 from qcsope.frontend import QuantumCircuit
 from qcsope.jsontypes import JSONObject, as_float
@@ -52,6 +55,7 @@ __all__ = [
 #: 與 15 互質且非平凡的底數 / bases coprime with 15 that are non-trivial.
 SUPPORTED_A = (2, 4, 7, 8, 11, 13)
 _WORK = 4
+_VARIANTS = ("iterative", "textbook", "compiled")
 #: qcsope.rng 子串流鍵（選底數）/ qcsope.rng spawn key for choosing the base
 _SHOR_STREAM = 1016
 
@@ -115,6 +119,8 @@ def shor_circuit(
         ValueError: N ≠ 15、a 不支援或變體未知 / unsupported N, a or variant.
     """
     _check(N, a, n_count)
+    if variant not in _VARIANTS:
+        raise ValueError(f"未知的變體 / unknown variant {variant!r} ({' | '.join(_VARIANTS)})")
     n = n_count
     if variant == "compiled":
         r = _period(a, N)
@@ -255,8 +261,19 @@ class FactorReport:
         p_success_given_accepted: P(分解成功 | 接受) 的估計 / estimate of P(factored | accepted).
         accepted_fraction: 每 shot 被接受（無預告中止）的機率 / per-shot acceptance probability.
         log10_accepted_fraction: 同上的 log10（接受率可能下溢為 0）/ its log10 (it may underflow).
-        p_success_per_shot: 每個 shot 實際分解成功的機率 = 接受率 × P(成功 | 接受)。
-            Per-shot probability of factoring = acceptance × P(success | accepted).
+        p_success_per_shot: 每個 shot 分解成功的經驗比例 = 接受率 × P(成功 | 接受)，以「第一次成功之前
+            （含）」的執行計算（spec §19.1），所以偏高：``shots_per_run=1``、真值 0.5 時平均為 ln 2 ≈ 0.69，
+            第一次就成功則為 1。``p_success_given_accepted`` 與 ``p_correct_r_given_accepted`` 也一樣。
+            要判讀請用 ``*_interval``，或以較大的 ``shots_per_run`` 減小偏差。
+            Empirical per-shot fraction of factoring = acceptance × P(success | accepted), taken over
+            the runs up to and including the first success (spec §19.1) and therefore biased upwards:
+            with ``shots_per_run=1`` and a true value of 0.5 its mean is ln 2 ≈ 0.69, and it is 1 when
+            the first run succeeds. ``p_success_given_accepted`` and ``p_correct_r_given_accepted``
+            share this. Read the ``*_interval`` fields instead, or raise ``shots_per_run``.
+        p_success_per_shot_interval / p_success_given_accepted_interval: 真實機率的 95 % 區間（精確的
+            二項式尾機率，已計入「成功就停」的規則）；沒有被接受的 shot 或結果帶權重時為 None / 95 %
+            interval of the true probability (exact binomial tails that account for stopping at the
+            first success); None without accepted shots or for weighted results.
         log10_p_success_per_shot: 同上的 log10 / its log10.
         shots: 用於估計的樣本數 / samples behind the estimates.
         p_correct_r_given_accepted: P(r 正確 | 接受)：連分數得到真實週期 r 的機率質量（spec §16.2；
@@ -300,6 +317,8 @@ class FactorReport:
     resources: JSONObject = field(default_factory=dict)
     threshold_verdict: str | None = None
     warnings: tuple[str, ...] = ()
+    p_success_per_shot_interval: tuple[float, float] | None = None
+    p_success_given_accepted_interval: tuple[float, float] | None = None
 
     def to_json(self) -> dict[str, Any]:
         return {
@@ -313,6 +332,8 @@ class FactorReport:
             "threshold_verdict": self.threshold_verdict,
             "warnings": list(self.warnings),
             "p_success_per_shot": self.p_success_per_shot,
+            "p_success_per_shot_interval": _json_interval(self.p_success_per_shot_interval),
+            "p_success_given_accepted_interval": _json_interval(self.p_success_given_accepted_interval),
             "log10_p_success_per_shot": self.log10_p_success_per_shot,
             "p_success_given_accepted": self.p_success_given_accepted,
             "conditioned": self.conditioned,
@@ -327,6 +348,35 @@ class FactorReport:
             "measured": list(self.measured),
             "compiled_with_known_answer": self.compiled_with_known_answer,
         }
+
+
+def _json_interval(x: tuple[float, float] | None) -> list[float] | None:
+    return None if x is None else list(x)
+
+
+def _stopped_interval(trials: Sequence[int], successes: int, alpha: float = 0.05) -> tuple[float, float]:
+    """「每批 n_i 次試驗，某批有成功就停」時每次試驗成功機率的精確區間（Clopper–Pearson 型）。
+    Exact (Clopper–Pearson type) interval of the per-trial success probability when batches of n_i trials
+    run until one contains a success.
+
+    結果依（停在第幾批，該批的成功數）排序：P(更早停或同批成功 ≥ k) 與 P(更晚停或同批成功 ≤ k) 各取 α/2 /
+    outcomes are ordered by (stopping batch, successes in it); each tail gets α/2.
+
+    Args:
+        trials: 各批的試驗數；最後一批之前都沒有成功 / trials per batch, all but the last without success.
+        successes: 最後一批的成功數 k / successes k in the last batch.
+    """
+    before, last = sum(trials[:-1]), trials[-1]
+
+    def tail(p: float, k: int) -> float:  # P(前面都失敗，最後一批成功 ≤ k) / all before fail, last ≤ k
+        return float((1.0 - p) ** before * bdtr(k, last, p))
+
+    lo, hi = 0.0, 1.0
+    if successes > 0:
+        lo = float(brentq(lambda p: 1.0 - tail(p, successes - 1) - alpha / 2, 0.0, 1.0))
+    if before > 0 or successes < last:
+        hi = float(brentq(lambda p: tail(p, successes) - alpha / 2, 0.0, 1.0))
+    return lo, hi
 
 
 def _merge_weights(log10_acceptance: Sequence[float]) -> list[float]:
@@ -389,8 +439,8 @@ def shor_factor(
     seed: int = 0,
     options: Any = None,
 ) -> FactorReport:
-    """反覆執行直到找到因數，並回報每 shot 的真實成功機率（spec §16.2）。
-    Run until factors are found and report the true per-shot success probability.
+    """反覆執行直到找到因數，並回報每 shot 的經驗成功率與其 95 % 區間（spec §16.2）。
+    Run until factors are found; report the empirical per-shot success and its 95 % interval.
 
     條件化抽樣（``manifest["sampling"] == "fusions"``）時，計數只描述「被接受」條件下的分布：找到因數只
     記為 ``conditional_success``，``success`` 維持 False，``p_success_per_shot`` 為接受率 ×
@@ -402,7 +452,17 @@ def shor_factor(
         backend: 有 ``compile`` 與 ``run`` 的後端 / a backend with ``compile`` and ``run``.
         a: None 時由 ``seed``（:mod:`qcsope.rng`）從支援的底數中選 / chosen from the supported bases
             with ``seed`` (via :mod:`qcsope.rng`) when None.
+        shots_per_run: 每次執行的 shot 數；越大，成功率的估計偏差與區間越小 / shots per run: more shots
+            give a smaller bias and a narrower interval of the success probability.
+
+    Raises:
+        ValueError: N、a、變體不支援，或 ``max_runs``、``shots_per_run`` < 1 / unsupported N, a or
+            variant, or ``max_runs`` or ``shots_per_run`` < 1.
     """
+    if max_runs < 1 or shots_per_run < 1:
+        raise ValueError(
+            "max_runs 與 shots_per_run 必須是正整數 / max_runs and shots_per_run must be positive integers"
+        )
     rng = make_generator(seed, (_SHOR_STREAM,))
     base = a if a is not None else SUPPORTED_A[int(rng.integers(len(SUPPORTED_A)))]
     qc = shor_circuit(N, base, variant, n_count)
@@ -416,12 +476,31 @@ def shor_factor(
     # run with accepted shots: the merge weight
     w_log: list[float] = []
     mixed: dict[str, list[float]] = {}
+    # 每次執行的 (接受的 shot, 其中分解成功的)；帶權重的結果不能以次數求區間 / per run: (accepted shots,
+    # those that factor N); weighted results have no count-based interval
+    hits: list[tuple[int, int]] = []
+    weighted = False
     manifests: list[Mapping[str, Any]] = []
     conditioned = False
     ideal = ideal_distribution(qc.to_ir())
 
     def report(found: bool, factors: tuple[int, ...], runs: int) -> FactorReport:
-        return replace(_report(found, factors, runs), **_honest())
+        rep = replace(_report(found, factors, runs), **_honest())
+        return replace(rep, **_intervals(rep.accepted_fraction))
+
+    def _intervals(acceptance: float | None) -> dict[str, Any]:
+        accepted = [n for n, _ in hits if n > 0]
+        if weighted or not accepted:
+            return {}
+        given = _stopped_interval(accepted, hits[-1][1])
+        if conditioned or max(accepted) > shots_per_run:
+            # 計數只描述被接受的分支，不是 shots_per_run 個實際 shot：乘上接受率 / the counts describe the
+            # accepted branch, not shots_per_run real shots: times the acceptance
+            acc = acceptance or 0.0
+            shot = (given[0] * acc, given[1] * acc)
+        else:
+            shot = _stopped_interval([shots_per_run] * len(hits), hits[-1][1])
+        return {"p_success_given_accepted_interval": given, "p_success_per_shot_interval": shot}
 
     def _honest() -> dict[str, Any]:
         """spec §16.2、§3 P8 的如實回報欄位 / the honest-reporting fields of §16.2 and §3 P8."""
@@ -489,6 +568,15 @@ def shor_factor(
         manifests.append(manifest)
         conditioned = conditioned or manifest.get("sampling") == "fusions"
         log_acc.append(_log10_acceptance(res, shots_per_run))
+        weighted = weighted or (isinstance(res, Result) and res.weights is not None)
+        hits.append((
+            sum(res.counts.values()),
+            sum(
+                v
+                for k, v in res.counts.items()
+                if shor_postprocess([bits_to_int(k)], n_count, N, base).success
+            ),
+        ))  # fmt: skip
         if res.counts:  # 沒有被接受的 shot 時條件分布未定義 / undefined without accepted shots
             p_cond.append(_p_success(res, n_count, N, base))
             w_log.append(log_acc[-1])

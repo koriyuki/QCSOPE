@@ -91,7 +91,7 @@ Grover and Shor-15 (spec §16, CP9-CP10).
 | `modmul_permutation(a: 'int', n_mod: 'int', n_bits: 'int') -> 'list[int]'` | function | y ↦ a·y mod N（y < N），其餘 y 不變 / y ↦ a·y mod N for y < N; other y are fixed. |
 | `optimal_iterations(n_qubits: 'int') -> 'int'` | function | 最佳迭代次數 ⌊π/(4θ)⌋（θ = asin(2^(−n/2))）/ optimal number of iterations. |
 | `shor_circuit(…)` | function | Shor 相位估計電路 / the Shor phase-estimation circuit. |
-| `shor_factor(…)` | function | 反覆執行直到找到因數，並回報每 shot 的真實成功機率（spec §16.2）。 Run until factors are found and report the true per-shot success probability. |
+| `shor_factor(…)` | function | 反覆執行直到找到因數，並回報每 shot 的經驗成功率與其 95 % 區間（spec §16.2）。 Run until factors are found; report the empirical per-shot success and its 95 % interval. |
 | `shor_postprocess(measured: 'Sequence[int]', n_count: 'int', N: 'int', a: 'int') -> 'ShorOutcome'` | function | 連分數求週期並驗證 a^r ≡ 1，再以 gcd(a^{r/2} ± 1, N) 求因數；每個量測值獨立嘗試。 Continued fractions for the period, verified by a^r ≡ 1, then gcd(a^{r/2} ± 1, N); each measured value is tried on its own. |
 | `shor_success_keys(n_count: 'int' = 3, N: 'int' = 15, a: 'int' = 7) -> 'tuple[str, ...]'` | function | 單一量測值就能求出正確因數的位元串（「r 正確」的事件）/ keys whose single measurement already gives the correct factors (the "r correct" event). |
 | `tbs(perm: 'Sequence[int]') -> 'list[MCT]'` | function | Transformation-based synthesis（基本單向版）/ basic unidirectional TBS. |
@@ -659,7 +659,7 @@ Analysis: tomography, noise budget and sensitivity (spec §13.3, §17); CP14 rou
 | `SyndromeGraph(…)` | class | Syndrome 圖 / a syndrome graph. |
 | `UnionFindDecoder() -> 'None'` | class | Union-find 解碼器（erasure 優先 + peeling）/ union-find decoder with erasure-first peeling. |
 | `build_fbqc_lattice(d: 'int', rounds: 'int', resource: 'Resource' = 'ring6') -> 'FBQCLattice'` | function | 建立 d × d × rounds 的週期 FBQC 晶格 / build a periodic d × d × rounds FBQC lattice. |
-| `crossing_threshold(…)` | function | 兩個碼距的 p_L 曲線交點（線性內插 p_large − p_small 的變號）；以參數 bootstrap 求不確定度。 Crossing of two p_L curves (linear interpolation of the sign change of the difference), with a parametric-bootstrap uncertainty. 回傳 None 表示掃描範圍內沒有交點 / None when no crossing. |
+| `crossing_threshold(…)` | function | 兩個碼距的 p_L 曲線交點（線性內插 p_large − p_small 的變號）；以參數 bootstrap 求不確定度。 Crossing of two p_L curves (linear interpolation of the sign change of the difference), with a parametric-bootstrap uncertainty. |
 | `cubic_graph(l: 'int', t: 'int \| None' = None) -> 'SyndromeGraph'` | function | RHG 叢集態的週期立方 syndrome 圖（L × L × T）/ periodic cubic (RHG) syndrome graph. |
 | `decode_batch(…)` | function | 解碼多個 shot：回傳每個 shot、每個切面的邏輯翻轉 bool[S, K] 與統計 / decode many shots. |
 | `device_qec_model(…)` | function | 由裝置推導 QEC 物理輸入 / derive the QEC physics inputs from a device. |

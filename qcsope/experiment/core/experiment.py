@@ -17,6 +17,7 @@ edits a result field.
 
 from __future__ import annotations
 
+import math
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING, Any, Generic, Literal, Protocol, Self, TypeVar
@@ -35,6 +36,7 @@ from qcsope.hardware import RealizedDevice
 from qcsope.hardware.registry import get_spec
 from qcsope.jsontypes import JSONValue
 from qcsope.physics.env_model import EnvironmentModel
+from qcsope.physics.models import override_value_error
 from qcsope.units import parse_quantity, si_unit
 
 if TYPE_CHECKING:
@@ -213,7 +215,8 @@ class Experiment(Generic[B]):
         """設定溫度（K）：室溫、晶片溫度（偏離 TEC 設定點）或低溫 ε / set a temperature.
 
         Raises:
-            ExperimentError: EXP-E001，未知位置或負溫度 / unknown location or negative temperature.
+            ExperimentError: EXP-E001，未知位置 / unknown location；EXP-E003，負的或非有限的溫度 /
+                negative or non-finite temperature.
         """
         if where not in TEMPERATURE_KEYS:
             raise ExperimentError(
@@ -223,8 +226,12 @@ class Experiment(Generic[B]):
                 f"可用：{', '.join(TEMPERATURE_KEYS)}",
                 f"use one of {', '.join(TEMPERATURE_KEYS)}",
             )
-        if kelvin < 0.0:
-            raise ExperimentError("EXP-E003", "溫度不得為負", "temperature must be non-negative")
+        if not 0.0 <= kelvin < math.inf:
+            raise ExperimentError(
+                "EXP-E003",
+                f"溫度必須是非負的有限值（得到 {kelvin}）",
+                f"temperature must be finite and non-negative (got {kelvin})",
+            )
         self._steps.append(Injection(ENVIRONMENT, f"temperature:{where}", float(kelvin), "set"))
         return self
 
@@ -244,6 +251,10 @@ class Experiment(Generic[B]):
             value: 效果值 / effect value.
             unit: 單位（None = SI；``scale`` 時忽略）/ unit (None = SI; ignored for ``scale``).
             mode: ``set``（取代）、``add``（加上，預設）、``scale``（乘上）/ replace, add, multiply.
+
+        套用全部注入後的值若超出物理範圍（效率 > 1、負的暗計數率、NaN …），在執行或取得後端時拋出
+        EXP-E003 / the value that results after all injections must be physical (no efficiency > 1,
+        negative dark-count rate, NaN …); otherwise running, or asking for the backend, raises EXP-E003.
 
         Raises:
             ExperimentError: EXP-E001，未知效果或沒有適用元件 / unknown effect or no applicable part.
@@ -416,13 +427,27 @@ class Experiment(Generic[B]):
         eff = EFFECTS[inj.effect]
         if eff.environment_key is not None:
             key = eff.environment_key
-            cur = rd.environment_injections.get(key, _environment_default(rd, key))
-            return rd.with_injections(environment={key: _combine(cur, inj)})
+            x = _combine(rd.environment_injections.get(key, _environment_default(rd, key)), inj)
+            eff.check(ENVIRONMENT, x)
+            return rd.with_injections(environment={key: x})
         params: dict[str, float] = {}
         for cid in self._targets(inj.component, eff):
             t = eff._target(rd, cid)
             x = _combine(eff.current(rd, self._base, cid), inj)
-            params[f"{cid}.{t.param}"] = eff.encode(rd, self._base, cid, x)
+            eff.check(cid, x)
+            value = eff.encode(rd, self._base, cid, x)
+            # L1 的 c_re 只是 g2 · τ / t_p 的載體，g2 的範圍已在 check 檢查 / at L1 c_re merely carries
+            # g2 · τ / t_p; the range of g2 itself was checked above
+            carrier = t.encoding == "g2_to_reexcitation"
+            if not carrier and (why := override_value_error(rd, cid, {t.param: value})):
+                raise ExperimentError(
+                    "EXP-E003",
+                    f"{cid} 的 {eff.name} = {x:g} 超出物理範圍：{why}",
+                    f"{eff.name} = {x:g} of {cid} is outside the physical range: {why}",
+                    f"注意 mode='{inj.mode}'：檢查的是合併後的值",
+                    f"note mode='{inj.mode}': the combined value is what is checked",
+                )
+            params[f"{cid}.{t.param}"] = value
         out = rd.with_injections(params, source_ref=f"experiment:{inj.effect}")
         for path in params:
             if out.resolve(path).source_layer != "experiment":

@@ -35,8 +35,8 @@
 | PHYS-04 | High | SPDC L2 聯合光譜網格太粗，純度嚴重高估 | fixed |
 | HW-01 | High | 通道快取的 key 沒包含 QHDL 的 `runtime:`，改了泵浦脈衝面積仍拿到舊結果 | fixed |
 | HW-02 | High | `environment` 區塊沒驗證：單位錯、裸數字、拼錯字都被默默丟掉並改變結果 | fixed |
-| QEC-01 | High | T3 後端的 `noise_budget` 用預設群組必定失敗 | open |
-| QEC-02 | High | 兩個碼距都零失敗時，`crossing_threshold` 把第一個掃描點當成閾值 | open |
+| QEC-01 | High | T3 後端的 `noise_budget` 用預設群組必定失敗 | fixed |
+| QEC-02 | High | 兩個碼距都零失敗時，`crossing_threshold` 把第一個掃描點當成閾值 | fixed |
 | PLUG-01 | High | 離子阱 MS 閘校正受捨入誤差影響，不同電腦選到不同失諧（Windows nightly 失敗的原因） | fixed |
 | PLUG-02 | High | θ > 45° 的 MZI，`mzi_fringe` 寫出錯誤分支的耦合角 | fixed |
 | PLUG-03 | High | 外掛模擬器忽略真實頻率與編譯頻率的差 | fixed |
@@ -80,12 +80,12 @@
 | HW-08 | Medium | YAML 重複的 key 被默默接受，後者蓋掉前者 | fixed |
 | HW-09 | Medium | `include` 會丟掉整個區塊，而且後面的檔案不只在 preset 上獲勝 | fixed |
 | HW-11 | Medium | `QuantumCircuit.compose` 保留不存在的 clbit，並丟掉第二個電路的 metadata | fixed |
-| QEC-03 | Medium | 只有一種延遲線長度時，解碼緩衝損耗默默變成 0 | open |
-| QEC-04 | Medium | 不同邏輯模型共用同一個 bundle id 並互相覆寫 | open |
-| QEC-05 | Medium | `memory_experiment(sweep=…)` 忽略未知參數與解碼器／控制器參數 | open |
-| QEC-06 | Medium | `noise_budget(method="inclusion")` 選部分群組時回傳的是 ablation 值 | open |
+| QEC-03 | Medium | 只有一種延遲線長度時，解碼緩衝損耗默默變成 0 | fixed |
+| QEC-04 | Medium | 不同邏輯模型共用同一個 bundle id 並互相覆寫 | fixed |
+| QEC-05 | Medium | `memory_experiment(sweep=…)` 忽略未知參數與解碼器／控制器參數 | fixed |
+| QEC-06 | Medium | `noise_budget(method="inclusion")` 選部分群組時回傳的是 ablation 值 | fixed |
 | QEC-07 | Medium | 後端自帶的 `logical_error_model` 在 T3 noise budget 被默默換掉 | fixed |
-| QEC-08 | Medium | `shor_factor` 預設參數高估每 shot 成功率（0.689，應為 0.5） | open |
+| QEC-08 | Medium | `shor_factor` 預設參數高估每 shot 成功率（0.689，應為 0.5） | fixed: `p_success_per_shot` 依 spec §19.1 是「到第一次成功為止」的經驗比例，值不變；新增計入停止規則的 95 % 區間並更正文件 · per spec §19.1 the value is the empirical fraction up to the first success and stays; added 95 % intervals that account for the stopping rule and corrected the docs |
 | PLUG-04 | Medium | 無法辨識的擬合被當成有效校正（σ = 0 或 68 km） | fixed |
 | PLUG-05 | Medium | 離子 L2 光頻移說有補償，其實沒有（每個 MS 閘 3.6 %） | fixed |
 | PLUG-06 | Medium | Stark 係數為負時 `source_tuning` 當掉 | fixed |
@@ -146,15 +146,15 @@
 | HW-20 | Low | 八進位與六十進位數字仍照 YAML 1.1 解讀 | fixed |
 | HW-21 | Low | 沒有時區的時間戳讓 hash 隨電腦時區改變，或丟 TypeError | fixed |
 | HW-22 | Low | 空的 overlay 檔被默默忽略 | fixed |
-| QEC-09 | Low | 未知的 Shor variant 被接受，並建出不同的電路 | open |
-| QEC-10 | Low | 斷層掃描丟掉古典條件，條件閘一律執行 | open |
+| QEC-09 | Low | 未知的 Shor variant 被接受，並建出不同的電路 | fixed |
+| QEC-10 | Low | 斷層掃描丟掉古典條件，條件閘一律執行 | fixed |
 | QEC-11 | Low | what-if 中拼錯的元件或參數被默默忽略 | fixed |
-| QEC-12 | Low | `Experiment.inject` 不檢查物理範圍 | open |
-| QEC-13 | Low | `erase_or_flip` 群組的邊際機率算錯 | open |
-| QEC-14 | Low | `qcsope qec --decoder lookup` 永遠不可能成功 | open |
-| QEC-15 | Low | shots ≤ 0 時丟出無關的 numpy 錯誤 | open |
-| QEC-16 | Low | `compare_sources` 的泵浦掃描缺文件所寫的 `p_multi` | open |
-| QEC-17 | Low | `fbqc_noise_budget(step=0)` 除以零 | open |
+| QEC-12 | Low | `Experiment.inject` 不檢查物理範圍 | fixed |
+| QEC-13 | Low | `erase_or_flip` 群組的邊際機率算錯 | fixed |
+| QEC-14 | Low | `qcsope qec --decoder lookup` 永遠不可能成功 | fixed |
+| QEC-15 | Low | shots ≤ 0 時丟出無關的 numpy 錯誤 | fixed |
+| QEC-16 | Low | `compare_sources` 的泵浦掃描缺文件所寫的 `p_multi` | fixed |
+| QEC-17 | Low | `fbqc_noise_budget(step=0)` 除以零 | fixed |
 | PLUG-09 | Low | T2 > 2·T1 被接受並默默改掉 | fixed |
 | PLUG-10 | Low | 外掛 override 接受未知參數、NaN、負時間 | fixed |
 | PLUG-11 | Low | `max_coupling: 0` 除以零 | fixed |

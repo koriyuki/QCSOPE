@@ -105,10 +105,37 @@ class ProcessTomographyResult:
 
 
 def _body(circuit: QuantumCircuit | LogicalIR) -> list[LogicalOp]:
+    """去掉末端量測的電路；斷層掃描會自行加上量測基底 / the circuit without its final measurements (the
+    tomography appends its own measurement bases).
+
+    Raises:
+        ValueError: 多於一個 qubit、古典控制的閘，或量測之後還有操作（去掉量測會改變電路）/ more than one
+            qubit, classically controlled gates, or operations after a measurement (dropping the
+            measurement would change the circuit).
+    """
     ir = circuit.to_ir() if isinstance(circuit, QuantumCircuit) else circuit
     if ir.n_qubits != 1:
         raise ValueError("tomography supports single-qubit circuits only / 僅支援單 qubit 電路")
-    return [op for op in ir.ops if op.name not in ("measure", "barrier")]
+    out: list[LogicalOp] = []
+    measured = False
+    for op in ir.ops:
+        if op.name == "barrier":
+            continue
+        if op.condition is not None:
+            raise ValueError(
+                f"斷層掃描不支援古典控制的操作（{op.name}）：各量測基底的電路沒有該古典位元 / tomography does not "
+                f"support classically controlled operations ({op.name}): its circuits lack that classical bit"
+            )
+        if op.name == "measure":
+            measured = True
+        elif measured:
+            raise ValueError(
+                f"斷層掃描不支援中途量測：量測之後還有 {op.name} / tomography does not support mid-circuit "
+                f"measurement: {op.name} follows a measurement"
+            )
+        else:
+            out.append(op)
+    return out
 
 
 def _circuit(ops: Sequence[LogicalOp], extra: Sequence[str], name: str) -> QuantumCircuit:
