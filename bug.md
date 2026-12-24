@@ -92,17 +92,17 @@
 | PLUG-07 | Medium | CZ 相位錯 1.5 rad 的外掛仍通過一致性測試 | fixed |
 | PLUG-08 | Medium | `energy_relaxation` 群組把 T1 衰減變成額外去相位，貢獻可為負 | needs decision: spec §5.5 寫明此群組「sets the transmon T1 to infinity」，現在的實作照做並固定 T2（1/T_φ = 1/T2 − 1/(2·T1)），所以理想化後純去相位變快。要決定的是固定 T2 還是固定 T_φ。literature_2026 的 `energy_relaxation` 貢獻：Bell P00+P11 為 +3.331e-3（固定 T2）或 +3.765e-3（固定 T_φ）；H·CZ⁶·H 的 P(00) 為 −4.773e-5（固定 T2）或 +2.074e-3（固定 T_φ）。未改程式 · spec §5.5 says "sets the transmon T1 to infinity"; the code does so at fixed T2. Decide whether T2 or T_φ is held (numbers above). No code change |
 | INT-07 | Medium | 驅動程式把 numpy 數值送成 `np.float64(0.0005)` | fixed |
-| INT-08 | Medium | `typ` 是文字時被丟掉改用 min/max，還附錯誤說明 | open |
-| INT-09 | Medium | `data check` 放行其實載不進來或數值不可能的資料包 | open |
-| INT-10 | Medium | 資料包檔案的常見錯誤噴 traceback，或不寫檔名 | open |
-| INT-11 | Medium | 組裝檔「只寫要改的 key」在區塊內不成立 | open |
-| INT-12 | Medium | 針對特定裝置的綁定蓋不過通用的 `*` | open |
-| INT-13 | Medium | `data use` 存的選擇與所在資料夾有關，換資料夾就載不進裝置 | open |
-| INT-14 | Medium | 組裝檔裡的固定位置對某些物件默默無效 | open |
+| INT-08 | Medium | `typ` 是文字時被丟掉改用 min/max，還附錯誤說明 | fixed |
+| INT-09 | Medium | `data check` 放行其實載不進來或數值不可能的資料包 | fixed |
+| INT-10 | Medium | 資料包檔案的常見錯誤噴 traceback，或不寫檔名 | fixed |
+| INT-11 | Medium | 組裝檔「只寫要改的 key」在區塊內不成立 | fixed |
+| INT-12 | Medium | 針對特定裝置的綁定蓋不過通用的 `*` | fixed |
+| INT-13 | Medium | `data use` 存的選擇與所在資料夾有關，換資料夾就載不進裝置 | fixed |
+| INT-14 | Medium | 組裝檔裡的固定位置對某些物件默默無效 | fixed |
 | INT-15 | Medium | `twin fit` 接受無法決定參數的資料，還說模型適當 | open |
 | INT-16 | Medium | `loop run` 把不同晶片的校正歷史混在一起 | open |
-| INT-17 | Medium | `parts --where` 用一般文字或未知規格時，默默找不到 | open |
-| INT-18 | Medium | `import_json` 遇到 BOM 或壞 JSON 噴原始錯誤 | open |
+| INT-17 | Medium | `parts --where` 用一般文字或未知規格時，默默找不到 | fixed |
+| INT-18 | Medium | `import_json` 遇到 BOM 或壞 JSON 噴原始錯誤 | fixed |
 | INT-19 | Medium | 「採用繪製值」不會採用 MZI 耦合器尺寸 | fixed |
 | UI-06 | Medium | 任何網頁都能改變儀表板狀態（CSRF、DNS rebinding） | open |
 | UI-07 | Medium | run bundle 裡的文字會被當成腳本執行 | open |
@@ -161,21 +161,23 @@
 | PLUG-12 | Low | `thermal_crosstalk` 校正把加熱器推過宣告的範圍 | fixed |
 | PLUG-13 | Low | `LiteratureDatum.deviation()` 對數量級資料除以零 | fixed |
 | PLUG-14 | Low | nightly 從未上傳任何 run bundle | fixed |
-| INT-20 | Low | `QCSOPE_DATAPACK` 仍優先時，`data use` 照樣回報成功 | open |
-| INT-21 | Low | `data init standin` 會遮蔽內建資料包 | open |
-| INT-22 | Low | 一個壞資料包讓 `data list` 全部失敗 | open |
-| INT-23 | Low | 輸出資料夾不存在時 `assemble --out`、`layout --adopt` 當掉 | open |
-| INT-24 | Low | `support:` 項目互撞、`per`/`every` 被忽略、`every: 0` 當掉 | open |
-| INT-25 | Low | 自動放置的低溫恆溫器疊到使用者固定的壓縮機上 | open |
-| INT-26 | Low | Excel 空白列讓整個 CSV 被拒；重複列默默取最後值 | open |
-| INT-27 | Low | 資料包 `parts/` 裡的 CSV/JSON 被默默忽略 | open |
+| INT-20 | Low | `QCSOPE_DATAPACK` 仍優先時，`data use` 照樣回報成功 | fixed |
+| INT-21 | Low | `data init standin` 會遮蔽內建資料包 | fixed |
+| INT-22 | Low | 一個壞資料包讓 `data list` 全部失敗 | fixed |
+| INT-23 | Low | 輸出資料夾不存在時 `assemble --out`、`layout --adopt` 當掉 | fixed |
+| INT-24 | Low | `support:` 項目互撞、`per`/`every` 被忽略、`every: 0` 當掉 | fixed |
+| INT-25 | Low | 自動放置的低溫恆溫器疊到使用者固定的壓縮機上 | fixed |
+| INT-26 | Low | Excel 空白列讓整個 CSV 被拒；重複列默默取最後值 | fixed |
+| INT-27 | Low | 資料包 `parts/` 裡的 CSV/JSON 被默默忽略 | fixed |
 | INT-28 | Low | 沒有時區的校正時間戳讓漂移排程當掉 | open |
 | INT-29 | Low | 歷史缺 overlay 檔時丟出錯誤的錯誤碼 | open |
-| INT-30 | Low | 產生的資料包 README 第 6 步把 twin 寫到資料包外 | open |
+| INT-30 | Low | 產生的資料包 README 第 6 步把 twin 寫到資料包外 | fixed |
 | INT-31 | Medium | 觸發失敗後時間標記器仍在記錄（由「未確認」證實）· the time tagger keeps recording after a failed trigger (confirmed from “Unconfirmed”) | fixed |
 | INT-32 | Low | 儀器錯誤佇列裡的舊錯誤被算到連線後的第一個寫入（由「未確認」證實）· old entries of an instrument error queue are blamed on the first write (confirmed from “Unconfirmed”) | fixed |
 | INT-33 | Low | `COUN?` 回應非整數時噴原始 ValueError（由「未確認」證實）· a non-integer `COUN?` answer raises a raw ValueError (confirmed from “Unconfirmed”) | fixed |
 | INT-34 | Medium | 閉環校正失敗時，基準電路設定的加熱器仍開著，與 `step()` 的說明不符（修復時發現）· a failed closed loop leaves the heaters set by its benchmarks on, contrary to the documentation of `step()` (found while fixing) | fixed |
+| INT-35 | Low | 綁定的零件紀錄缺少操作點（由「未確認」證實）· the part record of a binding omits the operating point (confirmed from “Unconfirmed”) | fixed |
+| INT-36 | Low | `parts --where` 的條件用別的單位寫時，因捨入而找不到數值相同的零件（查證「未確認」的容差時發現）· a `parts --where` limit equal to the part's value misses it when written in another unit, by rounding (found while checking the tolerance under “Unconfirmed”) | fixed |
 | UI-14 | Low | 不合法請求或壞檔讓 API 回 HTTP 500 | open |
 | UI-15 | Low | 沒有外形的裝置，Machine 頁按鈕無效且不說明原因 | open |
 | UI-16 | Low | README 硬體段落照順序執行會失敗 | open |

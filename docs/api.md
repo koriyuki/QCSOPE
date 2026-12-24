@@ -273,7 +273,7 @@ Real-hardware integration layer (spec §12.6, CP17-CP19).
 | `bom_warnings(lines: 'list[BomLine]') -> 'list[str]'` | function | 停產、不建議採用、替代或未綁定的零件 / obsolete, NRND, stand-in or unbound parts. |
 | `check_design_rules(layout: 'LayoutGraph', pdk: 'PDKAdapter') -> 'list[Diagnostic]'` | function | 檢查線寬、間隙、彎曲半徑，以及不同波導之間的重疊與間距 / check width, gap and bend radius against the PDK's design rules, and overlaps and spacing between separate waveguides. |
 | `check_layout_vs_qhdl(layout: 'LayoutGraph', device: 'Device', *, tol_m: 'float' = 2e-09) -> 'list[Diagnostic]'` | function | 版圖與 QHDL 的一致性檢查（類似 LVS）：元件、元件內部、連線與尺寸 / LVS-like check of a layout against the QHDL: components, what is drawn inside them, connections and dimensions. |
-| `discover() -> 'dict[str, Path]'` | function | 名稱 → 資料夾；以資料夾名稱為資料包名稱 / name → folder, keyed by the folder name. |
+| `discover() -> 'dict[str, Path]'` | function | 名稱 → 資料夾；以資料夾名稱為資料包名稱。內建名稱一定指內建資料包，其次是以路徑選用的資料包。 Name → folder, keyed by the folder name. A built-in name always means the built-in pack; a pack chosen by its path comes next. |
 | `export_bom(…)` | function | 匯出 BOM（spec §12.6.2）/ export the BOM (spec §12.6.2). Raises: ValueError 未知格式. |
 | `fabrication_overlay(…)` | function | 把製程變異展開成某裝置的 fabrication overlay / expand process variation into a device's fabrication overlay. |
 | `load_pdk(ref: 'str \| Path', *, origin: 'str' = 'real') -> 'PDKAdapter'` | function | 載入 ``*.pdk.yaml``，或以名稱載入 ``qcsope.pdks`` 外掛 / load a ``*.pdk.yaml``, or a ``qcsope.pdks`` plug-in by name. Raises: HardwareError (HW-E007). |

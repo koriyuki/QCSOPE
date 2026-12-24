@@ -50,7 +50,15 @@ def _load(args: argparse.Namespace) -> Device:
 
 
 def _cmd_data(args: argparse.Namespace) -> int:
-    from qcsope.integration.datapack import STANDIN, activate, active_name, discover, open_pack
+    from qcsope.integration.datapack import (
+        STANDIN,
+        activate,
+        active_name,
+        active_pack,
+        discover,
+        env_choice,
+        open_pack,
+    )
     from qcsope.integration.readiness import check_pack, init_pack, readiness
 
     if args.action == "init":
@@ -60,26 +68,37 @@ def _cmd_data(args: argparse.Namespace) -> int:
         )
         return 0
     if args.action == "use":
+        env = env_choice()
         pack = activate(_required(args.name, "data use"))
         print(f"✓ 目前資料包 / active data pack: {pack.name} ({_origin(pack.origin)})")
         print(f"  {pack.root}")
+        if env is not None and env not in (pack.name, str(pack.root)):
+            print(
+                f"⚠ 環境變數 QCSOPE_DATAPACK={env} 優先，取消該變數後這個選擇才會生效 / the environment "
+                f"variable QCSOPE_DATAPACK={env} wins; this choice takes effect once it is unset",
+                file=sys.stderr,
+            )
         if pack.name != STANDIN:
             left = sum(i.status != "real" for i in readiness(pack))
             print(f"  仍待真實資料 / still without real data: {left}  → qcsope data check {pack.name}")
         return 0
     name, by = active_name()
     if args.action == "list":
-        for known in sorted(discover()):
-            p = open_pack(known)
-            print(f"{'*' if known == name else ' '} {known:<20} {_origin(p.origin):<24} {p.root}")
+        for known, root in sorted(discover().items()):
+            mark = "*" if known == name else " "
+            try:
+                p = open_pack(known)
+            except QCSOPEError as exc:  # 壞的資料包不影響其他的 / a broken pack does not hide the others
+                print(f"{mark} {known:<20} {'✗ 無法載入 broken':<24} {root}\n    {exc}")
+                continue
+            print(f"{mark} {known:<20} {_origin(p.origin):<24} {p.root}")
         return 0
-    target = args.name or name
+    pack = open_pack(args.name) if args.name else active_pack()
     if args.action == "check":
-        pack, warnings = check_pack(open_pack(target).root)
+        pack, warnings = check_pack(pack.root)
         for w in warnings:
             print(f"⚠ {w}")
     else:
-        pack = open_pack(target)
         how = {"env": "QCSOPE_DATAPACK", "file": "qcsope data use", "default": "預設 default"}[by]
         print(f"目前資料包 / active data pack: {name}（{how}）")
     if args.action == "verify":
@@ -112,11 +131,14 @@ def _required(name: str | None, what: str) -> str:
     return name
 
 
-_WHERE = re.compile(r"^(?P<k>[a-z0-9_]+)(?P<op>>=|<=|=)(?P<v>[-+0-9.eE]+|[A-Za-z_*]+)\s*(?P<u>.*)$")
+_WHERE = re.compile(r"^(?P<k>[A-Za-z0-9_]+)\s*(?P<op>>=|<=|=)\s*(?P<v>.+)$")
+_NUMBER = re.compile(r"^(?P<v>[-+]?(?:\d+\.?\d*|\.\d+)(?:[eE][-+]?\d+)?)\s*(?P<u>.*)$")
+_WORDS = {"true": True, "false": False}
 
 
 def parse_where(items: list[str]) -> dict[str, Any]:
-    """``system_efficiency>=0.9``、``reset_time<=30ns`` → ``PartCatalog.find`` 的條件 / constraints.
+    """``system_efficiency>=0.9``、``reset_time<=30ns``、``manufacturer=Acme-*`` → ``PartCatalog.find`` 的
+    條件 / constraints.
 
     Raises:
         ValueError: 無法解析 / cannot parse.
@@ -126,17 +148,29 @@ def parse_where(items: list[str]) -> dict[str, Any]:
         m = _WHERE.match(text.strip())
         if m is None:
             raise ValueError(f"無法解析條件 / cannot parse condition: {text!r} (e.g. 'reset_time<=30ns')")
-        try:
-            v: Any = float(m["v"])
-        except ValueError:
-            v = m["v"]
-        if m["op"] == "=":
-            out[m["k"]] = v if not m["u"] else {"min": v, "max": v, "unit": m["u"]}
+        key, op, text = m["k"], m["op"], m["v"].strip()
+        bound = {">=": "min", "<=": "max"}.get(op)
+        limits = out.get(key)
+        if limits is not None and (bound is None or not isinstance(limits, dict) or bound in limits):
+            raise ValueError(f"'{key}' 的條件重複 / the conditions on '{key}' repeat: {items}")
+        if op == "=" and key in ("manufacturer", "part_number", "lifecycle", "origin"):
+            out[key] = text
             continue
-        c = out.setdefault(m["k"], {})
-        c["min" if m["op"] == ">=" else "max"] = v
-        if m["u"]:
-            c["unit"] = m["u"]
+        num = _NUMBER.match(text)
+        if num is None:
+            if bound is not None:
+                raise ValueError(f"{key}{op} 需要數值 / {key}{op} needs a number: {text!r}")
+            out[key] = _WORDS.get(text.lower(), text)
+            continue
+        v, unit = float(num["v"]), num["u"]
+        if bound is None:
+            out[key] = v if not unit else {"min": v, "max": v, "unit": unit}
+            continue
+        if limits is not None and limits.get("unit", "") != unit:
+            raise ValueError(
+                f"'{key}' 的上下限請用同一個單位 / give both limits of '{key}' in the same unit: {items}"
+            )
+        out[key] = {**(limits or {}), str(bound): v, **({"unit": unit} if unit else {})}
     return out
 
 

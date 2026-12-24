@@ -350,9 +350,11 @@ def _positive(v: Any, what: str) -> float:
     return x
 
 
-def _table(body: bytes, name: str) -> list[dict[str, str]]:
-    rows = list(csv.DictReader(io.StringIO(body.decode("utf-8-sig"))))
-    if not rows or any(None in r or None in r.values() for r in rows):
+def _table(body: bytes, name: str) -> list[tuple[int, dict[str, str]]]:
+    """(行號, 資料列)；Excel 留下的空白列略過 / (line number, row); empty rows left by Excel are skipped."""
+    reader = csv.DictReader(io.StringIO(body.decode("utf-8-sig")))
+    rows = [(reader.line_num, r) for r in reader if None in r or any((v or "").strip() for v in r.values())]
+    if not rows or any(None in r or None in r.values() for _, r in rows):
         raise dataset_error(name, "沒有資料列，或欄位數不一致", "has no rows, or rows of unequal length")
     return rows
 
@@ -361,7 +363,7 @@ def _scan(entry: Mapping[str, Any], body: bytes) -> Scan:
     name = str(entry["file"])
     detectors = tuple(str(d) for d in entry["detectors"])
     points = []
-    for i, row in enumerate(_table(body, name), 2):
+    for i, row in _table(body, name):
         try:
             shots = _count(row["shots"])
             pats: dict[tuple[bool, ...], int] = {}
@@ -390,9 +392,11 @@ def _scan(entry: Mapping[str, Any], body: bytes) -> Scan:
 
 
 def _metrology(body: bytes) -> tuple[Metrology, ...]:
-    out = []
-    for i, row in enumerate(_table(body, "metrology.csv"), 2):
+    out: list[Metrology] = []
+    for i, row in _table(body, "metrology.csv"):
         try:
+            if any(m.parameter == row["parameter"] for m in out):
+                raise ValueError(f"{row['parameter']} 重複 / is given twice")
             value, sigma = float(row["value"]), float(row["uncertainty"])
             if not math.isfinite(value) or not math.isfinite(sigma) or sigma < 0:
                 raise ValueError("value and uncertainty must be finite")

@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import fnmatch
 import hashlib
+import math
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field
 from importlib.metadata import entry_points
@@ -20,7 +21,7 @@ from typing import Any, Literal
 
 import yaml
 
-from qcsope.errors import HardwareError
+from qcsope.errors import HardwareError, QHDLUnitError
 from qcsope.hardware import ResolvedParam
 from qcsope.hardware.binding import ORIGIN_REAL, ORIGIN_STAND_IN
 from qcsope.hardware.registry import ComponentSpec, get_spec
@@ -29,6 +30,7 @@ from qcsope.integration.profiles import (
     CapabilityProfile,
     ProfileField,
     ProfileRegistry,
+    as_mapping,
     builtin_profiles,
     spec_points,
     split_profile_name,
@@ -163,8 +165,10 @@ class PartDefinition:
             v = next(iter(pts.values()), None)
         return None if v is None else f.parse(v, raw.get("unit") if isinstance(raw, Mapping) else None)
 
-    def record(self, spec_point: str = "typ") -> dict[str, Any]:
-        """寫入 provenance 的紀錄（spec §12.6.2 規則 2）/ the provenance record (rule 2)."""
+    def record(self, spec_point: str = "typ", operating_point: str | None = None) -> dict[str, Any]:
+        """寫入 provenance 的紀錄（spec §12.6.2 規則 2）；有操作點時一併記錄 / the provenance record
+        (rule 2), with the operating point when one is used."""
+        point = {} if operating_point is None else {"operating_point": operating_point}
         return {
             "part": self.ref,
             "manufacturer": self.manufacturer,
@@ -176,6 +180,7 @@ class PartDefinition:
             "lifecycle": self.lifecycle,
             "profile": self.profile.name,
             "spec_point": spec_point,
+            **point,
         }
 
 
@@ -225,7 +230,11 @@ def parse_part(
         raise bad("缺少 specs", "missing specs")
     ctype, major, _minor = split_profile_name(doc["profile"])
     profile = profiles.latest(ctype)
-    alias = {str(k): str(v) for k, v in (doc.get("alias") or {}).items()}
+
+    def block(key: str) -> dict[str, Any]:
+        return as_mapping(doc.get(key), f"{source}: {key}", "HW-E006")
+
+    alias = {k: str(v) for k, v in block("alias").items()}
     renamed = {alias.get(str(k), str(k)): v for k, v in specs.items()}
     migrated = profile.migrate(renamed, major)
     unknown, warnings = profile.check_specs(migrated, source)
@@ -233,7 +242,10 @@ def parse_part(
         warnings.append(f"未使用的規格 / unused specs: {', '.join(unknown)}")
     derived = {k: str(v["derived"]) for k, v in migrated.items() if isinstance(v, Mapping) and "derived" in v}
     warnings.extend(f"{k}: 推算值，非資料表原文 / derived, not stated: {how}" for k, how in derived.items())
-    ops = doc.get("operating_points") or {}
+    ops = {
+        name: as_mapping(over, f"{source}: operating_points[{name}]", "HW-E006")
+        for name, over in block("operating_points").items()
+    }
     for name, over in ops.items():
         profile.check_specs({**migrated, **over}, f"{source}:operating_points[{name}]")
     return PartDefinition(
@@ -253,9 +265,9 @@ def parse_part(
         sha256=sha256,
         source=source,
         description=str(doc.get("description") or ""),
-        interfaces=dict(doc.get("interfaces") or {}),
-        operating_points={str(k): dict(v) for k, v in ops.items()},
-        mechanical=dict(doc.get("mechanical") or {}),
+        interfaces=block("interfaces"),
+        operating_points=ops,
+        mechanical=block("mechanical"),
         alias=alias,
         derived=derived,
         unknown_specs=tuple(unknown),
@@ -376,18 +388,19 @@ class PartCatalog:
         self.parts[part.ref] = part
 
     def load(self, *paths: str | Path, origin: str = ORIGIN_REAL) -> None:
-        """載入零件檔，或資料夾內（遞迴）所有 ``*.part.yaml`` / load part files, or every
-        ``*.part.yaml`` under a folder.
+        """載入零件檔，或資料夾內（遞迴）所有的零件檔 / load part files, or every part file under a folder.
 
-        其他副檔名交給 ``qcsope.part_importers`` 外掛 / other suffixes go to ``qcsope.part_importers``
-        plug-ins (named after the suffix, e.g. ``csv``).
+        ``*.part.yaml`` 之外的副檔名交給 ``qcsope.part_importers`` 外掛（內建 ``csv`` 與 ``json``），資料夾中
+        有匯入器的檔案也會載入 / suffixes other than ``*.part.yaml`` go to ``qcsope.part_importers``
+        plug-ins named after the suffix (``csv`` and ``json`` are built in), also inside a folder.
 
         Raises:
-            HardwareError: HW-E005／HW-E006。
+            HardwareError: HW-E005／HW-E006；資料夾內同一個零件寫在兩個檔案時也是 HW-E006 / also when two
+                files of a folder define the same part.
         """
         for p in map(Path, paths):
             if p.is_dir():
-                self.load(*sorted(p.rglob("*.part.yaml")), origin=origin)
+                self._load_folder(p, origin)
                 continue
             try:
                 data = p.read_bytes()
@@ -401,6 +414,26 @@ class PartCatalog:
             sha = hashlib.sha256(data.replace(b"\r\n", b"\n")).hexdigest()
             for doc in docs:
                 self.add(parse_part(doc, str(p), self.profiles, sha256=sha, origin=origin))
+
+    def _load_folder(self, folder: Path, origin: str) -> None:
+        others = {f".{ep.name}" for ep in entry_points(group="qcsope.part_importers")}
+        first: dict[str, str] = {}
+        for f in sorted(folder.rglob("*")):
+            if not f.is_file() or not (f.name.endswith(".part.yaml") or f.suffix.lower() in others):
+                continue
+            one = PartCatalog(self.profiles)
+            one.load(f, origin=origin)
+            for ref, part in one.parts.items():
+                if ref in first:
+                    raise HardwareError(
+                        "HW-E006",
+                        f"{f}：零件 {ref} 已經定義在 {first[ref]}",
+                        f"{f}: part {ref} is already defined in {first[ref]}",
+                        "每個零件版本只寫在一個檔案",
+                        "define each part revision in one file only",
+                    )
+                first[ref] = str(f)
+                self.add(part)
 
     def get(self, ref: str) -> PartDefinition:
         """以 ``Vendor:PN[@Rev]`` 取得零件 / a part by reference. Raises: HardwareError (HW-E004)."""
@@ -424,10 +457,16 @@ class PartCatalog:
 
         Args:
             constraints: 規格名 → ``{min: …, max: …, unit: …}``（與零件的 typ 比較，單位自動換算）、
-                純值（須相等），或 ``manufacturer``／``lifecycle``／``origin`` 的樣式 / spec name →
-                ``{min, max, unit}`` compared with the part's typ value, a plain value (must be equal), or
-                a glob for ``manufacturer`` / ``lifecycle`` / ``origin``.
+                純值（須相等），或 ``manufacturer``／``part_number``／``lifecycle``／``origin`` 的樣式 /
+                spec name → ``{min, max, unit}`` compared with the part's typ value, a plain value (must be
+                equal), or a glob for ``manufacturer`` / ``part_number`` / ``lifecycle`` / ``origin``.
+
+        Raises:
+            HardwareError: HW-E005，該型別沒有這個規格，或比較方式、單位不合 / the type has no such spec,
+                or the comparison or unit does not fit it.
         """
+        for key, want in (constraints or {}).items():
+            self._check_constraint(component_type, key, want)
         out = []
         for part in self.parts.values():
             if part.component_type == component_type and all(
@@ -435,6 +474,42 @@ class PartCatalog:
             ):
                 out.append(part)
         return sorted(out, key=lambda p: p.ref)
+
+    def _check_constraint(self, component_type: str, key: str, want: Any) -> None:
+        if key in _TEXT_KEYS:
+            if isinstance(want, Mapping):
+                raise HardwareError(
+                    "HW-E005", f"'{key}' 是文字，只能用 =", f"'{key}' is text; only = can be used with it"
+                )
+            return
+        profile = self.profiles.latest(component_type)
+        f = profile.fields.get(key)
+        if f is None:
+            raise HardwareError(
+                "HW-E005",
+                f"{component_type} 沒有規格 '{key}'",
+                f"{component_type} has no spec '{key}'",
+                f"可用：{', '.join([*profile.fields, *_TEXT_KEYS])}",
+                f"available: {', '.join([*profile.fields, *_TEXT_KEYS])}",
+            )
+        if not f.numeric:
+            allowed = (True, False) if f.dimension == "bool" else f.choices
+            if isinstance(want, Mapping) or (allowed and want not in allowed):
+                raise HardwareError(
+                    "HW-E005",
+                    f"'{key}' 只能等於 {list(allowed)} 之一",
+                    f"'{key}' can only be compared with = to one of {list(allowed)}",
+                )
+            return
+        given = want if isinstance(want, Mapping) else {"min": want}
+        try:
+            for bound in ("min", "max"):
+                if bound in given:
+                    f.parse(given[bound], given.get("unit"))
+        except QHDLUnitError as exc:
+            raise HardwareError(
+                "HW-E005", f"'{key}' 的條件：{exc.message_zh}", f"condition on '{key}': {exc.message_en}"
+            ) from exc
 
     def values(self, binding: PartBinding, component_type: str | None = None) -> list[BoundValue]:
         """綁定的原始 QHDL 欄位值 / raw QHDL field values of a binding.
@@ -473,8 +548,11 @@ def part_ref(part: PartDefinition) -> str:
     return f"part:{part.ref}#sha256:{part.sha256[:12]}{tag}"
 
 
+_TEXT_KEYS = ("manufacturer", "part_number", "lifecycle", "origin")
+
+
 def _satisfies(part: PartDefinition, key: str, want: Any) -> bool:
-    if key in ("manufacturer", "lifecycle", "origin", "part_number"):
+    if key in _TEXT_KEYS:
         have = {
             "manufacturer": part.manufacturer,
             "lifecycle": part.lifecycle,
@@ -495,8 +573,10 @@ def _satisfies(part: PartDefinition, key: str, want: Any) -> bool:
         unit = want.get("unit")
         lo = f.parse(want["min"], unit) if "min" in want else float("-inf")
         hi = f.parse(want["max"], unit) if "max" in want else float("inf")
+        if math.isclose(have_si, lo, rel_tol=1e-9) or math.isclose(have_si, hi, rel_tol=1e-9):
+            return True  # 單位換算的捨入 / rounding of the unit conversion
         return lo <= have_si <= hi
-    return abs(have_si - f.parse(want, None)) <= 1e-12 * max(1.0, abs(have_si))
+    return math.isclose(have_si, f.parse(want, None), rel_tol=1e-9)
 
 
 def _importer(path: Path) -> PartImporter:

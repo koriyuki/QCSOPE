@@ -16,13 +16,14 @@ from qcsope.hardware.binding import ORIGIN_REAL
 from qcsope.hardware.overlays import load_overlay
 from qcsope.hardware.registry import get_spec
 from qcsope.integration.assembly import check_assembly_file
-from qcsope.integration.datapack import PACK_FILE, DataPack, DeviceEntry, load_pack
+from qcsope.integration.catalog import PartBinding
+from qcsope.integration.datapack import PACK_FILE, DataPack, DeviceEntry, builtin_packs, load_pack
 from qcsope.integration.drivers.lab import load_lab_file
 from qcsope.integration.drivers.plugin import find_plugin
 from qcsope.integration.drivers.safety import load_safety_file
 from qcsope.integration.drivers.transport import split_address
 from qcsope.integration.mechanical import load_cad, parse_mechanical
-from qcsope.integration.profiles import CapabilityProfile, builtin_profiles
+from qcsope.integration.profiles import CapabilityProfile, builtin_profiles, check_fields
 
 __all__ = ["REFERENCE_ITEMS", "ReadinessItem", "check_pack", "init_pack", "readiness"]
 
@@ -166,13 +167,21 @@ def check_pack(root: str | Path) -> tuple[DataPack, list[str]]:
     for pat, d in (pack.doc.get("devices") or {}).items():
         entry = DeviceEntry((d or {}).get("bindings") or {}, (d or {}).get("pdk"), (d or {}).get("twin"))
         for sel, b in entry.bindings.items():
-            part = pack.catalog.get(str(b.get("part")))
+            where = f"{pack.name}/{PACK_FILE} devices['{pat}'].bindings['{sel}']"
+            binding = PartBinding.parse(b, where)
+            part = pack.catalog.get(binding.part)
             if sel.startswith("type:") and part.component_type != sel[5:]:
                 raise HardwareError(
                     "HW-E005",
                     f"devices['{pat}'] 把 {part.ref}（{part.component_type}）綁定到 {sel}",
                     f"devices['{pat}'] binds {part.ref} ({part.component_type}) to {sel}",
                 )
+            # 與載入裝置時相同的檢查 / the same checks a device load applies
+            values = pack.catalog.values(binding)
+            for layer in ("design", "fabrication"):
+                fields = {v.field: v.value for v in values if v.layer == layer}
+                check_fields(part.component_type, layer, fields, f"{where} {part.ref}", "HW-E005")
+            warnings += [f"{sel}: {part.ref} {v.field}: {v.note}" for v in values if v.note]
             if part.lifecycle == "obsolete":
                 warnings.append(f"{part.ref}: 已停產 / obsolete")
         pdk = pack.pdk_for(entry)
@@ -190,7 +199,7 @@ def check_pack(root: str | Path) -> tuple[DataPack, list[str]]:
         check_assembly_file(pack, str(pack.doc["assembly"]))
     for part in pack.catalog.parts.values():
         if part.origin == pack.origin and part.mechanical:
-            spec = parse_mechanical(part.mechanical, part.ref)
+            spec = parse_mechanical(part.mechanical, f"{Path(part.source).name}: mechanical")
             if spec.model is not None:
                 load_cad(pack.path(spec.model), spec)
     for ref in (pack.doc.get("shapes") or {}).values():
@@ -321,7 +330,8 @@ _README = """\
 5. 接上儀器：由 `templates/` 複製 `lab.yaml.txt`、`safety.yaml.txt`，填入位址、通道與安全範圍，再執行
    `qcsope lab check --device <裝置>`；`qcsope calibrate --device <裝置> --dry-run` 先列出所有寫入。
 6. 建立數位分身：`qcsope calibrate --device <裝置> --save-data <資料夾>`，再執行
-   `qcsope twin fit --device <裝置> --data <資料夾> --out {name}/twins/chip_0001`，並在 `datapack.yaml` 填 `twin:`。
+   `qcsope twin fit --device <裝置> --data <資料夾> --out {root}/twins/chip_0001`，並在 `datapack.yaml` 填
+   `twin: twins/chip_0001`。
 
 [EN] This folder holds all real data of a machine; no QCSOPE code or QHDL file changes. Keep NDA data local:
 `datapacks/` is git-ignored.
@@ -334,8 +344,8 @@ _README = """\
    safe ranges, then run `qcsope lab check --device <device>`; `qcsope calibrate --device <device> --dry-run`
    lists every write first.
 6. Digital twin: `qcsope calibrate --device <device> --save-data <folder>`, then
-   `qcsope twin fit --device <device> --data <folder> --out {name}/twins/chip_0001`, and set `twin:` in
-   `datapack.yaml`.
+   `qcsope twin fit --device <device> --data <folder> --out {root}/twins/chip_0001`, and set
+   `twin: twins/chip_0001` in `datapack.yaml`.
 """
 
 
@@ -343,7 +353,8 @@ def init_pack(name: str, base: str | Path) -> Path:
     """建立資料包範本 / create a pack template.
 
     Raises:
-        HardwareError: HW-E010 名稱不合法或資料夾已存在 / invalid name, or the folder exists.
+        HardwareError: HW-E010 名稱不合法、是內建資料包的名稱，或資料夾已存在 / invalid name, the name of a
+            built-in pack, or the folder exists.
     """
     if not name.replace("_", "").replace("-", "").isalnum() or not name.isascii():
         raise HardwareError(
@@ -351,13 +362,19 @@ def init_pack(name: str, base: str | Path) -> Path:
             f"資料包名稱 {name!r} 只能含英數字、'-' 與 '_'",
             f"pack name {name!r} may only hold letters, digits, '-' and '_'",
         )
+    if name in builtin_packs():
+        raise HardwareError(
+            "HW-E010",
+            f"'{name}' 是內建資料包的名稱，請換一個",
+            f"'{name}' is the name of a built-in pack; choose another one",
+        )
     root = Path(base) / name
     if root.exists():
         raise HardwareError("HW-E010", f"{root} 已存在", f"{root} already exists")
     (root / "parts").mkdir(parents=True)
     (root / "templates").mkdir()
     (root / PACK_FILE).write_text(_PACK_TEMPLATE.format(name=name), encoding="utf-8")
-    (root / "README.md").write_text(_README.format(name=name), encoding="utf-8")
+    (root / "README.md").write_text(_README.format(name=name, root=root.as_posix()), encoding="utf-8")
     profiles = builtin_profiles()
     for t in profiles.types():
         (root / "templates" / f"{t}.part.yaml.txt").write_text(
