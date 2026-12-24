@@ -43,7 +43,9 @@ from qcsope.errors import PhysicsError
 from qcsope.hardware import RealizedDevice, ResolvedParam, RuntimeState
 from qcsope.hardware.environment import (
     DEFAULT_CORRELATION_TIME_S,
+    VIBRATION_BAND_HZ,
     environment_assumptions,
+    environment_quantity,
     temperature_drifts,
 )
 from qcsope.hardware.thermal import crosstalk_environment
@@ -58,18 +60,16 @@ from qcsope.physics.environment import (
     TelegraphProcess,
 )
 from qcsope.physics.models import build_component
-from qcsope.units import parse_quantity
 
 __all__ = ["DEFAULT_CORRELATION_TIME_S", "EnvironmentModel", "EnvironmentStream", "with_crosstalk"]
 
 
-def _q(node: Any, dim: str) -> float | None:
-    if node is None:
-        return None
-    try:
-        return parse_quantity(node, dim)
-    except Exception:
-        return None
+#: 環境鍵 → QHDL ``environment`` 欄位 / environment key → QHDL field
+_AIR_KEYS = {
+    "air_pressure": "air.pressure",
+    "co2_ppm": "air.co2_ppm",
+    "relative_humidity": "air.humidity",
+}
 
 
 @dataclass(frozen=True, slots=True)
@@ -100,27 +100,18 @@ class EnvironmentModel:
         env = rd.device.raw.get("environment") or {}
         means: dict[str, float] = {}
         aliases: dict[str, str] = {}
-        chip = env.get("chip_temperature")
-        room = env.get("room_temperature")
-        if isinstance(chip, Mapping):
-            t = _q(chip, "temperature")
-            if t is not None:
-                means["chip_temperature"] = t
-        if isinstance(room, Mapping):
-            t = _q(room, "temperature")
-            if t is not None:
-                means["air_temperature"] = t
-                if "chip_temperature" not in means:  # 桌上型：元件在室溫 / tabletop: parts at room T
-                    aliases["chip_temperature"] = "air_temperature"
-        air = env.get("air")
-        if isinstance(air, Mapping):
-            p = _q(air.get("pressure"), "pressure")
-            if p is not None:
-                means["air_pressure"] = p
-            if isinstance(air.get("co2_ppm"), int | float):
-                means["co2_ppm"] = float(air["co2_ppm"])
-            if isinstance(air.get("humidity"), int | float):
-                means["relative_humidity"] = float(air["humidity"])
+        chip = environment_quantity(env, "chip_temperature")
+        room = environment_quantity(env, "room_temperature")
+        if chip is not None:
+            means["chip_temperature"] = chip
+        if room is not None:
+            means["air_temperature"] = room
+            if chip is None:  # 桌上型：元件在室溫 / tabletop: parts at room temperature
+                aliases["chip_temperature"] = "air_temperature"
+        for key, path in _AIR_KEYS.items():
+            value = environment_quantity(env, path)
+            if value is not None:
+                means[key] = value
         if "chip_temperature" not in aliases:
             means.setdefault("chip_temperature", T_REF_K)
         stages: dict[str, tuple[PhysicalComponent, ParamMap, str]] = {}
@@ -231,14 +222,12 @@ def _vibration(
     node = env.get("vibration")
     amp: float | None = None
     model = "one_over_f"
-    f_lo, f_hi = 1.0, 1e3
+    f_lo, f_hi = VIBRATION_BAND_HZ
     if isinstance(node, Mapping) and node.get("enabled", True):
-        amp = _q(node.get("amplitude_rms"), "length")
+        amp = environment_quantity(env, "vibration.amplitude_rms")
         model = str(node.get("psd_model", "one_over_f"))
-        band = node.get("band")
-        if isinstance(band, Mapping):
-            f_lo = _q(band.get("min"), "frequency") or f_lo
-            f_hi = _q(band.get("max"), "frequency") or f_hi
+        f_lo = environment_quantity(env, "vibration.band.min") or f_lo
+        f_hi = environment_quantity(env, "vibration.band.max") or f_hi
     if "vibration_amplitude" in rd.environment_injections:
         amp = rd.environment_injections["vibration_amplitude"]
     ids = tuple(
@@ -304,12 +293,8 @@ def _cryostat(rd: RealizedDevice, env: Mapping[str, Any]) -> dict[str, float]:
     for cid in sorted(c for c, x in rd.device.components.items() if x.type == "cryostat_stage"):
         model = build_component(rd, cid)
         return dict(_environment_action(model, model.parameters()).values)
-    node = env.get("cryostat")
-    if isinstance(node, Mapping):
-        eps = _q(node.get("epsilon"), "temperature")
-        if eps is not None:
-            return {"cryo_temperature": 0.0 + eps}  # T = 0 K + ε（§7.13）
-    return {}
+    eps = environment_quantity(env, "cryostat.epsilon")
+    return {} if eps is None else {"cryo_temperature": 0.0 + eps}  # T = 0 K + ε（§7.13）
 
 
 def _processes(rd: RealizedDevice, env: Mapping[str, Any]) -> tuple[EnvironmentProcess, ...]:
@@ -329,13 +314,10 @@ def _processes(rd: RealizedDevice, env: Mapping[str, Any]) -> tuple[EnvironmentP
         k_off = _param(rd, f"{cid}.blinking.off_rate")
         if k_off and k_on:
             procs.append(TelegraphProcess(f"{cid}.blink_state", (cid,), k_on, k_off))
-    drift = env.get("pump_drift")
-    if isinstance(drift, Mapping) and qds:
-        sd = float(drift.get("std", 0.0))
-        tau = _q(drift.get("correlation_time"), "time")
-        if sd > 0 and tau:
-            # 一條軌跡、多個鍵：以第一個量子點的鍵為名，其餘為別名 / one trajectory, aliased keys
-            procs.append(OUProcess("pump_power_factor", tuple(qds), 1.0, sd, tau))
+    sd, tau = (environment_quantity(env, f"pump_drift.{k}") for k in ("std", "correlation_time"))
+    if qds and sd and tau:
+        # 一條軌跡、多個鍵：以第一個量子點的鍵為名，其餘為別名 / one trajectory, aliased keys
+        procs.append(OUProcess("pump_power_factor", tuple(qds), 1.0, sd, tau))
     return tuple(procs)
 
 

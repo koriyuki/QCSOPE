@@ -260,6 +260,20 @@ class Device:
                     init[f"{comp.id}.{fv.param}"] = fv.value_si
         return RuntimeState(init)
 
+    def runtime_settings(self) -> dict[str, float | str | bool]:
+        """QHDL runtime 區塊的全部初始設定（數值為 SI，含 ``excitation.scheme`` 這類非數值欄位）。
+        ``hash()`` 依 spec §6.6 不含它們，所以快取鍵與 manifest 必須另外記錄。
+        Every initial setting of the QHDL runtime blocks (SI numbers and non-numeric fields such as
+        ``excitation.scheme``). ``hash()`` leaves them out (spec §6.6), so cache keys and manifests must
+        record them separately."""
+        out: dict[str, float | str | bool] = {}
+        for comp in self.components.values():
+            for fv in comp.layer("runtime").values():
+                value = next((v for v in (fv.value_si, fv.text, fv.flag) if v is not None), None)
+                if value is not None:
+                    out[f"{comp.id}.{fv.param}"] = value
+        return dict(sorted(out.items()))
+
     def component_stub(self) -> dict[str, Any]:
         """只含元件 id 的最小文件，供 overlay 條目分組用。
         Minimal document holding only component ids, used to group overlay entries."""
@@ -730,6 +744,14 @@ class RealizedDevice:
             payload["environment_injections"] = dict(sorted(self.environment_injections.items()))
         return sha256_of(payload)
 
+    def simulation_hash(self) -> str:
+        """決定模擬結果的全部裝置狀態：:meth:`hash` 加上 QHDL ``runtime:`` 的初始設定。所有由裝置推導的
+        結果（磁碟或行程內）都以它為快取鍵，不能只用 :meth:`hash`。
+        Everything about the device that decides a simulation: :meth:`hash` plus the initial settings of
+        the QHDL ``runtime:`` blocks. Every cache of device-derived results, on disk or in memory, is
+        keyed by it; :meth:`hash` alone is not enough."""
+        return sha256_of({"realized": self.hash(), "runtime": self.device.runtime_settings()})
+
     def to_json(self) -> dict[str, Any]:
         """``realized_device.json``（spec §21.1）：抽樣實體每個元件數值參數的有效值與來源層。
         ``realized_device.json`` (spec §21.1): every component's effective numeric parameters and their
@@ -765,6 +787,10 @@ class RealizedDevice:
             "device_hash": self.device.hash(),
             "design_hash": self.device.design_hash(),
             "realized_hash": self.hash(),
+            # hash() 不含 runtime 層（spec §6.6）；物理不同的兩個 run 由這兩欄區分 / hash() leaves the
+            # runtime layer out (spec §6.6); these two fields tell runs with different physics apart
+            "simulation_hash": self.simulation_hash(),
+            "runtime_settings": self.device.runtime_settings(),
             "instance_id": self.instance_id,
             "realize_seed": self.seed,
             "preset": self.device.preset,

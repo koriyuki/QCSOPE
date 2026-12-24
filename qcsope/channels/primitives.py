@@ -44,7 +44,7 @@ import itertools
 import json
 import math
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import astuple, dataclass, field, is_dataclass, replace
+from dataclasses import asdict, astuple, dataclass, field, is_dataclass, replace
 from pathlib import Path
 from typing import Any, Literal
 
@@ -69,6 +69,7 @@ from qcsope.hardware import RealizedDevice, ResolvedParam, RuntimeState
 from qcsope.hardware.canonical import sha256_of
 from qcsope.physics.base import DetectorPOVM, SourceEmission
 from qcsope.physics.environment import NOMINAL_ENVIRONMENT, EnvironmentSample
+from qcsope.physics.models import override_error
 from qcsope.provenance.trace import ApproximationStep, ProvenanceTrace
 from qcsope.provenance.version import qcsope_version
 from qcsope.provenance.vocabulary import check_effects
@@ -547,9 +548,11 @@ def _simulate(
         s = s * math.sqrt(max(transmission, 0.0))
     # 多光子分支（spec §7.10 g2）：輔助光子 a 的光源在同一脈衝多發一個光子（再激發光子，與所有光子
     # 可區分），相對權重 r = g2/2（量子點層級 p1 ≈ 1 時 P2/P1 = g2 P1/2）；最多 ``max_doubled`` 個光源
-    # 同時加倍。/ multi-photon branches: ancilla a's source emits one extra photon in the same pulse
-    # (the re-excitation photon, distinguishable from every photon) with relative weight r = g2/2
-    # (P2/P1 = g2 P1/2 with P1 ≈ 1 at the dot); at most ``max_doubled`` sources doubled at once.
+    # 同時加倍，其餘計入截斷權重。加倍機率 r、不加倍 1 − r，總和為 1。/ multi-photon branches: ancilla
+    # a's source emits one extra photon in the same pulse (the re-excitation photon, distinguishable from
+    # every photon) with probability r = g2/2 (P2 = g2 P1²/2 with P1 ≈ 1 at the dot), and none with
+    # 1 − r, so the weights sum to 1; at most ``max_doubled`` sources are doubled at once, the rest is
+    # counted as truncated.
     doubled: list[tuple[tuple[int, ...], float]] = [((), 1.0)]
     if prim.ancilla_state is not None and (photon_g2 or input_gram is not None):
         raise ValueError(
@@ -564,10 +567,12 @@ def _simulate(
         else None
     )  # fmt: skip
     if photon_g2 is not None and photon_g2 > 0.0 and prim.ancillas:
-        r = 0.5 * float(photon_g2)
-        for k in range(1, max_doubled + 1):
-            for sub in itertools.combinations(range(len(prim.ancillas)), k):
-                doubled.append((sub, r**k))
+        r, n_src = 0.5 * float(photon_g2), len(prim.ancillas)
+        doubled = [
+            (sub, r**k * (1.0 - r) ** (n_src - k))
+            for k in range(min(max_doubled, n_src) + 1)
+            for sub in itertools.combinations(range(n_src), k)
+        ]
     n_ph_max = n_ph + max(len(sub) for sub, _ in doubled)
     u, n_env = isometry_extension(s)
     n_det, n_outm = len(det_keys), len(out_ports)
@@ -593,7 +598,7 @@ def _simulate(
     dim = d_out * len(inputs)
     patterns: dict[tuple[int, ...], tuple[ComplexArray, ComplexArray]] = {}
     impure = [k for k in range(n_ph) if purity[k] < 1.0 - 1e-15]
-    truncated = 0.0
+    truncated = max(1.0 - math.fsum(w for _, w in doubled), 0.0) if len(doubled) > 1 else 0.0
     branches = [
         (sub, wd, mask)
         for sub, wd in doubled
@@ -958,6 +963,43 @@ def _label_of(table: _DecodeTable, r: tuple[int, ...], prim: PrimitiveRef) -> st
 
 
 # ----------------------------------------------------------------------------------- extraction
+def _check_inputs(
+    rd: RealizedDevice,
+    prim: PrimitiveRef,
+    control: Mapping[str, float] | None,
+    *,
+    purity: Sequence[float] | None = None,
+    transmission: float = 1.0,
+    photon_g2: float | None = None,
+) -> None:
+    """公開萃取入口的輸入檢查：機率在 [0, 1]、長度相符、控制 key 存在 / input checks of the public
+    extraction entry points: probabilities within [0, 1], matching lengths, existing control keys.
+
+    Raises:
+        ValueError: 任一項不合法 / on any invalid input.
+    """
+    if purity is not None:
+        if len(purity) > prim.n_photons:
+            raise ValueError(
+                f"{prim.name} 有 {prim.n_photons} 個光子，卻給了 {len(purity)} 個純度 / "
+                f"has {prim.n_photons} photons but got {len(purity)} purities"
+            )
+        for x in purity:
+            if not 0.0 <= float(x) <= 1.0:
+                raise ValueError(f"光子純度必須在 [0, 1]：{x!r} / photon purity must be within [0, 1]")
+    if not 0.0 <= float(transmission) <= 1.0:
+        raise ValueError(f"transmission 必須在 [0, 1]：{transmission!r} / must be within [0, 1]")
+    if photon_g2 is not None and not 0.0 <= float(photon_g2) <= 1.0:
+        raise ValueError(f"photon_g2 必須在 [0, 1]：{photon_g2!r} / must be within [0, 1]")
+    for key, value in (control or {}).items():
+        cid, _, name = key.partition(".")
+        problem = override_error(rd, cid, [name])
+        if problem is not None:
+            raise ValueError(f"未知的控制 / unknown control {key!r}: {problem}")
+        if not math.isfinite(float(value)):
+            raise ValueError(f"控制值必須有限 / control {key!r} must be finite, got {value!r}")
+
+
 def _runtime(rd: RealizedDevice, control: Mapping[str, float] | None) -> RuntimeState:
     base = dict(rd.device.runtime_state().snapshot())
     base.update({k: float(v) for k, v in (control or {}).items()})
@@ -1002,9 +1044,9 @@ def _cache_key(kind: str, rd: RealizedDevice, prim: PrimitiveRef, **kw: Any) -> 
     return sha256_of(
         {
             "kind": kind,
-            "device": rd.hash(),
+            "device": rd.simulation_hash(),
             "fidelity": dict(rd.device.fidelity_levels()),
-            "primitive": prim.name,
+            "primitive": norm(asdict(prim)),  # 全部欄位：自訂基元可與內建同名 / names may collide
             "version": qcsope_version(),
             "code": code_fingerprint(),
             **{k: norm(v) for k, v in kw.items()},
@@ -1076,6 +1118,7 @@ def extract_instrument(
     prim = P1_PRIMITIVES[primitive] if isinstance(primitive, str) else primitive
     if prim.kind != "instrument":
         raise ValueError(f"{prim.name} is a preparation; use extract_preparation / 請用 extract_preparation")
+    _check_inputs(rd, prim, control, purity=input_purity)
     key = _cache_key(
         "instrument", rd, prim, control=dict(control or {}), env=env, wavelength_m=wavelength_m,
         overrides={k: dict(v) for k, v in (overrides or {}).items()},
@@ -1291,6 +1334,14 @@ def extract_preparation(
     prim = P1_PRIMITIVES[generator] if isinstance(generator, str) else generator
     if prim.kind != "preparation":
         raise ValueError(f"{prim.name} is not a preparation / 不是製備基元")
+    _check_inputs(
+        rd,
+        prim,
+        control,
+        purity=None if photon_purity is None else [photon_purity],
+        transmission=transmission,
+        photon_g2=photon_g2,
+    )
     key = _cache_key(
         "preparation", rd, prim, control=dict(control or {}), env=env, wavelength_m=wavelength_m,
         overrides={k: dict(v) for k, v in (overrides or {}).items()}, photon_purity=photon_purity,
@@ -1627,7 +1678,13 @@ def extract_instrument_family(
     Interpolation error: direct extraction at the midpoints between neighbouring grid points of each
     axis (other axes on the grid), compared with the interpolation (max Choi difference).
     """
-    axes = {k: np.asarray(sorted(float(x) for x in v), dtype=np.float64) for k, v in env_axes.items()}
+    # 排序並去掉重複的格點 / sorted, repeated grid points dropped
+    axes = {k: np.unique(np.asarray([float(x) for x in v], dtype=np.float64)) for k, v in env_axes.items()}
+    for axis, points in axes.items():
+        if points.size == 0 or not np.isfinite(points).all():
+            raise ValueError(
+                f"環境軸 {axis} 需要至少一個有限值 / axis {axis} needs at least one finite value"
+            )
     names = list(axes)
 
     def env_at(vals: Mapping[str, float]) -> EnvironmentSample:
