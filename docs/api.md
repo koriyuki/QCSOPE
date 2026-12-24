@@ -786,7 +786,7 @@ Physical Provenance Trace and controlled vocabulary (spec §9.5, §27.H).
 
 | 名稱 / name | 種類 / kind | 摘要 / summary |
 |---|---|---|
-| `PluginReport(…)` | class | 套件結果：每項檢查的失敗訊息 / suite results: failure messages per check. |
+| `PluginReport(…)` | class | 套件結果：每項檢查的失敗訊息；``skipped`` 為沒有執行的檢查 / suite results: failure messages per check; ``skipped`` lists the checks that did not run. |
 | `check_plugin(…)` | function | 對一個架構 plugin 執行全部檢查 / run every check on one architecture plug-in. |
 | `run_plugin_suite(architecture: 'str', device: 'str \| Path', **kwargs: 'Any') -> 'PluginReport'` | function | 執行並在失敗時拋出 AssertionError / run and raise AssertionError on failure. |
 

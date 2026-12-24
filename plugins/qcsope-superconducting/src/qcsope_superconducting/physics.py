@@ -3,10 +3,15 @@
 System model of transmons plus a tunable coupler, and the piecewise-constant Hamiltonians of the
 pulses (spec §5.5 ``qcsope.physics_models``).
 
-框架：每個 transmon 在自己的閒置頻率旋轉；耦合項 g(t)(a_i†a_j e^{iΔt} + h.c.) 依絕對時間帶相位，
-Δ = f_i − f_j（閒置頻率差）。磁通脈衝表示為 δ(t) n_i，δ = f_i(Φ(t)) − f_i(Φ_idle)。
-Frame: each transmon rotates at its own idle frequency; the exchange term carries e^{iΔt} on the
-absolute clock. A flux pulse appears as δ(t) n_i.
+框架：qubit i 的框架以控制線的參考頻率 F_i 旋轉（PIR 的 ``frame_frequencies_hz``，即編譯器假設的閒置頻率；
+沒給時為實際閒置頻率），微波脈衝在此框架中描述。實際閒置頻率 f_i 與 F_i 的差是一直存在的失諧
+(f_i − F_i) n_i；耦合項 g(t)(a_i†a_j e^{iΔt} + h.c.) 依絕對時間帶相位，Δ = F_i − F_j。磁通脈衝再加上
+[f_i(Φ(t)) − f_i(Φ_idle)] n_i。
+Frame: qubit i's frame rotates at its control line's reference frequency F_i (``frame_frequencies_hz`` of
+the PIR, the idle frequency the compiler assumed; the actual idle frequency when not given), and the
+microwave pulses are described in it. An actual idle frequency f_i ≠ F_i is a detuning (f_i − F_i) n_i
+that is always on; the exchange term carries e^{iΔt} on the absolute clock with Δ = F_i − F_j, and a flux
+pulse adds [f_i(Φ(t)) − f_i(Φ_idle)] n_i.
 """
 
 from __future__ import annotations
@@ -14,7 +19,7 @@ from __future__ import annotations
 import itertools
 import math
 from collections.abc import Iterator, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from functools import cached_property
 from typing import Any
 
@@ -75,10 +80,21 @@ class TransmonSystem:
     Attributes:
         qubits: 依 QHDL 文件順序 / in QHDL document order.
         couplers: (耦合器 id, qubit 索引 i, j, g_max Hz, g_res Hz)。
+        frames_hz: 每個 qubit 框架的參考頻率；空 = 實際閒置頻率 / reference frequency of each qubit's
+            frame; empty means the actual idle frequencies.
     """
 
     qubits: tuple[QubitInfo, ...]
     couplers: tuple[tuple[str, int, int, float, float], ...]
+    frames_hz: tuple[float, ...] = ()
+
+    def in_frames(self, frames_hz: Mapping[str, float]) -> TransmonSystem:
+        """以給定的參考頻率（qubit id → Hz）描述的同一個系統 / the same system seen in the frames of the
+        given reference frequencies (qubit id → Hz); qubits not named keep their idle frequency."""
+        return replace(self, frames_hz=tuple(float(frames_hz.get(q.id, q.idle_hz)) for q in self.qubits))
+
+    def frame_hz(self, k: int) -> float:
+        return self.frames_hz[k] if self.frames_hz else self.qubits[k].idle_hz
 
     @property
     def dims(self) -> tuple[int, ...]:
@@ -122,6 +138,7 @@ class TransmonSystem:
         for k, q in enumerate(self.qubits):
             n = self.number[k]
             out += TWO_PI * 0.5 * q.anharmonicity_hz * (n @ n - n)
+            out += TWO_PI * (q.idle_hz - self.frame_hz(k)) * n
         return out
 
     def collapse(self) -> tuple[ComplexArray, ...]:
@@ -343,7 +360,7 @@ def hamiltonian_at(system: TransmonSystem, t: float, pulses: Sequence[Pulse]) ->
             env, _ = gaussian(tau, p.duration, float(op["sigma_s"]))
             coupling[(i, j)] = g_res + float(op["amplitude"]) * g_max * env
     for (i, j), g in coupling.items():
-        delta = TWO_PI * (system.qubits[i].idle_hz - system.qubits[j].idle_hz)
+        delta = TWO_PI * (system.frame_hz(i) - system.frame_hz(j))
         xr, xi = system.exchange_ops(i, j)
         h += TWO_PI * g * (math.cos(delta * t) * xr + math.sin(delta * t) * xi)
     return h

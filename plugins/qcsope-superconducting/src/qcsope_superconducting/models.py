@@ -16,6 +16,7 @@ import numpy as np
 from numpy.typing import NDArray
 from scipy.special import erfc
 
+from qcsope.hardware.diagnostics import Diagnostic
 from qcsope.hardware.registry import ValidityDomain
 from qcsope.physics.base import Hamiltonian, ParamMap, PhysicalComponent
 from qcsope.physics.environment import EnvironmentSample
@@ -105,7 +106,12 @@ class Transmon(PhysicalComponent):
         return math.acos(x * x) / math.pi
 
     def rates(self, params: ParamMap) -> tuple[float, float]:
-        """(Γ1, Γφ)（1/s）；L0 為 0 / relaxation and pure-dephasing rates (zero at L0)."""
+        """(Γ1, Γφ)（1/s）；L0 為 0 / relaxation and pure-dephasing rates (zero at L0).
+
+        T2 = ∞ 表示沒有純去相位（T2 = 2T1）；有限的 T2 > 2T1 不可能，由 :meth:`validity_warnings` 警告 /
+        T2 = ∞ means no pure dephasing (T2 = 2T1); a finite T2 > 2T1 is impossible and
+        :meth:`validity_warnings` reports it.
+        """
         if self.fidelity == "L0":
             return 0.0, 0.0
         t1 = self._get(params, "t1", math.inf)
@@ -113,6 +119,25 @@ class Transmon(PhysicalComponent):
         g1 = 0.0 if math.isinf(t1) else 1.0 / t1
         gphi = max((0.0 if math.isinf(t2) else 1.0 / t2) - 0.5 * g1, 0.0)
         return g1, gphi
+
+    def validity_warnings(
+        self, params: ParamMap, env: EnvironmentSample, wavelength_m: float | None
+    ) -> list[Diagnostic]:
+        """適用範圍之外再檢查 T2 ≤ 2T1（容許 1 % 的量測誤差）/ the validity domain plus T2 ≤ 2·T1 (1 %
+        measurement slack)."""
+        out = super().validity_warnings(params, env, wavelength_m)
+        t1, t2 = self._get(params, "t1", math.inf), self._get(params, "t2", math.inf)
+        if self.fidelity != "L0" and math.isfinite(t2) and t2 > 2.02 * t1:
+            out.append(
+                Diagnostic(
+                    "QHDL-W004",
+                    f"{self.id}.t2 = {t2:.6g} s 超過物理上限 2·T1 = {2 * t1:.6g} s，模型以 2·T1 計算",
+                    f"{self.id}.t2 = {t2:.6g} s exceeds the physical limit 2·T1 = {2 * t1:.6g} s; the model "
+                    "uses 2·T1",
+                    f"{self.id}",
+                )
+            )
+        return out
 
     def bath_temperature(self, params: ParamMap, env: EnvironmentSample) -> float:
         """熱浴溫度（K）/ bath temperature."""

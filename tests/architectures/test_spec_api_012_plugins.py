@@ -23,7 +23,7 @@ import numpy as np
 import pytest
 from fbqc_helpers import bell
 
-from qcsope.backends import VirtualBackend
+from qcsope.backends import ExecutionSettings, VirtualBackend
 from qcsope.compiler import CompileOptions
 from qcsope.compiler.dialects import ArchitecturePathGenerator, path_generator
 from qcsope.compiler.gate_model import lower_rotation_cz
@@ -150,8 +150,12 @@ def test_spec_api_012_ion_l2_heating_scales_with_the_environment_temperature() -
 def test_spec_api_012_ion_l2_light_shift_and_depumping_worsen_the_bell_state() -> None:
     l1, l2 = _exact("trapped_ion", "literature_2026"), _exact("trapped_ion", "l2")
     good = lambda p: p.get("00", 0.0) + p.get("11", 0.0)  # noqa: E731
-    assert good(l2) < good(l1) - 1e-3
+    assert good(l2) < good(l1) - 3e-4  # 去泵浦 / depumping
     be = _backend("trapped_ion", "l2")
+    # 編譯器補償已知的光頻移（PLUG-05）；實際值不同時才留下誤差 / the compiler cancels the known light
+    # shift (PLUG-05); an error remains only where the actual shift differs
+    off = ExecutionSettings(overrides={"laser": {"light_shift_per_rabi": 0.0}})
+    assert good(be.exact(be.compile(bell()), settings=off)) < good(l2) - 5e-3
     rd = be.realized
     system = physics_model("trapped_ion")(rd)
     assert math.isclose(system.light_shift_per_rabi, 0.01)

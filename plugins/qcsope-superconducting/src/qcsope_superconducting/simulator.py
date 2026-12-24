@@ -31,10 +31,11 @@ def simulate(
     overrides: Mapping[str, Mapping[str, float]] | None = None,
 ) -> ProgramOutcome:
     """``qcsope.channel_extractors`` entry point（``overrides``：plugin override 通道，spec §5.5）。"""
-    system = physics_model("superconducting")(rd, env, overrides)
     doc: Mapping[str, Any] = (
         program.physical_ir.doc
     )  # plugin 在 Mojo 核心之外 / plug-ins sit outside the Mojo core
+    # 微波與虛擬 Z 都以編譯器假設的頻率為參考 / drives and virtual Z refer to the compiler's frequencies
+    system = physics_model("superconducting")(rd, env, overrides).in_frames(doc["frame_frequencies_hz"])
     pulses = [
         Pulse(float(i["t_s"]), float(i["duration_s"]), i) for i in doc["instructions"] if i["op"] != "measure"
     ]

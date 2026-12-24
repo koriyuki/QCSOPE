@@ -1,12 +1,16 @@
-"""離子阱 PIR 方言 ``qcsope.pir.trapped_ion/0.1``（spec §5.5 ``qcsope.pir_dialects``）。
+"""離子阱 PIR 方言 ``qcsope.pir.trapped_ion/0.2``（spec §5.5 ``qcsope.pir_dialects``）。
 
-The trapped-ion PIR dialect ``qcsope.pir.trapped_ion/0.1``.
+The trapped-ion PIR dialect ``qcsope.pir.trapped_ion/0.2``.
 
 指令（時間為絕對秒；交互作用表象）/ instructions (absolute seconds; interaction picture):
 
 * ``raman_pulse``：同向 Raman 載波脈衝（Rabi 頻率、雷射相位）/ copropagating carrier pulse.
 * ``ms_gate``：反向 Raman 光束的紅藍邊帶雙色脈衝（Mølmer–Sørensen），每個離子各自的自旋相位、
-  邊帶失諧 δ / bichromatic sideband pulse with a spin phase per ion and the detuning δ.
+  邊帶失諧 δ，以及算出它時假設的模頻率 ν_c：兩個拍頻在 ±(ν_c − δ) / bichromatic sideband pulse with a
+  spin phase per ion, the detuning δ and the mode frequency ν_c it assumes: the beat notes sit at ±(ν_c − δ).
+* ``frequency_offset_hz``：脈衝期間雷射拍頻對 qubit 頻率的偏移，用來抵銷光頻移；相位值指脈衝開始時 /
+  offset of the laser beat note from the qubit frequency during a pulse, cancelling the light shift;
+  phases are those at the start of the pulse.
 * ``detect``：螢光偵測，結果寫入 clbit / fluorescence detection into a clbit.
 """
 
@@ -28,13 +32,13 @@ def _op(name: str, required: list[str]) -> dict[str, Any]:
 
 SCHEMA: dict[str, Any] = {
     "$schema": "https://json-schema.org/draft/2020-12/schema",
-    "$id": "https://qcsope.dev/schema/pir-trapped-ion-0.1.json",
-    "title": "QCSOPE Physical IR — trapped-ion dialect 0.1",
+    "$id": "https://qcsope.dev/schema/pir-trapped-ion-0.2.json",
+    "title": "QCSOPE Physical IR — trapped-ion dialect 0.2",
     "type": "object",
     "additionalProperties": False,
     "required": ["schema", "dialect", "device_hash", "instructions", "readout", "metadata"],
     "properties": {
-        "schema": {"const": "qcsope.pir.trapped_ion/0.1"},
+        "schema": {"const": "qcsope.pir.trapped_ion/0.2"},
         "dialect": {"const": "trapped_ion"},
         "device_hash": {"type": "string", "pattern": "^sha256:[0-9a-f]{64}$"},
         "instructions": {
@@ -54,12 +58,28 @@ SCHEMA: dict[str, Any] = {
                     "phase_rad": _NUM,
                     "phases_rad": {"type": "array", "items": _NUM, "minItems": 2},
                     "detuning_hz": _NUM,
+                    "mode_frequency_hz": _POS,
+                    "frequency_offset_hz": _NUM,
                     "detector": {"type": "string"},
                     "clbit": {"type": "integer", "minimum": 0},
                 },
                 "allOf": [
-                    _op("raman_pulse", ["target", "laser", "rabi_frequency_hz", "phase_rad"]),
-                    _op("ms_gate", ["targets", "laser", "rabi_frequency_hz", "phases_rad", "detuning_hz"]),
+                    _op(
+                        "raman_pulse",
+                        ["target", "laser", "rabi_frequency_hz", "phase_rad", "frequency_offset_hz"],
+                    ),
+                    _op(
+                        "ms_gate",
+                        [
+                            "targets",
+                            "laser",
+                            "rabi_frequency_hz",
+                            "phases_rad",
+                            "detuning_hz",
+                            "mode_frequency_hz",
+                            "frequency_offset_hz",
+                        ],
+                    ),
                     _op("detect", ["target", "detector", "clbit"]),
                 ],
             },

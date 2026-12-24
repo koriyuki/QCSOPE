@@ -82,9 +82,9 @@ def test_spec_exp_006_plugin_passes_environment_and_overrides(
 
 @pytest.mark.slow
 def test_spec_exp_006_plugin_environment_changes_the_physics() -> None:
-    """L2：加熱率 ∝ (T/T_ref)^β，3×10⁴ K 的電極讓 MS 閘明顯變差（名義 l2 的 Bell 同位約 0.98）。
+    """L2：加熱率 ∝ (T/T_ref)^β，3×10⁴ K 的電極讓 MS 閘明顯變差（名義 l2 的 Bell 同位約 0.999）。
     At L2 the heating rate scales as (T/T_ref)^β; 3×10⁴ K electrodes clearly degrade the MS gate
-    (nominal l2 Bell parity ≈ 0.98)."""
+    (nominal l2 Bell parity ≈ 0.999)."""
     pytest.importorskip("qcsope_trapped_ion")
     from fbqc_helpers import bell
 

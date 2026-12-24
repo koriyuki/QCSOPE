@@ -35,7 +35,7 @@ from qcsope.hardware import RealizedDevice
 from qcsope.physics.env_model import EnvironmentModel
 from qcsope.physics.environment import EnvironmentSample
 from qcsope.physics.literature import literature_manifest_fields
-from qcsope.physics.models import override_error, validity_manifest_fields
+from qcsope.physics.models import override_error, override_value_error, validity_manifest_fields
 from qcsope.provenance.manifest import run_manifest
 from qcsope.provenance.version import qcsope_version
 from qcsope.results import Result
@@ -56,23 +56,25 @@ _SUM_TOL = 1e-6
 
 
 def check_overrides(rd: RealizedDevice, overrides: Mapping[str, Mapping[str, float]] | None) -> None:
-    """單次執行覆寫的元件與參數須存在，拼錯時報錯而不是沒有作用（spec §3 P8、§5.5）/ per-run overrides
-    must name components on the device and parameters they have; a misspelt one is an error, not a no-op.
+    """單次執行覆寫的元件與參數須存在，拼錯時報錯而不是沒有作用（spec §3 P8、§5.5）；值須在物理範圍內 /
+    per-run overrides must name components on the device and parameters they have; a misspelt one is an
+    error, not a no-op, and the values must be physical.
 
     Raises:
-        BackendError: BACK-E003，未知的元件或參數 / unknown component or parameter.
+        BackendError: BACK-E003，未知的元件或參數，或非物理值 / unknown component or parameter, or an
+            unphysical value.
     """
-    bad = [
-        why
-        for c, params in (overrides or {}).items()
-        if not (c == FIBER_CONNECTIONS and set(params) <= {"loss"})
-        and (why := override_error(rd, c, params)) is not None
-    ]
+    bad = []
+    for c, params in (overrides or {}).items():
+        if c == FIBER_CONNECTIONS and set(params) <= {"loss"}:
+            bad += [f"{c}.loss = {v:g} (must be ≥ 0)" for v in params.values() if not v >= 0.0]
+        elif (why := override_error(rd, c, params) or override_value_error(rd, c, params)) is not None:
+            bad.append(why)
     if bad:
         raise BackendError(
             "BACK-E003",
-            f"overrides 指向不存在的元件或參數：{'; '.join(bad)}",
-            f"overrides name unknown components or parameters: {'; '.join(bad)}",
+            f"overrides 指向不存在的元件或參數，或含非物理值：{'; '.join(bad)}",
+            f"overrides name unknown components or parameters, or give unphysical values: {'; '.join(bad)}",
         )
 
 

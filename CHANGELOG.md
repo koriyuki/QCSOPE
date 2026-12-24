@@ -38,6 +38,15 @@ QHDL files that used to be accepted silently may now be refused; `qcsope validat
 - 量子點光子在色散光路中的自動頻率格點改為加密到收斂；只影響光程差與同調長度相當（mm–cm）的電路 · the automatic frequency grid for quantum-dot photons is refined until converged; only circuits whose path differences approach the coherence length (mm–cm) change (ENG-05)
 - 精確結果的 `success_probability`、`class_fraction`、`fidelity_to`、`tvd_to` 由機率直接計算；`model_uncertainty` 需要 `n_ensemble` ≥ 1；`mesolve` 與時間單位無關；所有架構都檢查 `shots`；覆寫 run bundle 不再殘留舊檔，也能存回裝置來源的 bundle · exact results get exact statistics, `model_uncertainty` needs `n_ensemble` ≥ 1, `mesolve` no longer depends on the time unit, every architecture validates `shots`, and overwriting a run bundle leaves nothing stale and works when the device came from it (ENG-04, 09, 10, 11, 13, 15)
 
+### 架構外掛修正 · Architecture plug-in fixes
+
+- 離子阱：Mølmer–Sørensen 校正收斂到最小值，失諧的正負號由固定規則決定，不再隨電腦的捨入誤差改變（Windows nightly 失敗的原因）· trapped ion: the Mølmer–Sørensen calibration converges to its minimum and the sign of the detuning follows a fixed rule instead of round-off, which differed between machines and broke the Windows nightly (PLUG-01)
+- 模擬器使用裝置真實的 qubit 與聲子模頻率，編譯器使用已知的頻率，兩者之差成為失諧。未校正的 `fabrication="sampled"` 超導裝置（預設，σ = 20 MHz）結果因此明顯變差；請校正 `max_frequency` 或用 `fabrication="known"`。PIR 方言 `superconducting/0.2` 與 `trapped_ion/0.2` 記錄參考頻率，舊的 PIR 檔需重新編譯 · the simulators use the device's true qubit and phonon-mode frequencies while the compiler uses the known ones, so the difference becomes a detuning. Uncalibrated `fabrication="sampled"` superconducting devices (the default, σ = 20 MHz) give clearly worse results: calibrate `max_frequency` or use `fabrication="known"`. The PIR dialects are now `superconducting/0.2` and `trapped_ion/0.2`; recompile older PIR files (PLUG-03)
+- 離子 L2 的已知光頻移由雷射頻率補償：Bell parity 由約 0.981 變為 0.9992；只有光頻移與已知值不同時才有誤差 · the known light shift of the ion L2 model is compensated by the laser frequency: Bell parity goes from about 0.981 to 0.9992, and only a light shift that differs from the known one causes an error (PLUG-05)
+- 外掛一致性測試加入對相位敏感的電路，並列出沒有執行的檢查 · the plug-in conformance suite runs phase-sensitive circuits and lists checks that did not run (PLUG-07)
+- transmon 的 T2 > 2·T1 給出 QHDL-W004；`max_coupling: 0` 為 COMP-E020 · T2 > 2·T1 on a transmon gives QHDL-W004; `max_coupling: 0` is COMP-E020 (PLUG-09, 11)
+- `ExecutionSettings.overrides` 的 NaN 與超出物理範圍的值在所有架構都是 BACK-E003 · NaN and values outside the physical range in `ExecutionSettings.overrides` are BACK-E003 on every architecture (PLUG-10)
+
 ### 編譯器修正 · Compiler fixes
 
 - 所有路線共用同一個前端檢查：沒有量測的電路會在末端量測每個 qubit；沒寫入的 clbit 為 0；同一 clbit 寫多次時最後一次有效；直接傳入的 `LogicalIR` 與 `QuantumCircuit` 一樣受檢查（CIRC-E001／E002）；`measure` 必須剛好有一個 clbit · every route shares one front end: circuits without measurements are measured at the end, unwritten clbits read 0, the last writer of a clbit wins, a raw `LogicalIR` is validated, and `measure` needs exactly one clbit (COMP-03, 04, 05, 16, 17)

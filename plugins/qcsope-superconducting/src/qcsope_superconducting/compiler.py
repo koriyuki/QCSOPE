@@ -200,6 +200,12 @@ def calibrate_cz(
     if not sub.couplers:
         raise CompileError("COMP-E020", f"{a} 與 {b} 之間沒有耦合器", f"no coupler between {a} and {b}")
     cid, _, _, g_max, _ = sub.couplers[0]
+    if g_max <= 0.0:
+        raise CompileError(
+            "COMP-E020",
+            f"{cid} 的 max_coupling 為 0，耦合器無法開啟",
+            f"max_coupling of {cid} is 0: the coupler cannot be turned on",
+        )
     qt, qo = sub.qubits
     # |11⟩ ↔ |20⟩：f_t + α_t = f_o；|11⟩ ↔ |02⟩：f_t = f_o + α_o
     f_target = qo.idle_hz - qt.anharmonicity_hz if resonance == "20" else qo.idle_hz + qo.anharmonicity_hz
@@ -504,9 +510,10 @@ def _compile(
             f"COMP-W070: 已知模型的 CZ 殘餘不保真度 {worst_cz:.2e} / known-model CZ residual infidelity {worst_cz:.2e}"
         )
     doc: dict[str, JSONValue] = {
-        "schema": "qcsope.pir.superconducting/0.1",
+        "schema": "qcsope.pir.superconducting/0.2",
         "dialect": "superconducting",
         "device_hash": known.device.hash(),
+        "frame_frequencies_hz": {q.id: q.idle_hz for q in system.qubits},
         "instructions": instr,
         "readout": readout,
         "metadata": {

@@ -110,7 +110,7 @@ SPECS: tuple[ComponentSpec, ...] = (
             "t1": _q("time", phys=_POS, typ=(1e-6, 1e-3)),
             "t2": _q("time", phys=_POS, typ=(1e-6, 1e-3)),
             "levels": _int(phys=(3, 6)),
-            "effective_temperature": _q("temperature", phys=_POS, typ=(0.01, 0.1)),
+            "effective_temperature": _q("temperature", phys=(0.0, INF), typ=(0.01, 0.1)),
         },
         "Transmon：分流電容的約瑟夫森接面，非簡諧（Duffing）振子 H = ω n + (α/2) n(n−1)；SQUID 磁通調頻 "
         "ω(Φ) = (ω_max − α)√|cos πΦ/Φ0| + α。L2 與溫度 T 的熱浴交換能量（n_th = 1/(e^{hf/kT} − 1)）。",

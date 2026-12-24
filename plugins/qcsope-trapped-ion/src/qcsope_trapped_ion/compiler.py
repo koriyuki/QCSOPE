@@ -11,13 +11,16 @@ Trapped-ion path generator (spec §5.5 ``qcsope.path_generators``, §10.6).
   CZ from one MS gate plus local basis changes folded into the neighbouring rotation segments.
 * 校正：δ、τ（Ω 固定）以控制系統的已知模型（封閉系統、聲子基態）做最小平方，使迴路閉合且條件相位為 π/4；
   L1 已知模型含 Debye–Waller 修正。Calibration uses the known closed model only.
+* 光頻移（L2）：每個脈衝的雷射拍頻偏移已知的 κΩ，使雷射與被移動的 qubit 保持共振；脈衝後 qubit 多出的
+  Rz(2πκΩτ) 併入框架。Light shift (L2): every pulse offsets the laser beat note by the known κΩ, which
+  keeps it resonant with the shifted qubit; the extra Rz(2πκΩτ) goes into the frame.
 """
 
 from __future__ import annotations
 
 import math
 from collections.abc import Iterator
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any
 
 import numpy as np
@@ -48,6 +51,9 @@ __all__ = [
 
 ComplexArray = NDArray[np.complex128]
 TWO_PI = 2.0 * math.pi
+#: MS 校正收斂時可接受的最大梯度（殘差平方和對無因次的 δ、τ）/ largest gradient of a converged MS fit
+#: (sum of squared residuals against the dimensionless δ and τ)
+_MAX_GRADIENT = 1e-6
 _R2 = 1.0 / math.sqrt(2.0)
 #: Hadamard 的旋轉（至全域相位）/ Hadamard as a rotation (up to global phase)
 _H = Rotation(0.0, _R2, 0.0, _R2)
@@ -90,24 +96,23 @@ def cz_basis_change(sign: int) -> tuple[tuple[Rotation, Rotation], tuple[Rotatio
 def _pair_system(system: IonSystem, pair: tuple[str, str]) -> IonSystem:
     """兩離子子系統、聲子基態、封閉（已知模型）/ the two-ion closed subsystem with phonons in |0⟩."""
     idx = [system.index(q) for q in pair]
-    p0 = (1.0,) + (0.0,) * (system.cutoff - 1)
-    return IonSystem(
-        tuple(pair),
-        (0.0, 0.0),
-        tuple(system.assignment[k] for k in idx),
-        tuple(system.detectors[k] for k in idx),
-        system.cutoff,
-        p0,
-        0.0,
-        system.eta,
-        system.debye_waller,
-        system.max_rabi_hz,
-        0.0,
-        False,
-        system.laser,
-        tuple(system.detect_time_s[k] for k in idx) if system.detect_time_s else (),
-        system.light_shift_per_rabi,
+    return replace(
+        system,
+        ions=tuple(pair),
+        dephasing=(0.0, 0.0),
+        assignment=tuple(system.assignment[k] for k in idx),
+        detectors=tuple(system.detectors[k] for k in idx),
+        phonon_p=(1.0,) + (0.0,) * (system.cutoff - 1),
+        heating=0.0,
+        scattering_per_cycle=0.0,
+        scatter_on=False,
+        detect_time_s=tuple(system.detect_time_s[k] for k in idx) if system.detect_time_s else (),
     )
+
+
+def _light_shift_hz(system: IonSystem, rabi_hz: float) -> float:
+    """已知模型的光頻移 κΩ，即補償它的拍頻偏移 / the known light shift κΩ = the offset that cancels it."""
+    return system.light_shift_per_rabi * rabi_hz
 
 
 def _xx_target(sign: int) -> ComplexArray:
@@ -126,13 +131,16 @@ def calibrate_ms(
     """以已知模型校正 MS 閘的失諧 δ 與閘時間 τ（Ω 固定）/ calibrate the MS detuning and duration.
 
     起點：ηΩ = |δ|/2、τ = 1/|δ|（一個相空間迴路，條件相位 π/4）。``detuning_sign`` 選擇雙色光場對
-    邊帶的失諧方向（δ > 0 或 δ < 0），兩者是不同的物理路徑：XX 相位的符號相反、非共振載波項不同。
+    邊帶的失諧方向（δ > 0 或 δ < 0）。在此模型中 U(−δ) = σ_z⊗σ_z · U(δ)* · σ_z⊗σ_z，兩側是彼此的鏡像
+    （XX 相位相反），所以只擬合 δ > 0，另一側取鏡像：不保真度完全相同，不受捨入影響。
     Start from ηΩ = |δ|/2, τ = 1/|δ|. ``detuning_sign`` picks the side of the sidebands the
-    bichromatic field is detuned to; the two are different physical paths (opposite XX phase,
-    different off-resonant carrier terms).
+    bichromatic field is detuned to. In this model U(−δ) = σ_z⊗σ_z · U(δ)* · σ_z⊗σ_z: the sides are mirror
+    images with opposite XX phase. Only δ > 0 is fitted and the other side is its mirror, so the two
+    infidelities are equal exactly, whatever the rounding.
 
     Raises:
-        CompileError: COMP-E020，Lamb–Dicke 參數為 0 / zero Lamb–Dicke parameter.
+        CompileError: COMP-E020，Lamb–Dicke 參數為 0 / zero Lamb–Dicke parameter; COMP-E050，最小平方未收斂
+            / the fit did not converge.
     """
     if system.eta <= 0:
         raise CompileError(
@@ -143,23 +151,28 @@ def calibrate_ms(
     sub = _pair_system(system, pair)
     om0 = settings.ms_fraction * system.max_rabi_hz
     delta0 = 2.0 * system.eta * om0  # Hz：ηΩ = δ/2（角頻率比相同）/ ηΩ = δ/2
+    offset = _light_shift_hz(system, om0)
     cut = sub.cutoff
     rows = [k * cut for k in range(4)]  # 自旋 ⊗ 聲子 |0⟩ / spin ⊗ phonon |0⟩
+    zz = np.array([1.0, 0.0, 0.0, -1.0])  # (σ_z1 + σ_z2)/2 的對角線 / its diagonal
 
     def block(x: NDArray[np.float64]) -> ComplexArray:
         d = float(x[0]) * delta0
-        om = om0
         dur = float(x[1]) / d
         op = {
             "op": "ms_gate",
             "targets": list(pair),
             "laser": sub.laser,
-            "rabi_frequency_hz": om,
+            "rabi_frequency_hz": om0,
             "phases_rad": [0.0, 0.0],
             "detuning_hz": d,
+            "mode_frequency_hz": sub.mode_hz,
+            "frequency_offset_hz": offset,
         }
         u = propagator(sub, [Pulse(0.0, dur, op)], 0.0, dur)
-        return np.asarray(u[np.ix_(rows, rows)], dtype=np.complex128)
+        # 併入框架的已知 Z 相位 / undo the known Z phase that goes into the frames
+        undo = np.exp(1j * TWO_PI * offset * dur * zz)
+        return np.asarray(undo[:, None] * u[np.ix_(rows, rows)], dtype=np.complex128)
 
     def resid_for(sign: int) -> Any:
         target = _xx_target(sign)
@@ -173,15 +186,26 @@ def calibrate_ms(
 
         return resid
 
-    x0 = np.array([float(detuning_sign), float(detuning_sign)])
+    x0 = np.array([1.0, 1.0])
     blk0 = block(x0)
     sign = max((1, -1), key=lambda s: abs(np.trace(_xx_target(s).conj().T @ blk0)))
-    sol = least_squares(resid_for(sign), x0, xtol=1e-13, ftol=1e-13, gtol=1e-13, max_nfev=200)
+    # 中央差分的步長（~6e-6）遠大於傳播子的捨入誤差（~1e-15）；預設的前向差分（1.5e-8）會讓捨入誤差主導梯度，
+    # 使擬合在離最小值很遠處停下 / central differences step ~6e-6, far above the propagator's round-off
+    # (~1e-15); with the default forward step (1.5e-8) round-off dominates the gradient and the fit stops
+    # well away from the minimum
+    sol = least_squares(resid_for(sign), x0, jac="3-point", xtol=1e-10, ftol=1e-13, gtol=1e-10, max_nfev=100)
+    if not sol.success or sol.optimality > _MAX_GRADIENT:
+        raise CompileError(
+            "COMP-E050",
+            f"{pair[0]}–{pair[1]} 的 MS 閘校正未收斂（梯度 {sol.optimality:.1e}）",
+            f"the MS calibration of {pair[0]}–{pair[1]} did not converge (gradient {sol.optimality:.1e})",
+        )
     blk = block(sol.x)
     target = _xx_target(sign)
     fid = (abs(np.trace(target.conj().T @ blk)) ** 2 + float(np.trace(blk.conj().T @ blk).real)) / 20.0
     d = float(sol.x[0]) * delta0
-    return MSCalibration(pair, om0, d, float(sol.x[1]) / d, int(sign), 1.0 - fid)
+    side = 1 if detuning_sign > 0 else -1
+    return MSCalibration(pair, om0, side * d, float(sol.x[1]) / d, side * int(sign), float(1.0 - fid))
 
 
 _CACHE: dict[tuple[Any, ...], Any] = {}
@@ -247,17 +271,16 @@ class TrappedIonPathGenerator(ArchitecturePathGenerator):
             return
         i, j = op.qubits
         pair = (ctx.qids[i], ctx.qids[j])
-        # 已知模型中兩側的不保真度只差約 1e-8（最佳化器的捨入）。先捨入到 1e-6，平手時以固定的 1e-9 偏好紅側
-        # （與載波脈衝的光頻移同時存在時，Bell 同位較高）；否則選哪一側取決於 CPU 的浮點捨入。
-        # The two sides tie in the known model to ~1e-8 (optimizer round-off). Round to 1e-6 and break the
-        # tie with a fixed 1e-9 preference for the red side (with the carrier pulses' light shift its Bell
-        # parity is higher); otherwise the chosen side would depend on the CPU's floating-point rounding.
-        for sign in (-1, 1):
-            key = ("ms", ctx.device_hash, pair, sign)
-            if key not in _CACHE:
-                _CACHE[key] = calibrate_ms(system, pair, ctx.settings, detuning_sign=sign)
-            cal: MSCalibration = _CACHE[key]
-            infidelity = round(float(cal.infidelity), 6) + (1e-9 if sign > 0 else 0.0)
+        # 兩側在已知模型中是鏡像，不保真度完全相同；固定以 1e-9 偏好紅側，使選擇在每台電腦上都一樣
+        # The two sides are mirror images with equal infidelity in the known model; a fixed 1e-9 preference
+        # for the red side makes the choice the same on every machine.
+        key = ("ms", ctx.device_hash, pair)
+        if key not in _CACHE:
+            _CACHE[key] = calibrate_ms(system, pair, ctx.settings, detuning_sign=1)
+        blue: MSCalibration = _CACHE[key]
+        red = replace(blue, detuning_hz=-blue.detuning_hz, sign=-blue.sign)
+        for sign, cal in ((-1, red), (1, blue)):
+            infidelity = float(cal.infidelity) + (1e-9 if sign > 0 else 0.0)
             cost = CostVector.of(infidelity, 0.0, 0.0, 0.0, cal.duration_s, {"ms_gates": 1}, False)
             side = "blue" if sign > 0 else "red"
             yield CandidatePath(
@@ -315,6 +338,7 @@ def _compile(
         segs[s + 1][j] = post_j.then(segs[s + 1][j])
     frames = [0.0] * ir.n_qubits
     rabi = settings.carrier_fraction * system.max_rabi_hz
+    raman_offset = _light_shift_hz(system, rabi)
     t = 0.0
     instr: list[dict[str, Any]] = []
 
@@ -338,9 +362,10 @@ def _compile(
                     "laser": system.laser,
                     "rabi_frequency_hz": rabi,
                     "phase_rad": (math.pi / 2.0 - ga - frames[k]) % TWO_PI,
+                    "frequency_offset_hz": raman_offset,
                 }
             )
-            frames[k] += al + ga
+            frames[k] += al + ga - TWO_PI * raman_offset * dur
             longest = max(longest, dur)
         if longest > 0:
             t += longest + settings.gap_s
@@ -361,8 +386,12 @@ def _compile(
                     "rabi_frequency_hz": cal.rabi_frequency_hz,
                     "phases_rad": [(-frames[i]) % TWO_PI, (-frames[j]) % TWO_PI],
                     "detuning_hz": cal.detuning_hz,
+                    "mode_frequency_hz": system.mode_hz,
+                    "frequency_offset_hz": _light_shift_hz(system, cal.rabi_frequency_hz),
                 }
             )
+            for k in (i, j):
+                frames[k] -= TWO_PI * _light_shift_hz(system, cal.rabi_frequency_hz) * cal.duration_s
             worst = max(worst, cal.infidelity)
             t += cal.duration_s + settings.gap_s
     readout = []
@@ -393,7 +422,7 @@ def _compile(
             f"COMP-W070: 已知模型的 MS 殘餘不保真度 {worst:.2e} / known-model MS residual infidelity {worst:.2e}"
         )
     doc: dict[str, JSONValue] = {
-        "schema": "qcsope.pir.trapped_ion/0.1",
+        "schema": "qcsope.pir.trapped_ion/0.2",
         "dialect": "trapped_ion",
         "device_hash": known.device.hash(),
         "instructions": instr,
