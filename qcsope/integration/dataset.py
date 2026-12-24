@@ -196,6 +196,20 @@ class MeasurementDataset:
         """目前內容的雜湊，與存檔後的 ``sha256`` 相同 / hash of the content, equal to ``sha256`` once saved."""
         return _digest(self.files())
 
+    @staticmethod
+    def check_target(folder: str | Path) -> None:
+        """在量測之前確認資料集可以存到 ``folder`` / check before measuring that a dataset can go to ``folder``.
+
+        Raises:
+            HardwareError: HW-E008，已有資料集，或路徑不是資料夾 / it holds a dataset, or is not a folder.
+        """
+        root = Path(folder)
+        if (root / "manifest.json").exists():
+            raise dataset_error(str(root), "已有資料集，不覆寫", "already holds a dataset; not overwritten")
+        taken = next((p for p in (root, *root.parents) if p.exists()), None)
+        if taken is not None and not taken.is_dir():
+            raise dataset_error(str(root), f"{taken} 不是資料夾", f"{taken} is not a folder")
+
     def save(self, folder: str | Path) -> MeasurementDataset:
         """寫入資料夾；已有資料集時拒絕覆寫（量測資料無法重來）/ write to a folder; an existing dataset is
         never overwritten, since measurements cannot be repeated.
@@ -204,8 +218,7 @@ class MeasurementDataset:
             HardwareError: HW-E008。
         """
         root = Path(folder)
-        if (root / "manifest.json").exists():
-            raise dataset_error(str(root), "已有資料集，不覆寫", "already holds a dataset; not overwritten")
+        self.check_target(root)
         files = self.files()
         for name, body in files.items():
             p = root / name

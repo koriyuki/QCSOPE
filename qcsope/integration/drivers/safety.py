@@ -14,6 +14,11 @@ range. A field without any limit is refused.
     limits:
       "type:qd_single_photon_source.stark_voltage": {min: -1.5, max: 1.5, unit: V}
       "path_h1.delay_stage": {min: -20, max: 20, unit: mm}
+
+鍵是 ``type:<元件型別>.<欄位>`` 或 ``<元件 id>.<欄位>``（後者優先），欄位見 :data:`WRITABLE`。對不到任何可寫入欄位的鍵是
+錯誤：默默忽略等於以為有保護。Keys are ``type:<component type>.<field>`` or ``<component id>.<field>`` (the
+latter wins); :data:`WRITABLE` lists the fields. A key that matches no writable field is an error, since
+ignoring it would leave a protection that is believed to exist.
 """
 
 from __future__ import annotations
@@ -28,10 +33,10 @@ import yaml
 
 from qcsope.errors import HardwareError, QCSOPEError
 from qcsope.hardware import Device
-from qcsope.hardware.yamlio import safe_load
+from qcsope.hardware.yamlio import load_file
 from qcsope.units import parse_quantity
 
-__all__ = ["EO_V_PI_FACTOR", "Limit", "SafetyLimits", "load_safety_file"]
+__all__ = ["EO_V_PI_FACTOR", "WRITABLE", "Limit", "SafetyLimits", "load_safety_file"]
 
 #: 沒有另外指定時 EO 驅動電壓的上限（V_π 的倍數）；eo_vpi 掃描到 1.3 V_π / the EO drive limit in units of
 #: V_π unless stated otherwise; eo_vpi sweeps to 1.3 V_π
@@ -44,6 +49,17 @@ _DIMENSION = {
     "fast_axis_angle": "rad",
     "average_power": "W",
     "power": "W",
+}
+#: 元件型別 → 驅動可寫入的類比欄位 / component type → the analogue fields a driver can write
+WRITABLE: Mapping[str, tuple[str, ...]] = {
+    "mzi": ("internal_phase.power", "external_phase.power"),
+    "thermo_optic_phase_shifter": ("power",),
+    "eo_phase_modulator": ("voltage",),
+    "qd_single_photon_source": ("stark_voltage",),
+    "free_space_path": ("delay_stage",),
+    "half_wave_plate": ("fast_axis_angle",),
+    "quarter_wave_plate": ("fast_axis_angle",),
+    "pulsed_laser": ("average_power",),
 }
 
 
@@ -75,7 +91,8 @@ class SafetyLimits:
         """由 design 層與 ``safety`` 檔建立 / build from the design layer and the ``safety`` file.
 
         Raises:
-            HardwareError: HW-E001，兩個來源的範圍沒有交集 / the two sources do not overlap.
+            HardwareError: HW-E001，兩個來源的範圍沒有交集；HW-E010，檔案的鍵對不到可寫入的欄位 / the two
+                sources do not overlap; a key of the file matches no writable field.
         """
         design = _design_limits(device)
         extra: dict[str, Limit] = {}
@@ -84,9 +101,21 @@ class SafetyLimits:
         ):
             head, _, fld = selector.partition(".")
             if head.startswith("type:"):
-                ids = [c for c, d in device.components.items() if d.type == head[5:]]
+                ctype = head[5:]
+                ids = [c for c, d in device.components.items() if d.type == ctype]
+            elif head in device.components:
+                ctype, ids = device.components[head].type, [head]
             else:
-                ids = [head] if head in device.components else []
+                raise HardwareError(
+                    "HW-E010",
+                    f"安全限制 '{selector}'（{lim.source}）沒有作用：裝置 '{device.id}' 沒有元件 '{head}'",
+                    f"the safety limit '{selector}' ({lim.source}) has no effect: device '{device.id}' has no "
+                    f"component '{head}'",
+                    "更正元件 id，或以 type:<型別> 涵蓋同型的全部元件（不支援萬用字元）；別的裝置的限制請放在它自己的資料包",
+                    "correct the id, or cover every component of a type with type:<type> (globs are not supported); "
+                    "limits of another device belong in that device's data pack",
+                )
+            _check_field(selector, ctype, fld, lim.source)
             extra.update({f"{cid}.{fld}": lim for cid in ids})
         out = dict(design)
         for path, lim in extra.items():
@@ -129,6 +158,18 @@ class SafetyLimits:
             )
 
 
+def _check_field(selector: str, ctype: str, fld: str, source: str) -> None:
+    fields = WRITABLE.get(ctype, ())
+    if fld not in fields:
+        raise HardwareError(
+            "HW-E010",
+            f"安全限制 '{selector}'（{source}）沒有作用：{ctype} 沒有可寫入的欄位 '{fld}'",
+            f"the safety limit '{selector}' ({source}) has no effect: {ctype} has no writable field '{fld}'",
+            f"可寫入：{', '.join(fields) or '無'}",
+            f"writable: {', '.join(fields) or 'none'}",
+        )
+
+
 def _design_limits(device: Device) -> dict[str, Limit]:
     out: dict[str, Limit] = {}
     for cid, comp in device.components.items():
@@ -161,14 +202,17 @@ def load_safety_file(path: str | Path) -> dict[str, Limit]:
         return HardwareError("HW-E010", f"{p.name}：{zh}", f"{p.name}: {en}")
 
     try:
-        doc: Any = safe_load(p.read_text(encoding="utf-8"))
+        doc: Any = load_file(p)
     except (OSError, yaml.YAMLError) as exc:
         raise bad(f"無法讀取（{exc}）", f"cannot be read ({exc})") from exc
     if not isinstance(doc, Mapping) or str(doc.get("safety_schema")) != SAFETY_SCHEMA:
         raise bad(f'需要 safety_schema: "{SAFETY_SCHEMA}"', f'needs safety_schema: "{SAFETY_SCHEMA}"')
+    limits = doc.get("limits") or {}
+    if not isinstance(limits, Mapping):
+        raise bad("limits 必須是對應表", "limits must be a mapping")
     out: dict[str, Limit] = {}
-    for key, raw in (doc.get("limits") or {}).items():
-        fld = str(key).partition(".")[2]
+    for key, raw in limits.items():
+        head, _, fld = str(key).partition(".")
         leaf = fld.rsplit(".", 1)[-1]
         if leaf not in _DIMENSION:
             raise bad(f"'{key}' 不是可寫入的欄位", f"'{key}' is not a writable field")
@@ -184,5 +228,7 @@ def load_safety_file(path: str | Path) -> dict[str, Limit]:
             ) from exc
         if not (math.isfinite(lo) and math.isfinite(hi) and lo <= hi):
             raise bad(f"'{key}' 的範圍不合法", f"'{key}' has an invalid range")
+        if head.startswith("type:"):  # 元件 id 要有裝置才能檢查 / ids can only be checked with a device
+            _check_field(str(key), head[5:], fld, p.name)
         out[str(key)] = Limit(lo, hi, f"{p.name}:{key}")
     return out

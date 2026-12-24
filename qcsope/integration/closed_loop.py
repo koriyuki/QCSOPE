@@ -342,6 +342,20 @@ class ClosedLoopCalibrator:
         finally:
             self._guard.gate = before
 
+    @contextmanager
+    def _restored_on_failure(self) -> Iterator[None]:
+        """失敗時把基準電路設定的控制量寫回初始值，並把結果附在錯誤上。寫回初始值不需要確認，仍受安全限制。
+        On failure write the controls set by the benchmarks back to their initial values and attach the outcome
+        to the error. Going back to the initial values needs no approval; the safety limits still apply."""
+        try:
+            yield
+        except BaseException as exc:
+            try:
+                self.backend.restore()
+            except Exception as err:
+                exc.add_note(f"⚠ {err}")
+            raise
+
     # -- loop --------------------------------------------------------------------------------------
     def step(self) -> LoopReport:
         """執行一次循環，或到下一個需要確認的關卡 / run one loop, or up to the next gate.
@@ -402,7 +416,7 @@ class ClosedLoopCalibrator:
             return self._waiting(request)
         at = self.clock()
         model = self.backend.model
-        with self._writes(lambda path, _value: path in request.ranges):
+        with self._restored_on_failure(), self._writes(lambda path, _value: path in request.ranges):
             before, _ = self._verify([self.backend.compile(c) for c in self.benchmarks])
             rec = Recorder(self.backend.drivers)
             run_calibration(
@@ -464,7 +478,7 @@ class ClosedLoopCalibrator:
             return any(p == path and math.isclose(v, value, abs_tol=1e-15) for p, v in cand.controls)
 
         try:
-            with self._writes(allowed):
+            with self._restored_on_failure(), self._writes(allowed):
                 tvd, sigma = self._verify([self.backend.compile(c) for c in self.benchmarks])
         except BaseException:
             self._use(present)

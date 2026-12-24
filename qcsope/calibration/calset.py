@@ -9,7 +9,6 @@ calibrated_at and routine, spec §6.3 rule 3); ``to_yaml`` writes a ``*.cal.yaml
 
 from __future__ import annotations
 
-import contextlib
 import datetime as _dt
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
@@ -21,7 +20,6 @@ import yaml
 from qcsope.backends.drivers import DriverSet
 from qcsope.calibration.routines import ROUTINES, Parameter, RoutineResult
 from qcsope.calibration.session import LabSession
-from qcsope.errors import QCSOPEError
 from qcsope.hardware import RealizedDevice
 from qcsope.hardware.overlays import Overlay
 from qcsope.hardware.thermal import CrosstalkLink
@@ -178,11 +176,17 @@ def run_calibration(
         kw = {**common, **dict((options or {}).get(name, {}))}
         try:
             res = ROUTINES[name](session, seed=seed, **kw)
-        except BaseException:
-            # 中斷時也把儀器還原；還原失敗不掩蓋原本的錯誤 / put the instruments back on failure too,
-            # without hiding the original error
-            with contextlib.suppress(QCSOPEError):
+        except BaseException as exc:
+            # 中斷時也把儀器還原；結果附在原本的錯誤上 / put the instruments back on failure too, and attach the
+            # outcome to the original error
+            moved = ", ".join(session.touched)
+            try:
                 session.restore()
+            except Exception as err:
+                exc.add_note(f"⚠ {err}")
+            else:
+                if moved:
+                    exc.add_note(f"✓ 動過的控制量都已還原 / every touched control was restored: {moved}")
             raise
         session.restore()
         if not res:

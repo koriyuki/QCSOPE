@@ -32,6 +32,7 @@ from qcsope.errors import HardwareError, QCSOPEError
 if TYPE_CHECKING:
     from qcsope.hardware import Device
     from qcsope.integration.closed_loop import ApprovalRequest
+    from qcsope.integration.dataset import MeasurementDataset
     from qcsope.integration.drivers.guard import WriteRecord
 
 __all__ = ["add_parsers", "calibrate_with_lab"]
@@ -243,18 +244,26 @@ def calibrate_with_lab(args: argparse.Namespace, dev: Device, root: Path, rid: s
     from qcsope.calibration import run_calibration
     from qcsope.dashboard.bundle import write_document_bundle
     from qcsope.dashboard.reports import calibration_report
-    from qcsope.integration.dataset import Recorder
+    from qcsope.integration.dataset import MeasurementDataset, Recorder
     from qcsope.integration.drivers import open_lab
 
     model = dev.realize(args.seed).known()
     routines: Any = "all" if args.routines == "all" else [r for r in args.routines.split(",") if r]
     common = {} if args.shots is None else {"shots": args.shots}
+    if args.save_data:  # 量測無法重來，先確認存得下 / measurements cannot be repeated: check the target first
+        MeasurementDataset.check_target(args.save_data)
     with open_lab(dev, dry_run=args.dry_run) as lab:
         rec = Recorder(lab.drivers)
         try:
             cal = run_calibration(
                 lab.drivers, model, routines, seed=args.seed, session_factory=rec.session, **common
             )
+        except BaseException as exc:  # 含 Ctrl-C / including Ctrl-C
+            if args.save_data and not args.dry_run and rec.scans:
+                exc.add_note(
+                    _save_data(rec.dataset(dev, lab.source, args.instance), args.save_data, root / rid)
+                )
+            raise
         finally:
             if args.dry_run:
                 _print_writes(lab.log)
@@ -262,8 +271,7 @@ def calibrate_with_lab(args: argparse.Namespace, dev: Device, root: Path, rid: s
             print("✓ 預演完成，沒有連線任何儀器 / rehearsal done; no instrument was contacted")
             return 0
         if args.save_data:
-            data = rec.dataset(dev, lab.source, args.instance).save(args.save_data)
-            print(f"  資料集 / dataset → {args.save_data} (sha256 {data.sha256[:12]}…, {data.source})")
+            print(f"  {_save_data(rec.dataset(dev, lab.source, args.instance), args.save_data, root / rid)}")
     overlay = replace(cal.to_overlay(model), origin=lab.source)
     after = model.with_calibration(overlay, dev.reference_time)
     path = write_document_bundle(
@@ -282,6 +290,20 @@ def calibrate_with_lab(args: argparse.Namespace, dev: Device, root: Path, rid: s
     if cal.skipped:
         print(f"  略過（裝置沒有對應元件）/ skipped (not applicable): {', '.join(cal.skipped)}")
     return 0
+
+
+def _save_data(data: MeasurementDataset, folder: str, bundle: Path) -> str:
+    """存下量測；目標不能用時改存到 run bundle 旁，不丟掉資料 / save the measurements; when the target turns out
+    to be unusable they go next to the run bundle instead of being lost."""
+    try:
+        saved, where = data.save(folder), Path(folder)
+        why = ""
+    except (HardwareError, OSError) as exc:
+        stamp = _dt.datetime.now(_dt.UTC).strftime("%Y%m%dT%H%M%S%f")
+        where = bundle.with_name(f"{bundle.name}-data-{stamp}")
+        saved = data.save(where)
+        why = f"⚠ 不能存到指定的資料夾 / the given folder could not be used: {exc}\n  "
+    return f"{why}資料集 / dataset ({len(saved.scans)} scans) → {where} (sha256 {saved.sha256[:12]}…, {saved.source})"
 
 
 def _print_writes(log: Sequence[WriteRecord]) -> None:

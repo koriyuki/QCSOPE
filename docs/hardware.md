@@ -14,9 +14,12 @@ qcsope lab drivers                 # 列出並測試已安裝的驅動 / list an
 ```
 
 **[中]** `lab.yaml` 寫每台儀器的驅動、位址，以及元件通道對應到哪個儀器通道。`safety.yaml` 寫允許範圍；design 層已有
-範圍的欄位只能再收緊。沒有限制的欄位一律拒絕寫入（HW-E001）。
+範圍的欄位只能再收緊。沒有限制的欄位一律拒絕寫入（HW-E001）。鍵寫成 `type:<型別>.<欄位>` 或 `<元件 id>.<欄位>`；
+對不到這個裝置任何可寫入欄位的鍵是錯誤（HW-E010），不支援萬用字元。
 **[EN]** `lab.yaml` states each instrument's driver, address and channel map. `safety.yaml` states allowed ranges
-and can only tighten a range the design already has. A field without a limit is never written (HW-E001).
+and can only tighten a range the design already has. A field without a limit is never written (HW-E001). Keys read
+`type:<type>.<field>` or `<component id>.<field>`; a key that matches no writable field of the device is an error
+(HW-E010), and globs are not supported.
 
 ## 2. 檢查與預演 · Check and rehearse
 
@@ -32,10 +35,14 @@ qcsope calibrate --device chip.qhdl.yaml --dry-run    # 列出每個會寫入的
 qcsope calibrate --device chip.qhdl.yaml --save-data data/run1 --instance chip_0042 --out runs/cal1
 ```
 
-**[中]** 中途出錯時，動過的控制量會還原。`data/run1` 是資料集（`manifest.json` + CSV）；格式說明在
-`qcsope/integration/dataset.py`，別的程式量到的資料寫成同樣格式也能用。
-**[EN]** Touched controls are restored if anything fails. `data/run1` is a dataset (`manifest.json` + CSV); the
-format is documented in `qcsope/integration/dataset.py`, and data taken with other software can use it too.
+**[中]** 中途出錯時，動過的控制量會還原到初始值：斷掉的連線會重新開啟，一台儀器失敗不影響其他台。還原不了的控制量會在
+錯誤訊息中逐一列出（`NOT restored`），請到儀器上手動關閉。已完成的掃描仍會存下。`data/run1` 是資料集
+（`manifest.json` + CSV）；格式說明在 `qcsope/integration/dataset.py`，別的程式量到的資料寫成同樣格式也能用。
+**[EN]** Touched controls go back to their initial values if anything fails: a lost connection is reopened, and one
+failing instrument does not stop the others. Controls that could not be restored are named in the error
+(`NOT restored`); switch those off at the instrument. Finished scans are saved all the same. `data/run1` is a
+dataset (`manifest.json` + CSV); the format is documented in `qcsope/integration/dataset.py`, and data taken with
+other software can use it too.
 
 ## 4. 建立數位分身 · Build the twin
 

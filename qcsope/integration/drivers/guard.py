@@ -71,27 +71,31 @@ class Guard:
         return time.monotonic() - self._t0
 
     def write(
-        self, path: str, value: float, send: Callable[[], None], read: Callable[[], float] | None
+        self, path: str, value: float, send: Callable[[float], None], read: Callable[[], float] | None
     ) -> None:
         """檢查 → 送出 → 讀回 → 記錄 / check → send → read back → record.
+
+        ``send`` 收到的一律是 Python float：NumPy 數值的文字形式不是合法的儀器指令 / ``send`` always gets a
+        Python float: the text of a NumPy value is not a valid instrument command.
 
         Raises:
             HardwareError: HW-E001 超出安全限制（什麼都不送出）；HW-E003 儀器錯誤 / outside the limits
                 (nothing is sent); instrument error.
         """
         cid, _, fld = path.partition(".")
-        self.limits.check(cid, fld, float(value))
+        value = float(value)
+        self.limits.check(cid, fld, value)
         if self.gate is not None:
-            self.gate(path, float(value))
-        send()
+            self.gate(path, value)
+        send(value)
         back = None if read is None else float(read())
         if back is not None and not np.isfinite(back):
             raise HardwareError(
                 "HW-E003", f"{path} 讀回的值不是有限值", f"the value read back from {path} is not finite"
             )
         t = self.now()
-        self.runtime.set(path, float(value) if back is None else back, t)
-        self.log.append(WriteRecord(t, path, float(value), back))
+        self.runtime.set(path, value if back is None else back, t)
+        self.log.append(WriteRecord(t, path, value, back))
 
     def command(self, name: str, value: float | None = None) -> None:
         """記錄不含類比量的指令 / record a command that sets no analogue quantity."""
@@ -129,7 +133,7 @@ class _Heater(_Routed, HeaterDriver):
     def set_power(self, channel: str, watts: float) -> None:
         d = self._driver(channel)
         self._g.write(
-            f"{channel}.power", watts, lambda: d.set_power(channel, watts), lambda: d.get_power(channel)
+            f"{channel}.power", watts, lambda v: d.set_power(channel, v), lambda: d.get_power(channel)
         )
 
     def get_power(self, channel: str) -> float:
@@ -147,7 +151,7 @@ class _Laser(_Routed, LaserDriver):
         self._g.write(
             f"{channel}.average_power",
             watts,
-            lambda: d.set_power(channel, watts),
+            lambda v: d.set_power(channel, v),
             lambda: d.get_power(channel),
         )
 
@@ -170,7 +174,7 @@ class _Eo(_Routed, EODriver):
         d = self._to(channel)
         assert isinstance(d, EODriver)
         self._g.write(
-            f"{channel}.voltage", volts, lambda: d.set_voltage(channel, volts), lambda: d.get_voltage(channel)
+            f"{channel}.voltage", volts, lambda v: d.set_voltage(channel, v), lambda: d.get_voltage(channel)
         )
 
     def get_voltage(self, channel: str) -> float:
@@ -186,7 +190,7 @@ class _Tuning(_Routed, SourceTuningDriver):
         self._g.write(
             f"{channel}.stark_voltage",
             volts,
-            lambda: d.set_voltage(channel, volts),
+            lambda v: d.set_voltage(channel, v),
             lambda: d.get_voltage(channel),
         )
 
@@ -203,7 +207,7 @@ class _Delay(_Routed, DelayStageDriver):
         self._g.write(
             f"{channel}.delay_stage",
             meters,
-            lambda: d.set_position(channel, meters),
+            lambda v: d.set_position(channel, v),
             lambda: d.get_position(channel),
         )
 
@@ -223,13 +227,13 @@ class _Mount(WaveplateDriver):
         self._d.connect(port)
 
     def set_angle(self, rad: float) -> None:
-        self._g.write(self._path, rad, lambda: self._d.set_angle(rad), self._d.get_angle)
+        self._g.write(self._path, rad, self._d.set_angle, self._d.get_angle)
 
     def get_angle(self) -> float:
         return self._d.get_angle()
 
     def move_to(self, rad: float) -> None:
-        self._g.write(self._path, rad, lambda: self._d.move_to(rad), None)
+        self._g.write(self._path, rad, self._d.move_to, None)
 
     def wait_until_ready(self, timeout_s: float) -> None:
         self._d.wait_until_ready(timeout_s)

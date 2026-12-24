@@ -5,6 +5,14 @@
 
 ## [Unreleased]
 
+### 真實硬體整合修正 · Real-hardware integration fixes
+
+- 儀器失敗之後：連線作廢並在下一個指令重新開啟；每個動過的控制量都會還原，一台儀器失敗不影響其他台；沒有還原的控制量逐一列在錯誤訊息（`NOT restored`，命令列也會印出）。還原時只寫回初始值。觸發失敗時停止時間標記器並恢復雷射輸出；閉環校正失敗時，基準電路設定的控制量也會寫回初始值。新增 `LabSession.touched`、`RealBackend.restore()` · after an instrument failure the connection is reopened by the next command, every touched control is restored even when one instrument keeps failing, and controls that could not be restored are named in the error (`NOT restored`, also on the command line). Recovery only writes the initial values. A failed trigger stops the time tagger and brings laser emission back; a failed closed loop also puts back the controls set by its benchmarks. New: `LabSession.touched`, `RealBackend.restore()` (INT-01, 02, 31, 34)
+- **安全限制檔的鍵對不到可寫入的欄位時是 HW-E010**（拼錯的 id、`type:mzi.power`、萬用字元），以前默默忽略。元件 id 必須存在於裝置中；`type:` 鍵可涵蓋裝置沒有的型別 · **a safety-file key that matches no writable field is HW-E010** (misspelt ids, `type:mzi.power`, globs); such limits used to be ignored silently. Component ids must exist in the device; `type:` keys may name types the device lacks (INT-03)
+- `qcsope calibrate --save-data` 在量測前先檢查資料夾；校正中途失敗時，已完成的掃描仍會存下 · `qcsope calibrate --save-data` checks its folder before measuring, and finished scans are saved even when a later step fails (INT-06)
+- 驅動指令一律送出一般數字（以前 NumPy 數值會送成 `np.float64(…)`）；連線前就在儀器錯誤佇列裡的舊錯誤不再算到第一個指令；`COUN?` 的不合理計數為 HW-E003 · driver commands always carry plain numbers (NumPy values used to go out as `np.float64(…)`), errors already in an instrument's queue are no longer blamed on the first command, and impossible `COUN?` counts are HW-E003 (INT-07, 32, 33)
+- 命令列：找不到檔案、沒有權限與 YAML 語法錯誤改為一行說明；程式本身的錯誤仍顯示 traceback · command line: missing files, permission problems and YAML syntax errors are one-line messages; real programming errors still show a traceback (INT-10)
+
 ### 裝置與物理修正 · Device and physics fixes
 
 - 快取 key 包含全部模擬輸入（`runtime:` 的值、環境、完整的基元定義）；舊的快取檔不再被讀取。manifest 新增 `simulation_hash` 與 `runtime_settings`；`Device.hash()` 不變 · cache keys hold every simulation input (`runtime:` values, environment, the whole primitive definition), old cache files are never read again, and the manifest records `simulation_hash` and `runtime_settings`; `Device.hash()` is unchanged (HW-01, PHYS-08)

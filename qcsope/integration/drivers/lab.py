@@ -39,12 +39,13 @@ from qcsope.backends.drivers import (
     SwitchDriver,
     TimingController,
     WaveplateDriver,
+    put_back,
 )
 from qcsope.backends.lab import SimulatedLab
 from qcsope.backends.mocklab import MockLab
 from qcsope.errors import HardwareError
 from qcsope.hardware import Device, RuntimeState
-from qcsope.hardware.yamlio import safe_load
+from qcsope.hardware.yamlio import load_file
 from qcsope.integration.datapack import DataPack, active_pack
 from qcsope.integration.drivers.guard import Guard, WriteRecord, guard_drivers
 from qcsope.integration.drivers.memory import MemoryLab
@@ -147,8 +148,9 @@ class LabConnection:
 
     def close(self) -> None:
         """關閉所有連線（不改變儀器設定）/ close every connection (instrument settings stay)."""
-        for t in self._transports:
-            t.close()
+        # 一條連線關閉失敗不影響其他連線，也不影響儀器的狀態 / a connection that fails to close affects neither
+        # the others nor the state of the instruments
+        put_back({str(i): t.close for i, t in enumerate(self._transports)})
         self._transports.clear()
 
     def __enter__(self) -> LabConnection:
@@ -172,13 +174,16 @@ def load_lab_file(path: str | Path) -> dict[str, list[dict[str, Any]]]:
     """
     p = Path(path)
     try:
-        doc = safe_load(p.read_text(encoding="utf-8"))
+        doc = load_file(p)
     except (OSError, yaml.YAMLError) as exc:
         raise _bad(p.name, f"無法讀取（{exc}）", f"cannot be read ({exc})") from exc
     if not isinstance(doc, Mapping) or str(doc.get("lab_schema")) != LAB_SCHEMA:
         raise _bad(p.name, f'需要 lab_schema: "{LAB_SCHEMA}"', f'needs lab_schema: "{LAB_SCHEMA}"')
+    devices = doc.get("devices") or {}
+    if not isinstance(devices, Mapping):
+        raise _bad(p.name, "devices 必須是對應表", "devices must be a mapping")
     out: dict[str, list[dict[str, Any]]] = {}
-    for pat, entry in (doc.get("devices") or {}).items():
+    for pat, entry in devices.items():
         instruments = entry.get("instruments") if isinstance(entry, Mapping) else None
         if not isinstance(instruments, list) or not instruments:
             raise _bad(p.name, f"'{pat}' 需要 instruments 清單", f"'{pat}' needs an instruments list")
@@ -194,6 +199,9 @@ def load_lab_file(path: str | Path) -> dict[str, list[dict[str, Any]]]:
                     f"儀器 '{iid}' 需要唯一的 id 與 address（未知鍵 {extra}）",
                     f"instrument '{iid}' needs a unique id and an address (unknown keys {extra})",
                 )
+            for key in ("channels", "options"):
+                if not isinstance(ins.get(key) or {}, Mapping):
+                    raise _bad(p.name, f"'{iid}' 的 {key} 必須是對應表", f"'{iid}': {key} must be a mapping")
             if not ins.get("driver") and not ins.get("part"):
                 raise _bad(p.name, f"'{iid}' 需要 driver 或 part", f"'{iid}' needs driver or part")
             seen.add(iid)

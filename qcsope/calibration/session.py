@@ -12,16 +12,17 @@ windows and topology — never the hidden true device.
 
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
+from functools import partial
 
 import numpy as np
 from numpy.typing import NDArray
 
-from qcsope.backends.drivers import DriverSet, apply_control
+from qcsope.backends.drivers import DriverSet, apply_control, brief, put_back, recording, restore_controls
 from qcsope.compiler.pir import Instruction, PhysicalIR, StaticSetting
 from qcsope.engines.t0.network import NetworkBuilder, PortMode
-from qcsope.errors import BackendError
+from qcsope.errors import BackendError, HardwareError
 from qcsope.hardware import RealizedDevice
 from qcsope.physics.base import DetectorPOVM, SourceEmission
 from qcsope.physics.env_model import EnvironmentModel
@@ -185,9 +186,8 @@ class LabSession:
             apply_control(self.drivers, path, float(v))
         pir = self.pir(sources, detectors, controls)
         self.drivers.timing.configure_sequence(pir)
-        self.drivers.detectors.start()
-        self.drivers.timing.trigger(int(shots))
-        self.drivers.detectors.stop()
+        with recording(self.drivers):
+            self.drivers.timing.trigger(int(shots))
         stream = self.drivers.detectors.get_timestamps()
         self.shots_used += int(shots)
         clicked = np.zeros((int(shots), len(detectors)), dtype=bool)
@@ -206,10 +206,20 @@ class LabSession:
     def restore(self) -> None:
         """把量測動過的控制量還原為模型的初始 runtime 值（避免殘留的加熱功率經熱串擾影響之後的量測）。
         Restore every control touched by a measurement to the model's initial runtime value (so a
-        leftover heater power cannot bias later measurements through thermal crosstalk)."""
-        for path, v in self._touched.items():
-            apply_control(self.drivers, path, v)
-        self._touched.clear()
+        leftover heater power cannot bias later measurements through thermal crosstalk).
+
+        每個控制量都會嘗試；失敗的留在清單中，可再呼叫一次 / every control is tried; those that fail stay on
+        the list, so that calling again retries them.
+
+        Raises:
+            HardwareError: HW-E003，列出沒有還原的控制量 / names the controls that could not be restored.
+        """
+        restore_controls(self.drivers, self._touched)
+
+    @property
+    def touched(self) -> tuple[str, ...]:
+        """量測動過、還沒還原的控制量 / controls a measurement moved and that are not restored yet."""
+        return tuple(self._touched)
 
     def dark_counts(self, detectors: Sequence[str], duration_s: float) -> dict[str, int]:
         """光源關閉時的自由計數 / free-running counts with all sources off."""
@@ -219,18 +229,30 @@ class LabSession:
         """(暗計數, 實際量測秒數) / (dark counts, seconds actually measured)."""
         laser = self.drivers.laser
         lasers = [c for c, d in self.model.device.components.items() if d.type == "pulsed_laser"]
+        # 沒有雷射驅動時，光源不觸發即為關閉 / without a laser driver, untriggered means off
         on = [c for c in lasers if laser.get_emission(c)] if laser is not None else []
-        for c in on:  # 沒有雷射驅動時，光源不觸發即為關閉 / without a laser driver, untriggered means off
+
+        def emit(c: str) -> Callable[[], None]:
             assert laser is not None
-            laser.set_emission(c, False)
+            return partial(laser.set_emission, c, True)
+
+        again = {f"{c}.emission": emit(c) for c in on}
         try:
-            self.drivers.detectors.start()
-            self.drivers.timing.wait(float(duration_s))
-            self.drivers.detectors.stop()
-        finally:
             for c in on:
                 assert laser is not None
-                laser.set_emission(c, True)
+                laser.set_emission(c, False)
+            with recording(self.drivers):
+                self.drivers.timing.wait(float(duration_s))
+        except BaseException as exc:
+            for name, err in put_back(again).items():
+                exc.add_note(f"雷射沒有重新開啟 / laser not switched on again: {name}: {brief(err)}")
+            raise
+        failed = put_back(again)
+        if failed:
+            why = "; ".join(f"{name}: {brief(err)}" for name, err in failed.items())
+            raise HardwareError(
+                "HW-E003", f"雷射沒有重新開啟：{why}", f"lasers could not be switched on again: {why}"
+            )
         counts = self.drivers.detectors.get_counts()
         return {d: int(counts.get(d, 0)) for d in detectors}, float(duration_s)
 
