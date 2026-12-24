@@ -147,6 +147,34 @@ def _parse_numeric(
     )
 
 
+def _check_distribution_range(
+    ctx: _Ctx,
+    kind: str,
+    physical: tuple[float, float],
+    mean: float,
+    median: float,
+    low: float,
+    high: float,
+    values: tuple[float, ...],
+) -> None:
+    """絕對值分布的中心（或整個範圍）必須在物理範圍內；尾端由抽樣截斷 / the centre (or the whole support) of
+    an absolute distribution must be physical; its tails are truncated when sampling."""
+    a, b = physical
+    if kind == "truncated_normal":
+        bad = max(low, a) > min(high, b)
+    else:
+        points = {"normal": (mean,), "lognormal": (median,), "uniform": (low, high), "table": values}[kind]
+        bad = any(not a <= x <= b for x in points)
+    if bad:
+        ctx.err(
+            "QHDL-E006",
+            f"分布的數值不符物理範圍 {physical}（SI）",
+            f"the distribution lies outside the physical range {physical} (SI)",
+            "檢查數值與單位",
+            "check the values and their unit",
+        )
+
+
 def _parse_distribution(
     ctx: _Ctx, layer: Layer, name: str, param: str, spec: FieldSpec, raw: Any
 ) -> FieldValue | None:
@@ -209,12 +237,19 @@ def _parse_distribution(
                     )
             else:
                 ctx.err("QHDL-E011", "probs 必須是數字", "probs must be numbers")
+    numbers = [mean, sigma, median, sigma_log, *values, *probs]
+    if kind != "truncated_normal":  # 截斷窗可以單側無限 / a truncation window may be one-sided
+        numbers += [low, high]
+    if not all(math.isfinite(x) for x in numbers):
+        ctx.err("QHDL-E006", "分布參數必須有限", "distribution parameters must be finite")
     if sigma < 0 or sigma_log < 0:
         ctx.err("QHDL-E006", "sigma 不得為負", "sigma must be non-negative")
     if kind == "lognormal" and median <= 0:
         ctx.err("QHDL-E006", "lognormal 的 median 必須為正", "lognormal median must be positive")
     if kind in ("uniform", "truncated_normal") and low > high:
         ctx.err("QHDL-E006", "min 大於 max", "min exceeds max")
+    if spec.physical is not None and mode == "absolute":
+        _check_distribution_range(ctx, kind, spec.physical, mean, median, low, high, values)
     group: str | None = None
     rho = 0.0
     if "correlation" in raw:

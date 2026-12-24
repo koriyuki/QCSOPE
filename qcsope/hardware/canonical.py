@@ -55,6 +55,8 @@ def _canon_quantity(obj: Mapping[str, Any]) -> Any:
     for k, v in obj.items():
         if k == "unit":
             continue
+        if k == "range" and isinstance(v, Mapping) and "unit" not in v:
+            v = {**v, "unit": unit}  # 沿用數量的單位，與解析器相同 / inherits the unit, as in the parser
         key = "value" if k == "nominal" else k
         if k in _SCALED_KEYS:
             if isinstance(v, list):
@@ -85,7 +87,9 @@ def canonicalize(obj: Any) -> Any:
     if isinstance(obj, list | tuple):
         return [canonicalize(v) for v in obj]
     if isinstance(obj, _dt.datetime):
-        return obj.astimezone(_dt.UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+        # 沒有時區視為 UTC，與解析器相同 / a naive time is UTC, as in the parser
+        aware = obj if obj.tzinfo is not None else obj.replace(tzinfo=_dt.UTC)
+        return aware.astimezone(_dt.UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
     if isinstance(obj, _dt.date):
         return obj.isoformat()
     return _canon_number(obj)

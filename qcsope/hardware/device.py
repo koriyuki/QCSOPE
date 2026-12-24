@@ -22,12 +22,13 @@ Digital-twin 等級（spec §4.5）/ digital-twin level:
 
 from __future__ import annotations
 
+import contextlib
 import copy
 import datetime as _dt
 import hashlib
 import math
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any, Literal
 
@@ -469,9 +470,9 @@ class RealizedDevice:
         thermal = {(ln.heater, ln.target): ln for ln in self.thermal_calibration}
         if "thermal" in cal.extra:
             try:
-                links = parse_crosstalk(cal.extra["thermal"], "calibration", tuple(dev.components))
+                links = parse_crosstalk(cal.extra["thermal"], "calibration", dev.components)
             except QHDLError as exc:
-                diags.add("QHDL-E012", exc.message_zh, exc.message_en, cal.source)
+                diags.add(exc.code, exc.message_zh, exc.message_en, f"{cal.source}:thermal.crosstalk")
                 links = ()
             thermal.update({(ln.heater, ln.target): ln for ln in links})
         level = _calibrated_level(self.twin_level, cal.origin)
@@ -714,7 +715,7 @@ class RealizedDevice:
         Raises:
             QHDLError: QHDL-E012，``thermal`` 區塊格式錯誤 / malformed ``thermal`` block.
         """
-        design = parse_crosstalk(self.device.raw.get("thermal"), "design", tuple(self.device.components))
+        design = parse_crosstalk(self.device.raw.get("thermal"), "design", self.device.components)
         merged = {(ln.heater, ln.target): ln for ln in design}
         merged.update({(ln.heater, ln.target): ln for ln in self.thermal_calibration})
         return tuple(merged[k] for k in sorted(merged))
@@ -858,10 +859,14 @@ def _sample(dist: Distribution, nominal: float, z: float) -> float:
     if dist.kind == "truncated_normal":
         if dist.sigma == 0.0:
             return base + min(max(dist.mean, dist.low), dist.high)
-        a = float(ndtr((dist.low - dist.mean) / dist.sigma))
-        b = float(ndtr((dist.high - dist.mean) / dist.sigma))
+        lo, hi = (dist.low - dist.mean) / dist.sigma, (dist.high - dist.mean) / dist.sigma
+        # 上側遠尾的 CDF 會捨入成 1：改用鏡像的下側尾 / far in the upper tail the CDF rounds to 1: use the
+        # mirrored lower tail
+        side = -1.0 if lo > 5.0 else 1.0
+        a, b = (float(ndtr(side * x)) for x in (lo, hi))
         p = min(max(a + u * (b - a), 1e-300), 1.0 - 1e-16)
-        return base + dist.mean + dist.sigma * float(ndtri(p))
+        x = dist.mean + dist.sigma * side * float(ndtri(p))
+        return base + min(max(x, dist.low), dist.high)
     # table
     acc = 0.0
     for v, p_i in zip(dist.values, dist.probs, strict=True):
@@ -869,6 +874,19 @@ def _sample(dist: Distribution, nominal: float, z: float) -> float:
         if u <= acc:
             return base + v
     return base + dist.values[-1]
+
+
+def _physical_range(comp: ComponentDecl, name: str, param: str) -> tuple[float, float] | None:
+    """fabrication 欄位所描述參數的物理範圍 / physical range of the parameter a fabrication field samples."""
+    fab = comp.spec.layer_fields("fabrication")[name]
+    if fab.mode != "deviation" and fab.physical is not None:
+        return fab.physical
+    fields = comp.spec.design_fields
+    return next((fs.physical for n, fs in fields.items() if (fs.param or n) == param), None)
+
+
+#: 抽到範圍外時的重抽次數上限 / redraws of a sample outside the physical range
+_MAX_REDRAWS = 100
 
 
 def _realize(dev: Device, seed: int, instance: Overlay | None, diags: DiagnosticList) -> RealizedDevice:
@@ -919,15 +937,24 @@ def _realize(dev: Device, seed: int, instance: Overlay | None, diags: Diagnostic
             dist = fv.distribution
             if dist is None or fv.param in measured.get(comp.id, {}):
                 continue
-            z = float(make_generator(seed, (_stable_key("fab", comp.id, name),)).standard_normal())
-            if dist.correlation_group is not None:
-                g = dist.correlation_group
-                if g not in group_z:
-                    group_z[g] = float(make_generator(seed, (_stable_key("corr", g),)).standard_normal())
-                z = math.sqrt(dist.rho) * group_z[g] + math.sqrt(1.0 - dist.rho) * z
+            rng = make_generator(seed, (_stable_key("fab", comp.id, name),))
+            g = dist.correlation_group
+            if g is not None and g not in group_z:
+                group_z[g] = float(make_generator(seed, (_stable_key("corr", g),)).standard_normal())
             nom_fv = design.get(fv.param)
             nominal = nom_fv.value_si if nom_fv is not None and nom_fv.value_si is not None else 0.0
-            value = _sample(dist, nominal, z)
+            low, high = _physical_range(comp, name, fv.param) or (-math.inf, math.inf)
+            # 分布的尾端可能落在物理範圍外（效率 > 1、負損耗）：從同一個亂數流重抽，等同截斷的分布；群組的
+            # 共同分量不變 / a tail may leave the physical range (efficiency > 1, negative loss): redraw
+            # from the same stream, i.e. truncate the distribution; the group's common part is kept
+            for _ in range(_MAX_REDRAWS):
+                z = float(rng.standard_normal())
+                if g is not None:
+                    z = math.sqrt(dist.rho) * group_z[g] + math.sqrt(1.0 - dist.rho) * z
+                value = _sample(dist, nominal, z)
+                if low <= value <= high:
+                    break
+            value = min(max(value, low), high)
             realized.setdefault(comp.id, {})[fv.param] = ResolvedParam(
                 f"{comp.id}.{fv.param}", value, None, "fabrication_sampled", f"{fv.source_ref} (seed {seed})"
             )
@@ -1065,8 +1092,10 @@ def device_from_mapping(
 
 
 def validate_qhdl(path: str | Path, *, now: _dt.datetime | None = None) -> list[Diagnostic]:
-    """回傳 QHDL 檔的全部診斷（不拋出例外），包含 overlay 與 realize(0) 的檢查。
-    Return every diagnostic of a QHDL file (never raises), including overlay and realize(0) checks."""
+    """回傳 QHDL 檔的全部診斷（不拋出例外），包含 overlay、realize(0) 與每個 preset 的檢查（preset 只列錯誤，
+    位置以 ``presets[<名稱>]`` 開頭）。
+    Return every diagnostic of a QHDL file (never raises), including overlay and realize(0) checks and
+    every preset (errors only, their location starts with ``presets[<name>]``)."""
     p = Path(path)
     diags = DiagnosticList()
     base = load_document(p, diags)
@@ -1081,6 +1110,18 @@ def validate_qhdl(path: str | Path, *, now: _dt.datetime | None = None) -> list[
     for cal in dev.calibration_overlays:
         if cal.applies_to_instance in (None, rd.instance_id):
             rd = rd._with_calibration(cal, now or _utcnow(), diags)
+    for name in dev._base_doc.get("presets") or {}:
+        sub = DiagnosticList()
+        with contextlib.suppress(QHDLValidationError):
+            _build(dev._base_doc, p, name, None, now, sub)
+        known = {(d.code, d.message_en) for d in diags.items}
+        diags.extend(
+            [
+                replace(d, location=f"presets[{name}] {d.location}")
+                for d in sub.errors
+                if (d.code, d.message_en) not in known
+            ]
+        )
     return _dedupe(diags.items)
 
 
