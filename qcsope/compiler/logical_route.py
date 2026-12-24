@@ -18,7 +18,7 @@ from typing import Any
 from qcsope.compiler.clifford_t import CliffordTProgram, decompose_clifford_t
 from qcsope.compiler.compile import CompileOptions, QECOptions
 from qcsope.errors import CompileError
-from qcsope.frontend import LogicalIR, QuantumCircuit
+from qcsope.frontend import LogicalIR, QuantumCircuit, prepare_circuit
 from qcsope.hardware import RealizedDevice
 from qcsope.provenance.trace import ProvenanceTrace
 
@@ -105,7 +105,7 @@ def compile_logical(
             "改用 FBQC 裝置，或移除 qec 選項",
             "use an FBQC device, or drop the qec option",
         )
-    ir = circuit.to_ir() if isinstance(circuit, QuantumCircuit) else circuit
+    ir = prepare_circuit(circuit)
     ct = decompose_clifford_t(ir, qec.synthesis_epsilon)
     note = (
         f"qec route: d={qec.d}, Clifford+T with {ct.t_count} T gates "

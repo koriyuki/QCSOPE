@@ -45,6 +45,7 @@ from qcsope.compiler.paths import (
     combine_costs,
     constraint_violations,
     objective_score,
+    resource_violations,
 )
 from qcsope.compiler.pattern import MeasurementPattern, needs_feedforward
 from qcsope.errors import CompileError
@@ -317,7 +318,10 @@ class InstrumentCostModel(CostModel):
         q = self.assembly_q(ctx, kinds, fusion)
         best, best_val = 1, -1.0
         for r in range(1, m + 1):
-            val = assembly_success(q, r) * self.retry_buffer(ctx, r) ** (k + 2)
+            buffer = self.retry_buffer(ctx, r) ** (k + 2)
+            if buffer <= best_val:
+                break  # 緩衝透射只減不增，之後不可能更好 / the buffer only gets worse: no later r wins
+            val = assembly_success(q, r) * buffer
             if val > best_val * (1 + 1e-12):
                 best, best_val = r, val
         self._q[key] = best
@@ -336,8 +340,13 @@ class InstrumentCostModel(CostModel):
         op: OpParts,
         ctx: PathSearchContext,
         delay_transmission: Mapping[int, float] | None = None,
+        uncertainty: bool = True,
     ) -> CostVector:
+        """路徑的成本；``uncertainty=False`` 只算名義值（M 搜尋用，快很多）/ a path's cost;
+        ``uncertainty=False`` gives the nominal values only (for the search over M, much cheaper)."""
         cost = self._evaluate(path, op, ctx, delay_transmission)
+        if not uncertainty:
+            return cost
         # 每個不確定度來源 +1σ 重算，變化的平方和開根（§7.17）。解析層直接平移 L1 式子；T0 萃取層把同一
         # 來源的解析變化加在萃取值上（以敏感度線性傳遞，§7.17 規則 3）/ re-evaluate at +1σ of every
         # uncertainty source and take the root-sum-square of the changes. The analytic tier shifts its L1
@@ -465,8 +474,9 @@ class InstrumentCostModel(CostModel):
 class FBQCPathGenerator(PathGenerator):
     """光子 FBQC 裝置的候選路徑 / candidate paths on a photonic FBQC device."""
 
-    def __init__(self, cost_model: CostModel) -> None:
+    def __init__(self, cost_model: CostModel, uncertainty: bool = True) -> None:
         self.cost_model = cost_model
+        self.uncertainty = uncertainty
 
     def candidates(self, op: OpParts, ctx: PathSearchContext) -> Iterable[CandidatePath]:
         inv = ctx.inv
@@ -506,7 +516,8 @@ class FBQCPathGenerator(PathGenerator):
             ff = tuple(f"{fm}:{'thermo' if fm == 'mx_static' else fr}" for _ in range(1) if has_ff)
             path = CandidatePath(pid, op.index, prims, comps, ff, ZERO_COST, ch)
             assert isinstance(self.cost_model, InstrumentCostModel)
-            yield replace(path, cost=self.cost_model.evaluate(path, op, ctx))
+            cost = self.cost_model.evaluate(path, op, ctx, uncertainty=self.uncertainty)
+            yield replace(path, cost=cost)
 
 
 # ------------------------------------------------------------------------------------- plan
@@ -616,22 +627,39 @@ def pareto_costs(costs: Sequence[CostVector]) -> tuple[CostVector, ...]:
 class PathSelector:
     """束搜尋的受限最佳化（spec §10.6）/ constrained optimization by beam search."""
 
-    def __init__(self, inventory: Mapping[str, Mapping[str, int]] | None = None) -> None:
+    def __init__(
+        self, inventory: Mapping[str, Mapping[str, int]] | None = None, multiplexing: int = 1
+    ) -> None:
         self.inventory = inventory or {}
+        #: 目前的多工度 M（一個資源態位置同時用 M 個產生器）/ the current M (one resource-state site uses
+        #: M generators at once)
+        self.multiplexing = max(1, int(multiplexing))
 
-    def _fits(self, res: Mapping[str, int], opts: Any, modules: bool = True) -> str | None:
-        """``modules=False``：不檢查模組數量（模組在時槽間重複使用，合計值由 P6 依時槽檢查）。
-        ``modules=False`` skips module counts (modules are reused across slots; P6 checks per slot)."""
+    def _missing(self, res: Mapping[str, int]) -> str | None:
+        """裝置連一個時槽的最低需求都沒有的模組：任何時槽內至少要用一個模組，產生器則是一個位置的 M 個。
+        模組在時槽間重複使用，所以總量超過裝置數量不是理由；實際的每時槽用量由 P6 檢查。
+        A module kind the device cannot offer even once: any use needs at least one module in some slot,
+        and generators the M of one site. Modules are reused from slot to slot, so a total above the
+        device's count is no reason to refuse; P6 checks the real use per slot."""
         for k, v in res.items():
             group, _, kind = k.partition(".")
-            if modules and kind and group in self.inventory:
+            if v > 0 and kind and group in self.inventory:
                 have = self.inventory[group].get(kind, 0)
-                if v > have:
-                    return f"COMP-E030: device resources: {k} needs {v}, device has {have}"
-        for k, lim in dict(opts.max_resources or {}).items():
-            if res.get(k, 0) > lim:
-                return f"max_resources: {k} = {res.get(k, 0)} > {lim}"
+                need = self.multiplexing if group == "generators" else 1
+                if need > have:
+                    return (
+                        f"COMP-E030: device resources: {k} needs at least {need} per slot, device has {have}"
+                    )
         return None
+
+    def _crowded(self, res: Mapping[str, int]) -> bool:
+        """操作的模組總量超過裝置數量（可能要跨多個時槽）/ the op's module total exceeds the device's
+        count, so it may have to spread over several slots."""
+        for k, v in res.items():
+            group, _, kind = k.partition(".")
+            if kind and group in self.inventory and v > self.inventory[group].get(kind, 0):
+                return True
+        return False
 
     def select(
         self,
@@ -650,9 +678,9 @@ class PathSelector:
         for cands in candidates_per_op:
             ok = []
             for c in cands:
-                why = _violations(c.cost, c, options) + (
-                    [r] if (r := self._fits(c.cost.resources, options)) else []
-                )
+                why = _violations(c.cost, c, options) + resource_violations(c.cost.resources, options)
+                if (r := self._missing(c.cost.resources)) is not None:
+                    why.append(r)
                 if why:
                     rejected.append((c, "; ".join(why)))
                 else:
@@ -661,6 +689,16 @@ class PathSelector:
                 reasons = [r for p, r in rejected if p.logical_op_index == cands[0].logical_op_index]
                 self._device_limit(cands[0].logical_op_index, reasons)
                 self._infeasible(cands, reasons)
+            roomy = [c for c in ok if not self._crowded(c.cost.resources)]
+            if roomy and len(roomy) < len(ok):
+                keep = {c.id for c in roomy}
+                # 有不必跨時槽的路徑時優先 / prefer paths whose modules exist all at once, when there are any
+                rejected += [
+                    (c, "device resources: needs more modules than the device has at once")
+                    for c in ok
+                    if c.id not in keep
+                ]
+                ok = roomy
             feasible.append(
                 sorted(ok, key=lambda c: _score(c.cost, options.optimization_objective, options.weights))
             )
@@ -673,7 +711,7 @@ class PathSelector:
             for chosen, cost in beam:
                 for c in ok:
                     tot = combine_costs((cost, c.cost))
-                    if self._fits(tot.resources, options, modules=False) is None:
+                    if not resource_violations(tot.resources, options):
                         nxt.append(((*chosen, c), tot))
             if not nxt:
                 raise CompileError(
@@ -707,14 +745,13 @@ class PathSelector:
         device itself (not by a user constraint), raise the specific code.
 
         Raises:
-            CompileError: 全部只能熱光 feed-forward → COMP-E021；有候選卡在截止時間 → COMP-E041；
-                其餘為裝置資源不足 → COMP-E030 / all thermo-optic only → E021; deadline → E041; else
-                device resources → E030.
+            CompileError: 全部只能熱光 feed-forward → COMP-E021；熱光以外的候選全都卡在截止時間 →
+                COMP-E041；其餘為裝置資源不足 → COMP-E030 / all thermo-optic only → E021; every other
+                candidate misses the deadline → E041; else device resources → E030.
         """
         codes = [{v.split(":", 1)[0] for v in r.split("; ") if v.startswith("COMP-E")} for r in reasons]
         if not reasons or not all(codes):
             return
-        flat = set().union(*codes)
         if all("COMP-E021" in c for c in codes):
             raise CompileError(
                 "COMP-E021",
@@ -724,7 +761,7 @@ class PathSelector:
                 "the device needs electro-optic (mx_eo) measurement modules",
             )
         detail = "; ".join(sorted({v for r in reasons for v in r.split("; ") if v.startswith("COMP-E")}))
-        if "COMP-E041" in flat:
+        if all("COMP-E041" in c for c in codes if "COMP-E021" not in c):
             raise CompileError(
                 "COMP-E041",
                 f"操作 {op_index} 的 feed-forward 截止時間無法滿足（{detail}）",

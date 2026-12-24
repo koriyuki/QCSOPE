@@ -18,14 +18,15 @@ boundary, through :func:`load_model_plugins`.
 
 from __future__ import annotations
 
-from collections.abc import Callable, Iterable, Mapping
+import difflib
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import replace
 from typing import Any
 
 from qcsope.errors import PhysicsError, QHDLError
 from qcsope.hardware import RealizedDevice, ResolvedParam, RuntimeState
 from qcsope.hardware.model import FieldValue, TemplateDecl
-from qcsope.hardware.registry import Layer, load_plugins
+from qcsope.hardware.registry import LAYERS, ComponentSpec, Layer, get_spec, load_plugins
 from qcsope.hardware.registry.plugins import ComponentPlugin, plugin_objects
 from qcsope.physics.base import PhysicalComponent
 from qcsope.physics.components.demux import ActiveDemux
@@ -129,6 +130,50 @@ def component_settings(rd: RealizedDevice, component_id: str) -> dict[str, str]:
             if tv.kind in ("enum", "string") and tv.text is not None:
                 out[f"{head}{tv.param}"] = tv.text
     return out
+
+
+def _numeric_names(spec: ComponentSpec, depth: int = 0) -> set[str]:
+    """型別的數值參數名，含 template 欄位（``coupler_a.waveguide.loss``，最多兩層）/ a type's numeric
+    parameter names, template fields included (two levels at most)."""
+    out: set[str] = set()
+    for layer in LAYERS:
+        for name, f in spec.layer_fields(layer).items():
+            if f.kind == "ref":
+                sub = get_spec(f.ref_type) if f.ref_type and depth < 2 else None
+                if sub is not None:
+                    out |= {f"{name}.{p}" for p in _numeric_names(sub, depth + 1)}
+            elif f.kind not in ("string", "enum", "bool", "component_ref", "timestamp"):
+                out.add(f.param or name)
+    return out
+
+
+def override_error(rd: RealizedDevice, component_id: str, names: Iterable[str]) -> str | None:
+    """``component_id`` 不在裝置上、或 ``names`` 含它沒有的參數時的說明（含相近名稱）；都正確為 None。
+    Why an override of ``names`` cannot act on ``component_id`` (with close matches), None when it can."""
+    comp = rd.device.components.get(component_id)
+    if comp is None:
+        near = difflib.get_close_matches(component_id, rd.device.components, 3)
+        return f"{component_id} (no such component{_near(near)})"
+    spec = get_spec(comp.type)
+    known = _numeric_names(spec) if spec is not None else set()
+    bad = [n for n in names if n not in known]
+    if bad:  # 裝置實際帶有的參數（plugin、runtime）與它所參照 template（致動器）的欄位 / parameters the
+        # device itself carries and the fields of the templates (actuators) it refers to
+        known |= set(component_params(rd, component_id))
+        for head, _fv, tmpl in _walk_templates(rd, comp.layer("design"), "", 1):
+            if (sub := get_spec(tmpl.type)) is not None:
+                known |= {f"{head}{p}" for p in _numeric_names(sub)}
+        bad = [n for n in bad if n not in known]
+    if not bad:
+        return None
+    return ", ".join(
+        f"{component_id}.{n} ({comp.type} has no such parameter{_near(difflib.get_close_matches(n, known, 3))})"
+        for n in bad
+    )
+
+
+def _near(names: Sequence[str]) -> str:
+    return f"; close: {', '.join(names)}" if names else ""
 
 
 def component_params(

@@ -11,7 +11,7 @@ models up to the tier that ran it.
   光源 → 旋轉器 → 探測器路徑實作（``compiled_path_id = "fused_rotation"``）/ the whole circuit is fused
   into one rotation, so every op uses the same source → rotator → detector path.
 * postselected CZ 路線（:class:`PostselectedProgram`）：重播 :func:`lower_gate_model` 的分段規則：第
-  s 段的旋轉 → 第 s 個旋轉層的格、第 k 個 CZ → 第 k 個 CZ 層、量測 → 該 qubit 的探測器；光源一律包含 /
+  s 段的旋轉 → 第 s 個旋轉層的格（最後一段 → 最後一層）、第 k 個 CZ → 第 k 個 CZ 層、量測 → 該 qubit 的探測器；光源一律包含 /
   replays the segmentation of :func:`lower_gate_model`.
 * MBQC 路線（:class:`MBQCProgram`）：P4.5 為該操作選中的路徑（基元元件、fusion 種類、量測模組），加上
   該路徑資源態與 fusion 的 instrument / the path P4.5 chose for the op plus the instruments of its
@@ -31,12 +31,12 @@ from qcsope.channels.extraction import Instrument
 from qcsope.channels.primitives import PreparationInstrument
 from qcsope.compiler.compile import CompiledProgram
 from qcsope.compiler.dialects import ArchitectureProgram
-from qcsope.compiler.fusion import FUSION_PRIMITIVE, GENERATOR_PRIMITIVE
+from qcsope.compiler.fusion import FUSION_PRIMITIVE, GENERATOR_PRIMITIVE, MeasurementSlot, orient_edges
 from qcsope.compiler.linear_optics import PostselectedProgram, gate_model_layout
-from qcsope.compiler.mbqc import MBQCProgram
+from qcsope.compiler.mbqc import MBQCProgram, _assign_copies
 from qcsope.compiler.modules import ModuleInstruments
 from qcsope.compiler.native import expand_macros
-from qcsope.compiler.plan import photonic_choice
+from qcsope.compiler.plan import op_parts, photonic_choice
 from qcsope.errors import PhysicsError
 from qcsope.hardware import RealizedDevice, ResolvedParam
 from qcsope.physics.electronics import device_feedforward
@@ -208,8 +208,10 @@ def _gate_model(prog: PostselectedProgram, rd: RealizedDevice, ind: tuple[str, .
                 seg += 1
             elif op.name == "measure":
                 comps.extend(lay.detectors[op.qubits[0]])
-            elif seg < len(rot):
-                cell = rot[seg][op.qubits[0]]
+            else:
+                # 最後一段旋轉在最後一個旋轉層；其間未用的層是恆等 / the last rotation segment sits in the
+                # last rotation layer; the unused layers before it are identities
+                cell = rot[seg if seg < prog.n_cz else -1][op.qubits[0]]
                 comps.extend(str(v) for v in cell.values())
         out.append(_trace(rd, i, lop.name, comps, f"postselected_cz:segment{seg}", independence=ind))
     return out
@@ -223,6 +225,14 @@ def _mbqc(
     sink: dict[str, Instrument | PreparationInstrument] | None = None,
 ) -> list[ProvenanceTrace]:
     mi = mods if mods is not None else ModuleInstruments(rd, known=rd.known())
+    copies = _assign_copies(prog.network)
+    node_op = {v: part.index for part in op_parts(prog.pattern, orient_edges(prog.pattern))
+               for v in (*part.nodes, *part.outputs, *(v for v, _k in part.rs))}  # fmt: skip
+    measured: dict[int, list[MeasurementSlot]] = {}
+    parts_of: dict[str, list[str]] = {}
+    for ms in prog.network.measurements:
+        if ms.node is not None:
+            measured.setdefault(node_op.get(ms.node, -1), []).append(ms)
     out = []
     for i, op in enumerate(prog.logical_ir.ops):
         path = prog.plan.path_for(i)
@@ -238,9 +248,14 @@ def _mbqc(
             elif prim.name in _FUSION_KIND:
                 instruments.append(mi.fusion(_FUSION_KIND[prim.name]))
         ch = photonic_choice(path)
-        modules = (ch.ff_module, ch.static_module)
-        comps = (*path.components, *(c for c in modules if c in rd.device.components))
-        ff = _feedforward_line(rd, ch.ff_module, ch.ff_route)
+        comps = [*path.components]
+        for ms in measured.get(i, ()):
+            prefix = mi.module_prefix(ms.module, copies[ms.id])
+            if prefix not in parts_of:
+                parts_of[prefix] = [c for c in rd.device.components if c.startswith(f"{prefix}_")]
+            comps.extend(parts_of[prefix])
+        # 只有真的用到 feed-forward 的路徑才有電子鏈 / only paths that feed forward use the chain
+        ff = _feedforward_line(rd, ch.ff_module, ch.ff_route) if path.feedforward else ()
         out.append(_trace(rd, i, op.name, comps, path.id, instruments, independence, sink, ff))
     return out
 

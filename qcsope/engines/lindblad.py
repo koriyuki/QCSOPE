@@ -208,6 +208,21 @@ def _check_inputs(rho0: ComplexArray, cs: ComplexArray, t_eval: NDArray[np.float
         raise ValueError("t_eval 須為遞增的有限時間 / t_eval must be finite and non-decreasing")
 
 
+def _too_small(step: float, t: float, t0: float, t1: float) -> bool:
+    """步長是否已無法前進：相對於區段長度與 t 的浮點間距，與時間單位無關；剛好走到 t1 的最後一步不算 /
+    whether a step can no longer advance, relative to the segment length and the float spacing at t, so
+    the time unit does not matter; the last step, which lands on t1, is always allowed."""
+    if not math.isfinite(step):
+        return True
+    return step < t1 - t and step <= max(1e-14 * (t1 - t0), 4.0 * math.ulp(t))
+
+
+def _first_step(h: float, t0: float, t1: float) -> float:
+    """區段的起始步長：前一區段的步長可能被它的終點截短 / a segment's first step: the previous one may
+    have been cut short by its end point."""
+    return max(h, 1e-6 * (t1 - t0))
+
+
 def _rk45_segment(
     y: ComplexArray,
     t0: float,
@@ -220,10 +235,10 @@ def _rk45_segment(
 ) -> ComplexArray:
     """Dormand–Prince 5(4) 由 t0 積分到 t1（剛好落在 t1）/ integrate from t0 to exactly t1."""
     t = t0
-    step = state["h"]
+    step = _first_step(state["h"], t0, t1)
     while t < t1:
         step = min(step, t1 - t)
-        if step <= 1e-15 * max(1.0, abs(t)) or not math.isfinite(step):
+        if _too_small(step, t, t0, t1):
             raise _fail(f"步長在 t = {t:.6g} 崩潰", f"step size collapsed at t = {t:.6g}")
         k: list[ComplexArray] = []
         for i in range(7):
@@ -241,7 +256,7 @@ def _rk45_segment(
         if state["steps"] > MAX_STEPS:
             raise _fail(f"超過 {MAX_STEPS} 步", f"more than {MAX_STEPS} steps")
         if err <= 1.0:
-            t += step
+            t = t1 if step >= t1 - t else t + step
             y = y5
         step *= min(5.0, max(0.2, 0.9 * (err if err > 0.0 else 1e-10) ** -0.2))
     state["h"] = step
@@ -297,10 +312,10 @@ def _expm_segment(
         state["steps"] += 1
         return _expm_step(y, _h_at(h, t0), cs, t1 - t0)
     t = t0
-    dt = state["h"]
+    dt = _first_step(state["h"], t0, t1)
     while t < t1:
         dt = min(dt, t1 - t)
-        if dt <= 1e-15 * max(1.0, abs(t)):
+        if _too_small(dt, t, t0, t1):
             raise _fail(f"片長在 t = {t:.6g} 崩潰", f"piece length collapsed at t = {t:.6g}")
         whole = _cf4_step(y, h, cs, t, dt)
         half = _cf4_step(_cf4_step(y, h, cs, t, 0.5 * dt), h, cs, t + 0.5 * dt, 0.5 * dt)
@@ -313,7 +328,7 @@ def _expm_segment(
         tol = (atol + rtol * np.maximum(np.abs(whole), np.abs(half))) * (dt / (t1 - t0))
         err = float(np.max(np.abs(whole - half) / tol))
         if err <= 1.0:
-            t += dt
+            t = t1 if dt >= t1 - t else t + dt
             y = (16.0 * half - whole) / 15.0
         dt *= min(5.0, max(0.2, 0.9 * (err if err > 0.0 else 1e-10) ** -0.25))
     state["h"] = dt

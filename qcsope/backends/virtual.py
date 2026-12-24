@@ -32,6 +32,7 @@ import numpy as np
 
 from qcsope.backends.architecture import (
     architecture_of,
+    check_overrides,
     compile_architecture,
     exact_architecture,
     run_architecture,
@@ -71,6 +72,7 @@ from qcsope.experiment.core import Experiment
 from qcsope.frontend import LogicalIR, QuantumCircuit
 from qcsope.hardware import Device, RealizedDevice, load_device
 from qcsope.hardware.overlays import Overlay
+from qcsope.hardware.registry import get_spec
 from qcsope.physics.env_model import EnvironmentModel
 from qcsope.physics.environment import EnvironmentSample
 from qcsope.physics.literature import literature_manifest_fields
@@ -138,6 +140,45 @@ def _reject_settings(settings: ExecutionSettings | None, where: str, supported: 
             f"{where} execution does not support ExecutionSettings.{', '.join(bad)} "
             f"(supported: {', '.join(supported)})",
         )
+
+
+def _check_settings(rd: RealizedDevice, settings: ExecutionSettings | None) -> None:
+    """設定指名的元件、參數與精度層級必須存在（拼錯時報錯，不是沒有作用）/ the components, parameters and
+    fidelity levels the settings name must exist: a misspelt one is an error, not a no-op.
+
+    Raises:
+        BackendError: BACK-E003。
+    """
+    if settings is None:
+        return
+    check_overrides(rd, settings.overrides)
+    bad = []
+    for cid, level in settings.fidelity.items():
+        comp = rd.device.components.get(cid)
+        spec = get_spec(comp.type) if comp is not None else None
+        if spec is None or level not in spec.fidelity_levels:
+            bad.append(f"{cid}: {level}")
+    if bad:
+        raise BackendError(
+            "BACK-E003",
+            f"ExecutionSettings.fidelity 指向不存在的元件或精度層級：{'; '.join(bad)}",
+            f"ExecutionSettings.fidelity names unknown components or fidelity levels: {'; '.join(bad)}",
+        )
+
+
+def _checked_shots(shots: Any) -> int:
+    """正整數的 shots；不強制轉型 / shots as a positive integer, never coerced.
+
+    Raises:
+        BackendError: BACK-E003。
+    """
+    if isinstance(shots, bool) or not isinstance(shots, int | np.integer) or shots <= 0:
+        raise BackendError(
+            "BACK-E003",
+            f"shots 必須為正整數（得到 {shots!r}）",
+            f"shots must be a positive integer (got {shots!r})",
+        )
+    return int(shots)
 
 
 def device_capabilities(
@@ -233,8 +274,9 @@ class VirtualBackend(QuantumBackend):
         self.requested_tier = tier
         self.tier = tier if tier in ("T1", "T3") else "T0"
         self.qec = qec if qec is not None else (QECOptions() if tier == "T3" else None)
-        self._logical_model = logical_error_model
-        #: 編譯選項帶的其他 QEC 設定的模型 / models for other QEC options carried by compiled programs
+        #: 使用者給的模型；推導的模型只在 ``_qec_models`` 快取，換裝置或實體時才能安全清掉 / the user's own
+        #: model; derived ones live only in the ``_qec_models`` cache, cleared with the device or instance
+        self._supplied_model = logical_error_model
         self._qec_models: dict[tuple[QECOptions, str], Any] = {}
         self.seed = int(seed)
         self.env_batches = int(env_batches)
@@ -264,6 +306,7 @@ class VirtualBackend(QuantumBackend):
             rd = rd.with_calibration(cal, self._device.reference_time)
         self._realized = rd.known() if self.fabrication == "known" else rd
         self._model_calibration = ()
+        self._qec_models = {}
 
     @property
     def model(self) -> RealizedDevice:
@@ -336,20 +379,35 @@ class VirtualBackend(QuantumBackend):
         ``qec`` 與後端的 QEC 選項不同時（``CompileOptions.qec`` 編譯的程式）另外推導並快取 / a ``qec``
         that differs from the backend's (a program compiled with ``CompileOptions.qec``) gets its own
         cached model. ``overrides``（``ExecutionSettings.overrides``）另外推導並快取 / overrides get
-        their own cached model too."""
-        if overrides or (qec is not None and qec != (self.qec or QECOptions())):
-            opts = qec if qec is not None else (self.qec or QECOptions())
-            key = (opts, repr(sorted((c, sorted(v.items())) for c, v in (overrides or {}).items())))
-            if key not in self._qec_models:
-                from qcsope.backends.t3 import logical_model_for
+        their own cached model too. 建構時給了 ``logical_error_model`` 就用它；它不隨元件參數改變，所以
+        拒絕 overrides / a ``logical_error_model`` given to the constructor is used as is; it does not
+        depend on component parameters, so overrides are refused.
 
-                self._qec_models[key] = logical_model_for(self.realized, opts, overrides)
-            return self._qec_models[key]
-        if self._logical_model is None:
+        Raises:
+            BackendError: BACK-E003，overrides 與自帶的模型並用、或指向未知元件／參數 / overrides together
+                with a supplied model, or naming an unknown component or parameter.
+        """
+        own = self.qec or QECOptions()
+        opts = qec if qec is not None else own
+        if self._supplied_model is not None:
+            if overrides:
+                raise BackendError(
+                    "BACK-E003",
+                    "後端使用自帶的 logical_error_model，元件 overrides 對它沒有作用",
+                    "the backend uses the logical_error_model it was given, on which component overrides "
+                    "have no effect",
+                    "不給 logical_error_model，讓後端由裝置推導",
+                    "omit logical_error_model so that the backend derives one from the device",
+                )
+            if opts == own:
+                return self._supplied_model
+        check_overrides(self.realized, overrides)
+        key = (opts, repr(sorted((c, sorted(v.items())) for c, v in (overrides or {}).items())))
+        if key not in self._qec_models:
             from qcsope.backends.t3 import logical_model_for
 
-            self._logical_model = logical_model_for(self.realized, self.qec or QECOptions())
-        return self._logical_model
+            self._qec_models[key] = logical_model_for(self.realized, opts, overrides or None)
+        return self._qec_models[key]
 
     def _run_t3(
         self,
@@ -362,12 +420,6 @@ class VirtualBackend(QuantumBackend):
     ) -> Job:
         from qcsope.backends.t3 import run_t3
 
-        if not isinstance(shots, int | np.integer) or shots <= 0:
-            raise BackendError(
-                "BACK-E003",
-                f"shots 必須為正整數（得到 {shots!r}）",
-                f"shots must be a positive integer (got {shots!r})",
-            )
         run_seed = self.seed if seed is None else int(seed)
         opts = qec if qec is not None else (self.qec or QECOptions())
         _reject_settings(settings, "T3", ("overrides",))
@@ -486,21 +538,10 @@ class VirtualBackend(QuantumBackend):
         settings: ExecutionSettings | None = None,
     ) -> Job:
         run_seed = self.seed if seed is None else int(seed)
-        if settings is not None:
-            # ExecutionSettings 必須作用在 T1 上，不可靜默丟棄（SPEC-EXP-004）/ the settings must act
-            # on T1, never be dropped silently (SPEC-EXP-004)
-            unsupported = []
-            if settings.fidelity:
-                unsupported.append("fidelity")
-            if settings.max_source_occupation is not None:
-                unsupported.append("max_source_occupation")
-            if unsupported:
-                raise BackendError(
-                    "BACK-E003",
-                    f"FBQC（T1）路線不支援 ExecutionSettings 的 {', '.join(unsupported)}（只用於 T0 Fock 模擬）",
-                    f"the FBQC (T1) route does not support ExecutionSettings.{', '.join(unsupported)} "
-                    "(T0 Fock simulation only)",
-                )
+        # ExecutionSettings 必須作用在 T1 上，不可靜默丟棄（SPEC-EXP-004）/ the settings must act on T1,
+        # never be dropped silently (SPEC-EXP-004)
+        _reject_settings(settings, "FBQC (T1)", ("overrides", "environment", "ideal_fusion"))
+        _check_settings(self.realized, settings)
         # 區塊串流；超過 checkpoint_every_s 時寫入可續跑的 bundle，settings 也記在 job.json 中（spec §12.2，
         # SPEC-ENG-016）/ chunk streams; a resumable bundle is written once the run outlasts
         # checkpoint_every_s, with the settings recorded in job.json
@@ -591,8 +632,7 @@ class VirtualBackend(QuantumBackend):
         base = rd.known() if self.fabrication == "known" else rd
         other._realized = base.with_parameter_sample(int(seed))
         other.seed = int(seed)
-        # 邏輯錯誤模型屬於實體，不得沿用名目實體的快取 / logical models belong to the instance
-        other._logical_model = None
+        # 推導的邏輯錯誤模型屬於實體，不得沿用名目實體的快取 / derived logical models belong to the instance
         other._qec_models = {}
         return other
 
@@ -602,7 +642,6 @@ class VirtualBackend(QuantumBackend):
         because ``known()`` drops fabrication samples and experiment injections."""
         other = copy.copy(self)
         other._realized = realized
-        other._logical_model = None
         other._qec_models = {}
         return other
 
@@ -631,6 +670,7 @@ class VirtualBackend(QuantumBackend):
         """單一環境樣本下的物理結果（預設為設定值）/ physics for one environment sample (set-points)."""
         prog = self._program(program)
         rd = self.realized
+        _check_settings(rd, settings)
         e = env if env is not None else EnvironmentModel.from_device(rd).nominal()
         return batch_physics(rd, prog.physical_ir, e, settings)
 
@@ -714,6 +754,7 @@ class VirtualBackend(QuantumBackend):
             PIRError: PIR-E002/E003/E005（PIR 與裝置不符 / PIR does not match the device）。
             BackendError: BACK-E002（光路無法組裝）、BACK-E003（shots 不合法 / invalid shots）。
         """
+        shots = _checked_shots(shots)  # 所有架構與層級共用 / shared by every architecture and tier
         job = self._dispatch(program, shots, seed, settings)
         # 重跑類分析（Result.tomography、noise_budget）與 run bundle 需要電路、程式與後端；任何可執行的
         # 程式都設定（SPEC-ENG-012）/ re-running analyses and the run bundle need the circuit, the
@@ -835,12 +876,7 @@ class VirtualBackend(QuantumBackend):
             PIRError: PIR-E002/E003/E005（PIR 與裝置不符 / PIR does not match the device）。
             BackendError: BACK-E002（光路無法組裝）、BACK-E003（shots 不合法 / invalid shots）。
         """
-        if not isinstance(shots, int | np.integer) or shots <= 0:
-            raise BackendError(
-                "BACK-E003",
-                f"shots 必須為正整數（得到 {shots!r}）",
-                f"shots must be a positive integer (got {shots!r})",
-            )
+        shots = _checked_shots(shots)
         if isinstance(program, LogicalProgram):
             # settings 不得靜默丟棄（T3 支援 overrides）/ settings are never dropped silently
             return self._run_t3(program.ir, int(shots), seed, program.qec, settings=settings)
@@ -853,6 +889,7 @@ class VirtualBackend(QuantumBackend):
             opts, "T0", ("overrides", "fidelity", "environment", "max_photons", "max_source_occupation",
                          "spectral_bins"),
         )  # fmt: skip
+        _check_settings(self.realized, opts)
         extra: dict[str, Any] = {}
         traced: CompiledProgram | PostselectedProgram | None = None
         if isinstance(program, PhysicalIR):

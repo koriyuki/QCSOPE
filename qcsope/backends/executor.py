@@ -80,10 +80,12 @@ class ExecutionSettings:
             的組態計入截斷權重並重新正規化 / cap on photons per source port (None = none), for
             multi-photon ablations; dropped configurations count as truncated and are renormalized.
         spectral_bins: None（預設）= 自動：光路在光源頻寬內有色散，或同一發射的光子走不同群延遲時用
-            ``AUTO_SPECTRAL_BINS`` 個頻率格點，否則單色（見 :func:`auto_spectral_mode`）；0 = 單色光路
+            ``AUTO_SPECTRAL_BINS`` 個頻率格點（量子點的 Lorentzian 譜線則加密到收斂），否則單色（見
+            :func:`auto_spectral_mode`）；0 = 單色光路
             （中心波長）；K > 0 時在 K 個頻率格點上重新推導每個元件作用，光子帶光源頻譜的內部態（T0 光譜
             相位 φ(ω)，spec §7.2、§7.8、§8.1）/ None (default) = automatic: ``AUTO_SPECTRAL_BINS``
-            frequency points when the network disperses across the source band or photons of one
+            frequency points (refined until converged for a QD's Lorentzian line) when the network
+            disperses across the source band or photons of one
             emission see different group delays, else monochromatic; 0 = monochromatic network at the
             centre wavelength; K > 0 re-derives every component on a K-point frequency grid and the
             photons carry their source spectrum as internal state (T0 spectral phase φ(ω)).
@@ -195,11 +197,16 @@ def batch_physics(
     if opts.spectral_bins is None:
         mode = auto_spectral_mode(nb, starts, emissions, lam)
         bins = AUTO_SPECTRAL_BINS if mode != "monochromatic" else 0
+        if bins and any("linewidth_hz" in e.internal for e in emissions):
+            bins = -1  # Lorentzian 的長尾：自適應格點 / Lorentzian tails need the adaptive grid
     else:
         mode = "spectral" if opts.spectral_bins > 0 else "monochromatic"
         bins = opts.spectral_bins
     grid = _spectral_grid(emissions, lam, bins)
-    if grid is None:
+    weights: NDArray[np.float64] | None = None
+    if bins < 0:
+        net, grid, weights = _adaptive_network(nb, starts, emissions, lam, mode == "delay")
+    elif grid is None:
         net = nb.network(starts)
     elif mode == "delay":
         # 光路無色散：群延遲只依輸入模式而定，以 internal_phase 表示（一次建構）/ dispersion-free: the
@@ -238,7 +245,7 @@ def batch_physics(
                 origin.extend([k] * n_j)
         inp = MixedInput(w, tuple(photons))
         if grid is not None and photons:
-            inputs.extend(_spectral_input(inp, origin, emissions, grid))
+            inputs.extend(_spectral_input(inp, origin, emissions, grid, weights))
         elif len(set(origin)) >= 2:
             inputs.extend(_distinguishable(inp, origin, emissions, t_arrive))
         else:
@@ -268,8 +275,12 @@ def batch_physics(
     )
 
 
-def _source_spectrum(em: SourceEmission, nu: NDArray[np.float64]) -> NDArray[np.complex128]:
+def _source_spectrum(
+    em: SourceEmission, nu: NDArray[np.float64], weights: NDArray[np.float64] | None = None
+) -> NDArray[np.complex128]:
     """光源單光子頻譜振幅 f(ν)（格點上正規化）/ the source's single-photon spectral amplitude.
+
+    ``weights``：不等距格點的求積權重（振幅乘 √w）/ quadrature weights of an uneven grid (amplitude × √w).
 
     SPDC：濾波後的高斯（``bandwidth_hz`` = 強度 FWHM）；量子點：Lorentzian（``linewidth_hz`` = FWHM，
     中心 ``center_frequency_hz``）。SPDC: filtered Gaussian; QD: Lorentzian line.
@@ -290,8 +301,74 @@ def _source_spectrum(em: SourceEmission, nu: NDArray[np.float64]) -> NDArray[np.
             f"{em.component_id} 沒有頻譜資訊，無法使用 spectral_bins",
             f"{em.component_id} gives no spectrum; spectral_bins cannot be used",
         )
+    if weights is not None:
+        amp = amp * np.sqrt(weights)
     out: NDArray[np.complex128] = np.asarray(amp / np.linalg.norm(amp), dtype=np.complex128)
     return out
+
+
+def _adaptive_network(
+    nb: NetworkBuilder,
+    starts: Sequence[PortMode],
+    emissions: Sequence[SourceEmission],
+    lam: float,
+    delay: bool,
+) -> tuple[LinearOpticalNetwork, NDArray[np.float64], NDArray[np.float64]]:
+    """Lorentzian 光源的自動頻率格點：(光路, 頻率, 求積權重) / the automatic frequency grid for
+    Lorentzian lines: (network, frequencies, quadrature weights).
+
+    格點為 ν = c + γ·sinh t、t 等距：中心密、長尾疏，涵蓋 ±``_LORENTZ_REACH`` 個半寬。每次把間距減半
+    （沿用已算過的點），直到單光子輸出（功率與同調）和各光源的頻譜重疊變化小於 ``_SPECTRAL_CONVERGED``，
+    或達到 ``_SPECTRAL_MAX_POINTS``。等距 16 點的間距約 2 個線寬，連譜線本身都取樣不到。
+    Points ν = c + γ·sinh t with even t: dense in the line, sparse in the tails, out to
+    ±``_LORENTZ_REACH`` half-widths. The step is halved (reusing the points already built) until the
+    single-photon outputs (powers and coherences) and the sources' spectral overlaps change by less than
+    ``_SPECTRAL_CONVERGED``, or ``_SPECTRAL_MAX_POINTS`` is reached. Sixteen even points lie about two
+    linewidths apart and hardly sample the line at all.
+    """
+    nu0 = C_LIGHT / lam
+    lines = [e for e in emissions if "linewidth_hz" in e.internal]
+    centres = [
+        float(e.internal.get("center_frequency_hz", nu0)) + float(e.internal.get("frequency_offset_hz", 0.0))
+        for e in lines
+    ]
+    c = 0.5 * (min(centres) + max(centres))
+    gam = 0.5 * max(float(e.internal["linewidth_hz"]) for e in lines)
+    top = math.asinh(_LORENTZ_REACH + 0.5 * (max(centres) - min(centres)) / gam)
+    centre = nb.network(starts)
+    offsets = np.cumsum([0] + [len(e.modes_out) for e in emissions])
+
+    def matrices(nu: NDArray[np.float64]) -> NDArray[np.complex128]:
+        if delay:  # 無色散：只有每個輸入模式的群延遲 / dispersion-free: group delays per input mode only
+            phase = _delay_phases(centre.input_delays_s, nu - nu0)
+            return np.asarray(centre.S[None, :, :] * phase.T[:, None, :], dtype=np.complex128)
+        return np.asarray(nb.spectral_network(starts, [float(x) for x in C_LIGHT / nu]).spectral)
+
+    n = 2 * AUTO_SPECTRAL_BINS + 1
+    t = np.linspace(-top, top, n)
+    s = matrices(c + gam * np.sinh(t))
+    last: NDArray[np.complex128] | None = None
+    while True:
+        nu, w = c + gam * np.sinh(t), np.cosh(t)
+        f = np.stack([_source_spectrum(e, nu, w) for e in emissions])
+        figures = [np.conj(f) @ f.T]
+        for k in range(len(emissions)):
+            a = s[:, :, offsets[k] : offsets[k + 1]]
+            figures.append(np.einsum("k,kmi,kmj->mij", np.abs(f[k]) ** 2, np.conj(a), a))
+        now = np.concatenate([np.ravel(x) for x in figures])
+        done = last is not None and float(np.max(np.abs(now - last))) < _SPECTRAL_CONVERGED
+        if done or 2 * n - 1 > _SPECTRAL_MAX_POINTS:
+            break
+        last = now
+        mid = 0.5 * (t[1:] + t[:-1])
+        extra = matrices(c + gam * np.sinh(mid))
+        n = 2 * n - 1
+        t2, s2 = np.empty(n), np.empty((n, *s.shape[1:]), dtype=np.complex128)
+        t2[::2], t2[1::2], s2[::2], s2[1::2] = t, mid, s, extra
+        t, s = t2, s2
+    if delay:
+        return replace(centre, internal_phase=_delay_phases(centre.input_delays_s, nu - nu0)), nu, w
+    return replace(centre, spectral=s), nu, w
 
 
 def _spectral_grid(emissions: Sequence[SourceEmission], lam: float, bins: int) -> NDArray[np.float64] | None:
@@ -318,7 +395,11 @@ def _spectral_grid(emissions: Sequence[SourceEmission], lam: float, bins: int) -
 
 
 def _spectral_input(
-    inp: MixedInput, origin: Sequence[int], emissions: Sequence[SourceEmission], nu: NDArray[np.float64]
+    inp: MixedInput,
+    origin: Sequence[int],
+    emissions: Sequence[SourceEmission],
+    nu: NDArray[np.float64],
+    weights: NDArray[np.float64] | None = None,
 ) -> list[MixedInput]:
     """頻譜模式的輸入組態：每個光子帶其光源的頻譜振幅 / photons carry their source's spectrum.
 
@@ -333,11 +414,11 @@ def _spectral_input(
     kinds = sorted(set(origin))
     k_bins = len(nu)
     if len(emissions) == 1:
-        xi = _source_spectrum(emissions[0], nu)
+        xi = _source_spectrum(emissions[0], nu, weights)
         internal = np.repeat(xi[:, None], len(inp.photons), axis=1)
         return [MixedInput(inp.weight, inp.photons, internal=internal)]
     dim = k_bins * (1 + len(emissions))
-    spectra = {k: _source_spectrum(emissions[k], nu) for k in kinds}
+    spectra = {k: _source_spectrum(emissions[k], nu, weights) for k in kinds}
     purity = {k: math.sqrt(max(min(_indistinguishability(emissions[k]), 1.0), 0.0)) for k in kinds}
     impure = [k for k in kinds if purity[k] < 1.0] if len(kinds) > 1 else []
     out: list[MixedInput] = []
@@ -377,8 +458,14 @@ def _delay_phases(delays_s: NDArray[np.float64], dnu: NDArray[np.float64]) -> ND
     return out
 
 
-#: 自動模式使用的頻率格點數 / frequency points used by the automatic mode
+#: 自動模式的頻率格點數（高斯頻譜；Lorentzian 由此開始加密）/ frequency points of the automatic mode
+#: (Gaussian spectra; the starting point of the refinement for Lorentzian lines)
 AUTO_SPECTRAL_BINS = 16
+#: Lorentzian 自適應格點：涵蓋的半寬數、收斂容差、點數上限 / the adaptive grid for Lorentzian lines:
+#: reach in half-widths, convergence tolerance, largest number of points
+_LORENTZ_REACH = 400.0
+_SPECTRAL_CONVERGED = 2e-3
+_SPECTRAL_MAX_POINTS = 513
 #: 自動模式的容差：光路在頻寬邊緣與「中心矩陣 × 輸出相位 × 輸入延遲相位」的最大差（相對 max|S|），以及
 #: 同一發射的模式間延遲相位差 / tolerances of the automatic mode: the largest deviation at the band
 #: edges from "centre matrix × output phases × input delay phases" (relative to max|S|), and the delay

@@ -26,7 +26,7 @@ import jsonschema
 from qcsope.compiler.paths import PathGenerator
 from qcsope.compiler.pir import pir_schema
 from qcsope.errors import BackendError, CompileError, PIRError
-from qcsope.frontend import LogicalIR, QuantumCircuit, lower_conditions
+from qcsope.frontend import LogicalIR, QuantumCircuit, lower_conditions, prepare_circuit
 from qcsope.hardware import RealizedDevice
 from qcsope.hardware.registry.plugins import plugin_objects
 from qcsope.jsontypes import JSONObject, as_list, as_object
@@ -247,7 +247,7 @@ def compile_architecture(
     """以架構的路徑產生器編譯並驗證 PIR（非光量子架構；``qcsope.compiler.compile`` 與後端共用）。
     Compile with the architecture's path generator and validate the PIR (non-photonic architectures;
     shared by ``qcsope.compiler.compile`` and the backends)."""
-    ir = lower_conditions(circuit.to_ir() if isinstance(circuit, QuantumCircuit) else circuit)
+    ir = lower_conditions(prepare_circuit(circuit))
     arch = architecture_of(known)
     prog = path_generator(arch)(ir, known, options)
     if not isinstance(prog, ArchitectureProgram):

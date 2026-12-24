@@ -13,16 +13,25 @@ need the CP8 MBQC compiler and report COMP-E020 for now.
 from __future__ import annotations
 
 import dataclasses
+import math
 from collections.abc import Mapping
 from dataclasses import dataclass, field
-from typing import Any, Literal
+from typing import Any, Literal, NoReturn, get_args
+
+import numpy as np
 
 from qcsope.compiler.angles import Rotation, rotation_of
 from qcsope.compiler.layout import QubitLayout, find_layout
 from qcsope.compiler.passes import CompileContext, CompilerPass, run_passes
-from qcsope.compiler.paths import constraint_violations
+from qcsope.compiler.paths import (
+    COST_SCALARS,
+    RESOURCE_KEYS,
+    RESOURCE_PREFIXES,
+    is_resource_key,
+    program_violations,
+)
 from qcsope.compiler.pir import Instruction, LogicalBit, PhysicalIR, StaticSetting
-from qcsope.compiler.plan import CostVector, PhysicalPlan, route_plan
+from qcsope.compiler.plan import CostVector, Objective, PhysicalPlan, route_plan
 from qcsope.compiler.synthesis import (
     MAX_RESIDUAL,
     TOLERANCE,
@@ -32,7 +41,7 @@ from qcsope.compiler.synthesis import (
 )
 from qcsope.engines.t0.network import NetworkBuilder, PortMode
 from qcsope.errors import CompileError
-from qcsope.frontend import LogicalIR, QuantumCircuit
+from qcsope.frontend import LogicalIR, QuantumCircuit, prepare_circuit
 from qcsope.frontend.ir import LogicalOp
 from qcsope.hardware import RealizedDevice
 from qcsope.physics import NOMINAL_ENVIRONMENT, build_component, component_params
@@ -128,6 +137,60 @@ class CompileOptions:
     max_stream_width: int = 24
     qec: QECOptions | None = None
 
+    def __post_init__(self) -> None:
+        """拒絕無效的值與拼錯的名稱 / reject invalid values and misspelt names.
+
+        Raises:
+            ValueError: 欄位值無效 / invalid field value.
+        """
+        literals: tuple[tuple[str, object, tuple[object, ...]], ...] = (
+            ("entangling_route", self.entangling_route, ("fbqc", "postselected_cz", "auto")),
+            ("optimization_objective", self.optimization_objective, get_args(Objective)),
+            ("cost_model_tier", self.cost_model_tier, ("analytic", "T0_extracted")),
+            ("route", self.route, ("auto", "direct", "mbqc")),
+            ("fusion_boosting", self.fusion_boosting, (True, False, "auto")),
+            ("allow_ancilla", self.allow_ancilla, (True, False)),
+            ("optimization_level", self.optimization_level, (0, 1, 2, 3)),
+        )
+        for name, value, allowed in literals:
+            if value not in allowed:
+                _bad_option(name, value, "one of / 必須為 " + ", ".join(map(repr, allowed)))
+        counts: tuple[tuple[str, object, tuple[object, ...]], ...] = (
+            ("multiplexing", self.multiplexing, ("auto",)),
+            ("max_node_degree", self.max_node_degree, ("auto", None)),
+            ("max_stream_width", self.max_stream_width, ()),
+        )
+        for name, value, words in counts:
+            is_word = value is None or isinstance(value, str)
+            if not (value in words if is_word else _is_count(value, 1)):
+                extra = "".join(f" or / 或 {w!r}" for w in words)
+                _bad_option(name, value, f"an integer ≥ 1 / 必須為 ≥ 1 的整數{extra}")
+        for name, number, hi in (
+            ("max_photon_loss", self.max_photon_loss, 1.0),
+            ("min_success_probability", self.min_success_probability, 1.0),
+            ("min_fidelity", self.min_fidelity, 1.0),
+            ("max_latency", self.max_latency, math.inf),
+            ("max_synthesis_residual", self.max_synthesis_residual, math.inf),
+        ):
+            if number is not None and not (_is_real(number) and 0.0 <= number <= hi):
+                _bad_option(name, number, f"in / 必須在 [0, {hi:g}]")
+        if not (_is_real(self.detection_window_s) and 0.0 < self.detection_window_s < math.inf):
+            _bad_option(
+                "detection_window_s", self.detection_window_s, "a positive time in s / 必須為正的秒數"
+            )
+        for key, limit in dict(self.max_resources or {}).items():
+            if not is_resource_key(str(key)):
+                known = ", ".join([*sorted(RESOURCE_KEYS), *(f"{p}<kind>" for p in RESOURCE_PREFIXES)])
+                _bad_option("max_resources", key, f"a known resource / 必須為已知的資源（{known}）")
+            if not _is_count(limit, 0):
+                _bad_option(f"max_resources[{key!r}]", limit, "an integer ≥ 0 / 必須為 ≥ 0 的整數")
+        for key, weight in dict(self.weights or {}).items():
+            if key not in COST_SCALARS and not is_resource_key(str(key)):
+                known = ", ".join([*COST_SCALARS, *sorted(RESOURCE_KEYS)])
+                _bad_option("weights", key, f"a cost metric / 必須為成本指標（{known}）")
+            if not (_is_real(weight) and math.isfinite(weight)):
+                _bad_option(f"weights[{key!r}]", weight, "a finite number / 必須為有限數")
+
     def to_json(self) -> dict[str, Any]:
         """JSON 形式（RunManifest ``compile_options``，spec §21.1）/ JSON form for the manifest."""
         out = _jsonable(dataclasses.asdict(self))
@@ -153,11 +216,27 @@ class CompileOptions:
         return cls(**kw)
 
 
+def _bad_option(name: str, value: object, need: str) -> NoReturn:
+    raise ValueError(f"CompileOptions.{name} = {value!r}: must be {need}")
+
+
+def _is_real(v: object) -> bool:
+    if isinstance(v, bool) or not isinstance(v, int | float | np.integer | np.floating):
+        return False
+    return not math.isnan(float(v))
+
+
+def _is_count(v: object, least: int) -> bool:
+    return isinstance(v, int | np.integer) and not isinstance(v, bool) and int(v) >= least
+
+
 def _jsonable(v: Any) -> Any:
     if isinstance(v, Mapping):
         return {str(k): _jsonable(x) for k, x in v.items()}
     if isinstance(v, tuple | list):
         return [_jsonable(x) for x in v]
+    if isinstance(v, np.integer | np.floating):
+        return v.item()
     return v
 
 
@@ -214,8 +293,9 @@ class CompiledProgram:
 
 def _frontend(circuit: QuantumCircuit | LogicalIR) -> LogicalIR:
     """P1：驗證 / validate."""
-    ir = circuit.to_ir() if isinstance(circuit, QuantumCircuit) else circuit
+    ir = prepare_circuit(circuit)
     measured: set[int] = set()
+    touched: set[int] = set()
     for op in ir.ops:
         if op.name in _MULTI:
             raise CompileError(
@@ -223,11 +303,17 @@ def _frontend(circuit: QuantumCircuit | LogicalIR) -> LogicalIR:
                 f"{op.name} 需要多 qubit 的 MBQC 編譯器（CP8）；目前只支援單 qubit 電路",
                 f"{op.name} needs the multi-qubit MBQC compiler (CP8); only single-qubit circuits are supported now",
             )
-        if op.name not in _SINGLE | {"measure", "barrier"}:
+        if op.name == "reset" and op.condition is None:
+            if op.qubits[0] not in touched:
+                continue  # 尚未使用的 qubit 本來就是 |0⟩ / an unused qubit is in |0⟩ already
             raise CompileError(
-                "COMP-E001", f"未知或不支援的邏輯閘 '{op.name}'", f"unknown or unsupported gate '{op.name}'"
+                "COMP-E020",
+                "直接路徑每個 shot 只有一顆光子，不能在使用後 reset",
+                "the direct path has one photon per shot, so a qubit cannot be reset after it was used",
+                "先量測再 reset，並使用 MBQC 路線（route='mbqc'）",
+                "measure before the reset and use the MBQC route (route='mbqc')",
             )
-        if op.condition is not None:
+        if op.condition is not None or op.name == "rz_if":
             # 直接路徑是靜態光路，沒有 feed-forward 可實現古典條件 / the direct path is a static
             # circuit with no feed-forward to realize a classical condition
             raise CompileError(
@@ -243,6 +329,8 @@ def _frontend(circuit: QuantumCircuit | LogicalIR) -> LogicalIR:
                 "量測後的閘需要 feed-forward（CP8）",
                 "gates after a measurement need feed-forward (CP8)",
             )
+        if op.name != "barrier":
+            touched.update(op.qubits)
         if op.name == "measure":
             measured.add(op.qubits[0])
     if ir.n_qubits != 1:
@@ -250,10 +338,6 @@ def _frontend(circuit: QuantumCircuit | LogicalIR) -> LogicalIR:
             "COMP-E030",
             f"CP3 的裝置只有一個 qubit（電路有 {ir.n_qubits} 個）",
             f"CP3 devices hold one qubit (circuit has {ir.n_qubits})",
-        )
-    if not measured:
-        ir = LogicalIR(
-            ir.n_qubits, max(ir.n_clbits, 1), (*ir.ops, LogicalOp("measure", (0,), (), (0,))), ir.name
         )
     return ir
 
@@ -409,7 +493,7 @@ class SchedulePass(CompilerPass):
         cost = _direct_cost(nb, net, emission, layout, syn)
         # 使用者的硬限制同樣約束直接路徑（spec §10.6 步驟 1）/ the user's hard constraints bind the
         # direct path too
-        why = constraint_violations(cost, opts)
+        why = program_violations(cost, opts)
         if why:
             detail = "; ".join(why)
             raise CompileError(

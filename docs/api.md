@@ -58,12 +58,16 @@ User circuit front end, ``QuantumCircuit``, and the Logical IR (spec §10.2, §1
 | `from_qasm3(text: 'str', name: 'str' = 'qasm') -> 'QuantumCircuit'` | function | 把 OpenQASM 3 子集轉成 :class:`QuantumCircuit`（spec §19.2）。 Convert an OpenQASM 3 subset to a :class:`QuantumCircuit` (spec §19.2). |
 | `has_conditions(ir: 'LogicalIR') -> 'bool'` | function |  |
 | `lower_conditions(ir: 'LogicalIR') -> 'LogicalIR'` | function | 把帶 ``condition`` 的操作降為無條件閘 + ``rz_if`` / lower conditioned ops to unconditional gates plus ``rz_if``. |
+| `lower_conditions_with_origin(ir: 'LogicalIR') -> 'tuple[LogicalIR, tuple[int, ...]]'` | function | 同 :func:`lower_conditions`，並回傳每個降階操作來自第幾個原始操作（一個條件閘會展開成數個）。 As :func:`lower_conditions`, plus the index of the original op each lowered op came from (one conditioned gate expands into several ops). |
+| `prepare_circuit(circuit: 'QuantumCircuit \| LogicalIR') -> 'LogicalIR'` | function | P1：轉為 :class:`LogicalIR`、驗證每個操作，並補上缺少的量測 / to a :class:`LogicalIR`, every op validated, missing measurements added. |
+| `with_measurements(ir: 'LogicalIR') -> 'LogicalIR'` | function | 沒有任何量測的電路在末端量測每個 qubit（qubit q → clbit q）；其他電路原樣回傳。 A circuit without any measurement gets one per qubit at the end (qubit q → clbit q); any other circuit is returned unchanged. |
 
 子模組 / submodules:
 
 - `qcsope.frontend.circuit` — ``QuantumCircuit``：Qiskit 風格的流暢 API，不依賴 Qiskit（spec §19.1）。
 - `qcsope.frontend.conditions` — 古典條件的降階（spec §10.2 ``ClassicalCondition``）：帶條件的單 qubit 閘 → 無條件的 H、S、S† 與 ``rz_if``（feed-forward 相位），只用角度，不用矩陣。
 - `qcsope.frontend.ir` — Logical IR（spec §10.2）：電路的邏輯操作序列，只含閘名、qubit 與角度。
+- `qcsope.frontend.prepare` — 編譯前端 P1 的共用步驟（spec §10.1）：所有路線都先經過這裡，行為才會一致。
 - `qcsope.frontend.qasm3` — OpenQASM 3 子集讀取器 ``from_qasm3``（spec §19.2，選配）。
 
 ## `qcsope.algorithms`
@@ -165,9 +169,9 @@ Compiler (spec §10): circuit → Physical IR. Single-qubit circuits take the di
 | `compile_postselected(…)` | function | 編譯到 postselected CZ 晶片（只用控制系統的已知模型）/ compile onto the post-selected CZ chip. |
 | `decompose_clifford_t(circuit: 'QuantumCircuit \| LogicalIR', epsilon: 'float' = 0.001) -> 'CliffordTProgram'` | function | P2：分解為 Clifford+T / decompose to Clifford+T (spec §10.1). |
 | `predicted_success(prog: 'AnyProgram') -> 'float'` | function | 已知模型預測的 shot 成功率 / shot success predicted by the known model. |
-| `route_cost(prog: 'AnyProgram') -> 'CostVector \| None'` | function | 路線的 CostVector：直接路徑（P6 由已知模型算出）或 FBQC 的程式成本 / a route's CostVector. |
+| `route_cost(prog: 'AnyProgram') -> 'CostVector \| None'` | function | 路線的 CostVector：直接路徑（P6 由已知模型算出）或 FBQC 的程式成本 / a route's CostVector (direct, post-selected or FBQC). |
 | `run_passes(…)` | function | 依序執行 ``passes`` / run ``passes`` in order. |
-| `select_single_qubit_route(…)` | function | P4.5 單 qubit 路徑搜尋（spec §10.6 的路徑 A 與 B）：靜態 MZI／波片直接路徑與 MBQC J-gadget 路徑 （裝置有 fbqc 區塊時）都編譯，以 ``optimization_objective`` 選擇；比較結果寫入程式的 diagnostics。 P4.5 for single-qubit circuits (paths A and B of spec §10.6): the static MZI/waveplate direct path and the MBQC J-gadget path (when the device has an fbqc block) are both compiled and the ``optimization_objective`` picks one; the comparison goes into the program's diagnostics. |
+| `select_single_qubit_route(…)` | function | P4.5 單 qubit 路徑搜尋（spec §10.6 的路徑 A 與 B）：靜態 MZI／波片直接路徑、MBQC J-gadget 路徑 （裝置有 fbqc 區塊時）與閘模型晶片（有 gate_model 區塊時）都編譯，以 ``optimization_objective`` 選擇；比較結果寫入程式的 diagnostics。 P4.5 for single-qubit circuits (paths A and B of spec §10.6): the static MZI/waveplate direct path the MBQC J-gadget path (when the device has an fbqc block) and the gate-model chip (when it has a gate_model block) are all compiled and the ``optimization_objective`` picks one; the comparison goes into the program's diagnostics. |
 | `validate_pir_against_device(pir: 'PhysicalIR', device: 'Device') -> 'None'` | function | 檢查每個 target 存在、每個值在致動器範圍內、device hash 相符。 Check that every target exists, every value is within actuator range and the device hash matches. |
 
 子模組 / submodules:

@@ -40,13 +40,20 @@ def model(kind: str = "below", distillation: str = "none", d: int = 3) -> Logica
 
 
 def t3_backend(
-    kind: str = "below", distillation: str = "none", *, ideal: bool = False, seed: int = 1
+    kind: str = "below",
+    distillation: str = "none",
+    *,
+    ideal: bool = False,
+    seed: int = 1,
+    supplied: bool = True,
 ) -> VirtualBackend:
+    """``supplied=False``：後端自己推導邏輯錯誤模型（自帶的模型不隨實體與 overrides 改變）/ the backend
+    derives its logical error model itself (a supplied one ignores instances and refuses overrides)."""
     lem = LogicalErrorModel.ideal() if ideal else model(kind, distillation)
     return VirtualBackend(
         device(kind),
         tier="T3",
         seed=seed,
         qec=QECOptions(d=3, shots=SHOTS, distillation=distillation, run_dir=run_dir()),  # type: ignore[arg-type]
-        logical_error_model=lem,
+        logical_error_model=lem if supplied else None,
     )

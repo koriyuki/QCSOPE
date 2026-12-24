@@ -13,6 +13,7 @@ from numpy.typing import NDArray
 
 from qcsope.frontend.conditions import has_conditions, lower_conditions
 from qcsope.frontend.ir import LogicalIR
+from qcsope.frontend.prepare import with_measurements
 from qcsope.gatedefs import gate_matrix
 
 __all__ = [
@@ -158,8 +159,9 @@ def ideal_distribution(ir: LogicalIR) -> dict[str, float]:
     """量測位元串的理想分布（clbit 0 在左）/ ideal bitstring distribution (clbit 0 on the left).
 
     含 ``rz_if`` 或量測後仍有操作的電路以分支模擬 / circuits with ``rz_if`` or operations after a
-    measurement are simulated branch by branch."""
-    ir = lower_conditions(ir)
+    measurement are simulated branch by branch. 沒有量測的電路與編譯器相同，視為末端量測所有 qubit / as in
+    the compiler, a circuit without measurements is measured on every qubit at the end."""
+    ir = with_measurements(lower_conditions(ir))
     measured: set[int] = set()
     for op in ir.ops:
         if op.name == "rz_if" or any(q in measured for q in op.qubits if op.name != "barrier"):

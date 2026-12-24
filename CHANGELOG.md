@@ -5,6 +5,24 @@
 
 ## [Unreleased]
 
+### 執行與結果修正 · Execution and result fixes
+
+- 量子點閃爍或泵浦漂移時，超過 64 shots 的 T1 執行不再於合併時當掉；各區塊換到共同的存活機率再合併，此時結果帶權重 · T1 runs of more than 64 shots work with a blinking source or pump drift; chunks are merged on a common survival probability and the result is then weighted (ENG-01)
+- `job.json` 保存模擬的裝置實體：故障注入或參數抽樣的執行續跑後與未中斷時位元相同；損壞的檢查點為 BACK-E003 · `job.json` stores the simulated instance, so runs with injected faults or sampled parameters resume bit-identically; damaged checkpoints raise BACK-E003 (ENG-03, 12)
+- `run_resumable` 拒絕寫入已有執行的資料夾（請用 `resume` 或新資料夾）；檢查點資料夾名稱只留安全字元 · `run_resumable` refuses a folder that already holds a run (use `resume` or a new folder); checkpoint folder names keep safe characters only (ENG-06, 07)
+- `ExecutionSettings` 中不存在的元件、參數或精度層級一律為 BACK-E003（含 noise budget 的 `what_if`）；T1 也拒絕它用不到的欄位 · unknown components, parameters or fidelity levels in `ExecutionSettings` (and in a noise budget's `what_if`) raise BACK-E003; T1 also refuses fields it does not use (ENG-08, QEC-11)
+- `configure()` 會重新推導 T3 邏輯錯誤模型；自帶的 `logical_error_model` 在 `with_realized`、`experiment()`、`model_uncertainty` 中保留，並拒絕元件 overrides · `configure()` derives the T3 logical error model again; a supplied `logical_error_model` is kept by `with_realized`, `experiment()` and `model_uncertainty`, and refuses component overrides (ENG-02, 14, QEC-07)
+- 量子點光子在色散光路中的自動頻率格點改為加密到收斂；只影響光程差與同調長度相當（mm–cm）的電路 · the automatic frequency grid for quantum-dot photons is refined until converged; only circuits whose path differences approach the coherence length (mm–cm) change (ENG-05)
+- 精確結果的 `success_probability`、`class_fraction`、`fidelity_to`、`tvd_to` 由機率直接計算；`model_uncertainty` 需要 `n_ensemble` ≥ 1；`mesolve` 與時間單位無關；所有架構都檢查 `shots`；覆寫 run bundle 不再殘留舊檔，也能存回裝置來源的 bundle · exact results get exact statistics, `model_uncertainty` needs `n_ensemble` ≥ 1, `mesolve` no longer depends on the time unit, every architecture validates `shots`, and overwriting a run bundle leaves nothing stale and works when the device came from it (ENG-04, 09, 10, 11, 13, 15)
+
+### 編譯器修正 · Compiler fixes
+
+- 所有路線共用同一個前端檢查：沒有量測的電路會在末端量測每個 qubit；沒寫入的 clbit 為 0；同一 clbit 寫多次時最後一次有效；直接傳入的 `LogicalIR` 與 `QuantumCircuit` 一樣受檢查（CIRC-E001／E002）；`measure` 必須剛好有一個 clbit · every route shares one front end: circuits without measurements are measured at the end, unwritten clbits read 0, the last writer of a clbit wins, a raw `LogicalIR` is validated, and `measure` needs exactly one clbit (COMP-03, 04, 05, 16, 17)
+- postselected CZ 路線：沒有量測的 qubit 也必須符合，否則結果是錯的；新增 `PostselectedProgram.cost`，預估成功率就是符合機率；`max_photon_loss`、`min_fidelity`、`min_success_probability`、`max_resources` 現在有效；單 qubit 電路預設即可在此晶片編譯 · post-selected CZ: unmeasured qubits must coincide too (results were wrong), the program has a `cost`, the limits apply, and one-qubit circuits compile by default (COMP-01, 06, 18)
+- FBQC：`multiplexing="auto"` 對每個 M 重新選路徑，並用裝置真正的產生器數當上限；資源以每個時槽計算，不再以整個程式累計；資源態在時槽格點上產生，光源在這些時槽觸發，因此預估延遲與損耗會略有變動 · FBQC: automatic multiplexing re-selects paths per M up to the device's own generator count, modules are counted per time slot, and resource states are born (and triggered) on the slot grid, so predicted latency and loss move slightly (COMP-02, 09, 10, 13, 15)
+- `CompileOptions` 建立時檢查每個欄位，錯誤的名稱或數值為 `ValueError`；`detection_window_s` 對三條路線都有效 · `CompileOptions` checks every field on construction; `detection_window_s` reaches all three routes (COMP-11, 12)
+- provenance：操作編號對應使用者的電路、最後一段旋轉指向最後一層、列出量測模組，只有真的前饋時才寫前饋鏈 · provenance indexes the user's circuit, names the right rotation layer and the measurement module, and claims feed-forward only where it happens (COMP-07, 08, 14)
+
 ### 命令列的多工度 · Multiplexing on the command line
 
 - `qcsope run`／`qcsope compile` 新增 `--multiplexing M`：以前在 `p2_fbqc_small` 上執行多 qubit 電路一律得到 COMP-E030，因為命令列只能用 `auto`。用在非 FBQC 路線時直接報錯 · new `--multiplexing M` for `run` and `compile`; multi-qubit circuits on `p2_fbqc_small` always failed with COMP-E030 because the command line only had `auto`. Refused on non-FBQC routes

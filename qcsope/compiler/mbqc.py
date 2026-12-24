@@ -12,7 +12,7 @@ from __future__ import annotations
 
 import json
 import math
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field, replace
 from typing import Any
 
@@ -26,6 +26,7 @@ from qcsope.compiler.fusion import (
 )
 from qcsope.compiler.modules import FBQCInventory, ModuleInstruments
 from qcsope.compiler.native import NativeLogicalIR, decompose
+from qcsope.compiler.paths import resource_violations
 from qcsope.compiler.pattern import MeasurementPattern, build_pattern, needs_feedforward, pattern_has_gflow
 from qcsope.compiler.pir import ASSEMBLY_HERALD, Instruction, LogicalBit, PhysicalIR, StaticSetting
 from qcsope.compiler.plan import (
@@ -43,7 +44,7 @@ from qcsope.compiler.plan import (
 )
 from qcsope.compiler.schedule import Schedule, schedule_network
 from qcsope.errors import CompileError
-from qcsope.frontend import LogicalIR, QuantumCircuit
+from qcsope.frontend import LogicalIR, QuantumCircuit, prepare_circuit
 from qcsope.hardware import RealizedDevice
 from qcsope.provenance.trace import ProvenanceTrace
 
@@ -106,56 +107,97 @@ class MBQCProgram:
         }
 
 
-def _frontend(circuit: QuantumCircuit | LogicalIR) -> LogicalIR:
-    return circuit.to_ir() if isinstance(circuit, QuantumCircuit) else circuit
-
-
 def _candidates(
     parts: list[OpParts], ctx: PathSearchContext, gen: FBQCPathGenerator
 ) -> list[list[CandidatePath]]:
     return [list(gen.candidates(op, ctx)) for op in parts if not op.empty]
 
 
-def solve_multiplexing(
+def _select(
     parts: list[OpParts],
-    chosen: tuple[CandidatePath, ...],
     ctx: PathSearchContext,
     model: InstrumentCostModel,
-    target: float,
-) -> tuple[int, float]:
-    """最小的 M 使預估 shot 成功率 ≥ target（開關樹損耗隨 log₂M 增加）/ the smallest M reaching target.
+    m: int,
+    opts: CompileOptions,
+    *,
+    check_success: bool,
+    uncertainty: bool = True,
+) -> PhysicalPlan:
+    """在多工度 M 下選路徑 / select the paths at multiplexing M."""
+    at_m = replace(ctx, multiplexing=m)
+    selector = PathSelector(ctx.inv.counts(), m)
+    gen = FBQCPathGenerator(model, uncertainty)
+    return selector.select(_candidates(parts, at_m, gen), opts, check_success=check_success)
+
+
+def solve_multiplexing(
+    parts: list[OpParts], ctx: PathSearchContext, model: InstrumentCostModel, target: float
+) -> int:
+    """最小的 M，使該 M 下最佳路徑的預估 shot 成功率 ≥ target / the smallest M whose best paths reach target.
+
+    每個 M 都重新選路徑：最佳路徑隨 M 改變（例如 M 夠大時 boosted fusion 才划算）。成功率在同一個開關
+    級數（2^{k−1} < M ≤ 2^k）內隨 M 不減，只在多一級開關時可能下降，所以逐級檢查該級最大的 M，達到目標
+    後在該級內二分。
+    The paths are selected anew at every M, because the best ones change with it (boosted fusion only pays
+    off once M is large, say). Within one number of switch stages (2^{k−1} < M ≤ 2^k) the success never
+    falls with M; only an extra stage can lower it. So test the largest M of each stage count and, once
+    one reaches the target, bisect within it.
 
     Raises:
-        CompileError: COMP-E030，裝置的產生器數不足以達到目標 / not enough generators.
+        CompileError: COMP-E030，裝置的產生器不足以達到目標 / not enough generators; 任何 M 都沒有可行路徑
+            時為 M = 1 的錯誤，被使用者限制擋下時為 COMP-E060 / the error at M = 1 when no M is feasible,
+            COMP-E060 when a user constraint stops the search.
     """
-    by_index = {op.index: op for op in parts}
-    n_kind: dict[str, int] = {}
-    for op in parts:
-        for _v, kind in op.rs:
-            n_kind[kind] = n_kind.get(kind, 0) + 1
-    m_max = min((ctx.inv.generators[k][1] // n for k, n in n_kind.items() if n), default=1)
-    best = (0, -1.0)
+    kinds = {kind for op in parts for _v, kind in op.rs}
+    # 一個位置同時用 M 個產生器，所以 M 不能超過裝置數量；更緊的每時槽限制由 P6 檢查 / one site uses M
+    # generators at once, so M cannot exceed the device's count; P6 checks the tighter per-slot limit
+    m_max = max(1, min((ctx.inv.generators[k][1] for k in kinds if k in ctx.inv.generators), default=1))
+    errors: dict[int, CompileError] = {}
+    seen: dict[int, float] = {}
 
     def success(m: int) -> float:
-        c2 = replace(ctx, multiplexing=m)
-        return combine_costs(
-            model.evaluate(p, by_index[p.logical_op_index], c2) for p in chosen
-        ).success_probability
+        """不可行時為 −1 / −1 when infeasible."""
+        if m not in seen:
+            try:
+                plan = _select(parts, ctx, model, m, ctx.options, check_success=False, uncertainty=False)
+                seen[m] = plan.program_cost.success_probability
+            except CompileError as e:
+                errors[m] = e
+                seen[m] = -1.0
+        return seen[m]
 
-    m = 1
-    while m <= max(m_max, 1):
-        s = success(m)
-        if s > best[1]:
-            best = (m, s)
-        if s >= target:
-            return m, s
-        m = m + 1 if m < 64 else math.ceil(m * 1.05)
+    def smallest(lo: int, hi: int, ok: Callable[[int], bool]) -> int:
+        """ok(hi) 為真時，(lo, hi] 中最小的 M / the smallest M in (lo, hi] given ok(hi)."""
+        while hi - lo > 1:
+            mid = (lo + hi) // 2
+            if ok(mid):
+                hi = mid
+            else:
+                lo = mid
+        return hi
+
+    lo = 0
+    while lo < m_max:
+        hi = min(max(2 * lo, 1), m_max)
+        if success(hi) < 0.0 and success(lo + 1) >= 0.0:
+            # 資源限制隨 M 變緊：取這一級中仍可行的最大 M / resource limits tighten with M: take the largest
+            # feasible M of this stage count
+            hi = smallest(lo + 1, hi, lambda m: success(m) < 0.0) - 1
+        if success(hi) >= target:
+            return smallest(lo, hi, lambda m: success(m) >= target)
+        lo = min(max(2 * lo, 1), m_max)
+    best = max(seen, key=lambda m: (seen[m], -m))
+    if seen[best] < 0.0:
+        raise errors[1]
+    user = next((e for _m, e in sorted(errors.items()) if e.code == "COMP-E060"), None)
+    if user is not None:
+        raise user
     raise CompileError(
         "COMP-E030",
-        f"多工度無法達到目標成功率 {target:.3g}：裝置最多允許 M = {m_max}（最佳 M = {best[0]}，"
-        f"預估成功率 {best[1]:.3g}）",
+        f"多工度無法達到目標成功率 {target:.3g}：裝置最多允許 M = {m_max}（最佳 M = {best}，"
+        f"預估成功率 {seen[best]:.3g}）",
         f"multiplexing cannot reach the target success {target:.3g}: the device allows at most M = {m_max} "
-        f"(best M = {best[0]}, predicted success {best[1]:.3g})",
+        f"(best M = {best}, predicted success {seen[best]:.3g})",
         "降低 min_success_probability、使用 boosted fusion，或增加產生器",
         "lower min_success_probability, use boosted fusion, or add generators",
     )
@@ -183,7 +225,7 @@ def compile_mbqc(
         CompileError: COMP-E001、E020、E021、E030、E040、E041、E050、E060。
     """
     opts = options or CompileOptions()
-    ir = _frontend(circuit)
+    ir = prepare_circuit(circuit)
     known = device.known()
     native, pattern = _native_pattern(ir, opts)
     if not pattern_has_gflow(pattern):  # pragma: no cover — P3 只產生有 flow 的圖樣 / P3 always has flow
@@ -196,19 +238,12 @@ def compile_mbqc(
     m0 = 1 if auto else int(opts.multiplexing)
     ctx = PathSearchContext(known, opts, pattern, mods, inv, m0)
     model = InstrumentCostModel(opts.cost_model_tier)
-    gen = FBQCPathGenerator(model)
-    selector = PathSelector(inv.counts())
-    plan = selector.select(_candidates(parts, ctx, gen), opts, check_success=not auto)
     m = m0
     if auto:
         target = opts.min_success_probability if opts.min_success_probability is not None else 0.5
-        m, _ = solve_multiplexing(parts, plan.chosen, ctx, model, target)
+        m = solve_multiplexing(parts, ctx, model, target)
         ctx = replace(ctx, multiplexing=m)
-        plan = selector.select(
-            _candidates(parts, ctx, gen), replace(opts, min_success_probability=target), True
-        )
-        m, _ = solve_multiplexing(parts, plan.chosen, ctx, model, target)
-        ctx = replace(ctx, multiplexing=m)
+    plan = _select(parts, ctx, model, m, opts, check_success=True)
     # -- P4 --------------------------------------------------------------------------------------
     choice = {p.logical_op_index: photonic_choice(p) for p in plan.chosen}
     by_op = {op.index: op for op in parts}
@@ -303,7 +338,20 @@ def compile_mbqc(
             f"after scheduling the predicted success {cost.success_probability:.4g} < "
             f"{opts.min_success_probability:.4g}",
         )
-    pir = _pir(known, ir, net, sched, mods, copies, m, cost.success_probability, control)
+    # 延遲線與每時槽峰值排程後才知道，所以最終成本再檢查一次 / delay lines and per-slot peaks are known only
+    # after scheduling, so the final cost is checked once more
+    over = resource_violations(cost.resources, opts)
+    if over:
+        raise CompileError(
+            "COMP-E060",
+            f"排程後不滿足限制（{'; '.join(over)}）",
+            f"the scheduled program violates the constraints ({'; '.join(over)})",
+            "放寬 max_resources，或降低多工度",
+            "relax max_resources or lower the multiplexing",
+        )
+    pir = _pir(
+        known, ir, net, sched, mods, copies, m, cost.success_probability, control, opts.detection_window_s
+    )
     return MBQCProgram(
         ir,
         native,
@@ -362,6 +410,7 @@ def _pir(
     m: int,
     success: float,
     control: ControlProgram,
+    window_s: float,
 ) -> PhysicalIR:
     """最小的 FBQC Physical IR：模組原型的靜態設定、觸發、偵測視窗、EO 設定與 feed-forward 規則。
     Minimal FBQC Physical IR: prototype static settings, triggers, windows, EO settings and FF rules.
@@ -369,7 +418,17 @@ def _pir(
     referred to by prototype id; per-measurement angles are in the metadata."""
     slot = sched.slot_s
     settings: dict[tuple[str, str], float] = {}
-    instr: list[Instruction] = [Instruction(0, 0.0, "trigger_source", s) for s in mods.photon_sources()]
+    # 每個有資源態產生的時槽都觸發光源；組裝重試的片段最多再晚 R − 1 個時槽 / the sources fire in every slot
+    # in which a resource state is generated; pieces of a retried assembly up to R − 1 slots later
+    tries = {f.nodes[0]: f.retries for f in net.fusions if f.purpose == "merge"}
+    fired = {
+        round(sched.birth_s.get(r.id, 0.0) / slot) + j
+        for r in net.resource_states
+        for j in range(max(1, tries.get(r.node, 1)))
+    }
+    instr: list[Instruction] = [
+        Instruction(k, 0.0, "trigger_source", s) for k in sorted(fired) for s in mods.photon_sources()
+    ]
     meas_meta = []
     rule_of = {r.measurement: r for r in sched.ff_rules}
 
@@ -392,26 +451,32 @@ def _pir(
         t = sched.time_s.get(ms.id, 0.0)
         k = int(t // slot)
         for d in (f"{prefix}_d0", f"{prefix}_d1"):
-            instr.append(Instruction(k, t - k * slot, "detect_window", d, None, None, 1e-9))
+            instr.append(Instruction(k, t - k * slot, "detect_window", d, None, None, window_s))
         r = rule_of.get(ms.id)
         if r is not None:
+            t_set = max(t - 1e-9, 0.0)
+            k = int(t_set // slot)
             instr.append(
                 Instruction(
-                    k, t - k * slot - 1e-9, "set_eo_phase", f"{prefix}_pm", None, "rad", None, f"ff.{r.id}"
+                    k, t_set - k * slot, "set_eo_phase", f"{prefix}_pm", None, "rad", None, f"ff.{r.id}"
                 )
             )
         meas_meta.append(
             {"id": ms.id, "signal": ms.signal, "module": ms.module, "copy": copies[ms.id], "angle": ms.angle,
-             "basis": ms.basis, "delay_line": sched.delay_line.get(ms.id), "clbit": ms.clbit,
+             "basis": ms.basis, "delay_line": sched.delay_line.get(ms.id),
+             # 內部位元（其 clbit 之後被改寫）不是輸出，只供 feed-forward 的古典項引用 / an internal bit
+             # (its clbit is overwritten later) is no output; only feed-forward classical terms read it
+             **({"clbit": ms.clbit} if ms.clbit is None or ms.clbit < ir.n_clbits
+                else {"clbit": None, "internal_bit": ms.clbit}),
              "x_signals": list(ms.x_signals), "z_signals": list(ms.z_signals), "z_const": ms.z_const,
              "detectors": _copy_detectors(
                 prefix, copies[ms.id], mods.n_prototypes(ms.module), ms.role == "excess"
              ),
-             "t_s": t, "window_s": 1e-9}
+             "t_s": t, "window_s": window_s}
         )  # fmt: skip
     lbits = []
     for ms in net.measurements:
-        if ms.role == "output" and ms.clbit is not None:
+        if ms.role == "output" and ms.clbit is not None and ms.clbit < ir.n_clbits:
             prefix = mods.module_prefix(ms.module, copies[ms.id])
             # 邏輯位元 = 原始位元 ⊕ X frame（spec §11、§13.2）/ logical bit = raw ⊕ X frame
             frame = (("x", tuple(ms.x_signals)), ("z", tuple(ms.z_signals)))

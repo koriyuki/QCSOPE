@@ -619,6 +619,57 @@ class RealizedDevice:
             self.environment_injections,
         )
 
+    def state_json(self) -> dict[str, Any]:
+        """這個實體的完整狀態（抽樣值、校正、注入），供續跑重建同一個實體（spec §12.2）；
+        :meth:`with_state` 還原。The instance's full state (sampled, calibrated and injected values) so
+        that a resumed run rebuilds the same instance (spec §12.2); restored by :meth:`with_state`."""
+
+        def layer(values: Mapping[str, Mapping[str, ResolvedParam]]) -> dict[str, Any]:
+            return {
+                cid: {
+                    p: [r.path, r.value_si, r.uncertainty_si, r.source_layer, r.source_ref]
+                    for p, r in v.items()
+                }
+                for cid, v in values.items()
+            }
+
+        return {
+            "realized_hash": self.hash(),
+            "seed": self.seed,
+            "instance_id": self.instance_id,
+            "instance": layer(self._instance),
+            "calibration": layer(self._calibration),
+            "injected": layer(self._injected),
+            "environment_injections": dict(self.environment_injections),
+            "twin_level": self.twin_level,
+            "calibration_sources": list(self.calibration_sources),
+            "thermal_calibration": [
+                [ln.heater, ln.target, ln.r_th, ln.uncertainty, ln.source_layer]
+                for ln in self.thermal_calibration
+            ],
+        }
+
+    def with_state(self, doc: Mapping[str, Any]) -> RealizedDevice:
+        """以 :meth:`state_json` 的內容重建實體（同一個 ``Device``）/ the instance described by
+        :meth:`state_json`, on this device."""
+
+        def layer(name: str) -> dict[str, dict[str, ResolvedParam]]:
+            return {cid: {p: ResolvedParam(*r) for p, r in v.items()} for cid, v in doc[name].items()}
+
+        return RealizedDevice(
+            self.device,
+            int(doc["seed"]),
+            str(doc["instance_id"]),
+            layer("instance"),
+            layer("calibration"),
+            doc["twin_level"],
+            self.diagnostics,
+            tuple(doc["calibration_sources"]),
+            tuple(CrosstalkLink(*x) for x in doc["thermal_calibration"]),
+            layer("injected"),
+            doc["environment_injections"],
+        )
+
     def known(self) -> RealizedDevice:
         """控制系統「知道」的裝置：移除虛擬抽樣的製程值，保留量測（instance）與校正。
         The device as the control system knows it: virtual fabrication samples are removed, measured
