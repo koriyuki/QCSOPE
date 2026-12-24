@@ -106,8 +106,11 @@ def _dashboard_report(runs: Path, devices: Path) -> list[str]:
     from qcsope.dashboard.server import HINTS
 
     lines: list[str] = []
-    n_runs = len(RunStore(runs).list_runs())
+    found, damaged = RunStore(runs).scan()
+    n_runs = len(found)
     lines.append(f"  runs:    {runs}  ({n_runs} 個 run / runs)")
+    for err in damaged[:5]:
+        lines.append(f"    ✗ 略過 / skipped {err['id']}: {err['error']}")
     if n_runs == 0:
         lines.append(
             f"    ⚠ 沒有 run，多數頁面會是空的 / no runs, most pages will be empty → {HINTS['runs']}"

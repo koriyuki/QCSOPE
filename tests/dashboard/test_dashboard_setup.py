@@ -33,7 +33,8 @@ def test_resolve_devices_prefers_explicit_then_cwd_then_bundled(
 
 def test_status_reports_folders_counts_and_hints(tmp_path: Path) -> None:
     empty = status_doc(RunStore(tmp_path / "runs"), DeviceStore(tmp_path / "nope", presets=(None,)))
-    assert empty["runs"] == {"dir": str((tmp_path / "runs").resolve()), "exists": False, "n_runs": 0}
+    folder = str((tmp_path / "runs").resolve())
+    assert empty["runs"] == {"dir": folder, "exists": False, "n_runs": 0, "errors": []}
     assert empty["devices"]["exists"] is False
     assert empty["devices"]["n_devices"] == 0
     assert empty["hints"] == HINTS

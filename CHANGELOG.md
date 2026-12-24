@@ -8,6 +8,8 @@
 ### 命令列、儀表板與文件修正 · Command-line, dashboard and documentation fixes
 
 - **以 wheel 安裝（不是 editable）也能使用**：`devices/` 與 `data/literature/` 隨套件附上（wheel 中為 `qcsope/_data/`，以 `qcsope.resources.data_dir("devices")` 取得位置），CI 在 Windows 與 Linux 上實際建置、安裝並在 repo 之外執行 · **a wheel install (not editable) works**: `devices/` and `data/literature/` come with the package (`qcsope/_data/` in the wheel; `qcsope.resources.data_dir("devices")` gives the folder), and CI builds, installs and runs it outside the repository on Windows and Linux (UI-01)
+- `runs/` 中壞掉的 bundle 不再讓儀表板停擺：略過並列出原因（啟動訊息、`/api/status`、頁面頂端）；`calibrate --save-data` 寫在 `runs/` 的資料集不當成 run；bundle 檔案先寫暫存檔再改名，讀取者不會看到寫到一半的檔案 · a damaged bundle in `runs/` no longer stops the dashboard: it is skipped and listed with the reason (start-up message, `/api/status`, top of the page); datasets that `calibrate --save-data` put into `runs/` are not taken for runs; bundle files are written to a temporary file and renamed, so readers never see half a file (UI-02)
+- 儀表板 API：不合法的請求與損壞的檔案回 4xx 與說明，不再是 HTTP 500；符號連結的 run 資料夾可以讀取 · dashboard API: malformed requests and damaged files answer 4xx with a reason instead of HTTP 500; run folders that are symbolic links can be read (UI-14)
 
 ### 真實硬體整合修正 · Real-hardware integration fixes
 

@@ -159,6 +159,8 @@ function setupBanner(st) {
       <code>${esc(st.hints.runs)}</code> 產生示範資料。<br>No runs in that folder, so most pages are empty: run
       <code>${esc(st.hints.runs)}</code> to write demo runs.</p>`);
   }
+  (st.runs.errors || []).slice(0, 5).forEach((e) => msgs.push(`<p>✗ 略過無法讀取的 run / skipped an unreadable run:
+    <code>${esc(e.id)}</code>: ${esc(e.error)}</p>`));
   const d = st.devices;
   if (!d.n_devices) {
     const why = d.exists ? `沒有可載入的 *.qhdl.yaml（找到 ${d.n_files} 個檔案）/ no loadable *.qhdl.yaml (${d.n_files} files)`

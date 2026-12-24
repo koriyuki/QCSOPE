@@ -107,7 +107,10 @@ class BundleRun:
 
 
 def _read(path: Path) -> dict[str, Any]:
-    doc = json.loads(path.read_text(encoding="utf-8"))
+    try:
+        doc = json.loads(path.read_text(encoding="utf-8-sig"))
+    except ValueError as exc:  # 含 JSONDecodeError、UnicodeDecodeError / includes both
+        raise ValueError(f"無法讀取 {path} / cannot read it: {exc}") from exc
     if not isinstance(doc, dict):
         raise ValueError(f"{path} 不是 JSON 物件 / is not a JSON object")
     return doc
@@ -119,7 +122,9 @@ def load_bundle_run(bundle: str | Path) -> BundleRun:
 
     Raises:
         FileNotFoundError: bundle 缺少必要檔案 / required files are missing.
-        ValueError: 裝置雜湊與 manifest 不符 / the device hash does not match the manifest.
+        ValueError: 檔案損壞，或裝置雜湊與 manifest 不符 / a damaged file, or the device hash does not match
+            the manifest.
+        QHDLError: ``device.qhdl.yaml`` 有錯 / errors in ``device.qhdl.yaml``.
     """
     d = Path(bundle)
     need = ("manifest.json", "results.json", "circuit.json", "device.qhdl.yaml")
@@ -128,6 +133,15 @@ def load_bundle_run(bundle: str | Path) -> BundleRun:
         raise FileNotFoundError(
             f"{d} 缺少 {', '.join(missing)}（請重新執行以產生 §21.1 bundle）/ is missing {', '.join(missing)}"
         )
+    try:
+        return _rebuild(d)
+    except (LookupError, TypeError, AttributeError) as exc:
+        raise ValueError(
+            f"{d} 的內容損壞，無法重建 / holds damaged files and cannot be rebuilt: {type(exc).__name__}: {exc}"
+        ) from exc
+
+
+def _rebuild(d: Path) -> BundleRun:
     man = _read(d / "manifest.json")
     qc = QuantumCircuit.from_ir(LogicalIR.from_json(_read(d / "circuit.json")))
     dev = load_device(d / "device.qhdl.yaml", preset=None)

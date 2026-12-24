@@ -35,15 +35,19 @@ from qcsope.analysis.noise_budget import NoiseBudget
 from qcsope.compiler.mbqc import MBQCProgram
 from qcsope.provenance.manifest import run_manifest
 from qcsope.results import Result
+from qcsope.results.bundle import write_text_atomic
 
 __all__ = [
     "BUNDLE_FILES",
     "EVENTS_PAGE_MAX",
     "SCHEMAS",
+    "BundleFileError",
     "ir_views_doc",
     "jsonable",
     "read_json",
+    "read_object",
     "valid_run_id",
+    "with_schema",
     "write_bundle_document",
     "write_document_bundle",
     "write_run_bundle",
@@ -73,6 +77,10 @@ _DERIVED = frozenset({"manifest", "results", "provenance", "circuit", "program"}
 #: 事件分頁的上限 / maximum events per page
 EVENTS_PAGE_MAX = 10_000
 _ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$")
+
+
+class BundleFileError(ValueError):
+    """bundle 的檔案讀不到、損壞或格式不符 / a bundle file that is unreadable, damaged or malformed."""
 
 
 def valid_run_id(run_id: str) -> bool:
@@ -111,15 +119,49 @@ def jsonable(x: Any) -> Any:
 
 def _write(path: Path, schema: str, doc: Mapping[str, Any]) -> None:
     body = {"schema": schema, **{k: v for k, v in doc.items() if k != "schema"}}
-    path.write_text(json.dumps(jsonable(body), ensure_ascii=False, indent=1, allow_nan=False), "utf-8")
+    write_text_atomic(path, json.dumps(jsonable(body), ensure_ascii=False, indent=1, allow_nan=False))
+
+
+def _finite(text: str) -> float | None:
+    v = float(text)
+    return v if math.isfinite(v) else None
+
+
+def read_object(path: Path) -> dict[str, Any]:
+    """讀取一個 JSON 物件；接受 BOM，NaN／Infinity 讀成 null / read one JSON object; a BOM is accepted
+    and NaN / Infinity become null.
+
+    Raises:
+        BundleFileError: 讀不到、不是 JSON 物件 / unreadable, or not a JSON object.
+    """
+    try:
+        text = path.read_text("utf-8-sig")
+        doc = json.loads(text, parse_constant=lambda _: None, parse_float=_finite)
+    except (OSError, ValueError, RecursionError) as e:  # JSONDecodeError、UnicodeDecodeError 是 ValueError
+        raise BundleFileError(f"無法讀取 {path} / cannot read it: {e}") from e
+    if not isinstance(doc, dict):
+        raise BundleFileError(f"{path} 不是 JSON 物件 / is not a JSON object")
+    return doc
+
+
+def with_schema(doc: dict[str, Any], path: Path) -> dict[str, Any]:
+    """確認有 schema 欄位並原樣傳回 / check for the schema field and return the document.
+
+    Raises:
+        BundleFileError: 缺少 schema 欄位 / no schema field.
+    """
+    if "schema" not in doc:
+        raise BundleFileError(f"{path} 缺少 schema 欄位 / has no schema field")
+    return doc
 
 
 def read_json(path: Path) -> dict[str, Any]:
-    """讀取 bundle 中的 JSON 檔 / read one bundle JSON file."""
-    doc = json.loads(path.read_text("utf-8"))
-    if not isinstance(doc, dict) or "schema" not in doc:
-        raise ValueError(f"{path} 缺少 schema 欄位 / has no schema field")
-    return doc
+    """讀取 bundle 中的 JSON 檔 / read one bundle JSON file.
+
+    Raises:
+        BundleFileError: 讀不到、損壞或缺少 schema 欄位 / unreadable, damaged or without a schema field.
+    """
+    return with_schema(read_object(path), path)
 
 
 def _results_doc(

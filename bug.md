@@ -47,7 +47,7 @@
 | INT-05 | High | 波導或加熱器被切斷、刪除、縮放時，LVS 回報 0 個問題 | fixed |
 | INT-06 | High | `calibrate --save-data` 寫進既有資料夾時，量完才失敗並丟掉全部資料 | fixed |
 | UI-01 | High | 用 wheel 安裝後什麼都跑不了（沒打包 `devices/`、`data/`） | fixed |
-| UI-02 | High | `runs/` 裡一個壞的 `manifest.json` 讓整個儀表板停擺 | open |
+| UI-02 | High | `runs/` 裡一個壞的 `manifest.json` 讓整個儀表板停擺 | fixed |
 | UI-03 | High | 切換資料包後，實驗旋鈕與預設實驗仍用第一個資料包 | open |
 | UI-04 | High | 照 docs/hardware.md 操作會建出錯的 twin（預設 preset 不一致） | open |
 | UI-05 | High | QEC 頁的解碼延遲顯示錯誤（MWPM 小了 16000 倍） | open |
@@ -181,7 +181,7 @@
 | INT-37 | Low | 手動改過的 overlay 照樣載入，與紀錄的參數不符也不說（由「未確認」證實）· a history overlay edited by hand is loaded although it disagrees with the recorded parameters (confirmed from “Unconfirmed”) | fixed |
 | INT-38 | Low | 寫入中斷的最後一行讓整份校正紀錄無法讀取（由「未確認」證實）· one interrupted append makes the whole calibration history unreadable (confirmed from “Unconfirmed”) | fixed |
 | INT-39 | Low | 儀器讀回值與要求值不同時（例如要求 10 mW、讀回 2 mW）只記錄、不提醒（由「未確認」證實）· a read-back that differs from the requested value (10 mW asked, 2 mW reported) is recorded but not reported (confirmed from “Unconfirmed”) | needs decision: 允差隨儀器而異，需決定寫在哪個檔（lab.yaml 或 safety.yaml）、預設值，以及超出時是警告或錯誤 · the tolerance depends on the instrument; decide where it is stated (lab.yaml or safety.yaml), its default, and whether exceeding it warns or fails |
-| UI-14 | Low | 不合法請求或壞檔讓 API 回 HTTP 500 | open |
+| UI-14 | Low | 不合法請求或壞檔讓 API 回 HTTP 500 | fixed |
 | UI-15 | Low | 沒有外形的裝置，Machine 頁按鈕無效且不說明原因 | open |
 | UI-16 | Low | README 硬體段落照順序執行會失敗 | open |
 | UI-17 | Low | `budget --metric` 接受不可能出現的字串並存下全零結果 | open |

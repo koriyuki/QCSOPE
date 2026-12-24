@@ -182,8 +182,13 @@ class JobManager:
         raise JobError("request needs 'knob', 'preset' or 'device' / 請求需要 knob、preset 或 device")
 
     def submit(self, req: Mapping[str, Any]) -> dict[str, Any]:
-        """排入一個 job；格式錯誤時拋出 :class:`JobError` / queue a job."""
-        work = self._work(req)
+        """排入一個 job；格式錯誤時拋出 :class:`JobError` / queue a job; a malformed request raises it."""
+        try:
+            work = self._work(req)
+        except JobError:
+            raise
+        except (TypeError, ValueError, OverflowError, KeyError) as e:
+            raise JobError(f"malformed request / 請求格式錯誤: {type(e).__name__}: {e}") from e
         jid = uuid.uuid4().hex[:12]
         job = {
             "id": jid,
