@@ -12,6 +12,7 @@ Command-line interface ``qcsope`` (spec §19.3).
   Compile and write the Physical IR.
 * ``qcsope run <circuit.py|.qasm> --device D --shots N --preset P --tier auto --seed S --out runs/X``：
   執行並寫出 run bundle（含 ``circuit.json``、``device.qhdl.yaml``）/ run and write the run bundle.
+  FBQC 裝置可加 ``--multiplexing M``（``compile`` 也有）/ ``--multiplexing M`` for FBQC devices (also ``compile``).
 * ``qcsope qec --device D --d 3 --rounds 3 --shots 1e6 --decoder uf --out runs/qec_d3``：FBQC 記憶實驗。
   FBQC memory experiment (T2).
 * ``qcsope budget runs/X --method ablation``：由 bundle 的電路與裝置重跑 noise budget，寫入
@@ -211,13 +212,39 @@ def _bundle_target(out: str) -> tuple[Path, str]:
     return p.parent, p.name
 
 
+def _multiplexing(text: str) -> int | str:
+    """``--multiplexing`` 的值：``auto`` 或 ≥ 1 的整數 / the value: ``auto`` or an integer ≥ 1."""
+    if text == "auto":
+        return text
+    if text.isascii() and text.isdigit() and int(text) >= 1:
+        return int(text)
+    raise argparse.ArgumentTypeError(f"必須是 auto 或 ≥ 1 的整數 / must be auto or an integer ≥ 1: {text!r}")
+
+
+def _compile(backend: Any, circuit: Any, multiplexing: int | str | None) -> Any:
+    """編譯；``--multiplexing`` 只用於 FBQC 路線，其他路線直接報錯而不是忽略它。
+    Compile; ``--multiplexing`` applies to the FBQC route only and is refused, not ignored, elsewhere."""
+    if multiplexing is None:
+        return backend.compile(circuit)
+    from qcsope.compiler.compile import CompileOptions
+    from qcsope.compiler.mbqc import MBQCProgram
+
+    prog = backend.compile(circuit, CompileOptions(multiplexing=multiplexing))  # type: ignore[arg-type]
+    if not isinstance(prog, MBQCProgram):
+        raise _UsageError(
+            "--multiplexing 只適用於 FBQC 路線（T1 的多 qubit 電路）/ --multiplexing applies only to the FBQC "
+            "route (multi-qubit circuits at T1)"
+        )
+    return prog
+
+
 def _cmd_compile(args: argparse.Namespace) -> int:
     from qcsope.backends import VirtualBackend
     from qcsope.compiler.entry import program_physical_ir
 
     qc = load_circuit(args.circuit)
     backend = VirtualBackend(_device(args.device, args.preset), tier=args.tier, seed=args.seed)
-    prog = backend.compile(qc)
+    prog = _compile(backend, qc, args.multiplexing)
     pir = program_physical_ir(prog)
     if pir is None:
         raise _UsageError(
@@ -239,7 +266,8 @@ def _cmd_run(args: argparse.Namespace) -> int:
     qc = load_circuit(args.circuit)
     dev = _device(args.device, args.preset)
     backend = VirtualBackend(dev, tier=args.tier, seed=args.seed)
-    res = backend.run(qc, int(args.shots)).result()
+    program = qc if args.multiplexing is None else _compile(backend, qc, args.multiplexing)
+    res = backend.run(program, int(args.shots)).result()
     path = write_run_bundle(root, res, run_id=rid, circuit=qc, device=dev)
     probs = res.probabilities()
     top = sorted(probs.items(), key=lambda kv: -kv[1])[:4]
@@ -310,6 +338,12 @@ def _cmd_budget(args: argparse.Namespace) -> int:
     def metric(r: Any) -> float:
         return float(r.probabilities(include_rejected=True).get(key, 0.0))
 
+    from qcsope.compiler.mbqc import MBQCProgram
+
+    if args.exact and isinstance(qc, MBQCProgram):
+        raise _UsageError(
+            "FBQC 的 run 沒有精確機率，請拿掉 --exact / FBQC runs have no exact probabilities; drop --exact"
+        )
     shots = None if args.exact else int(args.shots or as_int(man.get("shots", 10_000)))
     nb = noise_budget(
         backend, qc, metric, args.method, shots, seed=as_int(man.get("seed", 0)), metric_name=f"P({key})"
@@ -391,6 +425,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     p_comp.add_argument("circuit", help="circuit.py 或 / or circuit.qasm")
     _device_args(p_comp)
     p_comp.add_argument("--tier", choices=("auto", "T0", "T1"), default="auto")
+    _multiplexing_arg(p_comp)
     p_comp.add_argument("--out", required=True, help="prog.pir.json")
     p_comp.set_defaults(func=_cmd_compile)
     p_run = sub.add_parser("run", help="執行電路並寫出 run bundle / run a circuit, write a run bundle")
@@ -398,6 +433,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     _device_args(p_run)
     p_run.add_argument("--shots", type=int, required=True)
     p_run.add_argument("--tier", choices=("auto", "T0", "T1", "T3"), default="auto")
+    _multiplexing_arg(p_run)
     p_run.add_argument("--out", required=True, help="runs/<run id>")
     p_run.set_defaults(func=_cmd_run)
     p_qec = sub.add_parser("qec", help="FBQC 表面碼記憶實驗 / FBQC surface-code memory experiment")
@@ -489,6 +525,17 @@ def main(argv: Sequence[str] | None = None) -> int:
         print(f"✗ {exc}", file=sys.stderr)
         return 1
     return result
+
+
+def _multiplexing_arg(p: argparse.ArgumentParser) -> None:
+    p.add_argument(
+        "--multiplexing",
+        type=_multiplexing,
+        default=None,
+        metavar="M",
+        help="FBQC 每個資源態位置的多工度 M，或 auto（預設；達不到目標成功率時為 COMP-E030）/ FBQC multiplexing M "
+        "per resource-state site, or auto (default; COMP-E030 when the target success is out of reach)",
+    )
 
 
 def _device_args(p: argparse.ArgumentParser) -> None:

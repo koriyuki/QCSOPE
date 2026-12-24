@@ -131,3 +131,49 @@ def test_spec_api_001_calibrate_on_mocklab(tmp_path: Path) -> None:
 def test_spec_api_001_budget_needs_a_cli_bundle(tmp_path: Path) -> None:
     (tmp_path / "b").mkdir()
     assert main(["budget", str(tmp_path / "b")]) == 2
+
+
+BELL_QASM = (
+    'OPENQASM 3;\ninclude "stdgates.inc";\nqubit[2] q;\nbit[2] c;\nh q[0];\ncx q[0], q[1];\n'
+    "c[0] = measure q[0];\nc[1] = measure q[1];\n"
+)
+
+
+@pytest.fixture
+def bell_qasm(tmp_path: Path) -> Path:
+    p = tmp_path / "bell.qasm"
+    p.write_text(BELL_QASM, encoding="utf-8")
+    return p
+
+
+def test_spec_api_001_run_fbqc_with_multiplexing(
+    tmp_path: Path, bell_qasm: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """FBQC 裝置上 ``auto`` 達不到目標（COMP-E030），``--multiplexing`` 可執行，選項寫入 manifest。
+    On the FBQC device ``auto`` cannot reach the target; ``--multiplexing`` runs and is recorded."""
+    run_dir = tmp_path / "runs" / "bell"
+    argv = ["run", str(bell_qasm), "--device", str(DEV / "p2_fbqc_small.qhdl.yaml"), "--seed", "1"]
+    argv += ["--shots", "400", "--out", str(run_dir)]
+    assert main(argv) == 1
+    assert "COMP-E030" in capsys.readouterr().err
+    assert main([*argv, "--multiplexing", "64"]) == 0
+    man = json.loads((run_dir / "manifest.json").read_text(encoding="utf-8"))
+    assert man["tier"] == "T1"
+    assert man["compile_options"]["multiplexing"] == 64
+    probs = json.loads((run_dir / "results.json").read_text(encoding="utf-8"))["probabilities"]
+    assert probs["00"] + probs["11"] > 0.8  # Bell 相關 / Bell correlation
+
+    # FBQC 沒有精確機率：訊息而不是 traceback / no exact probabilities: a message, not a traceback
+    assert main(["budget", str(run_dir), "--exact"]) != 0
+    assert "--exact" in capsys.readouterr().err
+
+
+def test_spec_api_001_multiplexing_is_refused_off_the_fbqc_route(
+    tmp_path: Path, h_qasm: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    argv = ["run", str(h_qasm), "--device", P1, "--shots", "10", "--out", str(tmp_path / "runs" / "h")]
+    assert main([*argv, "--multiplexing", "4"]) != 0
+    assert "FBQC" in capsys.readouterr().err
+    for bad in ("0", "-1", "2.5", "many"):
+        with pytest.raises(SystemExit):
+            main([*argv, "--multiplexing", bad])
