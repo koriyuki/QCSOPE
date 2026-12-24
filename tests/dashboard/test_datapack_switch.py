@@ -33,7 +33,7 @@ def client(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Any:
     devices.mkdir()
     for f in device_path("p1_lab_bench").parent.glob("p1_*bench.qhdl.yaml"):
         (devices / f.name).write_bytes(f.read_bytes())
-    return TestClient(create_app(tmp_path / "runs", devices))
+    return TestClient(create_app(tmp_path / "runs", devices), base_url="http://127.0.0.1:8765")
 
 
 def _bench(client: Any) -> dict[str, Any]:

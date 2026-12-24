@@ -39,6 +39,7 @@ h2 { font-size: 1.05rem; margin: 12px 0 8px; }
 .toolbar { display: flex; flex-wrap: wrap; gap: 8px 16px; align-items: center; margin: 8px 0; }
 .toolbar button, .side button { font: inherit; cursor: pointer; background: var(--panel); color: var(--text);
   border: 1px solid var(--line); border-radius: 6px; padding: 4px 10px; }
+.toolbar button:disabled { opacity: 0.45; cursor: default; }
 .split { display: grid; grid-template-columns: minmax(0, 3fr) minmax(220px, 1fr); gap: 12px; }
 @media (max-width: 800px) { .split { grid-template-columns: 1fr; } }
 .view3d { position: relative; height: 460px; background: var(--panel); border: 1px solid var(--line); border-radius: 8px; overflow: hidden; }
@@ -64,7 +65,7 @@ code { font-size: 0.85em; }
 .whatif .note { flex-basis: 100%; }
 .whatif .cards { flex-basis: 100%; }
 .svgbox { background: #fff; border: 1px solid var(--line); border-radius: 8px; padding: 8px; overflow: auto; max-height: 420px; }
-.svgbox svg { max-width: 100%; height: auto; }
+.svgbox img { max-width: 100%; height: auto; }
 table.data { border-collapse: collapse; margin: 8px 0; font-size: 13px; }
 table.data th, table.data td { border: 1px solid var(--line); padding: 2px 8px; text-align: left; }
 

@@ -50,7 +50,7 @@
 | UI-02 | High | `runs/` 裡一個壞的 `manifest.json` 讓整個儀表板停擺 | fixed |
 | UI-03 | High | 切換資料包後，實驗旋鈕與預設實驗仍用第一個資料包 | fixed |
 | UI-04 | High | 照 docs/hardware.md 操作會建出錯的 twin（預設 preset 不一致） | fixed |
-| UI-05 | High | QEC 頁的解碼延遲顯示錯誤（MWPM 小了 16000 倍） | open |
+| UI-05 | High | QEC 頁的解碼延遲顯示錯誤（MWPM 小了 16000 倍） | fixed |
 | COMP-04 | Medium | 沒有量測的電路在三條路線上行為不同（Bell 態回傳 100% `00`） | fixed |
 | COMP-05 | Medium | 沒寫入的古典位元在計數 key 中變成 `-1` | fixed |
 | COMP-06 | Medium | 硬性限制（資源、最低成功率）在直接與後選擇路線被忽略 | fixed |
@@ -104,14 +104,14 @@
 | INT-17 | Medium | `parts --where` 用一般文字或未知規格時，默默找不到 | fixed |
 | INT-18 | Medium | `import_json` 遇到 BOM 或壞 JSON 噴原始錯誤 | fixed |
 | INT-19 | Medium | 「採用繪製值」不會採用 MZI 耦合器尺寸 | fixed |
-| UI-06 | Medium | 任何網頁都能改變儀表板狀態（CSRF、DNS rebinding） | open |
-| UI-07 | Medium | run bundle 裡的文字會被當成腳本執行 | open |
+| UI-06 | Medium | 任何網頁都能改變儀表板狀態（CSRF、DNS rebinding） | fixed |
+| UI-07 | Medium | run bundle 裡的文字會被當成腳本執行 | fixed |
 | UI-08 | Medium | `qcsope run` 的 bundle 缺儀表板需要的檔案，Run 頁因此說錯話 | open |
 | UI-09 | Medium | 校正頁拿有效參數去比不同定義的「真值」，正確的校正顯示 z = 1500 | open |
-| UI-10 | Medium | 在 Device 頁切換資料包後頁面壞掉 | open |
-| UI-11 | Medium | 前一個 run 的 what-if 結果出現在新選的 run 底下 | open |
+| UI-10 | Medium | 在 Device 頁切換資料包後頁面壞掉 | fixed |
+| UI-11 | Medium | 前一個 run 的 what-if 結果出現在新選的 run 底下 | fixed |
 | UI-12 | Medium | 對理想（L0）元件提供沒有作用的 what-if 滑桿 | open |
-| UI-13 | Medium | 程式庫寫出的 T2 bundle 沒有 QEC 頁，並顯示「shots undefined」 | open |
+| UI-13 | Medium | 程式庫寫出的 T2 bundle 沒有 QEC 頁，並顯示「shots undefined」 | fixed |
 | COMP-10 | Low | M 搜尋超過 64 會跳號，結果不是最小 M | fixed |
 | COMP-12 | Low | `detection_window_s` 在後選擇與 FBQC 路線被忽略 | fixed |
 | COMP-13 | Low | `max_resources["delay_lines"]` 從未生效 | fixed |
@@ -182,14 +182,14 @@
 | INT-38 | Low | 寫入中斷的最後一行讓整份校正紀錄無法讀取（由「未確認」證實）· one interrupted append makes the whole calibration history unreadable (confirmed from “Unconfirmed”) | fixed |
 | INT-39 | Low | 儀器讀回值與要求值不同時（例如要求 10 mW、讀回 2 mW）只記錄、不提醒（由「未確認」證實）· a read-back that differs from the requested value (10 mW asked, 2 mW reported) is recorded but not reported (confirmed from “Unconfirmed”) | needs decision: 允差隨儀器而異，需決定寫在哪個檔（lab.yaml 或 safety.yaml）、預設值，以及超出時是警告或錯誤 · the tolerance depends on the instrument; decide where it is stated (lab.yaml or safety.yaml), its default, and whether exceeding it warns or fails |
 | UI-14 | Low | 不合法請求或壞檔讓 API 回 HTTP 500 | fixed |
-| UI-15 | Low | 沒有外形的裝置，Machine 頁按鈕無效且不說明原因 | open |
+| UI-15 | Low | 沒有外形的裝置，Machine 頁按鈕無效且不說明原因 | fixed |
 | UI-16 | Low | README 硬體段落照順序執行會失敗 | open |
 | UI-17 | Low | `budget --metric` 接受不可能出現的字串並存下全零結果 | open |
 | UI-18 | Low | `loop run --max-loops 0` 噴 IndexError | open |
 | UI-19 | Low | 電路檔無法 import 同資料夾的模組 | open |
 | UI-20 | Low | 從 stdin 讀腳本且自動多工時可能永不結束 | open |
 | UI-21 | Low | Windows 上把範例輸出重導到檔案會當掉 | open |
-| UI-22 | Low | p_L 對 p 圖默默丟掉零失敗的點 | open |
+| UI-22 | Low | p_L 對 p 圖默默丟掉零失敗的點 | fixed |
 
 ## 編譯器 Compiler
 

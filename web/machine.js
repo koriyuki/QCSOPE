@@ -6,7 +6,7 @@ import { RoomEnvironment } from "three/addons/RoomEnvironment.js";
 import { GLTFLoader } from "three/addons/GLTFLoader.js";
 import { $, platformBanner, getDoc, getJSON, fmt, esc } from "./core.js";
 import { webglAvailable } from "./scene.js";
-import { DEVICES, SETUP } from "./pages2.js";
+import { DEVICES, SETUP, fillDevices, report } from "./pages2.js";
 import { MAT, box, buildBody } from "./machine_parts.js";
 
 const RADIUS = { fiber: 0.0016, cable: 0.0024, hose: 0.013, beam: 0.0014 };
@@ -269,7 +269,9 @@ class MachineView {
 const origin = (o) => ({ real: "真實資料 real", stand_in: "替代資料 stand-in", literature: "文獻值 literature" }[o] || o || "—");
 
 async function showParams(cid) {
-  const info = await getJSON(`/api/devices/${view.hash}/components/${encodeURIComponent(cid)}`);
+  const from = view;
+  const info = await getJSON(`/api/devices/${from.hash}/components/${encodeURIComponent(cid)}`);
+  if (!info || view !== from) return; // 已換裝置 / another machine is shown by now
   const rows = info.params.map((p) => `<tr><td>${esc(p.name)}</td><td>${fmt(p.value_si)}</td><td><span class="layer layer-${esc(p.source_layer)}">${esc(p.source_layer)}</span></td></tr>`).join("");
   const el = $("#machine-params");
   el.innerHTML = `<h2>${esc(info.id)} <span class="muted">${esc(info.type)}</span></h2><p>${esc(info.principle_zh)}</p>
@@ -287,21 +289,37 @@ function select(id) {
     <p>零件 part：${esc(b.part || "—")}<br>規格 specs：${esc(origin(b.data_origin))}<br>外型 shape：${b.shape_origin === "real" ? (b.model ? "廠商 CAD vendor CAD" : "資料包尺寸 pack dimensions") : "替代外型，非廠商 CAD / stand-in, not vendor CAD"}</p>
     ${b.components.length ? `<h2>元件 components</h2><ul class="list">${b.components.map((c) => `<li><button type="button" data-cid="${esc(c)}">${esc(c)}</button></li>`).join("")}</ul>` : ""}`;
   el.dataset.selected = id;
-  el.onclick = (ev) => { const q = ev.target.closest("button[data-cid]"); if (q) showParams(q.dataset.cid); };
-  if (b.components.length === 1) showParams(b.components[0]);
+  el.onclick = (ev) => { const q = ev.target.closest("button[data-cid]"); if (q) showParams(q.dataset.cid).catch(report); };
+  if (b.components.length === 1) showParams(b.components[0]).catch(report);
+}
+
+/** 沒有 3D 畫面時，視角與顯示選項沒有作用 / the view buttons and options do nothing without a 3D view. */
+function toolbar(on) {
+  document.querySelectorAll("#machine-views button, #page-machine .toolbar input").forEach((q) => { q.disabled = !on; });
 }
 
 async function showMachine(hash) {
   platformBanner((DEVICES.get(hash) || {}).platform_label);
   const el = $("#machine-3d");
   if (view) { view.dispose(); view = null; }
-  let doc;
-  try { doc = await getJSON(`/api/devices/${hash}/assembly`); } catch (e) { el.innerHTML = `<div class="empty">${esc(e.message)}</div>`; return; }
+  toolbar(false);
+  let doc = null; let why = "裝置檔已改變，請重新載入頁面 / the device files have changed; reload the page";
+  try { doc = await getJSON(`/api/devices/${hash}/assembly`); } catch (e) { why = e.message; }
+  if ($("#machine-select").value !== hash) return; // 已改選別的裝置 / another device has been chosen meanwhile
+  if (!doc) {
+    // 例如沒有外形的元件：說明原因，並清掉前一台機器的內容 / for example a component without a shape: say why and
+    // clear what belongs to the previous machine
+    el.innerHTML = `<div class="empty">${esc(why)}</div>`;
+    $("#machine-standin").hidden = true;
+    $("#machine-conflicts").hidden = true;
+    for (const id of ["#machine-log", "#machine-info", "#machine-params"]) $(id).innerHTML = "";
+    return;
+  }
   $("#machine-standin").hidden = !doc.stand_in;
   const bad = $("#machine-conflicts");
   bad.hidden = doc.valid;
   bad.innerHTML = doc.valid ? "" : `<strong>這台機器裝不起來（${doc.conflicts.length} 項）· this machine cannot be assembled</strong><ul>${doc.conflicts.map((c) =>
-    `<li><code>${c.code}</code> ${esc(c.message_zh)}<br><span class="muted">${esc(c.message_en)}</span>${c.hint_zh ? `<br>建議 fix：${esc(c.hint_zh)} / ${esc(c.hint_en)}` : ""}</li>`).join("")}</ul>`;
+    `<li><code>${esc(c.code)}</code> ${esc(c.message_zh)}<br><span class="muted">${esc(c.message_en)}</span>${c.hint_zh ? `<br>建議 fix：${esc(c.hint_zh)} / ${esc(c.hint_en)}` : ""}</li>`).join("")}</ul>`;
   $("#machine-log").innerHTML = doc.log.map((l) => `<li>${esc(l)}</li>`).join("");
   const has = (k) => doc.bodies.some((b) => b.kind === k);
   const show = { racks: has("rack"), cryo: has("cryostat"), chip: has("chip"), source: has("system"), table: has("table") };
@@ -311,19 +329,17 @@ async function showMachine(hash) {
   if (!webglAvailable()) { el.innerHTML = '<div class="empty">此瀏覽器沒有 WebGL / WebGL unavailable</div>'; return; }
   view = new MachineView(el, doc, hash);
   view.onpick = select;
+  toolbar(true);
   for (const k of ["covers", "links", "support", "labels"]) { const c = $(`#machine-${k}`); c.checked = true; c.onchange = () => { view.solo(null); view.setOption(k, c.checked); }; }
   $("#machine-views").onclick = (ev) => { const q = ev.target.closest("button[data-view]"); if (q) view.look(q.dataset.view); };
 }
 
 export async function renderMachine(run) {
   const sel = $("#machine-select");
-  const prev = sel.value; const name = sel.selectedOptions[0]?.textContent;
-  sel.innerHTML = [...DEVICES.values()].map((d) => `<option value="${d.hash}">${esc(d.file)} · ${esc(d.preset ?? "—")}</option>`).join("");
-  sel.onchange = () => showMachine(sel.value);
+  const kept = fillDevices(sel);
+  sel.onchange = () => { $("#status").textContent = ""; showMachine(sel.value).catch(report); };
   const man = run ? await getDoc(run, "manifest") : null;
-  const same = [...sel.options].find((o) => o.value === prev || o.textContent === name); // 換資料包後 hash 會變 / hashes change with the pack
-  if (same) sel.value = same.value;
-  else if (man && DEVICES.has(man.device_hash)) sel.value = man.device_hash;
+  if (!kept && man && DEVICES.has(man.device_hash)) sel.value = man.device_hash;
   if (!sel.value) { $("#machine-3d").innerHTML = `<div class="empty">沒有裝置 / no devices — ${esc(SETUP.hints?.devices ?? "")}</div>`; return; }
   await showMachine(sel.value);
 }

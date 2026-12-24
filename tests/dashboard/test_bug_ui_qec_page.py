@@ -54,7 +54,9 @@ def test_bug_ui_13_library_t2_bundles_have_a_qec_document(tmp_path: Path) -> Non
         assert "qec" in r["has"], r
         doc = store.document(r["id"], "qec")
         assert doc["d"] == store.document(r["id"], "manifest")["d"]
-        assert 0.0 <= doc["result"]["p_logical"]["value"] <= 1.0
+        p = doc["result"]["p_logical"]
+        assert 0.0 <= p["low"] <= p["value"] <= p["high"] <= 1.0
+        assert p["high"] > 0.0  # 零失敗也有上限 / an upper limit even without a failure
         assert doc["graph"] is None
         assert doc["latency_s"] == []
         seen.add(str(doc["experiment"]).split(":")[0])

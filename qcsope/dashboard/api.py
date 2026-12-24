@@ -146,7 +146,8 @@ class RunStore:
             for fn in _LIBRARY_QEC:
                 if (d / fn).is_file():
                     man = read_json(d / BUNDLE_FILES["manifest"])
-                    return {"schema": SCHEMAS["qec"], **library_qec_doc(man, read_json(d / fn))}
+                    with _reading(d / fn):
+                        return {"schema": SCHEMAS["qec"], **library_qec_doc(man, read_json(d / fn))}
         raise RunNotFoundError(f"{run_id}/{kind}")
 
     def bundle_dir(self, run_id: str) -> Path:

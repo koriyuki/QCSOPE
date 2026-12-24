@@ -17,7 +17,7 @@ import numpy as np
 
 from qcsope.hardware import RealizedDevice
 from qcsope.provenance.trace import ProvenanceTrace, summarize_traces
-from qcsope.results import Result
+from qcsope.results import Estimate, Result
 from qcsope.rng import make_generator
 
 __all__ = [
@@ -138,6 +138,11 @@ def library_qec_doc(manifest: Mapping[str, Any], payload: Mapping[str, Any]) -> 
     Data of the QEC page from a T2 bundle written by the library (``qec/memory.json`` or
     ``qec/block.json``); it holds no syndrome graph, sample or per-layer latencies, and the page says so."""
     lattice = payload.get("lattice") or {}
+    result = {k: v for k, v in payload.items() if k != "schema"}
+    p = result["p_logical"]
+    # 邏輯區塊只存標準誤，零失敗時為 0 / logical blocks store a standard error only: 0 without a failure
+    if "low" not in p:
+        result["p_logical"] = Estimate.proportion(round(p["value"] * p["shots"]), p["shots"]).to_json()
     return {
         "d": manifest.get("d", payload.get("distance", lattice.get("d"))),
         "rounds": manifest.get("rounds", lattice.get("rounds")),
@@ -146,7 +151,7 @@ def library_qec_doc(manifest: Mapping[str, Any], payload: Mapping[str, Any]) -> 
         "graph": None,
         "sample": None,
         "latency_s": [],
-        "result": {k: v for k, v in payload.items() if k != "schema"},
+        "result": result,
         "curve": [],
     }
 

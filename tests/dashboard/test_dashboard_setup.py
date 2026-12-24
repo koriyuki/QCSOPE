@@ -68,7 +68,7 @@ def test_api_status_route(tmp_path: Path) -> None:
 
     from qcsope.dashboard import create_app
 
-    client = TestClient(create_app(tmp_path, tmp_path / "missing"))
+    client = TestClient(create_app(tmp_path, tmp_path / "missing"), base_url="http://127.0.0.1:8765")
     st = client.get("/api/status").json()
     assert st["runs"]["n_runs"] == 0
     assert st["devices"]["exists"] is False

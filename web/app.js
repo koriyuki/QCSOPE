@@ -1,5 +1,5 @@
 // QCSOPE 儀表板 v2（原生 ES modules，無建置步驟）/ dashboard v2 (native ES modules, no build step).
-import { $, RUNS, platformBanner, getDoc, getJSON, layout, plot, empty, fmt, cards, css, esc } from "./core.js";
+import { $, RUNS, platformBanner, getDoc, getJSON, layout, plot, empty, estimate, fmt, cards, css, esc } from "./core.js";
 import { renderRun, renderWhatIf } from "./run.js";
 import { renderDevice, renderQEC, renderExperiments, renderCalibration, renderProvenance, renderTwin, resetKnobs, DEVICES, SETUP } from "./pages2.js";
 import { renderMachine } from "./machine.js";
@@ -22,7 +22,18 @@ function estimatesFrom(res) {
 async function renderResults(run) {
   const [res, man] = await Promise.all([getDoc(run, "results"), getDoc(run, "manifest")]);
   $("#known-answer").hidden = !(man && man.compiled_with_known_answer);
-  if (!res) { empty("chart-counts", "沒有結果 / no results"); empty("chart-classes", ""); return; }
+  if (!res) { cards("#results-summary", []); empty("chart-counts", "沒有結果 / no results"); empty("chart-classes", ""); return; }
+  const shots = res.n_shots ?? (man && man.shots_completed);
+  if (!res.estimates && !res.probabilities && !res.counts) {
+    // 例如 QEC 模擬（T2）：只有邏輯錯誤率 / for example a QEC simulation (T2): a logical error rate only
+    cards("#results-summary", [
+      ["邏輯錯誤率 logical error p_L", estimate(res.p_logical)],
+      ["shots", shots == null ? "—" : String(shots)],
+    ]);
+    empty("chart-counts", "這個 run 沒有位元串計數；QEC 模擬請看 QEC 頁 / this run has no bitstring counts; for QEC simulations see the QEC page");
+    empty("chart-classes", "—");
+    return;
+  }
   // 舊 bundle 可能只有 probabilities 或 counts（SPEC-API-008）/ older bundles may lack estimates
   const est = res.estimates || estimatesFrom(res);
   const keys = Object.keys(est).sort();
@@ -32,16 +43,16 @@ async function renderResults(run) {
   const traces = [{ type: "bar", name: "模擬 simulated (95% CI)", x: keys, y: p, marker: { color: css("--accent") },
     error_y: { type: "data", array: err, arrayminus: errm, visible: true } }];
   if (res.ideal) traces.push({ type: "bar", name: "理想 ideal", x: keys, y: keys.map((k) => res.ideal[k] || 0), marker: { color: css("--muted") } });
-  plot("chart-counts", traces, layout("P(位元串 | accepted) vs 理想 · vs ideal", { barmode: "group", yaxis: { range: [0, 1.05] } }));
+  plot("chart-counts", traces, layout(res.ideal ? "P(位元串 | accepted) vs 理想 · vs ideal" : "P(位元串 | accepted)（這個 run 沒有存理想分布 · no ideal distribution stored）", { barmode: "group", yaxis: { range: [0, 1.05] } }));
   const cls = res.shot_classes || {};
   plot("chart-classes", [{ type: "bar", x: Object.keys(cls), y: Object.values(cls), marker: { color: css("--good") } }],
     layout(res.weighted ? "Shot 分類（重要性抽樣的條件化樣本）· shot classes (conditioned samples)" : "Shot 分類 · shot classes"));
   const items = [
     ["accepted_fraction", fmt(res.accepted_fraction)],
-    ["shots", String(res.n_shots)],
+    ["shots", shots == null ? "—" : String(shots)],
     ["抽樣 sampling", man ? man.sampling || "direct" : "—"],
   ];
-  if (res.success) items.push([`P(${res.success_keys.join("|")} | accepted)`, `${fmt(res.success.value)} [${fmt(res.success.low)}, ${fmt(res.success.high)}]`]);
+  if (res.success) items.push([`P(${res.success_keys.join("|")} | accepted)`, estimate(res.success)]);
   if (res.tvd) items.push(["TVD(ideal)", `${fmt(res.tvd.value)} ± ${fmt(res.tvd.std_error, 3)}`]);
   if (res.model_uncertainty) {
     const mu = res.model_uncertainty;
@@ -99,7 +110,7 @@ async function renderNoise(run) {
 
 async function renderFailures(run) {
   const fr = await getDoc(run, "failure_rates");
-  if (!fr) { cards("#failures-summary", []); empty("chart-primitives", "此 run 沒有失敗率資料 / no failure-rate data"); empty("chart-aborts", "—"); return; }
+  if (!fr) { cards("#failures-summary", []); empty("chart-primitives", "此 run 沒有失敗率資料（只有 FBQC 的 run 有）/ no failure-rate data (FBQC runs only)"); empty("chart-aborts", "—"); return; }
   const names = []; const succ = [];
   for (const [k, v] of Object.entries(fr.preparation || {})) {
     names.push(`herald ${k}`); succ.push(v.herald_prob);

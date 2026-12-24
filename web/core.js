@@ -15,10 +15,17 @@ export async function getDoc(run, kind) {
   return getJSON(`/api/runs/${run}/${kind}`);
 }
 
+// 伺服器說明的原因（FastAPI 的 detail）要讓使用者看到 / show the reason the server gives (FastAPI's detail)
+async function failure(url, r) {
+  const detail = await r.json().then((d) => d.detail, () => null);
+  const why = typeof detail === "string" ? detail : detail ? JSON.stringify(detail) : url;
+  return new Error(`${why} (HTTP ${r.status})`);
+}
+
 export async function getJSON(url) {
   const r = await fetch(url);
   if (r.status === 404) return null;
-  if (!r.ok) throw new Error(`${url}: HTTP ${r.status}`);
+  if (!r.ok) throw await failure(url, r);
   return r.json();
 }
 
@@ -44,25 +51,42 @@ export function plot(id, traces, lay) {
 export function empty(id, msg) {
   const el = document.getElementById(id);
   Plotly.purge(el);
-  el.innerHTML = `<div class="empty">${msg}</div>`;
+  el.innerHTML = `<div class="empty">${esc(msg)}</div>`;
 }
 
-export function fmt(x, digits = 4) {
-  if (x === null || x === undefined || Number.isNaN(x)) return "—";
+/** 數字的文字；不是數字時為 —，所以結果永遠可以放進 HTML / a number as text, — for anything else (safe in HTML). */
+export function fmt(value, digits = 4) {
+  const x = value === null || value === undefined ? NaN : Number(value);
+  if (Number.isNaN(x)) return "—";
   if (x !== 0 && (Math.abs(x) < 1e-3 || Math.abs(x) >= 1e4)) return x.toExponential(2);
-  return Number(x).toFixed(digits);
+  return x.toFixed(digits);
 }
 
-export function cards(id, items) {
-  $(id).innerHTML = items
-    .map(([label, value]) => `<div class="card"><div class="label">${label}</div><div class="value">${value}</div></div>`)
+// 文字在這裡轉義，呼叫端傳原文：bundle 的內容可能來自別人 / text is escaped here and callers pass it as it is:
+// the contents of a bundle may come from someone else
+export function cards(target, items) {
+  const el = typeof target === "string" ? $(target) : target;
+  el.innerHTML = items
+    .map(([label, value]) => `<div class="card"><div class="label">${esc(label)}</div><div class="value">${esc(value)}</div></div>`)
     .join("");
 }
 
+/** 估計值與 95% 區間（沒有區間時為標準誤）/ an estimate with its 95% interval (or its standard error). */
+export function estimate(e) {
+  if (!e) return "—";
+  if (e.low != null && e.high != null) return `${fmt(e.value)} [${fmt(e.low)}, ${fmt(e.high)}]`;
+  return `${fmt(e.value)} ± ${fmt(e.std_error ?? e.stderr)}`;
+}
+
+/** 秒，用適當的單位 / seconds, in a fitting unit. */
+export function fmtTime(s) {
+  const [unit, scale] = [["ns", 1e-9], ["µs", 1e-6], ["ms", 1e-3]].find(([, k]) => Math.abs(s) < 1e3 * k) || ["s", 1];
+  return `${fmt(s / scale, 2)} ${unit}`;
+}
 
 export async function postJSON(url, body) {
   const r = await fetch(url, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
-  if (!r.ok) throw new Error(`${url}: HTTP ${r.status}`);
+  if (!r.ok) throw await failure(url, r);
   return r.json();
 }
 

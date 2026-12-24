@@ -24,6 +24,7 @@ from qcsope.dashboard.devices import (
     device_model,
     device_twin,
 )
+from qcsope.dashboard.guard import LocalOnly, content_security_policy
 from qcsope.dashboard.jobs import JobError, JobManager
 from qcsope.errors import HardwareError, QCSOPEError
 from qcsope.hardware import DEFAULT_PRESET
@@ -122,6 +123,9 @@ def create_app(runs: str | Path, devices: str | Path | None = DEFAULT_DEVICES) -
       between the stand-in and real data packs
     * ``POST /api/experiments`` → job（含 ``{"run": id, "what_if": {...}}``）、``GET /api/jobs/{id}`` →
       ``{status, progress, result}``
+
+    只接受本機名稱的請求；POST 的內容必須是 ``application/json``（:mod:`qcsope.dashboard.guard`）/ only requests
+    to local host names are answered, and a POST needs ``application/json`` (:mod:`qcsope.dashboard.guard`).
     """
     fastapi = _require()
     responses = _require("fastapi.responses")
@@ -131,6 +135,7 @@ def create_app(runs: str | Path, devices: str | Path | None = DEFAULT_DEVICES) -
     jobs = JobManager(dstore.by_file, store.bundle_dir)
     app = fastapi.FastAPI(title="QCSOPE dashboard", version="2")
     app.state.jobs = jobs
+    app.add_middleware(LocalOnly)
 
     def damaged_file(request: Any, exc: Exception) -> Any:
         """bundle 檔案損壞：422 與說明，不是伺服器錯誤 / a damaged bundle file: 422, not a server error."""
@@ -290,7 +295,10 @@ def create_app(runs: str | Path, devices: str | Path | None = DEFAULT_DEVICES) -
     static = static_dir()
 
     def index() -> Any:
-        return responses.FileResponse(static / "index.html")
+        html = (static / "index.html").read_text(encoding="utf-8")
+        return responses.HTMLResponse(
+            html, headers={"Content-Security-Policy": content_security_policy(html)}
+        )
 
     app.add_api_route("/", index, methods=["GET"])
     app.mount("/static", staticfiles.StaticFiles(directory=static), name="static")
