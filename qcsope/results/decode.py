@@ -83,12 +83,14 @@ def classify_clicks(
 
     Args:
         clicked: bool[n_shots, n_detectors]（視窗內）/ clicks inside the windows.
+        logical_bits: (clbit, 兩軌探測器)；clbit < 0 只要求剛好一軌點擊，不寫入位元 / (clbit, rails); a
+            negative clbit only requires exactly one click and writes no bit.
         detector_table: 欄位對應的探測器 / detector of each column.
     """
     idx = {d: j for j, d in enumerate(detector_table)}
     n = clicked.shape[0]
     cls = np.zeros(n, dtype=np.int8)
-    bits = np.full((n, n_clbits), -1, dtype=np.int8)
+    bits = np.zeros((n, n_clbits), dtype=np.int8)  # 沒寫入的 clbit 為 0 / unwritten clbits are 0
     herald_ok = np.ones(n, dtype=bool)
     for h in heralds:
         herald_ok &= clicked[:, idx[h]]
@@ -96,8 +98,8 @@ def classify_clicks(
     invalid = np.zeros(n, dtype=bool)
     for clbit, (r0, r1) in logical_bits:
         c0, c1 = clicked[:, idx[r0]], clicked[:, idx[r1]]
-        bits[c0 & ~c1, clbit] = 0
-        bits[c1 & ~c0, clbit] = 1
+        if clbit >= 0:
+            bits[:, clbit] = c1 & ~c0
         erased |= ~c0 & ~c1
         invalid |= c0 & c1
     cls[invalid] = 3
@@ -202,7 +204,7 @@ def decode_frame(
         resolved[name] = v
         return v
 
-    bits = np.full((n, n_clbits), -1, dtype=np.int8)
+    bits = np.zeros((n, n_clbits), dtype=np.int8)  # 沒寫入的 clbit 為 0 / unwritten clbits are 0
     for m in measurements:
         if m.get("clbit") is None:
             continue

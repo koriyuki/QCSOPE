@@ -23,9 +23,9 @@
 
 | 編號 ID | 嚴重度 | 問題 | 狀態 Status |
 |---|---|---|---|
-| COMP-01 | Critical | 後選擇 CZ 路線沒對「未量測的 qubit」做後選擇，分布錯誤且無警告 | open |
-| COMP-02 | High | `multiplexing="auto"` 在 M=1 就定死路徑，誤報 COMP-E030 | open |
-| COMP-03 | High | 同一個古典位元寫兩次時計數錯誤，或在前饋時 AssertionError | open |
+| COMP-01 | Critical | 後選擇 CZ 路線沒對「未量測的 qubit」做後選擇，分布錯誤且無警告 | fixed |
+| COMP-02 | High | `multiplexing="auto"` 在 M=1 就定死路徑，誤報 COMP-E030 | fixed |
+| COMP-03 | High | 同一個古典位元寫兩次時計數錯誤，或在前饋時 AssertionError | fixed |
 | ENG-01 | High | 量子點閃爍或泵浦漂移時，T1 超過 64 shots 就在最後當掉 | open |
 | ENG-02 | High | `configure()` 換裝置後仍沿用舊裝置的邏輯錯誤模型 | open |
 | ENG-03 | High | 續跑「故障注入」的執行時，故障默默消失 | open |
@@ -51,13 +51,13 @@
 | UI-03 | High | 切換資料包後，實驗旋鈕與預設實驗仍用第一個資料包 | open |
 | UI-04 | High | 照 docs/hardware.md 操作會建出錯的 twin（預設 preset 不一致） | open |
 | UI-05 | High | QEC 頁的解碼延遲顯示錯誤（MWPM 小了 16000 倍） | open |
-| COMP-04 | Medium | 沒有量測的電路在三條路線上行為不同（Bell 態回傳 100% `00`） | open |
-| COMP-05 | Medium | 沒寫入的古典位元在計數 key 中變成 `-1` | open |
-| COMP-06 | Medium | 硬性限制（資源、最低成功率）在直接與後選擇路線被忽略 | open |
-| COMP-07 | Medium | 條件閘之後，`trace(i)`／`explain(i)` 指到錯的操作 | open |
-| COMP-08 | Medium | 有未用的 CZ 層時，provenance 指到錯的旋轉單元 | open |
-| COMP-09 | Medium | 產生器用總量而非每時槽限制，可行的程式被拒且錯誤碼不對 | open |
-| COMP-11 | Medium | 不合法的 `CompileOptions` 值與拼錯的 key 被默默接受 | open |
+| COMP-04 | Medium | 沒有量測的電路在三條路線上行為不同（Bell 態回傳 100% `00`） | fixed |
+| COMP-05 | Medium | 沒寫入的古典位元在計數 key 中變成 `-1` | fixed |
+| COMP-06 | Medium | 硬性限制（資源、最低成功率）在直接與後選擇路線被忽略 | fixed |
+| COMP-07 | Medium | 條件閘之後，`trace(i)`／`explain(i)` 指到錯的操作 | fixed |
+| COMP-08 | Medium | 有未用的 CZ 層時，provenance 指到錯的旋轉單元 | fixed |
+| COMP-09 | Medium | 產生器用總量而非每時槽限制，可行的程式被拒且錯誤碼不對 | fixed |
+| COMP-11 | Medium | 不合法的 `CompileOptions` 值與拼錯的 key 被默默接受 | fixed |
 | ENG-04 | Medium | 精確結果（無 shots）的成功率為 0、保真度為 NaN | open |
 | ENG-05 | Medium | 預設自動光譜模式對量子點光子沒收斂 | open |
 | ENG-06 | Medium | 電路名稱未經處理就放進 checkpoint 路徑（路徑穿越、Windows 不合法字元） | open |
@@ -112,14 +112,14 @@
 | UI-11 | Medium | 前一個 run 的 what-if 結果出現在新選的 run 底下 | open |
 | UI-12 | Medium | 對理想（L0）元件提供沒有作用的 what-if 滑桿 | open |
 | UI-13 | Medium | 程式庫寫出的 T2 bundle 沒有 QEC 頁，並顯示「shots undefined」 | open |
-| COMP-10 | Low | M 搜尋超過 64 會跳號，結果不是最小 M | open |
-| COMP-12 | Low | `detection_window_s` 在後選擇與 FBQC 路線被忽略 | open |
-| COMP-13 | Low | `max_resources["delay_lines"]` 從未生效 | open |
-| COMP-14 | Low | MBQC 的 trace 缺量測模組，又一律宣稱有前饋 | open |
-| COMP-15 | Low | FBQC 排程在時槽之間產生資源態，PIR 只在槽 0 觸發光源 | open |
-| COMP-16 | Low | 單 qubit 自動路線誤報「未知的閘 reset」，蓋掉真正原因 | open |
-| COMP-17 | Low | 直接傳入的 `LogicalIR` 沒有驗證 | open |
-| COMP-18 | Low | 單 qubit 電路在閘模型晶片上預設無法編譯 | open |
+| COMP-10 | Low | M 搜尋超過 64 會跳號，結果不是最小 M | fixed |
+| COMP-12 | Low | `detection_window_s` 在後選擇與 FBQC 路線被忽略 | fixed |
+| COMP-13 | Low | `max_resources["delay_lines"]` 從未生效 | fixed |
+| COMP-14 | Low | MBQC 的 trace 缺量測模組，又一律宣稱有前饋 | fixed |
+| COMP-15 | Low | FBQC 排程在時槽之間產生資源態，PIR 只在槽 0 觸發光源 | fixed |
+| COMP-16 | Low | 單 qubit 自動路線誤報「未知的閘 reset」，蓋掉真正原因 | fixed |
+| COMP-17 | Low | 直接傳入的 `LogicalIR` 沒有驗證 | fixed |
+| COMP-18 | Low | 單 qubit 電路在閘模型晶片上預設無法編譯 | fixed |
 | ENG-09 | Low | 把結果存回裝置來源的 bundle 時中途當掉 | open |
 | ENG-10 | Low | 覆寫既有 bundle 時殘留舊事件檔 | open |
 | ENG-11 | Low | `mesolve` 在次皮秒動態時失敗 | open |

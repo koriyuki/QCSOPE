@@ -76,6 +76,8 @@ class QuantumCircuit:
             raise CircuitError(
                 "CIRC-E001", "同一操作的 qubit 不可重複", "qubits of one operation must differ"
             )
+        if name == "measure" and len(clbits) != 1:
+            raise CircuitError("CIRC-E001", "measure 需要剛好一個 clbit", "measure takes exactly one clbit")
         for c in clbits:
             if not (0 <= c < self.n_clbits):
                 raise CircuitError("CIRC-E001", f"clbit {c} 超出範圍", f"clbit {c} out of range")

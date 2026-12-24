@@ -91,10 +91,14 @@ def test_spec_prov_003_mbqc_trace_names_the_feedforward_chain() -> None:
     qc = QuantumCircuit(2, 2, name="bell")
     qc.h(0)
     qc.cx(0, 1)
+    qc.t(1)
+    qc.h(1)
     qc.measure(0, 0)
     qc.measure(1, 1)
     prog = b.compile(qc, CompileOptions(multiplexing=64))
     res = b.run(prog, 4, seed=1).result()
+    # T 的非 Clifford 角度併入 CX 的路徑，才需要前饋（Clifford 電路只要 Pauli frame）/ the T's non-Clifford
+    # angle is absorbed into the CX's path, which then feeds forward (a Clifford circuit needs only frames)
     cx = res.trace(1)
     assert cx.feedforward
     assert "latency" in cx.feedforward[0]

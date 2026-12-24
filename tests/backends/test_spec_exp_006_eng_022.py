@@ -179,14 +179,15 @@ def test_spec_eng_022_virtual_compile_uses_top_level_router() -> None:
 
 
 def test_spec_eng_022_direct_path_checks_constraints() -> None:
-    rd = load_device(P1, preset="ideal").realize(1)
+    rd = load_device(P1, preset="literature_2026").realize(1)  # ideal 沒有損耗可超標 / ideal has no loss
     qc = QuantumCircuit(1, 1)
     qc.ry(0.4, 0)
     qc.measure(0, 0)
     ok = compile(qc, rd, CompileOptions(route="direct"))
     assert isinstance(ok, CompiledProgram)
     assert ok.cost is not None
-    tight = ok.cost.photon_loss / 2 if ok.cost.photon_loss > 0 else -1.0
+    assert ok.cost.photon_loss > 0
+    tight = ok.cost.photon_loss / 2
     for opts in (
         CompileOptions(route="direct", max_photon_loss=tight),
         CompileOptions(max_photon_loss=tight),  # P4.5 自動路徑（p1_small 只有直接路徑）/ P4.5 auto

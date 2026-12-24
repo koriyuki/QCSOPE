@@ -28,8 +28,10 @@ compiler only; the physics engine (T0) sees component controls only.
 
 from __future__ import annotations
 
+import itertools
+import json
 import math
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING, Any
 
@@ -39,13 +41,15 @@ from scipy.optimize import minimize, minimize_scalar
 
 from qcsope.compiler.angles import Rotation
 from qcsope.compiler.gate_model import lower_rotation_cz
+from qcsope.compiler.paths import CostVector, program_violations
 from qcsope.compiler.pir import Instruction, LogicalBit, PhysicalIR, StaticSetting
 from qcsope.compiler.synthesis import _param
 from qcsope.engines.t0.network import NetworkBuilder, PortMode
 from qcsope.errors import CompileError
-from qcsope.frontend import LogicalIR, QuantumCircuit
+from qcsope.frontend import LogicalIR, QuantumCircuit, prepare_circuit
 from qcsope.hardware import RealizedDevice
 from qcsope.jsontypes import JSONObject, JSONValue, as_int
+from qcsope.kernels import kernel
 from qcsope.physics import build_component, component_params
 from qcsope.physics.base import DetectorPOVM, ModeTransfer, SourceEmission
 from qcsope.physics.env_model import EnvironmentModel
@@ -419,6 +423,8 @@ class PostselectedProgram:
     model: RealizedDevice | None = field(default=None, repr=False, compare=False)
     #: 編譯選項（RunManifest ``compile_options``）/ the compile options (RunManifest).
     options: CompileOptions | None = field(default=None, compare=False)
+    #: 已知模型的 CostVector（spec §10.6）/ the known model's CostVector.
+    cost: CostVector | None = field(default=None, compare=False)
 
     def trace(self, op_index: int) -> ProvenanceTrace:
         """第 ``op_index`` 個邏輯操作的 provenance trace（spec §9.5；參數取自編譯模型）。
@@ -440,17 +446,8 @@ class PostselectedProgram:
 
     def resources(self) -> dict[str, int | float]:
         """硬體用量 / hardware resources."""
-        lay = self.layout
-        n_mzi = sum(len(cells) * (1 if k == "rotation" else 3) for k, cells in lay.layers)
         return {
-            "photons": lay.n_qubits,
-            "sources": lay.n_qubits,
-            "detectors": 2 * lay.n_qubits + len(lay.heralds),
-            "mzis": n_mzi,
-            "phase_shifters": sum(len(cells) for k, cells in lay.layers if k == "rotation"),
-            "cz_cells_used": self.n_cz,
-            "fusions": 0,
-            "feedforward": 0,
+            **_hardware(self.layout, self.n_cz),
             "ideal_success_probability": self.ideal_success_probability,
         }
 
@@ -464,11 +461,12 @@ def compile_postselected(
 
     Raises:
         CompileError: COMP-E020（裝置不支援或 CZ 位置不符）、COMP-E030（CZ 層或 qubit 不足）、
-            COMP-E001（降階）/ unsupported device or CZ placement, too few CZ layers or qubits, lowering.
+            COMP-E001（降階）、COMP-E060（使用者的硬限制）/ unsupported device or CZ placement, too few CZ
+            layers or qubits, lowering, the user's hard constraints.
     """
     known = device.known()
     lay = gate_model_layout(known)
-    ir, segments, czs, measured = lower_gate_model(circuit)
+    ir, segments, czs, measured = lower_gate_model(prepare_circuit(circuit))
     n = ir.n_qubits
     if n > lay.n_qubits:
         raise CompileError(
@@ -559,14 +557,74 @@ def compile_postselected(
             "earlier CZ can re-enter the coincidence subspace at a later CZ, so a coincidence no longer "
             "guarantees the gates succeeded"
         )
-    pir = _schedule(known, lay, controls, measured, n, ir, env, lam)
+    pir, accepted = _schedule(known, lay, controls, measured, czs, ir, env, lam, options)
+    prog_cost = _program_cost(lay, plans, czs, accepted)
+    why = program_violations(prog_cost, options)
+    if why:
+        detail = "; ".join(why)
+        raise CompileError(
+            "COMP-E060",
+            f"postselected CZ 路線不滿足限制（{detail}）",
+            f"the post-selected CZ route violates the constraints ({detail})",
+            "放寬限制，或改用 FBQC 路線",
+            "relax the constraints, or use the FBQC route",
+        )
     meta: dict[str, JSONValue] = {
         "route": COMPILER_ROUTE,
         "n_cz": len(czs),
         "rotation_infidelity_max": max((x for p in plans for x in p.infidelity), default=0.0),
         "cz_phase_error_max": max((p.cz_phase_error for p in plans if p.kind == "cz"), default=0.0),
     }
-    return PostselectedProgram(ir, pir, lay, tuple(plans), len(czs), tuple(diags), meta, device, options)
+    return PostselectedProgram(
+        ir, pir, lay, tuple(plans), len(czs), tuple(diags), meta, device, options, prog_cost
+    )
+
+
+def _program_cost(
+    lay: GateModelLayout,
+    plans: Sequence[LayerPlan],
+    czs: Sequence[tuple[int, int]],
+    accepted: float,
+) -> CostVector:
+    """已知模型的 CostVector（spec §10.6）/ the known model's CostVector.
+
+    success = 符合機率（``_accepted``）；failure_prob = 1 − (1/9)^{n_CZ} 是其固有部分，photon_loss 是其餘；
+    infidelity 由旋轉合成的不保真度與 CZ 相位誤差 χ（過程保真度 1 − 3/8·(1 − cos χ)）合成。
+    The success is the coincidence probability (``_accepted``): failure_prob = 1 − (1/9)^{n_CZ} is its
+    intrinsic part and photon_loss the rest. The infidelity combines the rotations' synthesis infidelity
+    with each CZ's phase error χ (process fidelity 1 − 3/8·(1 − cos χ)).
+    """
+    fid = 1.0
+    for p in plans:
+        for x in p.infidelity:
+            fid *= 1.0 - x
+        if p.active:
+            fid *= 1.0 - 0.375 * (1.0 - math.cos(p.cz_phase_error))
+    intrinsic = CZ_BAR_FRACTION ** (2 * len(czs))
+    return CostVector.of(
+        1.0 - fid, min(max(1.0 - accepted / intrinsic, 0.0), 1.0), 1.0 - intrinsic, 0.0, 0.0,
+        {k: int(v) for k, v in _hardware(lay, len(czs)).items()}, False,
+    )  # fmt: skip
+
+
+def _efficiency(nb: NetworkBuilder, detector: str) -> float:
+    resp = nb.action(detector)
+    assert isinstance(resp, DetectorPOVM)
+    return float(resp.efficiency)
+
+
+def _hardware(lay: GateModelLayout, n_cz: int) -> dict[str, int]:
+    """硬體用量 / hardware use."""
+    return {
+        "photons": lay.n_qubits,
+        "sources": lay.n_qubits,
+        "detectors": 2 * lay.n_qubits + len(lay.heralds),
+        "mzis": sum(len(cells) * (1 if k == "rotation" else 3) for k, cells in lay.layers),
+        "phase_shifters": sum(len(cells) for k, cells in lay.layers if k == "rotation"),
+        "cz_cells_used": n_cz,
+        "fusions": 0,
+        "feedforward": 0,
+    }
 
 
 def _wavelength(known: RealizedDevice, source: str, env: EnvironmentSample) -> float:
@@ -580,12 +638,21 @@ def _schedule(
     lay: GateModelLayout,
     controls: Mapping[str, float],
     measured: Mapping[int, int],
-    n: int,
+    czs: Sequence[tuple[int, int]],
     ir: LogicalIR,
     env: EnvironmentSample,
     lam: float,
-) -> PhysicalIR:
-    """P6：觸發、偵測視窗與解碼 / triggers, detection windows and decoding."""
+    options: CompileOptions | None,
+) -> tuple[PhysicalIR, float]:
+    """P6：觸發、偵測視窗與解碼 / triggers, detection windows and decoding.
+
+    CZ 只在「每個 qubit 剛好一個光子」的符合下成功，所以經過 CZ 的每個 qubit 都要符合，即使電路沒有
+    量測它（``metadata["coincidences"]``）/ a CZ works only in coincidence (one photon per qubit), so every
+    qubit a CZ touched must coincide even if the circuit does not measure it.
+
+    Returns:
+        (PIR, 已知模型預測的符合機率) / (the PIR, the coincidence probability the known model predicts).
+    """
     from qcsope.compiler.compile import COMPILER_VERSION, CompileOptions
 
     settings: list[StaticSetting] = []
@@ -609,7 +676,7 @@ def _schedule(
     for label, d in zip(net.modes_out, net.delays_s, strict=True):
         arrival.setdefault(label.split(":", 1)[0], float(d))
     slot_s = 1.0 / known.device.f_rep_hz if known.device.f_rep_hz else 12.5e-9
-    width_min = CompileOptions().detection_window_s
+    width_min = (options or CompileOptions()).detection_window_s
     for det in (*(d for pair in lay.detectors for d in pair), *lay.heralds):
         resp = nb.action(det)
         assert isinstance(resp, DetectorPOVM)
@@ -619,8 +686,14 @@ def _schedule(
         instr.append(
             Instruction(slot, t_arr - slot * slot_s - width / 2.0, "detect_window", det, None, None, width)
         )
-    bits = tuple(LogicalBit(measured[q], "dual_rail", lay.detectors[q]) for q in range(n) if q in measured)
-    return PhysicalIR(
+    # 同一 clbit 寫兩次時最後寫入者有效；被蓋掉的量測仍須是一個光子（符合條件）/ the last writer of a
+    # clbit wins; an overwritten measurement still has to find its photon (a coincidence condition)
+    last = {c: q for q, c in measured.items()}  # measured 依程式順序 / measured is in program order
+    bits = tuple(LogicalBit(c, "dual_rail", lay.detectors[q]) for c, q in last.items())
+    needed = {q for pair in czs for q in pair} | set(measured)
+    coincidences = [list(lay.detectors[q]) for q in sorted(needed - set(last.values()))]
+    accepted = _accepted(nb, net.modes_in, net.modes_out, np.asarray(net.S), lay, sorted(needed))
+    pir = PhysicalIR(
         device_hash=known.device.hash(),
         clock_source=str((known.device.raw.get("timing") or {}).get("clock_source", "pump_laser")),
         slot_s=slot_s,
@@ -636,5 +709,47 @@ def _schedule(
             "logical_ops": len(ir.ops),
             "wavelength_m": lam,
             "compiled_with_known_answer": bool(ir.metadata.get("compiled_with_known_answer", False)),
+            **({"coincidences": json.dumps(coincidences)} if coincidences else {}),
         },
     )
+    return pir, accepted
+
+
+def _accepted(
+    nb: NetworkBuilder,
+    modes_in: Sequence[str],
+    modes_out: Sequence[str],
+    s: NDArray[np.complex128],
+    lay: GateModelLayout,
+    qubits: Sequence[int],
+) -> float:
+    """已知模型下 ``qubits`` 全部符合的機率 / the known model's probability that all ``qubits`` coincide.
+
+    單光子發射 × 探測效率 × Σ_軌 |perm(S)|²（每個 qubit 的一個軌各一個光子；CZ 的 1/9 與光路損耗都在
+    S 內）；多光子與暗計數忽略 / single-photon emission × detection × Σ over rails of |perm(S)|² (one
+    photon on one rail of every qubit; the CZs' 1/9 and the optical loss are both in S). Multi-photon
+    terms and dark counts are ignored.
+    """
+    at = [m.split(":", 1)[0] for m in modes_out]
+    power = np.abs(s) ** 2
+    heralds = [r for r, d in enumerate(at) if d in lay.heralds]
+    signal = np.array([d not in lay.heralds for d in at])
+    total = 1.0
+    cols: list[int] = []
+    for q in qubits:
+        src = lay.sources[q]
+        em = nb.action(src)
+        assert isinstance(em, SourceEmission)
+        own = [i for i, m in enumerate(modes_in) if m.split(":", 1)[0].startswith(f"{src}.")]
+        total *= sum(p for occ, p in em.distribution.items() if max(occ, default=0) >= 1)
+        if heralds:  # SPDC 的另一臂走到預告探測器 / an SPDC source's other arm ends on its herald detector
+            total *= sum(_efficiency(nb, at[r]) * float(power[r][own].sum()) for r in heralds)
+        cols.append(max(own, key=lambda i: float(power[signal, i].sum())))
+    rows = [[[r for r, d in enumerate(at) if d == det] for det in lay.detectors[q]] for q in qubits]
+    eta = [[_efficiency(nb, det) for det in lay.detectors[q]] for q in qubits]
+    prob = 0.0
+    for rails in itertools.product((0, 1), repeat=len(qubits)):
+        weight = math.prod(eta[k][r] for k, r in enumerate(rails))
+        for pick in itertools.product(*(rows[k][r] for k, r in enumerate(rails))):
+            prob += weight * abs(kernel("permanent_glynn")(s[np.ix_(pick, cols)])) ** 2
+    return total * prob

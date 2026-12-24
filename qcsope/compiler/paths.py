@@ -104,6 +104,25 @@ class CostVector:
         }
 
 
+#: ``max_resources`` 可用的資源名稱（程式成本 ``resources`` 的 key）/ resource names ``max_resources`` accepts
+#: (the keys of a program cost's ``resources``)
+RESOURCE_KEYS = frozenset(
+    {"sources", "detectors", "switches", "delay_length_m", "delay_lines", "ancilla_photons", "photons",
+     "mzis", "phase_shifters", "cz_cells_used", "fusions", "feedforward",
+     "drag_pulses", "cz_gates", "raman_pulses", "ms_gates"}
+)  # fmt: skip
+#: 依模組種類區分的資源：``generators.ghz3``、``peak.fusion.II``… / per-kind resources
+RESOURCE_PREFIXES = ("generators.", "fusion.", "measurement.", "peak.")
+#: 目標函數可加權的純量 / scalars an objective can weigh
+COST_SCALARS = ("infidelity", "photon_loss", "failure_prob", "total_failure", "latency_s", "duration_s",
+                "log_success")  # fmt: skip
+
+
+def is_resource_key(key: str) -> bool:
+    """是否為已知的資源名稱 / whether ``key`` names a known resource."""
+    return key in RESOURCE_KEYS or key.startswith(RESOURCE_PREFIXES)
+
+
 ZERO_COST = CostVector.of(0.0, 0.0, 0.0, 0.0, 0.0, {}, False)
 
 
@@ -191,6 +210,30 @@ def constraint_violations(c: CostVector, opts: Any) -> list[str]:
     return out
 
 
+def program_violations(c: CostVector, opts: Any) -> list[str]:
+    """整個程式的硬限制（spec §10.6）：:func:`constraint_violations` 加上每個 shot 的最低成功率與
+    ``max_resources``；用於整條路線是單一候選的情況與排程後的最終成本。
+    The hard constraints of a whole program: :func:`constraint_violations` plus the per-shot success and
+    ``max_resources``; for routes that are one candidate as a whole and for the final, scheduled cost."""
+    if opts is None:
+        return []
+    out = constraint_violations(c, opts)
+    target = opts.min_success_probability
+    if target is not None and c.success_probability < target * (1 - 1e-9):
+        out.append(f"min_success_probability: {c.success_probability:.4g} < {target:.4g}")
+    return out + resource_violations(c.resources, opts)
+
+
+def resource_violations(resources: Mapping[str, int], opts: Any) -> list[str]:
+    """超過 ``max_resources`` 的項目 / the entries exceeding ``max_resources``."""
+    limits = dict((opts.max_resources if opts is not None else None) or {})
+    return [
+        f"max_resources: {k} = {resources.get(k, 0)} > {lim}"
+        for k, lim in limits.items()
+        if resources.get(k, 0) > lim
+    ]
+
+
 def select_path(
     candidates: Sequence[CandidatePath], opts: Any
 ) -> tuple[CandidatePath, tuple[tuple[CandidatePath, str], ...]]:
@@ -210,7 +253,7 @@ def select_path(
     feasible: list[CandidatePath] = []
     rejected: list[tuple[CandidatePath, str]] = []
     for c in candidates:
-        why = constraint_violations(c.cost, opts)
+        why = constraint_violations(c.cost, opts) + resource_violations(c.cost.resources, opts)
         if why:
             rejected.append((c, "; ".join(why)))
         else:

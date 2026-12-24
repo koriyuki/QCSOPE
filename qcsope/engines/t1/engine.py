@@ -255,7 +255,8 @@ class ExecutablePattern:
 
     Attributes:
         steps: 依序執行的步驟 / steps in execution order.
-        n_clbits: 古典位元數 / number of classical bits.
+        n_clbits: 古典位元數；``MeasStep.clbit`` ≥ 此數者為內部位元，不出現在計數中 / number of classical
+            bits; a ``MeasStep.clbit`` at or above it is an internal bit that never shows in the counts.
         preparation / fusion / measurement: instrument 提供者（第二個參數為該軌跡的
             ``EnvironmentSample`` 或 None）/ instrument providers (the environment sample of the
             trajectory, or None).
@@ -908,7 +909,10 @@ class T1Engine:
         def note_frame() -> None:
             self.state = replace(self.state, frame=PauliFrame(dict(raw)))
 
+        # ≥ n_clbits 的是內部位元（同一 clbit 之後又被改寫），只供條件讀取 / bits ≥ n_clbits are internal
+        # (their clbit is overwritten later) and only feed classical conditions
         bits = [0] * pattern.n_clbits
+        inner: dict[int, int] = {}
         known: set[int] = set()
         measurements: dict[str, tuple[str, int, float, KrausInstrument]] = {}
 
@@ -1008,7 +1012,7 @@ class T1Engine:
                     for c, th in s.c_terms:
                         if c not in known:
                             raise AssertionError(f"clbit {c} not yet measured / clbit 尚未量測")
-                        base += th * bits[c]
+                        base += th * (bits[c] if c < len(bits) else inner[c])
                     angle = -base if sx else base
                 instr = pattern.measurement(s.module, angle, env_for(), s.copy)
                 out = self.apply_instrument((s.qubit,), instr, _not_erased(instr) if conditioned else None)
@@ -1026,7 +1030,10 @@ class T1Engine:
                             b ^= value(x)
                     else:  # X 量測的輸出：Z frame 與副產物翻轉 / X-measured output: Z frame flips
                         b = value(s.signal)
-                    bits[s.clbit] = b
+                    if s.clbit < len(bits):
+                        bits[s.clbit] = b
+                    else:
+                        inner[s.clbit] = b
                     known.add(s.clbit)
         return bits, TrajectoryRecord(env, measurements, self.state.frame if record else None, log_weight)
 

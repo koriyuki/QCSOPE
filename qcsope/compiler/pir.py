@@ -327,7 +327,8 @@ class PhysicalIR:
         return recs
 
     def rail_bits(self) -> list[tuple[int, tuple[str, str]]]:
-        """由探測器點擊解碼用的 (clbit, (rail0, rail1))（spec §13.2）。frame 依賴 signal 的位元改由
+        """由探測器點擊解碼用的 (clbit, (rail0, rail1))（spec §13.2）；clbit −1 為只要求符合、不寫入的
+        探測器對（:meth:`coincidences`）/ a clbit of −1 marks a pair that only has to coincide. frame 依賴 signal 的位元改由
         :meth:`frame_records` 加 ``decode_events(measurements=…)`` 解碼（X frame 以點擊得到的 signal XOR）。
         (clbit, (rail0, rail1)) for click decoding. Bits whose frame depends on signals are decoded
         with :meth:`frame_records` and ``decode_events(measurements=…)`` instead (the X frame is the XOR
@@ -345,7 +346,15 @@ class PhysicalIR:
                 f"the Pauli frame of clbits {framed} depends on measurement signals; decode with "
                 "frame_records() (spec §13.2)",
             )
-        return [(b.clbit, (b.rails[0], b.rails[1])) for b in self.logical_bits]
+        bits = [(b.clbit, (b.rails[0], b.rails[1])) for b in self.logical_bits]
+        return [*bits, *((-1, rails) for rails in self.coincidences())]
+
+    def coincidences(self) -> tuple[tuple[str, str], ...]:
+        """不寫入 clbit、但必須剛好點擊其中一軌的探測器對（postselected CZ 作用過卻未量測的 qubit）。
+        Detector pairs of which exactly one rail must click although no clbit is written (qubits a
+        post-selected CZ touched that the circuit does not measure)."""
+        pairs = json.loads(str(self.metadata.get("coincidences") or "[]"))
+        return tuple((str(a), str(b)) for a, b in pairs)
 
     def windows(self) -> dict[str, tuple[float, float]]:
         """探測器 → (視窗起點, 寬度)（時槽內）/ detector → (window start, width) within the slot."""

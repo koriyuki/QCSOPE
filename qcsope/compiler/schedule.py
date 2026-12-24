@@ -3,11 +3,11 @@
 串流（just-in-time）模型 / streaming (just-in-time) model:
 
 1. 依串流順序處理。資源態在第一次被使用時、於「古典前緣」之前一條 feed-forward 延遲線的時間產生：
-   B = max(0, R − d_ff)，R 為目前已知最晚 signal 的時間加電子鏈延遲，d_ff 為最短足夠長的延遲線。
+   B = ⌈max(0, R − d_ff)⌉（取到時槽），R 為目前已知最晚 signal 的時間加電子鏈延遲，d_ff 為最短足夠長的延遲線。
    因此每個光子只需等待約一個 feed-forward 跳躍，而非整條鏈（深電路不會累積延遲）。
    Steps are processed in streaming order. A resource state is generated at its first use, one
    feed-forward line before
-   the classical frontier: B = max(0, R − d_ff), with R the latest known signal time plus the
+   the classical frontier: B = max(0, R − d_ff) rounded up to a slot, with R the latest known signal time plus the
    electronics latency. Each photon then waits about one feed-forward hop, never the whole chain.
 2. 不需 feed-forward 的光子抵達即量測；需要的光子等到 X 依賴（含副產物 signal）經過電子鏈
    （time tagger → 控制器 → EO 致動器）後才量測，期間存放於延遲線（取最短的足夠長度）。fusion 中
@@ -24,6 +24,7 @@
 
 from __future__ import annotations
 
+import math
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from typing import Any
@@ -275,7 +276,9 @@ def schedule_network(
         """資源態在第一次被使用時、於古典前緣前一個 feed-forward 跳躍產生 / a state is generated at its
         first use, one feed-forward hop before the classical frontier."""
         if r not in birth:
-            birth[r] = max(0.0, frontier - d_ff)
+            # 光源只在時槽上觸發，所以向上取到下一個時槽 / sources fire on the slot clock only, so round up
+            # to the next slot
+            birth[r] = max(0, math.ceil((frontier - d_ff) / slot_s - 1e-6)) * slot_s
         return birth[r]
 
     fusion_t: dict[int, float] = {}

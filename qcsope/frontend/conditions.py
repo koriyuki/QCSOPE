@@ -24,7 +24,7 @@ from dataclasses import replace
 from qcsope.errors import CircuitError, CompileError
 from qcsope.frontend.ir import ClassicalCondition, LogicalIR, LogicalOp
 
-__all__ = ["has_conditions", "lower_conditions"]
+__all__ = ["has_conditions", "lower_conditions", "lower_conditions_with_origin"]
 
 _PI = math.pi
 
@@ -100,13 +100,22 @@ def lower_conditions(ir: LogicalIR) -> LogicalIR:
         CompileError: COMP-E020（多 qubit 閘、量測、reset 或 ``rz_if`` 帶條件 / such an op is
             conditioned）。
     """
+    return lower_conditions_with_origin(ir)[0]
+
+
+def lower_conditions_with_origin(ir: LogicalIR) -> tuple[LogicalIR, tuple[int, ...]]:
+    """同 :func:`lower_conditions`，並回傳每個降階操作來自第幾個原始操作（一個條件閘會展開成數個）。
+    As :func:`lower_conditions`, plus the index of the original op each lowered op came from (one
+    conditioned gate expands into several ops)."""
     if not has_conditions(ir):
-        return ir
+        return ir, tuple(range(len(ir.ops)))
     ops: list[LogicalOp] = []
-    for op in ir.ops:
+    origin: list[int] = []
+    for i, op in enumerate(ir.ops):
         c = op.condition
         if c is None:
             ops.append(op)
+            origin.append(i)
             continue
         if c.value not in (0, 1) or not (0 <= c.clbit < ir.n_clbits):
             raise CircuitError(
@@ -121,4 +130,5 @@ def lower_conditions(ir: LogicalIR) -> LogicalIR:
                 f"'{op.name}' cannot carry a classical condition",
             )
         ops.extend(_lower(op, c))
-    return replace(ir, ops=tuple(ops))
+        origin.extend([i] * (len(ops) - len(origin)))
+    return replace(ir, ops=tuple(ops)), tuple(origin)

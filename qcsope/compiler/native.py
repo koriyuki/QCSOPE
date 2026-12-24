@@ -34,7 +34,7 @@ import yaml
 
 from qcsope.compiler.angles import Rotation, rotation_of
 from qcsope.errors import CompileError
-from qcsope.frontend import LogicalIR, QuantumCircuit, lower_conditions
+from qcsope.frontend import LogicalIR, QuantumCircuit, lower_conditions_with_origin
 from qcsope.frontend.ir import LogicalOp
 
 __all__ = [
@@ -75,8 +75,11 @@ class NativeOp:
             (X-basis measurement = J(0)·MZ, one node fewer).
         qubits: 作用的 wire / wires acted on.
         angle: J 的角度（rad）/ J angle.
-        clbit: ``MZ``／``MX`` 的古典位元 / classical bit of an ``MZ`` or ``MX``.
-        source: 來源邏輯操作的索引（-1 = 初始化）/ index of the originating logical op (-1 = init).
+        clbit: ``MZ``／``MX`` 的古典位元；同一 clbit 之後還會被改寫的量測用內部位元（≥ ``n_clbits``）/
+            classical bit of an ``MZ`` or ``MX``; a measurement whose clbit is overwritten later writes an
+            internal bit (≥ ``n_clbits``) instead.
+        source: ``logical_ir`` 中來源操作的索引（-1 = 初始化）/ index of the originating op in
+            ``logical_ir`` (-1 = init).
     """
 
     kind: Literal["J", "CZ", "MZ", "MX"]
@@ -291,9 +294,24 @@ def rotation_to_j(r: Rotation) -> list[float]:
 
 
 # ------------------------------------------------------------------------------------- P2
-def _frontend(circuit: QuantumCircuit | LogicalIR) -> LogicalIR:
-    # 古典條件降為 rz_if（feed-forward 相位）/ classical conditions become rz_if (feed-forward phases)
-    return lower_conditions(circuit.to_ir() if isinstance(circuit, QuantumCircuit) else circuit)
+def _measurement_bits(ir: LogicalIR) -> dict[int, int]:
+    """每個量測操作（索引）寫入的位元：最後寫入某 clbit 的量測寫該 clbit，較早的各用一個內部位元
+    （≥ ``n_clbits``），這樣條件讀到的是程式順序中當時的值。
+    The bit each measure op (by index) writes: the last writer of a clbit writes that clbit, earlier
+    writers get an internal bit each (≥ ``n_clbits``), so a condition reads the value its clbit has at
+    that point of the program."""
+    writes = [(i, op.clbits[0] if op.clbits else op.qubits[0]) for i, op in enumerate(ir.ops)
+              if op.name == "measure"]  # fmt: skip
+    last = {c: i for i, c in writes}
+    out: dict[int, int] = {}
+    hidden = ir.n_clbits
+    for i, c in writes:
+        if last[c] == i:
+            out[i] = c
+        else:
+            out[i] = hidden
+            hidden += 1
+    return out
 
 
 #: 預設的節點度上限（CZ 數）/ default cap on CZs per pattern node
@@ -330,14 +348,18 @@ def decompose(
     |0⟩), e.g. the single reused control qubit of iterative Shor (spec §16.2); a reset of a qubit that
     has not been used yet is a no-op.
     """
-    ir = _frontend(circuit)
+    source_ir = circuit.to_ir() if isinstance(circuit, QuantumCircuit) else circuit
+    # 古典條件降為 rz_if（feed-forward 相位）/ classical conditions become rz_if (feed-forward phases)
+    ir, origin = lower_conditions_with_origin(source_ir)
+    written = _measurement_bits(ir)
+    holds: dict[int, int] = {}  # clbit → 目前存放其值的位元 / the bit holding a clbit's current value
     rule_set = tuple(rules) if rules is not None else load_rules()
     counts: dict[str, int] = {}
     n = ir.n_qubits
     pending: list[Rotation] = [Rotation() for _ in range(n)]
     prefix: list[list[float]] = [[0.0] if prepare_zero else [] for _ in range(n)]
     src: list[int] = [-1] * n
-    measured: dict[int, int] = {}
+    measured: set[int] = set()
     ops: list[NativeOp] = []
     deg = [0] * n  # 目前節點上的 CZ 數 / CZs on the wire's current node
 
@@ -352,7 +374,8 @@ def decompose(
     wire = list(range(n))  # 邏輯 qubit → wire / logical qubit → wire
     touched = [False] * n
 
-    for idx, lop in enumerate(ir.ops):
+    for k, lop in enumerate(ir.ops):
+        idx = origin[k]
         if lop.name == "reset":
             q = lop.qubits[0]
             w = wire[q]
@@ -409,7 +432,7 @@ def decompose(
                 # emit the J carrying the classical term, leave J(0) to the following simplification
                 w = op.qubits[0]
                 c = op.clbits[0]
-                if c not in measured.values():
+                if c not in holds:
                     raise CompileError(
                         "COMP-E020",
                         f"rz_if 讀取的 clbit {c} 尚未量測",
@@ -418,15 +441,16 @@ def decompose(
                         "measure the clbit before using it as a classical control",
                     )
                 flush(w)
-                ops.append(NativeOp("J", (w,), 0.0, None, idx, ((c, float(op.params[0])),)))
+                ops.append(NativeOp("J", (w,), 0.0, None, idx, ((holds[c], float(op.params[0])),)))
                 deg[w] = 0
                 prefix[w] = [0.0]
                 src[w] = idx
             elif op.name == "measure":
                 w = op.qubits[0]
                 flush(w)
-                clbit = op.clbits[0] if op.clbits else w
-                measured[w] = clbit
+                measured.add(w)
+                clbit = written[k]
+                holds[lop.clbits[0] if lop.clbits else lop.qubits[0]] = clbit
                 last = ops[-1] if ops else None
                 if (
                     x_measure
@@ -444,4 +468,4 @@ def decompose(
     for w in range(len(pending)):
         if w not in measured:
             flush(w)
-    return NativeLogicalIR(len(pending), ir.n_clbits, tuple(ops), ir.name, prepare_zero, ir, counts)
+    return NativeLogicalIR(len(pending), ir.n_clbits, tuple(ops), ir.name, prepare_zero, source_ir, counts)

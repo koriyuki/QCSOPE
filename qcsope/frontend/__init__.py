@@ -4,8 +4,9 @@ User circuit front end, ``QuantumCircuit``, and the Logical IR (spec §10.2, §1
 """
 
 from qcsope.frontend.circuit import QuantumCircuit
-from qcsope.frontend.conditions import has_conditions, lower_conditions
+from qcsope.frontend.conditions import has_conditions, lower_conditions, lower_conditions_with_origin
 from qcsope.frontend.ir import ClassicalCondition, LogicalIR, LogicalOp
+from qcsope.frontend.prepare import prepare_circuit, with_measurements
 from qcsope.frontend.qasm3 import QASMUnsupported, from_qasm3
 
 __all__ = [
@@ -17,4 +18,7 @@ __all__ = [
     "from_qasm3",
     "has_conditions",
     "lower_conditions",
+    "lower_conditions_with_origin",
+    "prepare_circuit",
+    "with_measurements",
 ]

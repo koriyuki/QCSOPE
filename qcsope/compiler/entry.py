@@ -37,7 +37,7 @@ from qcsope.compiler.mbqc import MBQCProgram, compile_mbqc
 from qcsope.compiler.pir import PhysicalIR
 from qcsope.compiler.plan import ZERO_COST, CostVector, objective_score, pareto_costs, route_plan
 from qcsope.errors import CompileError
-from qcsope.frontend import LogicalIR, QuantumCircuit
+from qcsope.frontend import LogicalIR, QuantumCircuit, prepare_circuit
 from qcsope.hardware import RealizedDevice
 
 __all__ = [
@@ -101,10 +101,11 @@ def predicted_success(prog: AnyProgram) -> float:
 
 
 def route_cost(prog: AnyProgram) -> CostVector | None:
-    """路線的 CostVector：直接路徑（P6 由已知模型算出）或 FBQC 的程式成本 / a route's CostVector."""
+    """路線的 CostVector：直接路徑（P6 由已知模型算出）或 FBQC 的程式成本 / a route's CostVector (direct,
+    post-selected or FBQC)."""
     if isinstance(prog, MBQCProgram):
         return prog.cost  # type: ignore[no-any-return]
-    if isinstance(prog, CompiledProgram):
+    if isinstance(prog, CompiledProgram | PostselectedProgram):
         return prog.cost
     return None
 
@@ -112,22 +113,25 @@ def route_cost(prog: AnyProgram) -> CostVector | None:
 def select_single_qubit_route(
     circuit: QuantumCircuit | LogicalIR, device: RealizedDevice, options: CompileOptions | None = None
 ) -> AnyProgram:
-    """P4.5 單 qubit 路徑搜尋（spec §10.6 的路徑 A 與 B）：靜態 MZI／波片直接路徑與 MBQC J-gadget 路徑
-    （裝置有 fbqc 區塊時）都編譯，以 ``optimization_objective`` 選擇；比較結果寫入程式的 diagnostics。
+    """P4.5 單 qubit 路徑搜尋（spec §10.6 的路徑 A 與 B）：靜態 MZI／波片直接路徑、MBQC J-gadget 路徑
+    （裝置有 fbqc 區塊時）與閘模型晶片（有 gate_model 區塊時）都編譯，以 ``optimization_objective`` 選擇；比較結果寫入程式的 diagnostics。
     P4.5 for single-qubit circuits (paths A and B of spec §10.6): the static MZI/waveplate direct path
-    and the MBQC J-gadget path (when the device has an fbqc block) are both compiled and the
+    the MBQC J-gadget path (when the device has an fbqc block) and the gate-model chip (when it has a
+    gate_model block) are all compiled and the
     ``optimization_objective`` picks one; the comparison goes into the program's diagnostics.
 
     ``device`` 是編譯用的模型（呼叫者已取 known）/ ``device`` is the compile model.
 
     Raises:
-        CompileError: 兩條路徑都不可行時，拋出第一個錯誤 / the first error when neither path works.
+        CompileError: 沒有可行路徑時，列出每條路徑的錯誤 / the error of every path when none works.
     """
     opts = options or CompileOptions()
     ir = circuit.to_ir() if isinstance(circuit, QuantumCircuit) else circuit
     builds: list[tuple[str, Any]] = [("direct", compile_circuit)]
     if isinstance(device.device.raw.get("fbqc"), Mapping):
         builds.append(("mbqc", compile_mbqc))
+    if isinstance(device.device.raw.get("gate_model"), Mapping):
+        builds.append(("postselected_cz", compile_postselected))
     done: list[tuple[str, AnyProgram, float]] = []
     errors: list[tuple[str, CompileError]] = []
     for name, build in builds:
@@ -140,7 +144,7 @@ def select_single_qubit_route(
         score = objective_score(cost, opts.optimization_objective, opts.weights) if cost else math.inf
         done.append((name, prog, score))
     if not done:
-        raise errors[0][1]
+        raise _no_route(errors)
     name, best, score = min(done, key=lambda t: t[2])
     if len(builds) == 1:
         return best
@@ -170,6 +174,27 @@ def select_single_qubit_route(
     return dataclasses.replace(best, diagnostics=(*best.diagnostics, note))
 
 
+def _no_route(errors: list[tuple[str, CompileError]]) -> CompileError:
+    """每條路線都失敗：主要錯誤是結構上能做這個電路的路線的錯誤（不是 COMP-E020「無此路徑」或
+    COMP-E041「需要 feed-forward」），其他路線的錯誤列在訊息中。
+    Every route failed: lead with the error of a route that could do the circuit in principle (not
+    COMP-E020 "no such path" or COMP-E041 "needs feed-forward") and list the others' in the message."""
+    main = next(((n, e) for n, e in errors if e.code not in ("COMP-E020", "COMP-E041")), errors[0])
+    rest = [(n, e) for n, e in errors if e is not main[1]]
+    if not rest:
+        return main[1]
+    name, e = main
+    zh = "；".join(f"{n}：{o.code} {o.message_zh}" for n, o in rest)
+    en = "; ".join(f"{n}: {o.code} {o.message_en}" for n, o in rest)
+    return CompileError(
+        e.code,
+        f"{name} 路線：{e.message_zh}（其他路線：{zh}）",
+        f"{name} route: {e.message_en} (other routes: {en})",
+        e.hint_zh,
+        e.hint_en,
+    )
+
+
 def compile(
     circuit: QuantumCircuit | LogicalIR,
     device: RealizedDevice,
@@ -189,7 +214,7 @@ def compile(
         # by their plug-in path generator
         return compile_architecture(circuit, device.known(), options)
     known = device.known()
-    ir = circuit.to_ir() if isinstance(circuit, QuantumCircuit) else circuit
+    ir = prepare_circuit(circuit)
     if opts.qec is not None:
         return compile_logical(ir, known, opts)
     has_fbqc = isinstance(known.device.raw.get("fbqc"), Mapping)

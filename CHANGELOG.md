@@ -5,6 +5,14 @@
 
 ## [Unreleased]
 
+### 編譯器修正 · Compiler fixes
+
+- 所有路線共用同一個前端檢查：沒有量測的電路會在末端量測每個 qubit；沒寫入的 clbit 為 0；同一 clbit 寫多次時最後一次有效；直接傳入的 `LogicalIR` 與 `QuantumCircuit` 一樣受檢查（CIRC-E001／E002）；`measure` 必須剛好有一個 clbit · every route shares one front end: circuits without measurements are measured at the end, unwritten clbits read 0, the last writer of a clbit wins, a raw `LogicalIR` is validated, and `measure` needs exactly one clbit (COMP-03, 04, 05, 16, 17)
+- postselected CZ 路線：沒有量測的 qubit 也必須符合，否則結果是錯的；新增 `PostselectedProgram.cost`，預估成功率就是符合機率；`max_photon_loss`、`min_fidelity`、`min_success_probability`、`max_resources` 現在有效；單 qubit 電路預設即可在此晶片編譯 · post-selected CZ: unmeasured qubits must coincide too (results were wrong), the program has a `cost`, the limits apply, and one-qubit circuits compile by default (COMP-01, 06, 18)
+- FBQC：`multiplexing="auto"` 對每個 M 重新選路徑，並用裝置真正的產生器數當上限；資源以每個時槽計算，不再以整個程式累計；資源態在時槽格點上產生，光源在這些時槽觸發，因此預估延遲與損耗會略有變動 · FBQC: automatic multiplexing re-selects paths per M up to the device's own generator count, modules are counted per time slot, and resource states are born (and triggered) on the slot grid, so predicted latency and loss move slightly (COMP-02, 09, 10, 13, 15)
+- `CompileOptions` 建立時檢查每個欄位，錯誤的名稱或數值為 `ValueError`；`detection_window_s` 對三條路線都有效 · `CompileOptions` checks every field on construction; `detection_window_s` reaches all three routes (COMP-11, 12)
+- provenance：操作編號對應使用者的電路、最後一段旋轉指向最後一層、列出量測模組，只有真的前饋時才寫前饋鏈 · provenance indexes the user's circuit, names the right rotation layer and the measurement module, and claims feed-forward only where it happens (COMP-07, 08, 14)
+
 ### 命令列的多工度 · Multiplexing on the command line
 
 - `qcsope run`／`qcsope compile` 新增 `--multiplexing M`：以前在 `p2_fbqc_small` 上執行多 qubit 電路一律得到 COMP-E030，因為命令列只能用 `auto`。用在非 FBQC 路線時直接報錯 · new `--multiplexing M` for `run` and `compile`; multi-qubit circuits on `p2_fbqc_small` always failed with COMP-E030 because the command line only had `auto`. Refused on non-FBQC routes

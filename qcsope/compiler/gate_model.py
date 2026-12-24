@@ -29,7 +29,7 @@ class GateModelProgram:
         segments: 旋轉段（長度 = CZ 數 + 1），每段每個 qubit 一個旋轉 / rotation segments, one rotation
             per qubit per segment.
         czs: 每個 CZ 的 (較小, 較大) qubit / each CZ as (lower, higher) qubit.
-        measured: qubit → clbit / measurement map.
+        measured: qubit → clbit，依程式順序 / measurement map, in program order.
     """
 
     ir: LogicalIR
@@ -54,7 +54,10 @@ def lower_rotation_cz(circuit: QuantumCircuit | LogicalIR, route: str = "gate-mo
     segments: list[tuple[Rotation, ...]] = []
     czs: list[tuple[int, int]] = []
     measured: dict[int, int] = {}
+    touched: set[int] = set()
     for lop in ir.ops:
+        if lop.name == "reset" and lop.qubits[0] not in touched:
+            continue  # 尚未使用的 qubit 本來就是 |0⟩ / an unused qubit is in |0⟩ already
         if lop.name in ("reset", "rz_if"):
             raise CompileError(
                 "COMP-E020",
@@ -64,6 +67,7 @@ def lower_rotation_cz(circuit: QuantumCircuit | LogicalIR, route: str = "gate-mo
         for op in expand_macros(lop):
             if op.name == "barrier":
                 continue
+            touched.update(op.qubits)
             if any(w in measured for w in op.qubits):
                 raise CompileError(
                     "COMP-E020",

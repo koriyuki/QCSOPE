@@ -27,7 +27,7 @@ from qcsope.compiler.clifford_t import CliffordTProgram
 from qcsope.compiler.logical_route import LogicalProgram, register_logical_tracer
 from qcsope.compiler.modules import DEFAULT_WAVELENGTH_M, ModuleInstruments
 from qcsope.engines.t3.entry import t3_engine
-from qcsope.frontend import LogicalIR, QuantumCircuit
+from qcsope.frontend import LogicalIR, QuantumCircuit, prepare_circuit
 from qcsope.hardware import RealizedDevice
 from qcsope.logical import LogicalErrorModel, build_logical_error_model, lower_ir, op_cost
 from qcsope.physics.literature import literature_manifest_fields
@@ -153,7 +153,7 @@ def run_t3(
     sequences themselves, so T count and synthesis error come from it).
     """
     t0 = time.perf_counter()
-    ir = circuit.to_ir() if isinstance(circuit, QuantumCircuit) else circuit
+    ir = prepare_circuit(circuit)
     low, origin = lowered(ir, clifford_t)
     run = t3_engine(make_generator(int(seed), (12,))).run(low, int(shots), model.noise(low))
     decoded = DecodedShots(np.zeros(int(shots), dtype=np.int8), run.bits)
