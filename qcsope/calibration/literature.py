@@ -6,6 +6,7 @@ verified_on}``。只有 ``verified`` 的數據可作為 CI 閘門 / only verifie
 
 from __future__ import annotations
 
+import math
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -23,6 +24,8 @@ __all__ = [
 ]
 
 DEFAULT_LITERATURE_DIR = Path(__file__).resolve().parents[2] / "data" / "literature"
+#: 只要求量級的容差文字 / tolerance texts that ask only for the order of magnitude
+_ORDER = ("order", "order_of_magnitude")
 
 
 @dataclass(frozen=True, slots=True)
@@ -61,14 +64,39 @@ class LiteratureDatum:
     limitation: ModelLimitation | None = None
 
     def bound(self, sim_std: float = 0.0) -> float:
-        """允許的偏差：2σ(文獻 ⊕ 模擬)，或註明的容差（取較大者）/ allowed deviation."""
+        """允許的偏差：2σ(文獻 ⊕ 模擬)，或註明的容差（取較大者）；只要求量級的數據沒有不確定度時為 0
+        / allowed deviation; 0 for an order-of-magnitude datum without an uncertainty."""
         sigma = ((self.uncertainty or 0.0) ** 2 + sim_std**2) ** 0.5
         tol = self.tolerance if isinstance(self.tolerance, int | float) else 0.0
         return float(max(2.0 * sigma, float(tol)))
 
     def deviation(self, predicted: float) -> float:
-        """預測與文獻之差，以允許偏差為單位（> 1 即超出 §22 容差）/ deviation in units of the bound."""
-        return (predicted - self.value) / self.bound()
+        """預測與文獻之差，以允許偏差為單位（絕對值 > 1 即超出 §22 容差）/ deviation in units of the bound.
+
+        只要求量級、又沒有不確定度的數據（容差 ``order``／``order_of_magnitude``）允許一個數量級：回傳
+        log₁₀(預測／文獻)。An order-of-magnitude datum without an uncertainty (tolerance ``order`` or
+        ``order_of_magnitude``) allows one decade: the result is log₁₀(predicted / literature).
+
+        Raises:
+            ValueError: 量級比較的數值不是正的，或這筆數據沒有不確定度也沒有可用的容差 / a non-positive
+                value in an order-of-magnitude comparison, or a datum with neither an uncertainty nor a
+                usable tolerance.
+        """
+        bound = self.bound()
+        if bound > 0.0:
+            return (predicted - self.value) / bound
+        name = f"{self.paper} {self.key}"
+        if self.tolerance not in _ORDER:
+            raise ValueError(
+                f"{name} 沒有不確定度也沒有可用的容差（{self.tolerance!r}），無法評估偏差 / {name} has neither "
+                f"an uncertainty nor a usable tolerance ({self.tolerance!r}) to judge a deviation by"
+            )
+        if not (predicted > 0.0 and self.value > 0.0):
+            raise ValueError(
+                f"{name}：量級比較需要正值 / an order-of-magnitude comparison needs positive values "
+                f"(got {predicted!r} vs {self.value!r})"
+            )
+        return math.log10(predicted / self.value)
 
 
 @dataclass(frozen=True, slots=True)

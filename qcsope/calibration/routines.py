@@ -41,6 +41,7 @@ from qcsope.calibration.session import Counts, LabSession
 from qcsope.engines.t0.detection import capture_probability, click_pattern_distribution
 from qcsope.errors import QCSOPEError
 from qcsope.hardware import RealizedDevice
+from qcsope.hardware.device import ResolvedParam, _sample
 from qcsope.hardware.thermal import CrosstalkLink
 from qcsope.jsontypes import JSONValue
 from qcsope.physics.base import DetectorPOVM, SourceEmission, overrides_model
@@ -285,6 +286,19 @@ def _power_per_pi_guess(model: RealizedDevice, mzi: str, wavelength_m: float) ->
     ).power_per_pi(wavelength_m)
 
 
+def _heater_powers(model: RealizedDevice, shifter: str, full: float, points: int) -> NDArray[np.float64]:
+    """0 到 ``full`` 的加熱功率，不超過設計宣告的 ``range`` / heater powers from 0 to ``full`` within the
+    ``range`` the design declares.
+
+    ``shifter`` 為 ``<mzi>.internal_phase`` 或 ``<mzi>.external_phase`` / the shifter's name.
+    """
+    mzi, name = shifter.split(".", 1)
+    declared = model.device.components[mzi].layer("design").get(f"control.{name}")
+    if declared is not None and declared.range_si is not None:
+        full = min(full, declared.range_si[1])
+    return np.linspace(0.0, full, points)
+
+
 def _fringe_fit(
     path: _MZIPath,
     powers: NDArray[np.float64],
@@ -339,10 +353,106 @@ def _fringe_fit(
 
 
 def _angles_from_xy(x: float, y: float) -> tuple[float, float]:
-    """X = cos2a cos2b、Y = sin2a sin2b → (a, b)（a ≥ b）/ coupler angles from X, Y."""
+    """X = cos2a cos2b、Y = sin2a sin2b → 四個解中 a ≥ b、a + b ≤ π/2 的一個。
+    Coupler angles from X, Y: the solution with a ≥ b and a + b ≤ π/2 out of the four."""
     s = math.acos(min(max(x - y, -1.0), 1.0))  # 2a + 2b
     d = math.acos(min(max(x + y, -1.0), 1.0))  # 2a − 2b
     return (s + d) / 4.0, (s - d) / 4.0
+
+
+#: 設計與製程排除一個耦合角解所需的標準差數 / standard deviations at which the design and its
+#: fabrication spread rule out a solution for the coupler angles
+_BRANCH_SIGMAS = 5.0
+
+
+def _fringe_angles(fit: CountFit) -> tuple[tuple[tuple[float, float], ...], tuple[float, float]]:
+    """條紋的四個耦合角解 (a, b) 與統計標準差 / the fringe's four solutions (a, b) and their statistical σ.
+
+    X、Y 在交換 a、b，以及 (a, b) → (π/2 − b, π/2 − a) 之下不變，所以單軌條紋分不出這四個解。
+    acos 在 ±1 附近（a ≈ b、a + b ≈ π/2，也就是設計的 50/50）不是線性的，所以用 1σ 寬的割線斜率。
+    X and Y are unchanged by swapping a and b and by (a, b) → (π/2 − b, π/2 − a), so a single-rail
+    fringe cannot tell these four apart. acos is not linear near ±1 (a ≈ b, a + b ≈ π/2: the 50/50
+    design), so its slope is taken over 1σ.
+    """
+    i, j = fit.names.index("X"), fit.names.index("Y")
+    x, y = float(fit.values[i]), float(fit.values[j])
+    vx, vy, cxy = float(fit.cov[i, i]), float(fit.cov[j, j]), float(fit.cov[i, j])
+
+    def slope(u: float, var: float) -> float:
+        h = max(math.sqrt(max(var, 0.0)), 1e-9)
+        c = min(max(u, -1.0), 1.0)
+        return max(abs(math.acos(min(max(c + e, -1.0), 1.0)) - math.acos(c)) for e in (h, -h)) / h
+
+    vs, vd = vx + vy - 2.0 * cxy, vx + vy + 2.0 * cxy
+    ks, kd = slope(x - y, vs), slope(x + y, vd)
+    cross = 2.0 * ks * kd * (vx - vy)
+    square = ks * ks * vs + kd * kd * vd
+    a, b = _angles_from_xy(x, y)
+    sa, sb = (math.sqrt(max(square + sign * cross, 0.0)) / 4.0 for sign in (1.0, -1.0))
+    h = math.pi / 2.0
+    return ((a, b), (b, a), (h - b, h - a), (h - a, h - b)), (sa, sb)
+
+
+def _coupler_prior(session: LabSession, path: _MZIPath) -> tuple[tuple[float, float], tuple[float, float]]:
+    """模型對兩個耦合角的事前值與標準差 / the model's prior value and σ of both coupling angles.
+
+    已校正或實測的角用它自己的不確定度；否則由 ``coupler_gap_deviation`` 的製程分布換算。
+    A calibrated or measured angle brings its own uncertainty; otherwise the fabrication
+    distribution of ``coupler_gap_deviation`` is converted to an angle.
+    """
+    nb = session.builder({}, path.source)
+    comp, prm = nb.model(path.mzi), dict(nb.params(path.mzi))
+    lam = session.wavelength(path.source)
+    centre = comp.coupler_thetas(prm, nb.env, lam)  # type: ignore[attr-defined]
+    fab = session.model.device.components[path.mzi].layer("fabrication").get("coupler_gap_deviation")
+    known = [prm.pop(f"{c}.coupling_angle", None) for c in ("coupler_a", "coupler_b")]
+    spread = [0.0, 0.0]
+    if fab is not None and fab.distribution is not None:
+        name = "coupler_gap_deviation"
+        lo, hi = (
+            comp.coupler_thetas(  # type: ignore[attr-defined]
+                {
+                    **prm,
+                    name: ResolvedParam(name, _sample(fab.distribution, 0.0, z), None, "design", "prior"),
+                },
+                nb.env,
+                lam,
+            )
+            for z in (-1.0, 1.0)
+        )
+        spread = [abs(hi[k] - lo[k]) / 2.0 for k in (0, 1)]
+    sigma = [
+        r.uncertainty_si if r is not None and r.uncertainty_si else s
+        for r, s in zip(known, spread, strict=True)
+    ]
+    return (float(centre[0]), float(centre[1])), (float(sigma[0]), float(sigma[1]))
+
+
+def _resolve_couplers(
+    solutions: Sequence[tuple[float, float]],
+    stat: tuple[float, float],
+    prior: tuple[tuple[float, float], tuple[float, float]],
+) -> tuple[Parameter, Parameter]:
+    """選出最接近模型的解；模型排除不了的其他解計入 σ。
+    Pick the solution nearest the model; solutions the model cannot rule out widen σ.
+
+    與模型的距離以事前標準差計；最近的解本身離模型較遠時，以那個距離為標準差（模型比它宣稱的更不準）。
+    距離在 ``_BRANCH_SIGMAS`` 以內的解都還可能是真的，所以 σ² = σ_stat² +（到最遠的可能解的差）²。
+    Distances are in prior σ; when even the nearest solution lies further away, that distance is the
+    σ (the model is less accurate than it claims). Every solution within ``_BRANCH_SIGMAS`` may be the
+    true one, so σ² = σ_stat² + (difference to the furthest possible solution)².
+    """
+    centre, sigma = prior
+
+    def miss(q: tuple[float, float]) -> float:
+        return max(abs(q[0] - centre[0]), abs(q[1] - centre[1]))
+
+    # 平手時（設計在正中間）取列在前面的解：a ≥ b、a + b ≤ π/2 / ties go to the first listed solution
+    best = min(solutions, key=lambda q: round(miss(q), 9))
+    width = max(miss(best), *sigma, *stat)
+    alive = [q for q in solutions if miss(q) <= _BRANCH_SIGMAS * width]
+    sig = [math.hypot(stat[k], max(abs(q[k] - best[k]) for q in alive)) for k in (0, 1)]
+    return Parameter(best[0], sig[0], "rad"), Parameter(best[1], sig[1], "rad")
 
 
 def mzi_fringe(
@@ -358,6 +468,17 @@ def mzi_fringe(
     angles) and end-to-end efficiencies. 外部相位對單軌輸入的強度沒有影響，維持 0 /
     the external phase does not affect single-rail intensities and stays at 0.
 
+    單軌條紋只決定 X、Y（可見度）：兩個耦合角的四組解 (a, b)、(b, a)、(π/2 − b, π/2 − a)、
+    (π/2 − a, π/2 − b) 給出同一條紋。寫入的是最接近模型的一組；設計與製程公差排除不了的其他解計入
+    耦合角的 σ，全部的解在 ``data["coupling_angle_solutions"]``。要分辨它們，需以其他量測把
+    ``coupling_angle`` 寫入校正（之後的執行會沿用那個分支）。
+    A single-rail fringe only fixes X and Y (the visibility): the four pairs of coupler angles
+    (a, b), (b, a), (π/2 − b, π/2 − a), (π/2 − a, π/2 − b) give the same fringe. The pair nearest the
+    model is written; pairs that the design and its fabrication tolerance cannot rule out are
+    included in the σ of the angles, and ``data["coupling_angle_solutions"]`` lists all of them. To
+    tell them apart, put a ``coupling_angle`` measured another way into the calibration (later runs
+    keep that branch).
+
     寫入 / writes: ``internal_phase.offset``、``internal_phase.power_per_pi``、
     ``coupler_a.coupling_angle``、``coupler_b.coupling_angle``，以及兩個探測器的
     ``system_efficiency``（把端到端效率與模型的比值折算到探測器上）/ and both detectors'
@@ -370,9 +491,7 @@ def mzi_fringe(
             continue
         lam = session.wavelength(path.source)
         ppi0 = _power_per_pi_guess(session.model, path.mzi, lam)
-        lo_hi = session.model.device.components[path.mzi].layer("design").get("control.internal_phase")
-        p_max = lo_hi.range_si[1] if lo_hi is not None and lo_hi.range_si is not None else 3.0 * ppi0
-        powers = np.linspace(0.0, min(p_max, 2.6 * ppi0), points)
+        powers = _heater_powers(session.model, f"{path.mzi}.internal_phase", 2.6 * ppi0, points)
         dets = (path.det_out0, path.det_out1)
         base = {f"{path.mzi}.external_phase.power": 0.0}
         key = f"{path.mzi}.internal_phase.power"
@@ -400,15 +519,15 @@ def _fringe_result(
     a0: float,
     a1: float,
 ) -> RoutineResult:
-    ta, sa = fit.propagate(lambda v: _angles_from_xy(v[2], v[3])[0])
-    tb, sb = fit.propagate(lambda v: _angles_from_xy(v[2], v[3])[1])
+    solutions, stat = _fringe_angles(fit)
+    angle_a, angle_b = _resolve_couplers(solutions, stat, _coupler_prior(session, path))
     params = {
         "offset": Parameter(_wrap(fit["offset"]), fit.sigma("offset"), "rad"),
         "power_per_pi": Parameter(fit["power_per_pi"], fit.sigma("power_per_pi"), "W"),
         "X": Parameter(fit["X"], fit.sigma("X")),
         "Y": Parameter(fit["Y"], fit.sigma("Y")),
-        "coupling_angle_a": Parameter(ta, sa, "rad"),
-        "coupling_angle_b": Parameter(tb, sb, "rad"),
+        "coupling_angle_a": angle_a,
+        "coupling_angle_b": angle_b,
         "visibility_out0": Parameter(*fit.propagate(lambda v: v[3] / (1.0 + abs(v[2])))),
         f"end_to_end_efficiency.{path.det_out0}": Parameter(fit["eff0"], fit.sigma("eff0")),
         f"end_to_end_efficiency.{path.det_out1}": Parameter(fit["eff1"], fit.sigma("eff1")),
@@ -443,7 +562,7 @@ def _fringe_result(
         entries,
         chi2_red=fit.chi2_red,
         shots=shots_used,
-        data={"power_w": powers, "cells": cells},
+        data={"power_w": powers, "cells": cells, "coupling_angle_solutions": np.array(solutions)},
         dof=fit.dof,
     )
 
@@ -536,8 +655,8 @@ def thermal_crosstalk(
         lam = session.wavelength(path.source)
         ppi_b = _power_per_pi_guess(session.model, tgt_mzi, lam)
         ppi_a = _power_per_pi_guess(session.model, heat_mzi, lam) if heat_mzi in paths else ppi_b
-        p_heat = np.linspace(0.0, 3.0 * ppi_a, heater_levels)
-        p_b = np.linspace(0.0, 2.6 * ppi_b, points)
+        p_heat = _heater_powers(session.model, link.heater, 3.0 * ppi_a, heater_levels)
+        p_b = _heater_powers(session.model, f"{tgt_mzi}.internal_phase", 2.6 * ppi_b, points)
         dets = (path.det_out0, path.det_out1)
         key_a, key_b = f"{heat_mzi}.{heat_shifter}.power", f"{tgt_mzi}.internal_phase.power"
         grid = [
@@ -769,7 +888,8 @@ def _hom_paths(model: RealizedDevice) -> list[_HOMPath]:
             assert s is not None
             if model.device.runtime_state().has(f"{s}.stark_voltage"):
                 try:
-                    model.resolve(f"{s}.stark_tuning_coefficient")
+                    if model.resolve(f"{s}.stark_tuning_coefficient").value_si == 0.0:
+                        continue  # 電壓改變不了頻率 / the voltage does not move the frequency
                 except QCSOPEError:
                     continue
                 tunable = s
@@ -831,6 +951,39 @@ def _coincidence_fit(
     return fit_counts(names, lambda th: shape(th, x), k, n, x0, bounds)
 
 
+#: 視為看到 HOM dip 所需的可見度顯著性（σ）：位置也是擬合的，平坦資料裡最深的起伏常有 2–3σ / visibility
+#: significance (σ) that counts as a dip: its position is fitted too, and the deepest fluctuation of flat
+#: data is often 2–3σ
+_DIP_SIGMAS = 5.0
+
+
+def _require_dip(fit: CountFit, position: str, x: NDArray[np.float64], target: str) -> None:
+    """沒有看到落在掃描範圍內的 dip 時為 CAL-E001 / CAL-E001 unless a dip was seen inside the scan.
+
+    平坦的資料也能擬合出一個位置，把它寫入校正會把元件移到隨機的地方。
+    Flat data also fit some position; writing it into the calibration would move the component to a
+    random place.
+    """
+    vis, sigma, where = fit["visibility"], fit.sigma("visibility"), fit[position]
+    if vis < _DIP_SIGMAS * sigma:
+        raise CalibrationError(
+            "CAL-E001",
+            f"{target} 的掃描沒有看到 HOM dip（可見度 {vis:.3g} ± {sigma:.2g}，需要 {_DIP_SIGMAS:g}σ）",
+            f"no HOM dip in the scan of {target} (visibility {vis:.3g} ± {sigma:.2g}, {_DIP_SIGMAS:g}σ needed)",
+            hint_zh="先使兩個光源頻率一致（source_tuning），或增加 shots",
+            hint_en="align the two sources first (source_tuning) or use more shots",
+        )
+    lo, hi = np.sort(x)[[1, -2]]
+    if not lo <= where <= hi:
+        raise CalibrationError(
+            "CAL-E001",
+            f"{target} 的 HOM dip 最低點在掃描範圍的邊緣，位置無法決定",
+            f"the minimum of the HOM dip of {target} is at the edge of the scan, so its position is unknown",
+            hint_zh="擴大掃描範圍",
+            hint_en="widen the scan",
+        )
+
+
 def hom_dip(
     session: LabSession, points: int = 41, shots: int = 20_000, span_taus: float = 3.0, **_: Any
 ) -> list[RoutineResult]:
@@ -840,6 +993,9 @@ def hom_dip(
     The fit runs in the dimensionless coordinate u = (x − x_model)·(dt/dx)/τ (all parameters O(1)).
 
     寫入 / writes ``<path>.length``（使模型的零延遲位置與量測一致）/ so the model's zero delay matches.
+
+    Raises:
+        CalibrationError: CAL-E001，沒有看到顯著且在掃描範圍內的 dip / no significant dip inside the scan.
     """
     out = []
     for path in _hom_paths(session.model):
@@ -879,6 +1035,7 @@ def hom_dip(
             [a_guess, 0.8, float(us[int(np.argmin(k / n))]) + 0.01, 1.0, 1.0],
             ([0.0, 0.0, float(np.min(us)), 0.05, 0.05], [1.0, 1.0, float(np.max(us)), 20.0, 20.0]),
         )
+        _require_dip(norm, "u0", us, path.dc)
         x0, x0_sig = x_model + norm["u0"] * scale, norm.sigma("u0") * scale
         t_mean, t_sig = norm.propagate(lambda v: 0.5 * (v[3] + v[4]) * tau)
         fit = {"x0": x0, "T": t_mean, "visibility": norm["visibility"]}
@@ -921,7 +1078,12 @@ def source_tuning(
 
     先粗掃找到 HOM 符合計數的最低點，再細掃擬合 Lorentzian（寬度 w = γ / (2π k)）。
     A coarse scan finds the HOM coincidence minimum; a fine scan fits a Lorentzian (w = γ / (2π k)).
+    dip 對電壓對稱，量不到 k 的正負號，所以沿用模型的正負號 / the dip is symmetric in voltage and does
+    not show the sign of k, so the model's sign is kept.
     寫入 / writes ``<qd>.stark_tuning_coefficient`` 與 ``<qd>.center_frequency_offset = −k V*``。
+
+    Raises:
+        CalibrationError: CAL-E001，沒有看到顯著且在掃描範圍內的 dip / no significant dip inside the scan.
     """
     out = []
     for path in _hom_paths(session.model):
@@ -948,7 +1110,8 @@ def source_tuning(
         v_c = float(vs[int(np.argmin(smooth[1:-1])) + 1])
         tau = session.model.resolve(f"{path.tunable}.radiative_lifetime").value_si
         k0 = session.model.resolve(f"{path.tunable}.stark_tuning_coefficient").value_si
-        w0 = 1.0 / (2.0 * math.pi * tau * k0)
+        sign = math.copysign(1.0, k0)
+        w0 = 1.0 / (2.0 * math.pi * tau * abs(k0))
         xs = v_c + np.linspace(-8 * w0, 8 * w0, points)
         fine = sub.scan(path.tunable, srcs, path.detectors, [{**delay, key: float(v)} for v in xs], shots)
         sub.restore()
@@ -970,8 +1133,9 @@ def source_tuning(
             [a_guess, 0.8, v_c, w0],
             ([0.0, 0.0, float(np.min(xs)), 0.1 * w0], [1.0, 1.0, float(np.max(xs)), 10 * w0]),
         )
-        k_fit, k_sig = fit.propagate(lambda v: 1.0 / (2.0 * math.pi * tau * v[3]))
-        off, off_sig = fit.propagate(lambda v: -v[2] / (2.0 * math.pi * tau * v[3]))
+        _require_dip(fit, "v_star", xs, path.tunable)
+        k_fit, k_sig = fit.propagate(lambda v: sign / (2.0 * math.pi * tau * v[3]))
+        off, off_sig = fit.propagate(lambda v: -sign * v[2] / (2.0 * math.pi * tau * v[3]))
         params = {
             "tuning_voltage": Parameter(fit["v_star"], fit.sigma("v_star"), "V"),
             "stark_tuning_coefficient": Parameter(k_fit, k_sig, "Hz/V"),

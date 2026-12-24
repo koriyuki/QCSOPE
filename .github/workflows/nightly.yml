@@ -46,12 +46,17 @@ jobs:
         # 與 ci.yml 相同：禁止理想閘、要求 C++ 核心（spec §24.3、§24.4）/ as in ci.yml: ideal gates
         # forbidden, C++ kernels required
         # exit code 5 = no tests collected (no slow tests yet) / 尚無 slow 測試時視為通過
+        # 檢查點與 tmp_path 都放在 qcsope-runs，下一步才有 run bundle 可上傳（放在 repo 外，不影響
+        # git_commit）/ checkpoints and tmp_path go to qcsope-runs so the next step has run bundles to
+        # upload (outside the repository, so git_commit is unaffected)
         env:
           QCSOPE_REQUIRE_CPP: "1"
           QCSOPE_FORBID_IDEAL: "1"
+          QCSOPE_RUNS_DIR: ${{ runner.temp }}/qcsope-runs/checkpoints
         run: |
+          mkdir -p "$QCSOPE_RUNS_DIR"
           set +e
-          pytest -m slow -n auto
+          pytest -m slow -n auto --basetemp="$(dirname "$QCSOPE_RUNS_DIR")/pytest"
           code=$?
           if [ $code -eq 5 ]; then exit 0; fi
           exit $code
@@ -60,5 +65,8 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: runs-${{ matrix.os }}
-          path: runs/
-          if-no-files-found: ignore
+          # pytest 的 *current 是指向同一資料夾的符號連結 / pytest's *current are links to the same folders
+          path: |
+            ${{ runner.temp }}/qcsope-runs/**
+            !${{ runner.temp }}/qcsope-runs/**/*current/**
+          if-no-files-found: error

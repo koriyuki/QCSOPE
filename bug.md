@@ -38,7 +38,7 @@
 | QEC-01 | High | T3 後端的 `noise_budget` 用預設群組必定失敗 | open |
 | QEC-02 | High | 兩個碼距都零失敗時，`crossing_threshold` 把第一個掃描點當成閾值 | open |
 | PLUG-01 | High | 離子阱 MS 閘校正受捨入誤差影響，不同電腦選到不同失諧（Windows nightly 失敗的原因） | fixed |
-| PLUG-02 | High | θ > 45° 的 MZI，`mzi_fringe` 寫出錯誤分支的耦合角 | open |
+| PLUG-02 | High | θ > 45° 的 MZI，`mzi_fringe` 寫出錯誤分支的耦合角 | fixed |
 | PLUG-03 | High | 外掛模擬器忽略真實頻率與編譯頻率的差 | fixed |
 | INT-01 | High | 校正時儀器一次回答太慢，加熱器會一直開著，使用者也不知道 | open |
 | INT-02 | High | `restore()` 遇到第一個失敗就停，其他正常儀器仍通電 | open |
@@ -86,9 +86,9 @@
 | QEC-06 | Medium | `noise_budget(method="inclusion")` 選部分群組時回傳的是 ablation 值 | open |
 | QEC-07 | Medium | 後端自帶的 `logical_error_model` 在 T3 noise budget 被默默換掉 | fixed |
 | QEC-08 | Medium | `shor_factor` 預設參數高估每 shot 成功率（0.689，應為 0.5） | open |
-| PLUG-04 | Medium | 無法辨識的擬合被當成有效校正（σ = 0 或 68 km） | open |
+| PLUG-04 | Medium | 無法辨識的擬合被當成有效校正（σ = 0 或 68 km） | fixed |
 | PLUG-05 | Medium | 離子 L2 光頻移說有補償，其實沒有（每個 MS 閘 3.6 %） | fixed |
-| PLUG-06 | Medium | Stark 係數為負時 `source_tuning` 當掉 | open |
+| PLUG-06 | Medium | Stark 係數為負時 `source_tuning` 當掉 | fixed |
 | PLUG-07 | Medium | CZ 相位錯 1.5 rad 的外掛仍通過一致性測試 | fixed |
 | PLUG-08 | Medium | `energy_relaxation` 群組把 T1 衰減變成額外去相位，貢獻可為負 | needs decision: spec §5.5 寫明此群組「sets the transmon T1 to infinity」，現在的實作照做並固定 T2（1/T_φ = 1/T2 − 1/(2·T1)），所以理想化後純去相位變快。要決定的是固定 T2 還是固定 T_φ。literature_2026 的 `energy_relaxation` 貢獻：Bell P00+P11 為 +3.331e-3（固定 T2）或 +3.765e-3（固定 T_φ）；H·CZ⁶·H 的 P(00) 為 −4.773e-5（固定 T2）或 +2.074e-3（固定 T_φ）。未改程式 · spec §5.5 says "sets the transmon T1 to infinity"; the code does so at fixed T2. Decide whether T2 or T_φ is held (numbers above). No code change |
 | INT-07 | Medium | 驅動程式把 numpy 數值送成 `np.float64(0.0005)` | open |
@@ -158,9 +158,9 @@
 | PLUG-09 | Low | T2 > 2·T1 被接受並默默改掉 | fixed |
 | PLUG-10 | Low | 外掛 override 接受未知參數、NaN、負時間 | fixed |
 | PLUG-11 | Low | `max_coupling: 0` 除以零 | fixed |
-| PLUG-12 | Low | `thermal_crosstalk` 校正把加熱器推過宣告的範圍 | open |
-| PLUG-13 | Low | `LiteratureDatum.deviation()` 對數量級資料除以零 | open |
-| PLUG-14 | Low | nightly 從未上傳任何 run bundle | open |
+| PLUG-12 | Low | `thermal_crosstalk` 校正把加熱器推過宣告的範圍 | fixed |
+| PLUG-13 | Low | `LiteratureDatum.deviation()` 對數量級資料除以零 | fixed |
+| PLUG-14 | Low | nightly 從未上傳任何 run bundle | fixed |
 | INT-20 | Low | `QCSOPE_DATAPACK` 仍優先時，`data use` 照樣回報成功 | open |
 | INT-21 | Low | `data init standin` 會遮蔽內建資料包 | open |
 | INT-22 | Low | 一個壞資料包讓 `data list` 全部失敗 | open |

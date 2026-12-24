@@ -47,6 +47,13 @@ QHDL files that used to be accepted silently may now be refused; `qcsope validat
 - transmon 的 T2 > 2·T1 給出 QHDL-W004；`max_coupling: 0` 為 COMP-E020 · T2 > 2·T1 on a transmon gives QHDL-W004; `max_coupling: 0` is COMP-E020 (PLUG-09, 11)
 - `ExecutionSettings.overrides` 的 NaN 與超出物理範圍的值在所有架構都是 BACK-E003 · NaN and values outside the physical range in `ExecutionSettings.overrides` are BACK-E003 on every architecture (PLUG-10)
 
+### 校正修正 · Calibration fixes
+
+- `mzi_fringe`：單軌條紋分不出耦合角 θ 與 π/2 − θ。以前一律寫 θ ≤ 45° 並只附統計誤差，真值超過 45° 時差到約 100σ；現在寫最接近模型的解，模型與製程公差排除不了的其他解計入 σ（50/50 設計約 ±0.01–0.16 rad），四組解列在 `data["coupling_angle_solutions"]`。單軌的可見度不受影響；`model_uncertainty` 因此變寬。已用其他量測寫入 `coupling_angle` 時會沿用該分支 · a single-rail fringe cannot tell a coupling angle θ from π/2 − θ. The routine always wrote θ ≤ 45° with only the statistical error, up to about 100σ off; it now writes the solution nearest the model and includes in σ those the model and its fabrication tolerance cannot rule out (about ±0.01–0.16 rad for a 50/50 design), with all four listed in `data["coupling_angle_solutions"]`. Single-rail visibilities are unaffected and `model_uncertainty` bands become wider. A `coupling_angle` measured another way keeps its branch (PLUG-02)
+- 資料無法決定的參數為 CAL-E001，不再回傳 σ = 0 或極大的 σ；`hom_dip` 與 `source_tuning` 需要 5σ 以上、位於掃描範圍內的 dip 才寫入 · parameters the data cannot determine are CAL-E001 instead of σ = 0 or a huge σ; `hom_dip` and `source_tuning` write a result only for a dip above 5σ inside the scan (PLUG-04)
+- `source_tuning` 接受負的 Stark 係數；`thermal_crosstalk` 不超過加熱器宣告的 `range`；`LiteratureDatum.deviation()` 對只要求量級的數據回傳 log₁₀ 比值 · `source_tuning` takes negative Stark coefficients, `thermal_crosstalk` stays within the heaters' declared `range`, and `LiteratureDatum.deviation()` returns the log₁₀ ratio for order-of-magnitude data (PLUG-06, 12, 13)
+- nightly 上傳測試產生的 run bundle（以前上傳的是空資料夾）· nightly uploads the run bundles of its tests (it used to upload an empty folder) (PLUG-14)
+
 ### 編譯器修正 · Compiler fixes
 
 - 所有路線共用同一個前端檢查：沒有量測的電路會在末端量測每個 qubit；沒寫入的 clbit 為 0；同一 clbit 寫多次時最後一次有效；直接傳入的 `LogicalIR` 與 `QuantumCircuit` 一樣受檢查（CIRC-E001／E002）；`measure` 必須剛好有一個 clbit · every route shares one front end: circuits without measurements are measured at the end, unwritten clbits read 0, the last writer of a clbit wins, a raw `LogicalIR` is validated, and `measure` needs exactly one clbit (COMP-03, 04, 05, 16, 17)
