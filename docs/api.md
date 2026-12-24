@@ -377,12 +377,16 @@ Measurement datasets (spec §12.6.5): calibration scans, dark counts and compone
 
 閉環校正的版本紀錄（spec §12.6.6，AC-19.3）/ versioned calibration history (spec §12.6.6, AC-19.3).
 
-資料夾格式；已寫出的版本不再修改 / folder layout; a written version is never changed::
+一份紀錄只屬於一顆晶片與一種資料來源；晶片之間的差異不是漂移 / a history belongs to one chip and one kind of lab: a difference between chips is not a drift.
 
 | 名稱 / name | 種類 / kind | 摘要 / summary |
 |---|---|---|
+| `HISTORY_FILE` | constant | `str` |
+| `UNKNOWN_CHIP` | constant | `str` |
 | `CalibrationHistory(folder: 'str \| Path \| None' = None) -> 'None'` | class | 校正版本與回復 / calibration versions and rollback. |
 | `HistoryEntry(…)` | class | 一個版本 / one version. |
+| `as_utc(when: '_dt.datetime \| str') -> '_dt.datetime'` | function | 有時區的時間；沒寫時區的視為 UTC，與 QHDL 相同 / a time with its zone; without one it is UTC, as in QHDL. |
+| `chip_folder(root: 'str \| Path', instance_id: 'str') -> 'Path'` | function | ``root`` 下屬於這顆晶片的資料夾；編號含檔名不能用的字元時加上雜湊 / the folder of one chip under ``root``; an id with characters that file names cannot hold gets a hash added. |
 | `utc_text(when: '_dt.datetime') -> 'str'` | function | ISO 8601（UTC，含微秒以下捨去）/ ISO 8601 in UTC, whole seconds. |
 
 ## `qcsope.integration.twin`

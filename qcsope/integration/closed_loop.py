@@ -41,7 +41,7 @@ from qcsope.hardware.overlays import Overlay
 from qcsope.integration.dataset import MeasurementDataset, Recorder
 from qcsope.integration.drift import DriftTracker, Schedule
 from qcsope.integration.drivers.guard import guard_of
-from qcsope.integration.history import CalibrationHistory, HistoryEntry, utc_text
+from qcsope.integration.history import UNKNOWN_CHIP, CalibrationHistory, HistoryEntry, utc_text
 from qcsope.integration.twin import FitReport, TwinBuilder
 
 __all__ = ["ApprovalRequest", "ClosedLoopCalibrator", "ControlChange", "LoopReport"]
@@ -225,14 +225,16 @@ class ClosedLoopCalibrator:
         approver: 詢問人的函式；沒有時 :meth:`step` 回報 ``"awaiting_approval"``，由 :meth:`approve` 確認後再
             呼叫一次 / asks a person; without one :meth:`step` returns ``"awaiting_approval"``: call
             :meth:`approve`, then :meth:`step` again.
-        history: 版本紀錄；預設只留在記憶體 / the version history; in memory by default.
+        history: 這顆晶片的版本紀錄；預設只留在記憶體 / this chip's version history; in memory by default.
         shots: 每個基準電路的 shot 數 / shots per benchmark circuit.
         options, seed: 傳給校正流程 / passed to the calibration routines.
-        instance_id: 晶片編號，寫入資料集 / the chip's id, written into the datasets.
+        instance_id: 晶片編號，寫入資料集與紀錄；沒有給時沿用 ``history`` 的晶片 / the chip's id, written into the
+            datasets and the history; without one the chip of ``history`` is meant.
         builder: 分身擬合器 / the twin builder.
         clock: 目前時間 / the present time.
     Raises:
-        HardwareError: HW-E001，真實儀器沒有經由安全限制連線 / real instruments without safety limits.
+        HardwareError: HW-E001，真實儀器沒有經由安全限制連線；HW-E008，``history`` 屬於別的晶片 / real
+            instruments without safety limits; ``history`` belongs to another chip.
     """
 
     def __init__(
@@ -249,7 +251,7 @@ class ClosedLoopCalibrator:
         shots: int = 100_000,
         options: Mapping[str, Mapping[str, Any]] | None = None,
         seed: int = 0,
-        instance_id: str = "unknown",
+        instance_id: str = UNKNOWN_CHIP,
         builder: TwinBuilder | None = None,
         clock: Callable[[], _dt.datetime] = lambda: _dt.datetime.now(_dt.UTC),
     ) -> None:
@@ -279,13 +281,13 @@ class ClosedLoopCalibrator:
         self.shots = int(shots)
         self.options = dict(options or {})
         self.seed = int(seed)
-        self.instance_id = instance_id
         self.builder = builder or TwinBuilder()
         self.clock = clock
         self.tracker = DriftTracker(backend.device.calibration_validity_s, tvd_threshold)
         self._pending: ApprovalRequest | None = None
         self._granted: str | None = None
         self._candidate: _Candidate | None = None
+        self.instance_id = self.history.claim(instance_id, self.source)
         if not self.history.entries:  # 可回到開始前的狀態 / the state before the loop can be restored too
             self.history.commit(clock(), "initial", True, backend.calibration)
 

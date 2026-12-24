@@ -10,14 +10,16 @@ calibrated_at and routine, spec §6.3 rule 3); ``to_yaml`` writes a ``*.cal.yaml
 from __future__ import annotations
 
 import datetime as _dt
+import math
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any, Literal
 
 import yaml
 
 from qcsope.backends.drivers import DriverSet
+from qcsope.calibration.fitting import FitError
 from qcsope.calibration.routines import ROUTINES, Parameter, RoutineResult
 from qcsope.calibration.session import LabSession
 from qcsope.hardware import RealizedDevice
@@ -95,6 +97,18 @@ class CalibrationSet:
             out.update(r.entries)
         return out
 
+    def undetermined(self) -> dict[str, Parameter]:
+        """資料決定不了、所以沒有寫入的項目 / entries the data did not determine, so they are not written."""
+        done = self.entries()
+        return {k: p for r in self.results for k, p in r.undetermined.items() if k not in done}
+
+    def warnings(self) -> tuple[str, ...]:
+        """使用結果前要知道的事 / what to know before using the results."""
+        open_ = [undetermined_text(k, p) for k, p in self.undetermined().items()]
+        if not open_:
+            return ()
+        return (f"資料無法決定，沒有寫入 / not determined by the data, not written: {', '.join(open_)}",)
+
     def thermal(self) -> tuple[CrosstalkLink, ...]:
         merged = {(ln.heater, ln.target): ln for r in self.results for ln in r.thermal}
         return tuple(merged[k] for k in sorted(merged))
@@ -133,6 +147,61 @@ class CalibrationSet:
         return p
 
 
+#: 角度欄位 → 均勻分布在整個範圍時的標準差（範圍 / √12）；σ 達到它時，資料對這個角度一無所知
+#: angle fields → the standard deviation of an angle spread evenly over its whole range (range / √12); once σ
+#: reaches it, the data say nothing about the angle
+_FLAT_RAD = {
+    "offset": 2.0 * math.pi / math.sqrt(12.0),
+    "retardance": 2.0 * math.pi / math.sqrt(12.0),
+    "coupling_angle": 0.5 * math.pi / math.sqrt(12.0),
+}
+#: 必為正的欄位；σ 不小於值本身時，連大小的量級都沒有量到 / positive fields: with σ no smaller than the value,
+#: not even its magnitude has been measured
+_POSITIVE = frozenset({"power_per_pi", "v_pi", "system_efficiency"})
+#: 決定控制量的欄位；決定不了時整個流程不能用 / the fields that set the controls: without them the routine failed
+_ESSENTIAL = frozenset({"offset", "power_per_pi", "v_pi"})
+
+
+def _is_determined(path: str, p: Parameter) -> bool:
+    leaf = path.rsplit(".", 1)[-1]
+    limit = abs(p.value) if leaf in _POSITIVE else math.inf
+    if p.unit == "rad":
+        limit = _FLAT_RAD.get(leaf, math.inf)
+    return math.isfinite(p.value) and p.sigma < limit
+
+
+def _determined(result: RoutineResult) -> RoutineResult:
+    """擬合收斂不代表資料決定了參數（例如沒有任何點擊，或模型不知道有多少光到達元件）。決定不了的項目移到
+    ``undetermined``，不寫入校正。
+    A fit that converged has not always determined its parameters (no clicks at all, or a model that does not
+    know how much light reaches the component). Entries the data leave open move to ``undetermined`` and never
+    enter a calibration.
+
+    Raises:
+        FitError: CAL-E001，決定不了的是控制量所需的參數，或沒有任何參數可用 / the open parameter is one the
+            controls depend on, or nothing is left.
+    """
+    weak = {path: p for path, p in result.entries.items() if not _is_determined(path, p)}
+    if not weak:
+        return result
+    kept = {path: p for path, p in result.entries.items() if path not in weak}
+    if not kept or any(path.rsplit(".", 1)[-1] in _ESSENTIAL for path in weak):
+        names = [undetermined_text(path, p) for path, p in weak.items()]
+        raise FitError(
+            "CAL-E001",
+            f"{result.routine} {result.target}：資料無法決定 {'、'.join(names)}",
+            f"{result.routine} {result.target}: the data do not determine {', '.join(names)}",
+            hint_zh="確認光有到達探測器，再增加 shots 或掃描點",
+            hint_en="check that light reaches the detectors, then use more shots or scan points",
+        )
+    return replace(result, entries=kept, undetermined=weak)
+
+
+def undetermined_text(path: str, p: Parameter) -> str:
+    """例如 / for example ``det_a0.system_efficiency = 1 ± 94``。"""
+    return f"{path} = {p.value:.3g} ± {p.sigma:.2g} {p.unit or ''}".rstrip()
+
+
 def run_calibration(
     drivers: DriverSet,
     model: RealizedDevice,
@@ -155,6 +224,10 @@ def run_calibration(
             資料由此接入 / (routine, model) → session; by default a :class:`LabSession` on ``drivers``.
             Recording and recorded data plug in here.
         common: 傳給每個流程的關鍵字參數（例如 ``shots``）/ keyword arguments for every routine.
+    Raises:
+        FitError: CAL-E001，擬合失敗，或資料決定不了控制量所需的參數 / a fit failed, or the data do not
+            determine a parameter the controls depend on.
+        CalibrationError: CAL-E002。
     """
     from qcsope.calibration.routines import CalibrationError
 
@@ -175,7 +248,7 @@ def run_calibration(
         session = LabSession(drivers, current) if session_factory is None else session_factory(name, current)
         kw = {**common, **dict((options or {}).get(name, {}))}
         try:
-            res = ROUTINES[name](session, seed=seed, **kw)
+            res = [_determined(r) for r in ROUTINES[name](session, seed=seed, **kw)]
         except BaseException as exc:
             # 中斷時也把儀器還原；結果附在原本的錯誤上 / put the instruments back on failure too, and attach the
             # outcome to the original error

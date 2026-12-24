@@ -99,8 +99,8 @@
 | INT-12 | Medium | 針對特定裝置的綁定蓋不過通用的 `*` | fixed |
 | INT-13 | Medium | `data use` 存的選擇與所在資料夾有關，換資料夾就載不進裝置 | fixed |
 | INT-14 | Medium | 組裝檔裡的固定位置對某些物件默默無效 | fixed |
-| INT-15 | Medium | `twin fit` 接受無法決定參數的資料，還說模型適當 | open |
-| INT-16 | Medium | `loop run` 把不同晶片的校正歷史混在一起 | open |
+| INT-15 | Medium | `twin fit` 接受無法決定參數的資料，還說模型適當 | fixed |
+| INT-16 | Medium | `loop run` 把不同晶片的校正歷史混在一起 | fixed |
 | INT-17 | Medium | `parts --where` 用一般文字或未知規格時，默默找不到 | fixed |
 | INT-18 | Medium | `import_json` 遇到 BOM 或壞 JSON 噴原始錯誤 | fixed |
 | INT-19 | Medium | 「採用繪製值」不會採用 MZI 耦合器尺寸 | fixed |
@@ -169,8 +169,8 @@
 | INT-25 | Low | 自動放置的低溫恆溫器疊到使用者固定的壓縮機上 | fixed |
 | INT-26 | Low | Excel 空白列讓整個 CSV 被拒；重複列默默取最後值 | fixed |
 | INT-27 | Low | 資料包 `parts/` 裡的 CSV/JSON 被默默忽略 | fixed |
-| INT-28 | Low | 沒有時區的校正時間戳讓漂移排程當掉 | open |
-| INT-29 | Low | 歷史缺 overlay 檔時丟出錯誤的錯誤碼 | open |
+| INT-28 | Low | 沒有時區的校正時間戳讓漂移排程當掉 | fixed |
+| INT-29 | Low | 歷史缺 overlay 檔時丟出錯誤的錯誤碼 | fixed |
 | INT-30 | Low | 產生的資料包 README 第 6 步把 twin 寫到資料包外 | fixed |
 | INT-31 | Medium | 觸發失敗後時間標記器仍在記錄（由「未確認」證實）· the time tagger keeps recording after a failed trigger (confirmed from “Unconfirmed”) | fixed |
 | INT-32 | Low | 儀器錯誤佇列裡的舊錯誤被算到連線後的第一個寫入（由「未確認」證實）· old entries of an instrument error queue are blamed on the first write (confirmed from “Unconfirmed”) | fixed |
@@ -178,6 +178,9 @@
 | INT-34 | Medium | 閉環校正失敗時，基準電路設定的加熱器仍開著，與 `step()` 的說明不符（修復時發現）· a failed closed loop leaves the heaters set by its benchmarks on, contrary to the documentation of `step()` (found while fixing) | fixed |
 | INT-35 | Low | 綁定的零件紀錄缺少操作點（由「未確認」證實）· the part record of a binding omits the operating point (confirmed from “Unconfirmed”) | fixed |
 | INT-36 | Low | `parts --where` 的條件用別的單位寫時，因捨入而找不到數值相同的零件（查證「未確認」的容差時發現）· a `parts --where` limit equal to the part's value misses it when written in another unit, by rounding (found while checking the tolerance under “Unconfirmed”) | fixed |
+| INT-37 | Low | 手動改過的 overlay 照樣載入，與紀錄的參數不符也不說（由「未確認」證實）· a history overlay edited by hand is loaded although it disagrees with the recorded parameters (confirmed from “Unconfirmed”) | fixed |
+| INT-38 | Low | 寫入中斷的最後一行讓整份校正紀錄無法讀取（由「未確認」證實）· one interrupted append makes the whole calibration history unreadable (confirmed from “Unconfirmed”) | fixed |
+| INT-39 | Low | 儀器讀回值與要求值不同時（例如要求 10 mW、讀回 2 mW）只記錄、不提醒（由「未確認」證實）· a read-back that differs from the requested value (10 mW asked, 2 mW reported) is recorded but not reported (confirmed from “Unconfirmed”) | needs decision: 允差隨儀器而異，需決定寫在哪個檔（lab.yaml 或 safety.yaml）、預設值，以及超出時是警告或錯誤 · the tolerance depends on the instrument; decide where it is stated (lab.yaml or safety.yaml), its default, and whether exceeding it warns or fails |
 | UI-14 | Low | 不合法請求或壞檔讓 API 回 HTTP 500 | open |
 | UI-15 | Low | 沒有外形的裝置，Machine 頁按鈕無效且不說明原因 | open |
 | UI-16 | Low | README 硬體段落照順序執行會失敗 | open |

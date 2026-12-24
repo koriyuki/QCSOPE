@@ -52,11 +52,14 @@ qcsope twin fit --device chip.qhdl.yaml --data data/run1 --out datapacks/my_lab/
 
 **[中]** 在 `datapack.yaml` 的裝置下填 `twin: twins/chip_0042`，之後所有模擬都用量測值。等級由資料來源決定：真實硬體
 為 V3，MockLab 為 V3-mock，其他模擬為 V2。報告出現「模型可能缺少物理效應」時結束碼為 1：分身對那些掃描的預測
-不可信，應該補上模型，而不是調整參數。
+不可信，應該補上模型，而不是調整參數。資料決定不了的參數（例如不確定度比值本身還大）不會寫入，並列在報告的警告；連相位、
+P_π 或 V_π 都決定不了時（例如沒有任何點擊）是 CAL-E001，不產生分身。即時校正也依相同規則。
 **[EN]** Set `twin: twins/chip_0042` under the device in `datapack.yaml`; every simulation then uses the measured
 values. The level follows the data's origin: V3 for hardware, V3-mock for MockLab, V2 for other simulations. When
 the report says that the model may be missing physics (exit code 1), do not trust the twin for those scans; extend
-the model instead of tuning parameters.
+the model instead of tuning parameters. A parameter the data do not determine (its uncertainty exceeds its value,
+for example) is not written and is listed among the warnings of the report; when not even the phase, P_π or V_π is
+determined (no clicks at all, for example), the result is CAL-E001 and no twin. Live calibration follows the same rule.
 
 ## 5. 閉環校正 · Closed-loop calibration
 
@@ -65,6 +68,12 @@ qcsope loop run --device chip.qhdl.yaml --instance chip_0042    # 量測 → 擬
 qcsope loop status --device chip.qhdl.yaml                      # 版本與下一次校正的時間
 qcsope loop rollback --device chip.qhdl.yaml --version 3        # 回到第 3 版的校正
 ```
+
+**[中]** 每顆晶片有自己的紀錄，預設在 `runs/loops/<裝置>/<晶片>`；同一種裝置有多顆晶片時，`status` 與 `rollback` 也要給
+`--instance`。紀錄屬於別的晶片或別種實驗室（模擬、真實）時拒絕接續（HW-E008）。已寫出的版本請勿手動修改。
+**[EN]** Every chip has its own history, by default in `runs/loops/<device>/<chip>`; with several chips of one device,
+give `--instance` to `status` and `rollback` as well. A history that belongs to another chip or another kind of lab
+(simulated, real) is not continued (HW-E008). Do not edit a version once it is written.
 
 **[中]** 每次循環問兩次：掃描前列出會動到的控制量與範圍，寫入前列出每個新控制量的舊值與新值。只有輸入 `yes` 才會
 繼續；沒有確認時不寫入任何控制量，驅動層也會擋下確認範圍以外的寫入（HW-E009）。`--auto` 不詢問，但只能用在模擬的

@@ -101,6 +101,8 @@ class RoutineResult:
         chi2_red: χ²/ν；shots: 使用的 shot 數 / shots used.
         dof: χ² 的自由度 ν（0 = 無擬合）/ the χ² degrees of freedom (0 = no fit).
         data: 原始掃描資料（作圖用）/ raw scan data (for plots).
+        undetermined: 資料決定不了、因此不寫入 overlay 的項目 / entries the data do not determine, which
+            therefore stay out of the overlay.
     """
 
     routine: str
@@ -112,6 +114,7 @@ class RoutineResult:
     shots: int = 0
     data: RoutineData = field(default_factory=dict)
     dof: int = 0
+    undetermined: Mapping[str, Parameter] = field(default_factory=dict)
 
 
 Routine = Callable[..., list[RoutineResult]]
@@ -673,6 +676,15 @@ def thermal_crosstalk(
         win = session.pir([path.source], dets, {}).windows()
         a0, a1 = _dark_probability(session, win, dets[0]), _dark_probability(session, win, dets[1])
         fit = _fringe_fit(path, pb_all, cells, n, g, a0, a1, ppi_b, extra=pa_all)
+        if fit.sigma("crosstalk") * float(np.max(pa_all)) >= math.pi / math.sqrt(3.0):
+            # 掃描範圍內的相位移完全未知 / the phase shift within the scan is entirely unknown
+            raise CalibrationError(
+                "CAL-E001",
+                f"{name}：資料無法決定熱串擾（± {fit.sigma('crosstalk'):.2g} rad/W）",
+                f"{name}: the data do not determine the thermal crosstalk (± {fit.sigma('crosstalk'):.2g} rad/W)",
+                "確認光有到達探測器，再增加 shots 或掃描點",
+                "check that light reaches the detectors, then use more shots or scan points",
+            )
         dphi_dt = _heater_dphi_dt(session.model, tgt_mzi, lam)
         r_th, r_sig = fit["crosstalk"] / dphi_dt, fit.sigma("crosstalk") / abs(dphi_dt)
         out.append(

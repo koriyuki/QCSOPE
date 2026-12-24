@@ -185,7 +185,8 @@ class TwinBuilder:
                 values the model already knows (Gaussian priors), neglecting correlations between parameters.
         Raises:
             HardwareError: HW-E008，資料與裝置不符 / the data do not fit the device.
-            FitError: CAL-E001，擬合失敗 / a fit failed.
+            FitError: CAL-E001，擬合失敗，或資料決定不了控制量所需的參數 / a fit failed, or the data do not
+                determine a parameter the controls depend on.
         """
         if method not in ("least_squares", "bayesian"):
             raise ValueError(f"unknown method {method!r}")
@@ -205,6 +206,7 @@ class TwinBuilder:
             return ReplaySession(data, offline, routine, current, used)
 
         cal = run_calibration(offline, model, routines, session_factory=session)
+        warnings.extend(cal.warnings())
         params = self._combine(model, cal, method)
         calibration = self._calibration(model, cal, params, data)
         # 控制模型的 id 帶有 ":known"，這裡不比對實體 / the control model's id ends in ":known", so the

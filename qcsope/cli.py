@@ -392,6 +392,8 @@ def _cmd_calibrate(args: argparse.Namespace) -> int:
     )
     overlay = cal.to_yaml(model, path / "calibration.qhdl-cal.yaml")
     print(f"✓ {path}: {len(cal.results)} routine(s), {len(cal.entries())} parameter(s) → {overlay.name}")
+    for w in cal.warnings():
+        print(f"  ⚠ {w}")
     if cal.skipped:
         print(f"  略過（裝置沒有對應元件）/ skipped (not applicable): {', '.join(cal.skipped)}")
     return 0

@@ -331,6 +331,8 @@ def calibrate_with_lab(args: argparse.Namespace, dev: Device, root: Path, rid: s
     print(f"✓ {path}: {n} routine(s), {len(cal.entries())} parameter(s), {lab.source}, {after.twin_level}")
     if lab.missing:
         print(f"  沒有接儀器的通道 / channels without an instrument: {', '.join(lab.missing)}")
+    for w in cal.warnings():
+        print(f"  ⚠ {w}")
     if cal.skipped:
         print(f"  略過（裝置沒有對應元件）/ skipped (not applicable): {', '.join(cal.skipped)}")
     return 0
@@ -419,17 +421,51 @@ def _ask(request: ApprovalRequest) -> bool:
         return False
 
 
+def _history_folder(args: argparse.Namespace, device_id: str) -> Path:
+    """校正紀錄的資料夾：每顆晶片一個 / the history folder: one per chip.
+
+    Raises:
+        ValueError: 有多顆晶片的紀錄而沒有指定 ``--instance`` / several chips and no ``--instance``.
+    """
+    from qcsope.integration.history import HISTORY_FILE, UNKNOWN_CHIP, CalibrationHistory, chip_folder
+
+    if args.history:
+        return Path(args.history)
+    root = Path("runs") / "loops" / device_id
+    chip = args.instance or UNKNOWN_CHIP
+    own = chip_folder(root, chip)
+    # 較早的版本把紀錄直接放在裝置的資料夾 / earlier versions kept the history in the device's folder itself
+    old = {c for c, _ in CalibrationHistory(root).chips} if (root / HISTORY_FILE).is_file() else None
+    if args.instance or args.action == "run":
+        if old is None or own.exists():
+            return own
+        if old <= {chip}:
+            return root
+        print(f"⚠ {root} 的紀錄屬於 / the history there belongs to {', '.join(sorted(old))}", file=sys.stderr)
+        return own
+    known = [p.parent for p in sorted(root.glob(f"*/{HISTORY_FILE}"))]
+    known += [root] if old is not None else []
+    if len(known) > 1:
+        names = ", ".join(sorted({c for p in known for c, _ in CalibrationHistory(p).chips}))
+        raise ValueError(
+            f"有多顆晶片的紀錄，請指定 --instance / several chips have a history; give --instance: {names}"
+        )
+    return known[0] if known else own
+
+
 def _cmd_loop(args: argparse.Namespace) -> int:
     from qcsope.backends.real import RealBackend
     from qcsope.frontend import QuantumCircuit
     from qcsope.integration.closed_loop import ClosedLoopCalibrator
     from qcsope.integration.drift import DriftTracker
     from qcsope.integration.drivers import open_lab
-    from qcsope.integration.history import CalibrationHistory
+    from qcsope.integration.history import UNKNOWN_CHIP, CalibrationHistory
 
     dev = _load(args)
-    folder = Path(args.history or Path("runs") / "loops" / dev.id)
+    folder = _history_folder(args, dev.id)
     history = CalibrationHistory(folder)
+    for w in history.warnings:
+        print(f"⚠ {w}", file=sys.stderr)
     now = _dt.datetime.now(_dt.UTC)
     if args.action == "rollback":
         if args.version is None:
@@ -440,6 +476,8 @@ def _cmd_loop(args: argparse.Namespace) -> int:
         return 0
     if args.action == "status":
         active = history.active
+        for chip, source in sorted(history.chips):
+            print(f"晶片 / chip: {chip} ({source})  {folder}")
         for e in history.entries:
             mark = "*" if active is not None and e.version == active.version else " "
             print(f"{mark} {e.version:>4}  {e.at}  {e.status:<9} {len(e.parameters)} 個參數 / parameters")
@@ -473,7 +511,7 @@ def _cmd_loop(args: argparse.Namespace) -> int:
             approver=_ask,
             history=history,
             shots=args.shots,
-            instance_id=args.instance,
+            instance_id=args.instance or UNKNOWN_CHIP,
         )
         reports = loop.run(lambda r: r.accepted, args.max_loops)
     for r in reports:
@@ -533,13 +571,19 @@ def add_parsers(sub: argparse._SubParsersAction[argparse.ArgumentParser]) -> Non
     p = sub.add_parser("loop", help="閉環校正 / closed-loop calibration")
     p.add_argument("action", choices=("run", "status", "rollback"))
     _device_opt(p)
-    p.add_argument("--history", default="", help="版本紀錄（預設 runs/loops/<裝置>）/ version history folder")
+    p.add_argument(
+        "--history",
+        default="",
+        help="版本紀錄的資料夾（預設 runs/loops/<裝置>/<晶片>）/ version history folder (default: one per chip)",
+    )
     p.add_argument("--version", type=int, default=None, help="rollback 的版本 / version to return to")
     p.add_argument("--routines", default="all", help="all 或逗號分隔 / all or comma-separated")
     p.add_argument("--tvd", type=float, default=0.01, help="接受門檻 / acceptance threshold")
     p.add_argument("--shots", type=int, default=100_000, help="每個基準電路的 shot 數 / shots per benchmark")
     p.add_argument("--max-loops", type=int, default=5)
-    p.add_argument("--instance", default="unknown", help="晶片編號 / chip id")
+    p.add_argument(
+        "--instance", default="", help="晶片編號；每顆晶片有自己的紀錄 / chip id; each has its own history"
+    )
     p.add_argument(
         "--auto", action="store_true", help="不詢問；只限模擬的實驗室 / do not ask; simulated labs only"
     )

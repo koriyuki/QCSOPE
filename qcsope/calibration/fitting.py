@@ -134,6 +134,34 @@ def _finish(
     return CountFit(tuple(names), x, cov * scale, float(chi2), int(dof))
 
 
+def _start(
+    x0: Sequence[float] | NDArray[np.float64], bounds: tuple[Sequence[float], Sequence[float]] | None
+) -> tuple[NDArray[np.float64], tuple[NDArray[np.float64], NDArray[np.float64]]]:
+    """初值夾進界內：由計數得到的粗估可能落在外面 / the start value clamped into the bounds: a coarse guess made
+    from the counts can lie outside."""
+    x = np.asarray(x0, dtype=float)
+    lo, hi = bounds if bounds is not None else ([-np.inf] * x.size, [np.inf] * x.size)
+    low, high = np.asarray(lo, dtype=float), np.asarray(hi, dtype=float)
+    return np.clip(x, low, high), (low, high)
+
+
+def _require_events(names: Sequence[str], events: float) -> None:
+    """n 個事件最多決定 n 個參數 / n events determine n parameters at most.
+
+    Raises:
+        FitError: CAL-E001。
+    """
+    if events < len(names):
+        raise FitError(
+            "CAL-E001",
+            f"只有 {events:.0f} 個點擊或符合計數，無法決定 {len(names)} 個參數（{', '.join(names)}）",
+            f"only {events:.0f} clicks or coincidences: they cannot determine {len(names)} parameters "
+            f"({', '.join(names)})",
+            hint_zh="確認光源已開啟、光有到達探測器，或增加 shots",
+            hint_en="check that the source is on and that light reaches the detectors, or use more shots",
+        )
+
+
 def fit_counts(
     names: Sequence[str],
     prob: Model,
@@ -149,17 +177,19 @@ def fit_counts(
         k, n: 事件數與 shot 數 / events and shots.
 
     Raises:
-        FitError: CAL-E001，最佳化失敗 / optimisation failed.
+        FitError: CAL-E001，事件數少於參數數、最佳化失敗，或參數不可辨識 / fewer events than parameters, the
+            optimisation failed, or the parameters are unidentifiable.
     """
     k = np.asarray(k, dtype=float)
     n = np.asarray(n, dtype=float)
+    _require_events(names, float(k.sum()))
 
     def resid(theta: NDArray[np.float64]) -> NDArray[np.float64]:
         p = np.clip(prob(theta), _P_FLOOR, 1.0 - _P_FLOOR)
         return np.asarray((k - n * p) / np.sqrt(n * p * (1.0 - p)))
 
-    lo, hi = bounds if bounds is not None else ([-np.inf] * len(x0), [np.inf] * len(x0))
-    sol = least_squares(resid, np.asarray(x0, dtype=float), bounds=(lo, hi), x_scale="jac", method="trf")
+    x0, box = _start(x0, bounds)
+    sol = least_squares(resid, x0, bounds=box, x_scale="jac", method="trf")
     if not sol.success:
         raise FitError("CAL-E001", f"擬合失敗：{sol.message}", f"fit failed: {sol.message}")
     x = np.asarray(sol.x, dtype=float)
@@ -221,16 +251,20 @@ def multinomial_fit(
     cell's expected count divided by ``n_total``.
 
     Raises:
-        FitError: CAL-E001。
+        FitError: CAL-E001，事件數少於參數數、最佳化失敗，或參數不可辨識 / fewer events than parameters, the
+            optimisation failed, or the parameters are unidentifiable.
     """
     k = np.asarray(k, dtype=float)
+    # 計數最多的一格是「沒有點擊」/ the fullest cell is the "no click" one
+    per_cell = np.sum(k.reshape(groups, -1), axis=0)
+    _require_events(names, float(np.sum(per_cell) - np.max(per_cell)))
 
     def resid(theta: NDArray[np.float64]) -> NDArray[np.float64]:
         p = np.clip(cells(theta), _P_FLOOR, 1.0)
         return np.asarray((k - n_total * p) / np.sqrt(n_total * p))
 
-    lo, hi = bounds if bounds is not None else ([-np.inf] * len(x0), [np.inf] * len(x0))
-    sol = least_squares(resid, np.asarray(x0, dtype=float), bounds=(lo, hi), x_scale="jac", method="trf")
+    x0, box = _start(x0, bounds)
+    sol = least_squares(resid, x0, bounds=box, x_scale="jac", method="trf")
     if not sol.success:
         raise FitError("CAL-E001", f"擬合失敗：{sol.message}", f"fit failed: {sol.message}")
     x = np.asarray(sol.x, dtype=float)
