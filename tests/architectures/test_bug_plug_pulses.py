@@ -53,9 +53,12 @@ def test_bug_plug_01_ms_calibration_is_independent_of_round_off(monkeypatch: pyt
         sides.add(next(p["path"] for p in prog.plan["paths"] if p["kind"] == "cz"))
         gates.append(next(i for i in prog.physical_ir.doc["instructions"] if i["op"] == "ms_gate"))
     assert len(sides) == 1
+    # 最小值附近不保真度是二次的，所以 δ、τ 的位置受捨入影響約 1e-9（隨平台而異），1e-7 的偏移只改變不保真度約
+    # 1e-14 / the infidelity is quadratic at its minimum, so round-off moves δ and τ by about 1e-9 (depending
+    # on the platform); a shift of 1e-7 changes the infidelity by only about 1e-14
     for g in gates[1:]:
-        assert math.isclose(g["detuning_hz"], gates[0]["detuning_hz"], rel_tol=1e-9)
-        assert math.isclose(g["duration_s"], gates[0]["duration_s"], rel_tol=1e-9)
+        assert math.isclose(g["detuning_hz"], gates[0]["detuning_hz"], rel_tol=1e-7)
+        assert math.isclose(g["duration_s"], gates[0]["duration_s"], rel_tol=1e-7)
 
 
 def test_bug_plug_01_the_two_ms_sides_are_mirror_images(monkeypatch: pytest.MonkeyPatch) -> None:
