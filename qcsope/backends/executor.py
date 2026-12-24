@@ -202,7 +202,7 @@ def batch_physics(
     else:
         mode = "spectral" if opts.spectral_bins > 0 else "monochromatic"
         bins = opts.spectral_bins
-    grid = _spectral_grid(emissions, lam, bins)
+    grid = _spectral_grid(emissions, lam, bins, widen=opts.spectral_bins is None)
     weights: NDArray[np.float64] | None = None
     if bins < 0:
         net, grid, weights = _adaptive_network(nb, starts, emissions, lam, mode == "delay")
@@ -294,7 +294,8 @@ def _source_spectrum(
         amp = 1.0 / (gam + 1j * (nu - c))  # 指數衰減波包的頻譜 / spectrum of an exponential wavepacket
     elif "bandwidth_hz" in em.internal:
         sig = float(em.internal["bandwidth_hz"]) / (2.0 * math.sqrt(2.0 * math.log(2.0)))
-        amp = np.exp(-0.25 * ((nu - nu0) / sig) ** 2).astype(np.complex128)
+        c = nu0 + float(em.internal.get("frequency_offset_hz", 0.0))  # 如溫度造成的失諧 / e.g. temperature
+        amp = np.exp(-0.25 * ((nu - c) / sig) ** 2).astype(np.complex128)
     else:
         raise BackendError(
             "BACK-E003",
@@ -371,12 +372,18 @@ def _adaptive_network(
     return replace(centre, spectral=s), nu, w
 
 
-def _spectral_grid(emissions: Sequence[SourceEmission], lam: float, bins: int) -> NDArray[np.float64] | None:
+def _spectral_grid(
+    emissions: Sequence[SourceEmission], lam: float, bins: int, *, widen: bool = False
+) -> NDArray[np.float64] | None:
     """涵蓋所有光源頻譜的共同頻率格點（高斯 ±4σ、Lorentzian ±16 FWHM）/ a common frequency grid
-    covering every source spectrum (Gaussian ±4σ, Lorentzian ±16 FWHM)."""
+    covering every source spectrum (Gaussian ±4σ, Lorentzian ±16 FWHM).
+
+    ``widen``：互相失諧的高斯光源使範圍變大時增加點數，維持最窄頻譜的取樣間距（自動模式）/ add points
+    when mutually detuned Gaussian sources widen the range, keeping the sampling of the narrowest
+    spectrum (automatic mode)."""
     if bins <= 0:
         return None
-    lo, hi = math.inf, -math.inf
+    lo, hi, finest = math.inf, -math.inf, math.inf
     for em in emissions:
         c = C_LIGHT / em.wavelength_m
         if "linewidth_hz" in em.internal:
@@ -385,11 +392,16 @@ def _spectral_grid(emissions: Sequence[SourceEmission], lam: float, bins: int) -
             )
             half = 16.0 * float(em.internal["linewidth_hz"])  # Lorentzian 的翼 / Lorentzian wings
         elif "bandwidth_hz" in em.internal:
+            c += float(em.internal.get("frequency_offset_hz", 0.0))
             half = 4.0 * float(em.internal["bandwidth_hz"]) / (2.0 * math.sqrt(2.0 * math.log(2.0)))
+            finest = min(finest, half)
         else:
             _source_spectrum(em, np.array([C_LIGHT / lam]))  # 報錯 / raises BACK-E003
             continue
         lo, hi = min(lo, c - half), max(hi, c + half)
+    if widen and bins > 1 and math.isfinite(finest):
+        need = math.ceil((bins - 1) * (hi - lo) / (2.0 * finest) * (1.0 - 1e-9)) + 1
+        bins = max(bins, min(need, _SPECTRAL_MAX_POINTS))
     grid: NDArray[np.float64] = np.linspace(lo, hi, int(bins)) if bins > 1 else np.array([0.5 * (lo + hi)])
     return grid
 
@@ -495,7 +507,8 @@ def auto_spectral_mode(
         if "linewidth_hz" in em.internal:
             half.append(float(em.internal["linewidth_hz"]))
         elif "bandwidth_hz" in em.internal:
-            half.append(2.0 * float(em.internal["bandwidth_hz"]) / (2.0 * math.sqrt(2.0 * math.log(2.0))))
+            sigma = float(em.internal["bandwidth_hz"]) / (2.0 * math.sqrt(2.0 * math.log(2.0)))
+            half.append(2.0 * sigma + abs(float(em.internal.get("frequency_offset_hz", 0.0))))
         else:
             return "monochromatic"
     centre = nb.network(starts)

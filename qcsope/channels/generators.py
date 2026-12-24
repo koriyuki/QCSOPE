@@ -23,6 +23,7 @@ instruments call the function registered here. External packages add generators 
 from __future__ import annotations
 
 import itertools
+import math
 from collections.abc import Callable, Mapping
 from typing import Any
 
@@ -38,6 +39,7 @@ from qcsope.physics.environment import NOMINAL_ENVIRONMENT, EnvironmentSample
 from qcsope.physics.sources.spin_cluster import SpinClusterParams, spin_cluster_state
 from qcsope.provenance.trace import ApproximationStep
 from qcsope.provenance.version import qcsope_version
+from qcsope.units import parse_quantity
 
 __all__ = ["GENERATOR_PLUGINS", "linear_cluster_target", "register_generator", "resource_state"]
 
@@ -106,9 +108,33 @@ def _pauli_frame(rho: ComplexArray, target: ComplexArray, n: int) -> tuple[Compl
     return best, best_f
 
 
-def _cfg(config: Mapping[str, Any], key: str, default: float) -> float:
-    v = config.get(key, default)
-    return float(v["value"]) if isinstance(v, Mapping) else float(v)
+#: ``qd_spin_cluster`` 的數值設定：預設值（SI）與維度 / numeric settings: SI default and dimension
+_SPIN_CLUSTER_NUMBERS: Mapping[str, tuple[float, str]] = {
+    "larmor_period_s": (1e-9, "time"),
+    "t2_star_s": (20e-9, "time"),
+    "rotation_angle_std": (0.02, "angle"),
+    "branching_error": (0.01, "dimensionless"),
+}
+
+
+def _spin_cluster_config(config: Mapping[str, Any]) -> dict[str, float]:
+    """檢查並換算設定：``{value, unit}`` 依單位轉 SI，純數字視為 SI；未知 key 拒絕 / validate and convert:
+    ``{value, unit}`` by its unit, a bare number is SI, unknown keys are rejected."""
+    known = ("source", "n_photons", *_SPIN_CLUSTER_NUMBERS)
+    unknown = sorted(str(k) for k in config if k not in known)
+    if unknown:
+        raise ValueError(
+            f"qd_spin_cluster 沒有設定 {', '.join(unknown)}；可用 {', '.join(known)} / "
+            f"qd_spin_cluster has no setting {', '.join(unknown)}; known settings: {', '.join(known)}"
+        )
+    out: dict[str, float] = {}
+    for key, (default, dim) in _SPIN_CLUSTER_NUMBERS.items():
+        v = config.get(key, default)
+        x = parse_quantity(v, dim) if isinstance(v, Mapping) else float(v)
+        if not (0.0 <= x <= (1.0 if key == "branching_error" else math.inf)) or (x == 0.0 and dim == "time"):
+            raise ValueError(f"qd_spin_cluster {key}={v!r} 超出物理範圍 / is outside its physical range")
+        out[key] = x
+    return out
 
 
 @register_generator("qd_spin_cluster")
@@ -117,10 +143,12 @@ def qd_spin_cluster(
 ) -> PreparationInstrument:
     """Lindner–Rudolph 線性 cluster 產生器 / Lindner–Rudolph linear-cluster generator.
 
-    config（SI）/ config keys: ``source``（量子點元件 / QD component, default ``qd_gen``）、``n_photons``
+    config（純數字為 SI，或 ``{value, unit}``；未知 key 報 ValueError）/ config keys (bare numbers in SI, or
+    ``{value, unit}``; unknown keys raise ValueError): ``source``（量子點元件 / QD component, default ``qd_gen``）、``n_photons``
     （3）、``larmor_period_s``（1e-9）、``t2_star_s``（20e-9 [verify]）、``rotation_angle_std``（0.02 rad
     [verify]）、``branching_error``（0.01 [verify]）。
     """
+    num = _spin_cluster_config(config)
     src = str(config.get("source", "qd_gen"))
     n = int(config.get("n_photons", 3))
     nb = NetworkBuilder(rd, rd.device.runtime_state(), env, 925e-9)
@@ -131,10 +159,10 @@ def qd_spin_cluster(
     eta = sum(p for occ, p in em.distribution.items() if sum(occ) >= 1)
     params = SpinClusterParams(
         n,
-        _cfg(config, "larmor_period_s", 1e-9),
-        _cfg(config, "t2_star_s", 20e-9),
-        _cfg(config, "rotation_angle_std", 0.02),
-        _cfg(config, "branching_error", 0.01),
+        num["larmor_period_s"],
+        num["t2_star_s"],
+        num["rotation_angle_std"],
+        num["branching_error"],
         eta,
         "L0" if fid == "L0" else "L1",
     )
@@ -149,7 +177,7 @@ def qd_spin_cluster(
     prov = Provenance(
         rd.hash(),
         (src,),
-        {k: float(v) for k, v in config.items() if isinstance(v, int | float)},
+        {k: num.get(k, float(n)) for k in config if k != "source"},
         {src: fid},
         {"qd_spin_cluster": "1"},
         qcsope_version(),

@@ -50,6 +50,9 @@ DEFAULT_CHAIN_S: Mapping[str, float] = {
     "eo": 1e-9,
 }
 
+#: 計入 EO 級的零件類型 → 其切換時間參數 / part types of the EO stage → their switching-time parameter
+_EO_TIME: Mapping[str, str] = {"eo_phase_modulator": "rise_time", "eo_switch": "switching_time"}
+
 
 @dataclass(frozen=True, slots=True)
 class LatencyModel:
@@ -318,16 +321,23 @@ def device_feedforward(rd: RealizedDevice, route: str | None = None) -> FeedForw
             src["dac"] = ctrl if dac_given else "spec_default"
             dec_fixed = ct.latency_s
             src["decoder"] = ctrl
-    eo, src["eo"] = DEFAULT_CHAIN_S["eo"], "spec_default"
+    # EO 級等最慢的零件切換完；L0 零件瞬時，未給時間的零件取預設 / the EO stage waits for its slowest
+    # part; an L0 part is instantaneous, a part that gives no time counts with the default
+    eo, src["eo"] = -1.0, "spec_default"
     for cid, comp in sorted(rd.device.components.items()):
-        if comp.type in ("eo_phase_modulator", "eo_switch"):
-            p = _params(rd, cid)
-            if comp.fidelity == "L0":
-                eo, src["eo"] = 0.0, cid  # 理想 EO 瞬時切換 / ideal EO switches instantly
-                break
-            if "rise_time" in p:
-                eo, src["eo"] = float(p["rise_time"].value_si), cid
-                break
+        if comp.type not in _EO_TIME:
+            continue
+        given = _params(rd, cid).get(_EO_TIME[comp.type])
+        if comp.fidelity == "L0":
+            t, origin = 0.0, cid
+        elif given is not None:
+            t, origin = float(given.value_si), cid
+        else:
+            t, origin = DEFAULT_CHAIN_S["eo"], "spec_default"
+        if t > eo:
+            eo, src["eo"] = t, origin
+    if eo < 0.0:  # 裝置沒有 EO 零件 / no EO part on the device
+        eo = DEFAULT_CHAIN_S["eo"]
     return FeedForwardTiming(
         readout, tagger_s, ctrl_s, dac_s, eo, dec_fixed, dec_clk, algo, cycles, name, src
     )

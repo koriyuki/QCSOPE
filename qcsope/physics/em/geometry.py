@@ -36,6 +36,7 @@ __all__ = [
     "dispersion_numeric",
     "eim_neff",
     "fd_neff",
+    "fd_padding",
     "group_index_numeric",
 ]
 
@@ -88,12 +89,29 @@ def _fill_fraction(edges: NDArray[np.float64], lo: float, hi: float) -> NDArray[
     return out
 
 
+def _core_grid(size: float, h: float, pad: float) -> tuple[NDArray[np.float64], float]:
+    """以核心為中心、格子邊界落在核心邊界上的 1D 網格 / 1D grid centred on the core with cell edges on the
+    core edges."""
+    n_core = max(2, round(size / h))
+    n_pad = max(3, math.ceil(pad * n_core / size))
+    half = size * (0.5 + n_pad / n_core)
+    return cell_grid(-half, half, n_core + 2 * n_pad)
+
+
+def fd_padding(wavelength_m: float) -> float:
+    """L3 有限差分網格在核心外的預設留白（m）。對 λ 差分時，所有點應共用中心波長的值。
+    Default FD padding outside the core (m). When differentiating in λ, use the centre wavelength's value
+    for every stencil point."""
+    return 1.5 * wavelength_m
+
+
 @lru_cache(maxsize=256)
 def _fd(width: float, height: float, n_core: float, n_clad: float, lam: float, h: float, pad: float) -> float:
-    nx = max(8, round((width + 2 * pad) / h))
-    ny = max(8, round((height + 2 * pad) / h))
-    x, hx = cell_grid(-(width / 2 + pad), width / 2 + pad, nx)
-    y, hy = cell_grid(-(height / 2 + pad), height / 2 + pad, ny)
+    # 格子對齊核心邊界，尺寸只由幾何決定：改變 λ（因而改變 padding）只在場幾乎為零的外側增減格子，
+    # n_eff(λ) 才能平滑地微分 / cells align with the core edges and their size depends on the geometry
+    # only: a change of λ (hence of the padding) merely adds cells far out, so n_eff(λ) stays smooth
+    x, hx = _core_grid(width, h, pad)
+    y, hy = _core_grid(height, h, pad)
     fx = _fill_fraction(np.concatenate([x - hx / 2, [x[-1] + hx / 2]]), -width / 2, width / 2)
     fy = _fill_fraction(np.concatenate([y - hy / 2, [y[-1] + hy / 2]]), -height / 2, height / 2)
     frac = np.outer(fy, fx)
@@ -111,7 +129,7 @@ def fd_neff(
 ) -> float:
     """L3：2D 有限差分 quasi-TE 基模 n_eff / 2D finite-difference quasi-TE fundamental n_eff."""
     n_core, n_clad = geom.indices(wavelength_m, temperature_k)
-    pad = padding_m if padding_m is not None else 1.5 * wavelength_m
+    pad = padding_m if padding_m is not None else fd_padding(wavelength_m)
     return _fd(
         _r(geom.width), _r(geom.height), _r(n_core), _r(n_clad), _r(wavelength_m), _r(resolution_m), _r(pad)
     )
@@ -159,11 +177,11 @@ def _supermodes_fd(
     width: float, height: float, gap: float, n_core: float, n_clad: float, lam: float, h: float, pad: float
 ) -> tuple[float, float]:
     # 半域 x ∈ [0, gap/2 + width + pad]：核心佔 [gap/2, gap/2 + width] / half domain, core at x ∈ [g/2, g/2+w]
-    x_max = gap / 2 + width + pad
-    nx = max(16, round(x_max / h))
-    ny = max(8, round((height + 2 * pad) / h))
-    x, hx = cell_grid(0.0, x_max, nx)
-    y, hy = cell_grid(-(height / 2 + pad), height / 2 + pad, ny)
+    # 格子大小不隨 λ 改變（同 _fd）/ the cell size does not depend on λ (as in _fd)
+    cell = width / max(2, round(width / h))
+    nx = max(16, math.ceil((gap / 2 + width + pad) / cell))
+    x, hx = cell_grid(0.0, nx * cell, nx)
+    y, hy = _core_grid(height, h, pad)
     fx = _fill_fraction(np.concatenate([x - hx / 2, [x[-1] + hx / 2]]), gap / 2, gap / 2 + width)
     fy = _fill_fraction(np.concatenate([y - hy / 2, [y[-1] + hy / 2]]), -height / 2, height / 2)
     n_grid = np.sqrt(n_clad**2 + (n_core**2 - n_clad**2) * np.outer(fy, fx))
@@ -199,7 +217,7 @@ def coupler_supermodes_fd(
             "PHYS-E004", f"耦合器 gap 必須為正（{gap_m}）", f"coupler gap must be positive ({gap_m})"
         )
     n_core, n_clad = geom.indices(wavelength_m, temperature_k)
-    pad = padding_m if padding_m is not None else 1.5 * wavelength_m
+    pad = padding_m if padding_m is not None else fd_padding(wavelength_m)
     return _supermodes_fd(
         _r(geom.width),
         _r(geom.height),

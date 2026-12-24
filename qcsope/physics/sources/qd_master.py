@@ -166,8 +166,11 @@ def solve_pulsed_two_level(
         f2_prev[: j + 1] = f2
     i1 = float(np.dot(w, a1))
     i2 = float(np.dot(w, a2))
-    g2 = 2.0 * gamma * gamma * i2 / (n_emit * n_emit)
-    m = 2.0 * gamma * gamma * i1 / (n_emit * n_emit)
+    n2 = n_emit * n_emit
+    # 沒有激發（面積 0）：沒有光子，g2 = 0、M = 1，與 L1 相同 / nothing excited (zero area): no photon, so
+    # g2 = 0 and M = 1 as at L1
+    g2 = 2.0 * gamma * gamma * i2 / n2 if n2 > 0.0 else 0.0
+    m = 2.0 * gamma * gamma * i1 / n2 if n2 > 0.0 else 1.0
     if return_states:
         return QDMasterResult(n_emit, g2, m, n, t, rho.reshape(n + 1, 2, 2))
     return QDMasterResult(n_emit, g2, m, n)
@@ -219,7 +222,7 @@ def _correlate(
         a2[:k] += 0.5 * (f2p[:k] + f2) * dt[j]
         f1p[:k] = f1
         f2p[:k] = f2
-    if n_det <= 0.0:
+    if n_det <= 0.0 or n_det * n_det <= 0.0:
         return 0.0, 0.0, 1.0, rho
     g2 = 2.0 * float(w @ a2) / (n_det * n_det)
     m = 2.0 * float(w @ a1) / (n_det * n_det)

@@ -31,7 +31,7 @@ from qcsope.hardware.registry import ValidityDomain
 from qcsope.physics.base import C_LIGHT, T_REF_K, ModeTransfer, ParamMap, PhysicalComponent
 from qcsope.physics.components.phase_shifter import HeaterModel, heater_from_params, heater_phase
 from qcsope.physics.em.coupler import coupler_matrix, coupler_theta, fit_from_params
-from qcsope.physics.em.geometry import ChannelGeometry, group_index_numeric
+from qcsope.physics.em.geometry import ChannelGeometry, fd_padding, group_index_numeric
 from qcsope.physics.em.waveguide import waveguide_neff
 from qcsope.physics.environment import EnvironmentSample
 
@@ -68,10 +68,11 @@ class MZI(PhysicalComponent):
     fidelity_levels: ClassVar[tuple[str, ...]] = ("L0", "L1", "L2", "L3")
     effects_by_level: ClassVar[dict[str, tuple[str, ...]]] = {
         "L0": (),
-        "L1": ("coupler_imbalance", "waveguide_loss", "fab_variation"),
+        "L1": ("coupler_imbalance", "waveguide_loss", "material_absorption", "fab_variation"),
         "L2": (
             "coupler_imbalance",
             "waveguide_loss",
+            "material_absorption",
             "fab_variation",
             "material_dispersion",
             "temperature_drift",
@@ -80,6 +81,7 @@ class MZI(PhysicalComponent):
         "L3": (
             "coupler_imbalance",
             "waveguide_loss",
+            "material_absorption",
             "fab_variation",
             "material_dispersion",
             "temperature_drift",
@@ -123,7 +125,12 @@ class MZI(PhysicalComponent):
             references=("Yariv1973", "Luke2015"),
         ),
     }
-    failure_modes_: ClassVar[tuple[str, ...]] = ("phase_drift", "coupler_split_error", "waveguide_loss")
+    failure_modes_: ClassVar[tuple[str, ...]] = (
+        "phase_drift",
+        "coupler_split_error",
+        "waveguide_loss",
+        "absorption",
+    )
 
     # -- pieces ----------------------------------------------------------------------------------
     def _geometry(self, params: ParamMap, prefix: str) -> ChannelGeometry | None:
@@ -174,13 +181,14 @@ class MZI(PhysicalComponent):
         for which in ("internal_phase", "external_phase"):
             cal_off = params.get(f"{which}.offset")
             cal_ppp = params.get(f"{which}.power_per_pi")
+            power = self._opt(params, f"{which}.power")
+            # L0 只有直接給驅動功率時才需要加熱器 / L0 needs the heater only for an explicit drive power
+            heater = self._heater(params, which) if self.fidelity != "L0" or power else None
             out.append(
                 heater_phase(
                     self.fidelity,
-                    self._heater(params, which)
-                    if self.fidelity != "L0" or f"{which}.target" not in params
-                    else None,
-                    power_w=self._opt(params, f"{which}.power"),
+                    heater,
+                    power_w=power,
                     target=self._opt(params, f"{which}.target"),
                     cal_offset=cal_off.value_si if cal_off is not None else None,
                     cal_power_per_pi=cal_ppp.value_si if cal_ppp is not None else None,
@@ -196,7 +204,13 @@ class MZI(PhysicalComponent):
                 phi_int += 2.0 * math.pi * self._arm_neff(params, env, wavelength_m) * delta / wavelength_m
         return phi_int, phi_ext
 
-    def _arm_neff(self, params: ParamMap, env: EnvironmentSample, wavelength_m: float) -> float:
+    def _arm_neff(
+        self,
+        params: ParamMap,
+        env: EnvironmentSample,
+        wavelength_m: float,
+        padding_m: float | None = None,
+    ) -> float:
         return waveguide_neff(
             self.fidelity,
             params,
@@ -204,6 +218,7 @@ class MZI(PhysicalComponent):
             wavelength_m,
             self.temperature(params, env),
             prefix="waveguide",
+            padding_m=padding_m,
         )
 
     # -- interface -------------------------------------------------------------------------------
@@ -215,13 +230,17 @@ class MZI(PhysicalComponent):
                 mzi_matrix(th_a, th_b, phi_int, phi_ext), ("in0", "in1"), ("out0", "out1"), wavelength_m
             )
         length = self._get(params, "arm_length")
-        alpha = self._opt(params, "waveguide.loss") or 0.0
+        # α = 傳播損耗 + 材料吸收，同 em/waveguide.py / propagation loss plus material absorption
+        alpha = (self._opt(params, "waveguide.loss") or 0.0) + (
+            self._opt(params, "waveguide.absorption") or 0.0
+        )
         neff = self._arm_neff(params, env, wavelength_m)
         arm = complex(math.exp(-alpha * length / 2.0) * np.exp(2j * math.pi * neff * length / wavelength_m))
         amps = tuple(
             10.0 ** (-(self._opt(params, f"{c}.excess_loss") or 0.0) / 20.0)
             for c in ("coupler_a", "coupler_b")
         )
-        ng = group_index_numeric(lambda lam: self._arm_neff(params, env, lam), wavelength_m)
+        pad = fd_padding(wavelength_m)
+        ng = group_index_numeric(lambda lam: self._arm_neff(params, env, lam, pad), wavelength_m)
         s = mzi_matrix(th_a, th_b, phi_int, phi_ext, arm, (amps[0], amps[1]))
         return self._transfer(s, ("in0", "in1"), ("out0", "out1"), wavelength_m, ng * length / C_LIGHT)

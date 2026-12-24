@@ -52,7 +52,13 @@ __all__ = [
 ]
 
 C0 = 299_792_458.0
+_T_DEFAULT_K = 293.15  # QHDL 沒給晶體溫度時 / crystal temperature when QHDL gives none
 DEFAULT_PAIR_EFFICIENCY = 1.0  # 每瓦每脈衝 1 對（10 mW → μ = 0.01）[verify]
+_GAUSS_CUT = 6.07  # e^{−Ω²/4σ²} = 1e-4 處的 Ω/σ / Ω/σ where the amplitude is 1e-4
+_SINC_LOBES = 8  # 每側保留的 sinc 瓣數；捨去 1.3 % 的權重，純度偏高 ≤ 2.6 % / sinc lobes kept per side: drops
+# 1.3 % of the weight, so purities are high by at most 2.6 %
+#: JSA 每軸網格點數上限 / largest JSA grid per axis
+MAX_JSA_GRID = 3001
 _SINC_GAUSS = 0.193  # 高斯 apodization 與 sinc 主峰同寬 / Gaussian matched to the sinc main lobe
 
 # 晶體 → (材料, {phase_matching: (pump, signal, idler) 軸}) / crystal → material and axes
@@ -128,6 +134,66 @@ def _grid_jsa(
     return np.asarray(f, dtype=np.complex128)
 
 
+def _degenerate(dk_s: float, dk_i: float) -> bool:
+    """兩個群速失配相同（簡併 type-0/I）：一階色散不限制 Ω_s − Ω_i / equal group-velocity mismatches
+    (degenerate type-0/I): first-order dispersion does not bound Ω_s − Ω_i."""
+    return abs(dk_s - dk_i) < 1e-6 * max(abs(dk_s), abs(dk_i), 1e-30)
+
+
+def _jsa_axes(
+    pump_sigma: float,
+    length: float,
+    dk_s: float,
+    dk_i: float,
+    apodization: str,
+    filter_sigma: float | None,
+    n_min: int,
+    dk0: float,
+) -> tuple[NDArray[np.float64], NDArray[np.float64]]:
+    """信號與閒置的頻率網格：各軸涵蓋自己的支撐範圍，間距解析最窄的特徵 / the signal and idler grids:
+    each axis covers its own support and the common step resolves the narrowest feature.
+
+    以 v = Ω_s + Ω_i 與 x = Δk'_s Ω_s + Δk'_i Ω_i 為座標，JSA 的支撐是矩形 |v| < V、|x + Δk₀| < X；換回
+    (Ω_s, Ω_i) 得到每軸範圍。間距：|f|² 與 f f* 的取樣誤差在 h ≤ 0.8 σ 時小於 1e-13（高斯的 Poisson 求和），
+    sinc 為有限頻寬函數，h < 2π/(L|Δk'|) 時無取樣誤差。
+    In the coordinates v and x the support is a rectangle; mapped back it gives each axis' range. For a
+    Gaussian of width σ the sampling error (Poisson summation) is below 1e-13 at h ≤ 0.8 σ, and the
+    band-limited sinc has none at h < 2π/(L|Δk'|).
+    """
+    # 振幅 1e-4 處：高斯 e^{−v²/4σ²} → 6.07 σ；高斯 apodization → x L/2 = 6.91；sinc 取 _SINC_LOBES 個瓣
+    # amplitude 1e-4: Gaussians at 6.07 σ, Gaussian apodization at x L/2 = 6.91; the sinc keeps _SINC_LOBES
+    v_max = _GAUSS_CUT * pump_sigma
+    x_max = 2.0 * (6.91 if apodization == "gaussian" else _SINC_LOBES * math.pi) / length
+    diff = dk_s - dk_i
+    dks = (abs(dk_s), abs(dk_i))
+    s0 = 0.0
+    if not _degenerate(dk_s, dk_i):
+        spans = [(x_max + d * v_max) / abs(diff) for d in reversed(dks)]
+        s0 = -dk0 / diff  # 匹配點沿 Ω_s = −Ω_i 移動 / the matched point moves along Ω_s = −Ω_i
+    else:  # 一階色散不限制 Ω_s − Ω_i：只由濾波器或固定範圍限制 / unbounded to first order
+        spans = [8.0 * max([pump_sigma, *(2.0 * math.pi / (length * d) for d in dks if d != 0.0)])] * 2
+    steps = [0.8 * pump_sigma, *(1.8 / (length * d) for d in dks if d != 0.0)]
+    centre = s0
+    if filter_sigma is not None:
+        spans = [min(sp + abs(s0), _GAUSS_CUT * filter_sigma) for sp in spans]
+        steps.append(0.8 * filter_sigma)
+        centre = 0.0  # 濾波器固定中心 / the filters pin the centre
+    step = min(*steps, 2.0 * max(spans) / (n_min | 1))
+    half = [math.ceil(sp / step) for sp in spans]
+    if 2 * max(half) + 1 > MAX_JSA_GRID:
+        raise PhysicsError(
+            "PHYS-E004",
+            f"聯合頻譜需要每軸 {2 * max(half) + 1} 個頻率點才能解析（上限 {MAX_JSA_GRID}）：泵浦相對於相位匹配"
+            "頻寬太窄",
+            f"the joint spectrum needs {2 * max(half) + 1} frequency points per axis (limit {MAX_JSA_GRID}): "
+            "the pump is too narrow for the phase-matching bandwidth",
+            "增加泵浦頻寬、加窄濾波器，或改用 L1",
+            "use a wider pump bandwidth or a narrower filter, or fidelity L1",
+        )
+    ws, wi = (step * np.arange(-h, h + 1, dtype=np.float64) for h in half)
+    return ws + centre, wi - centre
+
+
 def joint_spectral_amplitude(
     pump_sigma: float,
     crystal_length: float,
@@ -141,6 +207,9 @@ def joint_spectral_amplitude(
 ) -> JointSpectrum:
     """建立 JSA 並做 Schmidt 分解 / build the JSA and its Schmidt decomposition.
 
+    網格由 :func:`_jsa_axes` 決定，泵浦很窄（長脈衝）時自動加密。
+    The grid comes from :func:`_jsa_axes` and refines itself for narrow pumps (long pulses).
+
     Args:
         pump_sigma: 泵浦強度頻譜的 σ（rad/s）/ pump intensity-spectrum σ.
         crystal_length: L（m）.
@@ -148,50 +217,43 @@ def joint_spectral_amplitude(
         dk_idler: k'_p − k'_i（s/m）.
         apodization: ``none``（sinc）或 ``gaussian`` / sinc or Gaussian phase matching.
         filter_sigma: 每臂高斯濾波器強度 σ（rad/s）/ per-arm Gaussian filter σ.
-        n_grid: 每軸點數 / grid points per axis.
+        n_grid: 較寬軸的最少點數 / minimum number of points on the wider axis.
         dk0: 中心頻率的相位失配 Δk₀（1/m；溫度偏離相位匹配點）/ central phase mismatch (temperature
             away from the phase-matching point).
+
+    Raises:
+        PhysicsError: PHYS-E004，解析 JSA 需要超過 ``MAX_JSA_GRID`` 個點 / the JSA would need more than
+            ``MAX_JSA_GRID`` points per axis.
     """
-    widths = [pump_sigma]
-    for dk in (dk_signal, dk_idler):
-        if dk != 0.0:
-            widths.append(2.0 * math.pi / (crystal_length * abs(dk)))
-    if filter_sigma is not None:
-        widths.append(filter_sigma)
-    span = 8.0 * max(widths)
-    n_odd = n_grid | 1  # 奇數點，含 Ω = 0 / odd so that Ω = 0 is on the grid
-    # 反覆收縮到 |f| > 1e-4 max 的範圍 / shrink repeatedly to the support
-    for _ in range(12):
-        ws = np.linspace(-span, span, n_odd)
-        f = _grid_jsa(ws, ws, pump_sigma, crystal_length, dk_signal, dk_idler, apodization, filter_sigma, dk0)
-        mag = np.abs(f)
-        rows = np.any(mag > 1e-4 * mag.max(), axis=1)
-        step = ws[1] - ws[0]
-        lim = float(np.max(np.abs(ws[rows]))) + step
-        new_span = 1.15 * lim
-        if new_span >= 0.9 * span:
-            break
-        span = new_span
+    args = (pump_sigma, crystal_length, dk_signal, dk_idler, apodization, filter_sigma)
+    ws, wi = _jsa_axes(*args, n_grid, dk0)
+    f = _grid_jsa(ws, wi, *args, dk0)
     d = ws[1] - ws[0]
     eff = 1.0
-    if dk0 != 0.0:
-        f0 = _grid_jsa(ws, ws, pump_sigma, crystal_length, dk_signal, dk_idler, apodization, filter_sigma)
-        eff = float(np.sum(np.abs(f) ** 2) / np.sum(np.abs(f0) ** 2))
+    if dk0 != 0.0 and (filter_sigma is not None or _degenerate(dk_signal, dk_idler)):
+        # 其他情況 Δk₀ 只平移 JSA，效率不變 / otherwise Δk₀ only translates the JSA: no loss of rate
+        eff = float(np.sum(np.abs(f) ** 2) / np.sum(np.abs(_grid_jsa(ws, wi, *args)) ** 2))
     f = f / math.sqrt(float(np.sum(np.abs(f) ** 2)) * d * d)
-    sv = np.linalg.svd(f * d, compute_uv=False)
-    lam = sv**2
+    # e^{iΔkL/2} 可分離，不影響奇異值：改對實矩陣求 F Fᵀ 的特徵值 / e^{iΔkL/2} separates and leaves the
+    # singular values unchanged: take the eigenvalues of the real F Fᵀ instead
+    phase = np.exp(-0.5j * crystal_length * dk_signal * ws)[:, None]
+    phase = phase * np.exp(-0.5j * crystal_length * (dk0 + dk_idler * wi))[None, :]
+    g = (f * phase).real if apodization != "gaussian" else f.real
+    if g.shape[0] > g.shape[1]:
+        g = g.T
+    lam = np.clip(np.linalg.eigvalsh(g @ g.T)[::-1], 0.0, None)
     lam = lam / lam.sum()
-    return JointSpectrum(ws, ws.copy(), f, np.asarray(lam, dtype=float), eff)
+    return JointSpectrum(ws, wi, f, np.asarray(lam, dtype=float), eff)
 
 
 def multimode_pair_distribution(
-    mean_pairs: float, schmidt: NDArray[np.float64], n_max: int, *, max_modes: int = 64
+    mean_pairs: float, schmidt: NDArray[np.float64], n_max: int
 ) -> tuple[list[float], float]:
     """多 Schmidt 模式的總對數分布 p(0..n_max) 與截斷權重 / total pair distribution over modes.
 
     sinh² r_k = μ_k，r_k = B √λ_k，B 由 Σ sinh²(B√λ_k) = μ 求得 / B from the total mean.
     """
-    lam = np.asarray(schmidt, dtype=float)[:max_modes]
+    lam = np.asarray(schmidt, dtype=float)
     lam = lam[lam > 1e-12]
     if mean_pairs <= 0.0:
         return [1.0] + [0.0] * n_max, 0.0
@@ -276,17 +338,18 @@ def phase_matching(
 ) -> tuple[float, float, float, float | None]:
     """一階色散的相位匹配 / first-order phase matching.
 
-    回傳 (k'_p − k'_s, k'_p − k'_i, Δk₀, θ)。QPM 晶體給定極化週期 Λ 時 Δk₀ = k_p − k_s − k_i − 2π/Λ
-    （在 ``temperature_k``，``matched_temperature_k`` 不用）；未給 Λ 時視為在 ``matched_temperature_k``
+    回傳 (k'_p − k'_s, k'_p − k'_i, Δk₀, θ)。QPM 晶體給定極化週期 Λ 時 Δk₀ = k_p − k_s − k_i ∓ 2π/Λ
+    （取抵消自然失配的一階；在 ``temperature_k``，``matched_temperature_k`` 不用）；未給 Λ 時視為在 ``matched_temperature_k``
     完全匹配。BBO 的切角 θ 未給時取在 ``matched_temperature_k`` 使 Δk₀ = 0 的角度。Δk₀ 是在
     ``temperature_k`` 的中心相位失配（熱光係數 dn/dT）。
     Returns (k'_p − k'_s, k'_p − k'_i, Δk₀, θ). With a poling period Λ a QPM crystal has
-    Δk₀ = k_p − k_s − k_i − 2π/Λ at ``temperature_k`` (``matched_temperature_k`` is unused); without Λ
+    Δk₀ = k_p − k_s − k_i ∓ 2π/Λ (the first order that opposes the natural mismatch) at
+    ``temperature_k`` (``matched_temperature_k`` is unused); without Λ
     it is taken as matched at ``matched_temperature_k``. BBO's cut angle defaults to the angle with
     Δk₀ = 0 there. Δk₀ is the central mismatch at ``temperature_k`` (thermo-optic dn/dT).
 
     Raises:
-        PhysicsError: PHYS-E002（沒有該晶體的色散資料）、PHYS-E004（此波長無法以切角相位匹配）。
+        PhysicsError: PHYS-E002（沒有該晶體的色散資料，或晶體不支援該相位匹配類型）、PHYS-E004（此波長無法以切角相位匹配）。
     """
     if crystal not in _CRYSTALS:
         raise PhysicsError(
@@ -295,7 +358,14 @@ def phase_matching(
             f"SPDC has no dispersion data for crystal '{crystal}' (available: {sorted(_CRYSTALS)})",
         )
     mat_name, table = _CRYSTALS[crystal]
-    axes = table.get(phase_matching_type, table.get("type_ii", next(iter(table.values()))))
+    axes = table.get(phase_matching_type)
+    if axes is None:
+        raise PhysicsError(
+            "PHYS-E002",
+            f"晶體 '{crystal}' 不支援相位匹配類型 '{phase_matching_type}'（可用：{sorted(table)}）",
+            f"crystal '{crystal}' does not support phase matching '{phase_matching_type}' "
+            f"(available: {sorted(table)})",
+        )
     theta: float | None = None
     if crystal in _BIREFRINGENT:
         if cut_angle is not None:
@@ -320,7 +390,10 @@ def phase_matching(
                 f"極化週期必須為正（得到 {poling_period}）",
                 f"the poling period must be positive (got {poling_period})",
             )
-        dk0 = _mismatch(mat_name, axes, lam_p, temperature_k, None) - 2.0 * math.pi / poling_period
+        # 週期光柵同時提供 ±2π/Λ；相位匹配由抵消自然失配的那一階達成 / a grating supplies both ±2π/Λ;
+        # the order that opposes the natural mismatch does the phase matching
+        natural = _mismatch(mat_name, axes, lam_p, temperature_k, None)
+        dk0 = natural - math.copysign(2.0 * math.pi / poling_period, natural)
         matched_temperature_k = temperature_k
     else:
         dk0 = _mismatch(mat_name, axes, lam_p, temperature_k, None) - _mismatch(
@@ -333,7 +406,7 @@ def phase_matching(
     return kp - ks, kp - ki, dk0, theta
 
 
-@lru_cache(maxsize=64)
+@lru_cache(maxsize=16)  # 每筆可達 MAX_JSA_GRID² 個複數 / an entry can hold MAX_JSA_GRID² numbers
 def _spectrum(
     crystal: str,
     phase_matching_type: str,
@@ -438,20 +511,33 @@ class SPDCSource(PhysicalComponent):
         x = 0.5 * pm[2] * self._get(params, "crystal_length")
         return float(np.sinc(x / math.pi) ** 2)
 
+    def _temperatures(self, params: ParamMap, env: EnvironmentSample | None) -> tuple[float, float] | None:
+        """(晶體溫度, 匹配溫度)；都沒給時為 None（此時以 ``_T_DEFAULT_K`` 計算色散）/ (crystal temperature,
+        matched temperature), None when neither is given (dispersion then uses ``_T_DEFAULT_K``)."""
+        t = self.crystal_temperature(params, env)
+        t_pm = self.matched_temperature(params)
+        if t is None and t_pm is None:
+            return None
+        return (t_pm if t is None else t), (t if t_pm is None else t_pm)  # type: ignore[return-value]
+
     def _mismatch(
         self, params: ParamMap, env: EnvironmentSample | None
     ) -> tuple[float, float, float, float | None] | None:
-        t = self.crystal_temperature(params, env)
-        t_pm = self.matched_temperature(params)
+        temps = self._temperatures(params, env)
         poling = self._opt(params, "poling_period")
-        if t is None or (t_pm is None and poling is None) or not self._crystal_known(params):
+        if not self._crystal_known(params):
             return None
+        if temps is None:
+            if poling is None:
+                return None  # 沒有溫度也沒有 Λ：視為在匹配點 / neither: taken as phase matched
+            temps = (_T_DEFAULT_K, _T_DEFAULT_K)
+        t, t_pm = temps
         return phase_matching(
             self.settings.get("crystal", "ppktp"),
             self.settings.get("phase_matching", "type_ii"),
             self._get(params, "pump_wavelength"),
             t,
-            t if t_pm is None else t_pm,
+            t_pm,
             self._opt(params, "cut_angle"),
             poling,
         )
@@ -470,7 +556,7 @@ class SPDCSource(PhysicalComponent):
         if pm is None or self._opt(params, "filter_bandwidth"):
             return 0.0
         dks, dki, dk0, _ = pm
-        if dk0 == 0.0 or abs(dks - dki) < 1e-6 * max(abs(dks), abs(dki), 1e-30):
+        if dk0 == 0.0 or _degenerate(dks, dki):
             return 0.0
         return float(-dk0 / (dks - dki) / (2.0 * math.pi))
 
@@ -485,9 +571,7 @@ class SPDCSource(PhysicalComponent):
         """L2 JSA 與 Schmidt 分解（含晶體溫度的中心失配）/ the L2 JSA and Schmidt decomposition."""
         bw = self._opt(params, "pump_bandwidth") or 0.44 / 2e-12  # 2 ps 轉換極限 / transform-limited
         fb = self._opt(params, "filter_bandwidth")
-        t_pm = self.matched_temperature(params)
-        t = self.crystal_temperature(params, env)
-        t_pm = 293.15 if t_pm is None else t_pm
+        t, t_pm = self._temperatures(params, env) or (_T_DEFAULT_K, _T_DEFAULT_K)
         return _spectrum(
             self.settings.get("crystal", "ppktp"),
             self.settings.get("phase_matching", "type_ii"),
@@ -496,7 +580,7 @@ class SPDCSource(PhysicalComponent):
             _fwhm_hz_to_sigma(bw),
             self.settings.get("apodization", "none"),
             _fwhm_hz_to_sigma(fb) if fb else 0.0,
-            t_pm if t is None else t,
+            t,
             t_pm,
             self._opt(params, "cut_angle"),
             self._opt(params, "poling_period"),

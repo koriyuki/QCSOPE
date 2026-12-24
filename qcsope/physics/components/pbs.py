@@ -28,6 +28,8 @@ def pbs_leakages(er_t: float, er_r: float) -> tuple[float, float]:
     """由兩個消光比（線性）求 (ε_p, ε_s) / leakages from the two linear extinction ratios."""
     if math.isinf(er_t) and math.isinf(er_r):
         return 0.0, 0.0
+    if er_t * er_r <= 1.0:  # 兩埠都是 0 dB：完全沒有偏振選擇 / 0 dB in both ports: no selectivity at all
+        return 0.5, 0.5
     inv_t = 0.0 if math.isinf(er_t) else 1.0 / er_t
     eps_p = 0.0 if math.isinf(er_r) else (1.0 - inv_t) / (er_r - inv_t)
     eps_s = (1.0 - eps_p) * inv_t
@@ -58,8 +60,10 @@ class PolarizingBeamSplitter(PhysicalComponent):
         if self.fidelity == "L0":
             eta, eps_p, eps_s = 1.0, 0.0, 0.0
         else:
-            er_t = 10.0 ** ((self._opt(params, "extinction_ratio_t") or math.inf) / 10.0)
-            er_r = 10.0 ** ((self._opt(params, "extinction_ratio_r") or math.inf) / 10.0)
+            er_t, er_r = (
+                math.inf if db is None else 10.0 ** (db / 10.0)  # 0 dB 是合法值 / 0 dB is a legal value
+                for db in (self._opt(params, f"extinction_ratio_{port}") for port in "tr")
+            )
             eps_p, eps_s = pbs_leakages(er_t, er_r)
             eta = 10.0 ** (-(self._opt(params, "insertion_loss") or 0.0) / 10.0)
         s = np.zeros((4, 2), dtype=complex)

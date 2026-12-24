@@ -5,6 +5,16 @@
 
 ## [Unreleased]
 
+### 裝置與物理修正 · Device and physics fixes
+
+- 快取 key 包含全部模擬輸入（`runtime:` 的值、環境、完整的基元定義）；舊的快取檔不再被讀取。manifest 新增 `simulation_hash` 與 `runtime_settings`；`Device.hash()` 不變 · cache keys hold every simulation input (`runtime:` values, environment, the whole primitive definition), old cache files are never read again, and the manifest records `simulation_hash` and `runtime_settings`; `Device.hash()` is unchanged (HW-01, PHYS-08)
+- `environment` 區塊完整驗證：單位錯、裸數字、拼錯的 key、非物理值都是錯誤，不再默默忽略 · the `environment` block is fully validated; wrong units, bare numbers, misspelt keys and unphysical values are errors instead of being dropped (HW-02, PHYS-16)
+- SPDC：自然相位失配為負時極化方向正確；聯合光譜的網格依兩軸各自的寬度並加密到能解析泵浦與相位匹配（純度不再高估）；不支援的相位匹配型式為 PHYS-E002；未給溫度時以 293.15 K 計 · SPDC: correct poling order for a negative natural mismatch, a joint-spectrum grid that resolves both axes (purity no longer overestimated), PHYS-E002 for unsupported phase-matching types (PHYS-01, 04, 05, 20)
+- L3 波導與 MZI 的群折射率、色散使用不隨波長改變的網格（約移動 0.2 %）；MZI 計入 `waveguide.absorption`；驅動功率在 L0 也優先於相位指令；負的相位指令改用等價的 mod 2π；PBS 的 0 dB 消光比為 50/50 · L3 group index and dispersion use a wavelength-independent mesh (about 0.2 % change), the MZI includes `waveguide.absorption`, a drive power beats the phase command at L0 too, negative phase commands wrap modulo 2π, and a 0 dB PBS splits 50/50 (PHYS-02, 09, 13, 14, 18)
+- 量子點給了 `spectral_diffusion_correlation_time` 時，頻譜擴散只以頻率漂移計一次，不再同時降低 M；沒有激發時 g2 = 0、M = 1 而不是除以零 · with `spectral_diffusion_correlation_time` given, a quantum dot's spectral diffusion counts once, as a frequency drift; nothing excited gives g2 = 0, M = 1 instead of a division by zero (PHYS-03, 12)
+- 前饋鏈的 EO 級取最慢的零件，含 `eo_switch.switching_time`；`qd_spin_cluster` 設定接受 `{value, unit}` 並拒絕未知 key；頻譜格點計入 SPDC 的溫度失諧 · the EO stage of the feed-forward chain takes the slowest part including `eo_switch.switching_time`; `qd_spin_cluster` settings honour units and refuse unknown keys; spectral grids include the SPDC temperature detuning (PHYS-06, 07, 11)
+- 通道萃取：`photon_g2` 的分支權重總和為 1；超出 [0, 1] 的機率、長度不符與未知控制 key 為 `ValueError`；環境軸的重複格點自動去除；恢復型探測器的 `count_rate` 在零與極高計數率都正確 · extraction: `photon_g2` branches sum to 1, invalid probabilities, lengths and control keys raise `ValueError`, repeated grid points are dropped, and `count_rate` of recovery detectors is right at zero and very high rates (PHYS-10, 15, 17, 19)
+
 ### 執行與結果修正 · Execution and result fixes
 
 - 量子點閃爍或泵浦漂移時，超過 64 shots 的 T1 執行不再於合併時當掉；各區塊換到共同的存活機率再合併，此時結果帶權重 · T1 runs of more than 64 shots work with a blinking source or pump drift; chunks are merged on a common survival probability and the result is then weighted (ENG-01)
