@@ -48,8 +48,8 @@
 | INT-06 | High | `calibrate --save-data` 寫進既有資料夾時，量完才失敗並丟掉全部資料 | fixed |
 | UI-01 | High | 用 wheel 安裝後什麼都跑不了（沒打包 `devices/`、`data/`） | fixed |
 | UI-02 | High | `runs/` 裡一個壞的 `manifest.json` 讓整個儀表板停擺 | fixed |
-| UI-03 | High | 切換資料包後，實驗旋鈕與預設實驗仍用第一個資料包 | open |
-| UI-04 | High | 照 docs/hardware.md 操作會建出錯的 twin（預設 preset 不一致） | open |
+| UI-03 | High | 切換資料包後，實驗旋鈕與預設實驗仍用第一個資料包 | fixed |
+| UI-04 | High | 照 docs/hardware.md 操作會建出錯的 twin（預設 preset 不一致） | fixed |
 | UI-05 | High | QEC 頁的解碼延遲顯示錯誤（MWPM 小了 16000 倍） | open |
 | COMP-04 | Medium | 沒有量測的電路在三條路線上行為不同（Bell 態回傳 100% `00`） | fixed |
 | COMP-05 | Medium | 沒寫入的古典位元在計數 key 中變成 `-1` | fixed |

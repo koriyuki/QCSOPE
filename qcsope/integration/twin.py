@@ -197,6 +197,11 @@ class TwinBuilder:
             warnings.append(
                 "資料錄製時的設計與目前的設計檔不同 / the design file has changed since the data were recorded"
             )
+        if data.preset not in (None, dev.preset or "none"):
+            warnings.append(
+                f"資料是以 preset '{data.preset}' 量測的，這裡的裝置用的是 '{dev.preset or 'none'}' / the data were "
+                f"taken with preset '{data.preset}', the device here uses '{dev.preset or 'none'}'"
+            )
         instance = self._instance(device, data)
         model = dev.realize(device.seed, instance=instance).known() if data.metrology else device.known()
         used: set[str] = set()

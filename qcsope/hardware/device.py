@@ -69,6 +69,7 @@ from qcsope.hardware.thermal import CrosstalkLink, parse_crosstalk
 from qcsope.rng import make_generator
 
 __all__ = [
+    "DEFAULT_PRESET",
     "ENVIRONMENT_INJECTION_KEYS",
     "Device",
     "RealizedDevice",
@@ -81,6 +82,9 @@ __all__ = [
     "validate_qhdl",
 ]
 
+#: 沒有指定 preset 時，後端與每個 ``qcsope`` 命令共用的預設 / the preset that the backends and every ``qcsope``
+#: command use when none is given
+DEFAULT_PRESET = "literature_2026"
 SourceLayer = Literal[
     "design", "fabrication_sampled", "instance_measured", "calibration", "experiment", "runtime"
 ]
@@ -238,6 +242,11 @@ class Device:
         """套用 preset / overrides / fabrication overlay 後的文件（唯讀複本）。
         Document after preset / overrides / fabrication overlays (read-only copy)."""
         return copy.deepcopy(self._parsed.raw)
+
+    @property
+    def presets(self) -> tuple[str, ...]:
+        """檔案定義的 preset / the presets the file defines."""
+        return tuple(self._base_doc.get("presets") or ())
 
     def with_overrides(self, overrides: Mapping[str, Any]) -> Device:
         """回傳套用額外 overrides 的新裝置 / new device with extra overrides."""

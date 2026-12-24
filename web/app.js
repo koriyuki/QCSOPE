@@ -1,7 +1,7 @@
 // QCSOPE 儀表板 v2（原生 ES modules，無建置步驟）/ dashboard v2 (native ES modules, no build step).
 import { $, RUNS, platformBanner, getDoc, getJSON, layout, plot, empty, fmt, cards, css, esc } from "./core.js";
 import { renderRun, renderWhatIf } from "./run.js";
-import { renderDevice, renderQEC, renderExperiments, renderCalibration, renderProvenance, renderTwin, DEVICES, SETUP } from "./pages2.js";
+import { renderDevice, renderQEC, renderExperiments, renderCalibration, renderProvenance, renderTwin, resetKnobs, DEVICES, SETUP } from "./pages2.js";
 import { renderMachine } from "./machine.js";
 
 const PAGES = {
@@ -200,6 +200,7 @@ async function switchPack() {
     throw new Error(doc.detail);
   }
   showPacks(doc);
+  resetKnobs();
   const devices = await getJSON("/api/devices");
   DEVICES.clear();
   (devices || []).forEach((d) => DEVICES.set(d.hash, d));

@@ -21,13 +21,12 @@ computes its metric with the physics engines.
 
 from __future__ import annotations
 
-import copy
 import math
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
-from functools import cache
+from functools import wraps
 from pathlib import Path
-from typing import Any, Literal
+from typing import Any, Literal, ParamSpec
 
 import numpy as np
 from numpy.typing import NDArray
@@ -36,8 +35,8 @@ from qcsope.analysis import process_fidelity, process_tomography
 from qcsope.backends import VirtualBackend
 from qcsope.experiment.core.experiment import Experiment
 from qcsope.frontend import QuantumCircuit
-from qcsope.hardware import Device, RealizedDevice, device_from_mapping, load_device
-from qcsope.hardware.yamlio import safe_load
+from qcsope.hardware import Device, RealizedDevice, load_device
+from qcsope.integration import active_pack
 from qcsope.jsontypes import JSONObject
 from qcsope.physics.env_model import EnvironmentModel
 from qcsope.physics.models import build_component, component_params
@@ -47,6 +46,7 @@ from qcsope.validation import circuit_unitary
 __all__ = ["PRESETS", "PresetResult", "device_path", "run_preset"]
 
 Trend = Literal["decreasing", "increasing"]
+_P = ParamSpec("_P")
 _DEVICES = data_dir("devices") / "photonic"
 C_LIGHT = 299_792_458.0
 
@@ -116,7 +116,24 @@ class PresetResult:
 
 
 # --------------------------------------------------------------------------------------- helpers
-@cache
+def _per_pack(load: Callable[_P, Device]) -> Callable[_P, Device]:
+    """快取載入的裝置，但只在同一份資料包內有效：切換資料包（或修改其檔案）後重新載入。
+    Cache loaded devices within one data pack only: after a switch (or an edit of its files) they are
+    loaded again."""
+
+    known: dict[Any, Device] = {}
+
+    @wraps(load)
+    def device(*args: _P.args, **kwargs: _P.kwargs) -> Device:
+        key = (active_pack().sha256, args, tuple(sorted(kwargs.items())))
+        if key not in known:
+            known[key] = load(*args, **kwargs)
+        return known[key]
+
+    return device
+
+
+@_per_pack
 def _device(name: str, preset: str | None) -> Device:
     return load_device(device_path(name), preset=preset)
 
@@ -411,7 +428,7 @@ _E7_OVERRIDES: Mapping[str, Any] = {
 _E7_BENCH_QDS = ("qd_a", "qd_b", "qd_e", "qd_h1", "qd_h2")
 
 
-@cache
+@_per_pack
 def _e7_bench_device() -> Device:
     over: dict[str, Any] = {}
     for q in _E7_BENCH_QDS:
@@ -424,13 +441,9 @@ def _e7_bench_device() -> Device:
     return load_device(device_path("p1_calibration_bench"), preset="literature_2026", overrides=over)
 
 
-@cache
+@_per_pack
 def _e7_grover_device() -> Device:
-    p2 = device_path("p2_fbqc_small")
-    doc = dict(safe_load(p2.read_text(encoding="utf-8")))
-    return device_from_mapping(
-        copy.deepcopy(doc), preset="ideal", overrides=dict(_E7_OVERRIDES), base_dir=p2.parent
-    )
+    return load_device(device_path("p2_fbqc_small"), preset="ideal", overrides=dict(_E7_OVERRIDES))
 
 
 def e7_cryo_epsilon(
@@ -500,10 +513,8 @@ def e7_cryo_epsilon(
     )
 
 
-@cache
+@_per_pack
 def _e8_device() -> Device:
-    p2 = device_path("p2_fbqc_small")
-    doc = dict(safe_load(p2.read_text(encoding="utf-8")))
     # 低於閾值的 P2（boosted fusion SNSPD L1、0.995），延遲線為 L1（3 dB/km）；電子學為 L1，否則 L0
     # 理想電子學是瞬時的，解碼延遲無從作用 / below-threshold P2; electronics at L1, since ideal (L0)
     # electronics are instantaneous and the decoder latency would have nothing to act on
@@ -515,7 +526,7 @@ def _e8_device() -> Device:
         "fpga0.fidelity": "L1",
         "dec0.fidelity": "L1",
     }
-    return device_from_mapping(copy.deepcopy(doc), preset="ideal", overrides=ov, base_dir=p2.parent)
+    return load_device(device_path("p2_fbqc_small"), preset="ideal", overrides=ov)
 
 
 def e8_decoder_latency(

@@ -21,7 +21,7 @@ from pathlib import Path
 from typing import Any
 
 from qcsope.errors import HardwareError
-from qcsope.hardware import Device, RealizedDevice, load_device
+from qcsope.hardware import DEFAULT_PRESET, Device, RealizedDevice, load_device
 from qcsope.hardware.binding import bound_parts, data_pack_summary
 from qcsope.integration import PartCatalog, active_pack, bom_lines, bom_warnings, open_pack
 from qcsope.integration.assembly import assemble
@@ -226,7 +226,7 @@ class DeviceStore:
     """
 
     def __init__(
-        self, root: str | Path | None, presets: tuple[str | None, ...] = ("literature_2026",), seed: int = 0
+        self, root: str | Path | None, presets: tuple[str | None, ...] = (DEFAULT_PRESET,), seed: int = 0
     ) -> None:
         self.root = Path(root).resolve() if root is not None else None
         self.presets = presets

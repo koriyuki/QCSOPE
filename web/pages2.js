@@ -9,6 +9,7 @@ const ZONE_COLOR = { cryo: "#6ea8ec", chip: "#5dbb87", room: "#d9a441" };
 let deviceScene = null;
 let qecScene = null;
 const knobHistory = { eps: [], temp: [] };
+let knobRound = 0; // 換資料包後加一：之前送出的旋鈕工作不再畫出 / bumped by a pack switch; older jobs draw nothing
 
 // 測試與 bench 用的掛鉤 / hooks for tests and the bench
 window.qcsope = {
@@ -233,6 +234,15 @@ export async function renderExperiments(run) {
   bindKnob("#knob-temp", "#knob-temp-value", "chip_temperature", "temp", 1);
 }
 
+// 旋鈕結果屬於某一個資料包，換了就清掉 / knob results belong to one data pack and go when it is switched
+export function resetKnobs() {
+  knobRound += 1;
+  knobHistory.eps.length = 0;
+  knobHistory.temp.length = 0;
+  $("#knob-results").innerHTML = "";
+  delete $("#knob-results").dataset.done;
+}
+
 function drawKnobChart() {
   const e = knobHistory.eps; const t = knobHistory.temp;
   plot("chart-knob", [
@@ -253,18 +263,20 @@ function bindKnob(inputSel, outSel, knob, key, digits) {
   input.addEventListener("change", async () => {
     const value = Number(input.value);
     const box = $("#knob-results");
+    const round = knobRound;
     box.dataset.busy = knob;
     $("#status").textContent = `重算中 / recomputing ${knob} = ${value}…`;
     try {
       const job = await postJSON("/api/experiments", { knob, value });
       const res = await waitJob(job);
+      $("#status").textContent = "";
+      if (round !== knobRound) return;
       knobHistory[key].push(res);
       const items = Object.entries(res.metrics).map(([m, v]) => [`${m} @ ${knob} = ${value}`, fmt(v)]);
       const prev = [...box.querySelectorAll(".card")].filter((c) => c.dataset.knob !== knob).map((c) => c.outerHTML).join("");
       box.innerHTML = prev + items.map(([l, v]) => `<div class="card" data-knob="${knob}"><div class="label">${esc(l)}</div><div class="value">${esc(v)}</div></div>`).join("");
       box.dataset.done = `${knob}:${value}`;
       drawKnobChart();
-      $("#status").textContent = "";
     } catch (e) {
       $("#status").textContent = `錯誤 / error: ${e.message}`;
       console.warn(e);

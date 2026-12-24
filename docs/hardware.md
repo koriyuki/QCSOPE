@@ -50,6 +50,10 @@ other software can use it too.
 qcsope twin fit --device chip.qhdl.yaml --data data/run1 --out datapacks/my_lab/twins/chip_0042
 ```
 
+**[中]** 沒有給 `--preset` 時，`twin fit` 使用資料集記錄的 preset（即校正時的裝置模型）；給了不同的 preset 會在報告中警告。
+**[EN]** Without `--preset`, `twin fit` uses the preset recorded in the dataset, that is, the device model of the
+calibration; a different one is accepted with a warning in the report.
+
 **[中]** 在 `datapack.yaml` 的裝置下填 `twin: twins/chip_0042`，之後所有模擬都用量測值。等級由資料來源決定：真實硬體
 為 V3，MockLab 為 V3-mock，其他模擬為 V2。報告出現「模型可能缺少物理效應」時結束碼為 1：分身對那些掃描的預測
 不可信，應該補上模型，而不是調整參數。資料決定不了的參數（例如不確定度比值本身還大）不會寫入，並列在報告的警告；連相位、

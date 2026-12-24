@@ -70,7 +70,7 @@ from qcsope.compiler.provenance import IID_PRIMITIVE_ENV, op_traces
 from qcsope.errors import BackendError
 from qcsope.experiment.core import Experiment
 from qcsope.frontend import LogicalIR, QuantumCircuit
-from qcsope.hardware import Device, RealizedDevice, load_device
+from qcsope.hardware import DEFAULT_PRESET, Device, RealizedDevice, load_device
 from qcsope.hardware.overlays import Overlay
 from qcsope.hardware.registry import get_spec
 from qcsope.physics.env_model import EnvironmentModel
@@ -249,7 +249,7 @@ class VirtualBackend(QuantumBackend):
     def __init__(
         self,
         device: Device | str | Path | None = None,
-        preset: str | None = "literature_2026",
+        preset: str | None = DEFAULT_PRESET,
         tier: Literal["auto", "T0", "T1", "T2", "T3"] = "auto",
         seed: int = 0,
         env_batches: int = 16,

@@ -63,7 +63,7 @@ from qcsope.compiler.provenance import op_traces
 from qcsope.errors import BackendError
 from qcsope.experiment.core import Experiment
 from qcsope.frontend import LogicalIR, QuantumCircuit
-from qcsope.hardware import Device, RealizedDevice, load_device
+from qcsope.hardware import DEFAULT_PRESET, Device, RealizedDevice, load_device
 from qcsope.hardware.overlays import Overlay
 from qcsope.physics.env_model import EnvironmentModel
 from qcsope.physics.literature import literature_manifest_fields
@@ -107,7 +107,7 @@ class RealBackend(QuantumBackend):
         self,
         device: Device | str | Path,
         drivers: DriverSet,
-        preset: str | None = "literature_2026",
+        preset: str | None = DEFAULT_PRESET,
         calibration: Overlay | Sequence[Overlay] | None = None,
         seed: int = 0,
     ) -> None:
@@ -121,7 +121,7 @@ class RealBackend(QuantumBackend):
             calibration = (calibration,)
         self._overlays = tuple(calibration or ())
 
-    def configure(self, device: Device | str | Path, preset: str | None = "literature_2026") -> None:
+    def configure(self, device: Device | str | Path, preset: str | None = DEFAULT_PRESET) -> None:
         """設定控制系統所用的裝置設計（spec §12.1）/ set the device design the control system uses.
 
         換裝置後，先前的 calibration overlay 與已載入的 PIR 都屬於舊裝置，因此清除；需要時重新

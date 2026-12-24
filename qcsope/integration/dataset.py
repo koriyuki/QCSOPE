@@ -6,7 +6,7 @@ Measurement datasets (spec §12.6.5): calibration scans, dark counts and compone
 
     manifest.json
       {"dataset_schema": "1.0", "source": "hardware", "device_id": "my_chip", "instance_id": "chip_0042",
-       "recorded_at": "2027-03-01T09:00:00Z",
+       "preset": "literature_2026", "recorded_at": "2027-03-01T09:00:00Z",
        "scans": [{"file": "scans/001.csv", "routine": "mzi_fringe", "target": "mzi_a", "sources": ["qd_a"],
                   "detectors": ["det_a0", "det_a1"], "window_s": 2e-9}],
        "darks": [{"routine": "detector_efficiency", "target": "det_t,det_r,det_h", "duration_s": 10,
@@ -24,6 +24,8 @@ are SI values. Without ``n:00…0`` it is the remainder of ``shots``.
     metrology.csv            元件量測（寫入 instance 層）/ component measurements (go to the instance layer)
       parameter,value,uncertainty,unit,method
       dc_a.measured_gap,302.1,0.8,nm,SEM
+
+``preset`` 可省略；``"none"`` 表示沒有套用 / ``preset`` is optional; ``"none"`` means that none was applied.
 
 格式錯誤、計數不一致或裝置不符都是 HW-E008 / malformed files, inconsistent counts or a wrong device are HW-E008.
 """
@@ -111,6 +113,8 @@ class MeasurementDataset:
         instance_id: 實體編號 / the instance (chip) id.
         recorded_at: ISO 8601 時間 / recording time.
         sha256: 所有檔案內容的雜湊 / hash of every file's content.
+        preset: 量測時裝置模型的 preset；``"none"`` = 沒有套用，None = 沒有記錄 / the preset of the device model
+            that controlled the measurement; ``"none"``: no preset, None: not recorded.
     """
 
     source: str
@@ -123,6 +127,7 @@ class MeasurementDataset:
     design_hash: str | None = None
     lab: Mapping[str, str] = field(default_factory=dict)
     sha256: str = ""
+    preset: str | None = None
 
     def find(self, routine: str, target: str) -> Scan | None:
         """某流程與對象的掃描 / the scan of a routine and target."""
@@ -157,6 +162,7 @@ class MeasurementDataset:
             "device_id": self.device_id,
             "design_hash": self.design_hash,
             "instance_id": self.instance_id,
+            **({} if self.preset is None else {"preset": self.preset}),
             "recorded_at": self.recorded_at,
             "lab": dict(self.lab),
             "scans": [],
@@ -287,6 +293,7 @@ class MeasurementDataset:
                 design_hash=None if doc.get("design_hash") is None else str(doc["design_hash"]),
                 lab={str(k): str(v) for k, v in (doc.get("lab") or {}).items()},
                 sha256=_digest(files),
+                preset=None if doc.get("preset") is None else str(doc["preset"]),
             )
         except HardwareError:
             raise
@@ -441,6 +448,7 @@ class Recorder:
             darks=tuple(self.darks),
             design_hash=device.design_hash(),
             lab=ident,
+            preset=device.preset or "none",
         )
 
 

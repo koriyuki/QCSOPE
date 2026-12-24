@@ -209,6 +209,7 @@ QHDL hardware description: parsing, validation, five-layer state resolution (spe
 
 | 名稱 / name | 種類 / kind | 摘要 / summary |
 |---|---|---|
+| `DEFAULT_PRESET` | constant | `str` |
 | `ENVIRONMENT_INJECTION_KEYS` | constant | `tuple` |
 | `REGISTRY` | constant | `dict` |
 | `CalibrationOverlay(…)` | class | 一份 overlay 檔 / one overlay file. |

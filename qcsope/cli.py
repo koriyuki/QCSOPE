@@ -48,7 +48,7 @@ from typing import TYPE_CHECKING, Any
 import yaml
 
 from qcsope import __version__
-from qcsope.cli_hardware import add_parsers
+from qcsope.cli_hardware import add_device_options, add_parsers, open_device
 from qcsope.errors import QCSOPEError
 from qcsope.jsontypes import as_int
 
@@ -198,12 +198,9 @@ def load_circuit(path: str | Path) -> QuantumCircuit:
 
 
 def _device(path: str, preset: str | None) -> Any:
-    from qcsope.hardware import load_device
-
-    p = Path(path)
-    if not p.is_file():
-        raise _UsageError(f"找不到裝置檔 / device file not found: {p}")
-    return load_device(p, preset=None if preset in (None, "none") else preset)
+    if not Path(path).is_file():
+        raise _UsageError(f"找不到裝置檔 / device file not found: {path}")
+    return open_device(path, preset)
 
 
 def _bundle_target(out: str) -> tuple[Path, str]:
@@ -561,8 +558,7 @@ def _multiplexing_arg(p: argparse.ArgumentParser) -> None:
 
 
 def _device_args(p: argparse.ArgumentParser) -> None:
-    p.add_argument("--device", required=True, help="*.qhdl.yaml")
-    p.add_argument("--preset", default="literature_2026", help="preset 名稱；none = 不套用 / none: no preset")
+    add_device_options(p)
     p.add_argument("--seed", type=int, default=0)
 
 

@@ -26,6 +26,7 @@ from qcsope.dashboard.devices import (
 )
 from qcsope.dashboard.jobs import JobError, JobManager
 from qcsope.errors import HardwareError, QCSOPEError
+from qcsope.hardware import DEFAULT_PRESET
 from qcsope.integration.datapack import activate, discover
 from qcsope.resources import data_dir
 
@@ -126,7 +127,7 @@ def create_app(runs: str | Path, devices: str | Path | None = DEFAULT_DEVICES) -
     responses = _require("fastapi.responses")
     staticfiles = _require("fastapi.staticfiles")
     store = RunStore(runs)
-    dstore = DeviceStore(devices, presets=(None, "ideal", "literature_2026"))
+    dstore = DeviceStore(devices, presets=(None, "ideal", DEFAULT_PRESET))
     jobs = JobManager(dstore.by_file, store.bundle_dir)
     app = fastapi.FastAPI(title="QCSOPE dashboard", version="2")
     app.state.jobs = jobs
