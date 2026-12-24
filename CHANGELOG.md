@@ -20,6 +20,9 @@
 - 程式庫寫出的 T2 bundle（`QECOptions(run_dir=…)`）有 QEC 頁，Results 頁顯示 p_L 與 shot 數，不再是「shots undefined」 · T2 bundles written by the library (`QECOptions(run_dir=…)`) have a QEC page, and the Results page shows p_L and the shots instead of "shots undefined" (UI-13)
 - 錯誤訊息包含伺服器說明的原因；沒有外形的裝置在 Machine 頁說明原因並停用按鈕 · error messages carry the server's reason; the Machine page says why a device has no view and disables its controls (UI-15)
 - p_L 對 p 圖把沒有任何失敗的點畫在 95% 上限，沒有曲線時顯示說明 · the p_L against p chart draws points without a failure at their 95% upper limit, and says so when there is no curve (UI-22)
+- `qcsope run` 與 `qcsope resume` 的 bundle 含理想分布（≤ 8 qubit 的電路）、TVD 與保真度、編譯後的圖樣與 FBQC 失敗率，Run 頁與 Results 頁不再顯示空白或錯誤的說明；計數不變 · bundles of `qcsope run` and `qcsope resume` hold the ideal distribution (circuits up to 8 qubits), TVD and fidelity, the compiled pattern and the FBQC failure rates, so the Run and Results pages no longer show gaps or a wrong explanation; the counts do not change (UI-08)
+- **校正頁只在同一個物理量上與真值比較**：有效參數（MZI 條紋的探測效率、EO V_π 掃描的偏移、HOM 的長度差）標為「有效參數」而沒有 z；熱串擾以 K/W 列出並與真值比較。以前正確的校正會顯示 z ≈ 1500。舊的校正 bundle 要重新執行才會更新 · **the calibration page compares with the truth only for the same quantity**: effective parameters (detection efficiency of the MZI fringe, offset of the EO V_π sweep, length difference of the HOM dip) are labelled as such and carry no z; thermal cross-talk is listed and compared in K/W. A correct calibration used to show z ≈ 1500. Older calibration bundles change only when run again (UI-09)
+- what-if 滑桿只列出有作用的元件：理想（L0）元件不再提供滑桿，沒有任何滑桿時頁面說明原因；`bundle_what_if` 對沒有作用的滑桿拋出 `ValueError` · what-if sliders are offered only where they have an effect: none for ideal (L0) components, with a reason on the page when there is none at all; `bundle_what_if` raises `ValueError` for a slider without effect (UI-12)
 
 ### 真實硬體整合修正 · Real-hardware integration fixes
 

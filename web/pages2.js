@@ -365,8 +365,11 @@ export async function renderCalibration(run) {
     $("#cal-table").innerHTML = "";
     return;
   }
-  $("#cal-note").textContent = `${c.note_zh} ${c.note_en}`;
   const rows = c.entries;
+  // 有效參數吸收了其他未知量，沒有同名的真值可以比較 / effective parameters absorb other unknowns; no hidden value of
+  // that name is the same quantity
+  $("#cal-note").textContent = `${c.note_zh} ${c.note_en}` + (rows.some((r) => r.effective)
+    ? " 「有效參數」包含其他未知量（例如光源耦合、傳播相位），不與單一真值比較。Parameters marked effective include other unknowns (source coupling, propagation phases) and are not compared with a single hidden value." : "");
   const zs = rows.filter((r) => r.z_after != null).map((r) => Math.abs(r.z_after));
   cards("#cal-summary", [
     ["流程 routines", c.routines.join(", ")],
@@ -382,8 +385,8 @@ export async function renderCalibration(run) {
   ], layout("相對誤差 |x − 真值| / |真值| · relative error vs hidden truth", { barmode: "group", yaxis: { type: "log" }, xaxis: { tickangle: -40 } }));
   plot("chart-cal-z", [{ type: "bar", x: withTruth.map((r) => r.path), y: withTruth.map((r) => r.z_after), marker: { color: css("--accent") } }],
     layout("校正後 z = (擬合 − 真值)/σ · after-calibration z-score", { showlegend: false, xaxis: { tickangle: -40 } }));
-  table("cal-table", ["參數 path", "流程 routine", "校正前 before", "校正後 after", "σ", "真值 truth (MockLab)", "z"],
-    rows.map((r) => [r.path, r.routine, r.before == null ? "—" : fmt(r.before), fmt(r.after), fmt(r.sigma), r.truth == null ? "—" : fmt(r.truth), r.z_after == null ? "—" : fmt(r.z_after, 2)]));
+  table("cal-table", ["參數 path", "流程 routine", "單位 unit (SI)", "校正前 before", "校正後 after", "σ", "真值 truth (MockLab)", "z"],
+    rows.map((r) => [r.path, r.routine, r.unit || "1", fmt(r.before), fmt(r.after), fmt(r.sigma), r.effective ? "有效參數 effective" : fmt(r.truth), fmt(r.z_after, 2)]));
 }
 
 // -------------------------------------------------------------------------------------- Provenance

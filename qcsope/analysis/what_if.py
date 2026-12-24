@@ -77,6 +77,10 @@ KNOBS = (
     Knob("waveguide_loss", "波導損耗", "waveguide loss", ("waveguide",), "loss", "1/m", 0.0, 50.0, 0.5),
 )  # fmt: skip
 _BY_KEY = {k.key: k for k in KNOBS}
+_NO_TARGET = (
+    "這個 run 的裝置沒有滑桿可以改變的元件：相關元件都是理想的（L0），或裝置上沒有 / the device of this run has "
+    "no component that a slider could change: they are ideal (L0) or not present"
+)
 #: what-if 支援的 tier：T0 精確機率；T1（FBQC／MBQC）以抽樣重跑 / tiers with what-if: T0 exactly, T1
 #: (FBQC / MBQC) by re-sampling
 SUPPORTED_TIERS = ("T0", "T1")
@@ -167,15 +171,19 @@ def _rebuild(d: Path) -> BundleRun:
 
 
 def _targets(rd: RealizedDevice, knob: Knob) -> list[str]:
+    """滑桿作用的元件。L0 是理想元件（沒有效率、損耗與暗計數），改這些參數沒有作用，所以不算 / the components a
+    slider acts on. L0 is the ideal component (no inefficiency, loss or dark counts): changing these
+    parameters does nothing there, so it is left out."""
     return sorted(
         cid
         for cid, c in rd.device.components.items()
-        if c.type in knob.component_types and knob.param in rd.params(cid)
+        if c.type in knob.component_types and c.fidelity != "L0" and knob.param in rd.params(cid)
     )
 
 
 def bundle_knobs(bundle: str | Path) -> dict[str, Any]:
-    """bundle 可用的滑桿與目前值（各目標元件的平均）/ sliders available for a bundle and their values."""
+    """bundle 可用的滑桿與目前值（各目標元件的平均）；沒有可用的滑桿時 ``reason`` 說明原因 / the sliders available
+    for a bundle and their values; ``reason`` says why when there is none."""
     run = load_bundle_run(bundle)
     rd = run.backend.realized
     knobs = []
@@ -206,6 +214,7 @@ def bundle_knobs(bundle: str | Path) -> dict[str, Any]:
         "shots": None if tier == "T0" else _default_shots(run),
         "metric_key": _metric_key(run, None),
         "knobs": knobs,
+        "reason": None if knobs else _NO_TARGET,
     }
 
 
@@ -252,8 +261,8 @@ def bundle_what_if(
             :data:`T1_WHAT_IF_SHOTS`）/ None means exact probabilities (T0); for a T1 run None takes the
             bundle's shot count (capped at :data:`T1_WHAT_IF_SHOTS`).
     Raises:
-        ValueError: 未知滑桿、值超出範圍，或 tier 不支援（T2/T3/外掛）/ unknown slider, value out of
-            range, or an unsupported tier (T2/T3/plug-ins).
+        ValueError: 未知或沒有作用的滑桿、值超出範圍，或 tier 不支援（T2/T3/外掛）/ a slider that is unknown or
+            has no effect, a value out of range, or an unsupported tier (T2/T3/plug-ins).
     """
     run = load_bundle_run(bundle)
     tier = _tier(run)
@@ -273,7 +282,10 @@ def bundle_what_if(
         val = float(v)
         if not (math.isfinite(val) and knob.lo <= val <= knob.hi):
             raise ValueError(f"{key} = {val} 超出範圍 / out of range [{knob.lo}, {knob.hi}]")
-        for cid in _targets(rd, knob):
+        targets = _targets(rd, knob)
+        if not targets:
+            raise ValueError(f"{key}: {_NO_TARGET}")
+        for cid in targets:
             overrides.setdefault(cid, {})[knob.param] = val
     key = _metric_key(run, metric_key)
     seed = as_int(run.manifest.get("seed", 0))

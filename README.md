@@ -47,12 +47,13 @@ qcsope dashboard --demo           # 先產生示範 run，再開 http://127.0.0.
 qcsope dashboard --runs runs/     # 之後只開儀表板 / afterwards just open the dashboard
 ```
 
-**[中]** `--demo` 會在 `runs/` 寫入 6 個由物理引擎實際計算的示範 run（約 1 分鐘），讓每一頁都有內容。裝置資料夾預設為目前資料夾的 `devices/`，否則為套件旁的 `devices/`；啟動時會印出兩個資料夾與數量，資料缺少時頁面頂端也會顯示搜尋的路徑與要執行的指令。
-**[EN]** `--demo` writes six demo runs computed by the physics engines (about a minute) so every page has content. The device folder defaults to `./devices`, else the `devices/` next to the package; startup prints both folders and counts, and the page shows the searched path and the command to run when data is missing.
+**[中]** `--demo` 會在 `runs/` 寫入 6 個由物理引擎實際計算的示範 run（約 1 分鐘），讓每一頁都有內容。裝置資料夾預設為目前資料夾的 `devices/`，否則為隨套件安裝的裝置檔；啟動時會印出兩個資料夾與數量，資料缺少時頁面頂端也會顯示搜尋的路徑與要執行的指令。
+**[EN]** `--demo` writes six demo runs computed by the physics engines (about a minute) so every page has content. The device folder defaults to `./devices`, else the device files installed with the package; startup prints both folders and counts, and the page shows the searched path and the command to run when data is missing.
 
 ```python
 from qcsope.algorithms import grover
 from qcsope.analysis import fbqc_report
+from qcsope.analysis.fbqc import fbqc_failure_rates
 from qcsope.backends import VirtualBackend
 from qcsope.compiler.compile import CompileOptions
 from qcsope.dashboard import write_run_bundle
@@ -60,9 +61,12 @@ from qcsope.dashboard import write_run_bundle
 vb = VirtualBackend("devices/photonic/p2_fbqc_small.qhdl.yaml", preset="literature_2026", tier="T1")
 # 預設的 multiplexing="auto" 要求每個 shot 50 % 成功率，這組參數達不到（COMP-E030），所以固定 M
 # the default multiplexing="auto" asks for a 50 % shot success, out of reach here (COMP-E030), so M is fixed
-rep = fbqc_report(vb, grover(2, "11"), shots=1000, options=CompileOptions(multiplexing=64))
+prog = vb.compile(grover(2, "11"), CompileOptions(multiplexing=64))
+rep = fbqc_report(vb, grover(2, "11"), shots=1000, program=prog)
 print(rep.show())                  # accepted_fraction、P(success | accepted)、TVD、資源 / resources
-write_run_bundle("runs", rep.result, ideal=rep.ideal, success_keys=rep.success_keys)
+# program 與 failure_rates 供 Run 與 Failures 頁使用 / for the Run and Failures pages
+write_run_bundle("runs", rep.result, ideal=rep.ideal, success_keys=rep.success_keys, program=prog,
+                 failure_rates=fbqc_failure_rates(prog, vb.realized))
 ```
 
 ### 實驗模式 · Experiment mode

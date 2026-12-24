@@ -95,7 +95,7 @@ def _cmd_resume(args: argparse.Namespace) -> int:
     if res is None:  # pragma: no cover - 只在 stop_after_chunks 時發生 / only with stop_after_chunks
         print("已中斷 / interrupted")
         return 1
-    write_run_bundle(bundle.parent, res, run_id=bundle.name)
+    write_run_bundle(bundle.parent, res, run_id=bundle.name, **_page_data(res))
     print(f"✓ {bundle}: {res.manifest['shots']} shots, accepted_fraction = {res.accepted_fraction:.4g}")
     return 0
 
@@ -260,6 +260,29 @@ def _cmd_compile(args: argparse.Namespace) -> int:
     return 0
 
 
+def _page_data(res: Any) -> dict[str, Any]:
+    """儀表板 Run、Results、Failure rates 頁需要的資料（spec §20.2）：已編譯的程式、小型電路的理想分布、FBQC
+    的失敗率。
+    What the dashboard's Run, Results and Failure-rates pages need (spec §20.2): the compiled program, the
+    ideal distribution of a small circuit, and the failure rates of an FBQC run."""
+    from qcsope.analysis.fbqc import fbqc_failure_rates
+    from qcsope.compiler.mbqc import MBQCProgram
+    from qcsope.frontend import QuantumCircuit
+    from qcsope.validation.ideal import ideal_distribution
+
+    run = res.origin
+    data: dict[str, Any] = {"program": run.program}
+    ir = run.circuit.to_ir() if isinstance(run.circuit, QuantumCircuit) else run.circuit
+    # 理想分布以稠密矩陣計算；約 1 秒內算得完的才算 / dense matrices: only what takes about a second at most
+    if ir.n_qubits <= 8 and ir.n_qubits + sum(o.name in ("measure", "reset") for o in ir.ops) <= 16:
+        data["ideal"] = ideal_distribution(ir)
+    # 執行時另有 overrides 的 run，裝置本身的失敗率不適用 / a run with extra overrides had other rates
+    if isinstance(run.program, MBQCProgram) and not res.manifest.get("execution_settings"):
+        mods = run.backend.module_instruments()
+        data["failure_rates"] = fbqc_failure_rates(run.program, run.backend.realized, mods)
+    return data
+
+
 def _cmd_run(args: argparse.Namespace) -> int:
     from qcsope.backends import VirtualBackend
     from qcsope.dashboard.bundle import write_run_bundle
@@ -268,9 +291,11 @@ def _cmd_run(args: argparse.Namespace) -> int:
     qc = load_circuit(args.circuit)
     dev = _device(args.device, args.preset)
     backend = VirtualBackend(dev, tier=args.tier, seed=args.seed)
-    program = qc if args.multiplexing is None else _compile(backend, qc, args.multiplexing)
+    # T3 執行邏輯電路本身 / T3 runs the logical circuit itself
+    circuit_only = backend.tier == "T3" and args.multiplexing is None
+    program = qc if circuit_only else _compile(backend, qc, args.multiplexing)
     res = backend.run(program, int(args.shots)).result()
-    path = write_run_bundle(root, res, run_id=rid, circuit=qc, device=dev)
+    path = write_run_bundle(root, res, run_id=rid, circuit=qc, device=dev, **_page_data(res))
     probs = res.probabilities()
     top = sorted(probs.items(), key=lambda kv: -kv[1])[:4]
     print(f"✓ {path}: tier {res.manifest.get('tier')}, {int(args.shots)} shots")

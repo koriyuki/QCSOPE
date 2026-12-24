@@ -206,6 +206,14 @@ _CALIBRATION_NOTES = {
 }
 
 
+#: 吸收了其他未知量的參數（流程, 欄位）：探測器效率含光源耦合與光路損耗，EO offset 含兩臂的傳播相位，路徑長度含
+#: 另一條路徑的長度誤差（見各流程的說明）。它們與同名的隱藏真值不是同一個量，不能相減
+#: Parameters that absorb other unknowns, as (routine, field): the detector efficiency holds the source coupling
+#: and the losses on the way, the EO offset the propagation phases of both arms, and the path length the length
+#: error of the other path (see the routines). They are not the same quantity as the hidden value of that name.
+_EFFECTIVE = frozenset({("mzi_fringe", "system_efficiency"), ("eo_vpi", "offset"), ("hom_dip", "length")})
+
+
 def calibration_report(
     calset: Any, before: RealizedDevice, truth: RealizedDevice | None = None, source: str = "mocklab"
 ) -> dict[str, Any]:
@@ -216,31 +224,48 @@ def calibration_report(
         before: 校正前的控制模型 / the control model before calibration.
         truth: MockLab 的隱藏真值（``reveal(lab).realized``；只供比較）/ MockLab's hidden truth.
         source: 量測來源（``mocklab``、``simulation``、``hardware``）/ where the data were measured.
+
+    每列是一個參數，熱串擾寫成 ``thermal.<加熱器>-><對象>.r_th``；``effective`` 的列是有效參數，沒有可比較的真值，
+    所以 ``truth`` 與 ``z_after`` 為 None。
+    One row per parameter, thermal cross-talk as ``thermal.<heater>-><target>.r_th``. ``effective`` rows are
+    effective parameters without a comparable truth: their ``truth`` and ``z_after`` are None.
     """
     level, note_zh, note_en = _CALIBRATION_NOTES[source]
     routine_of = {p: r.routine for r in calset.results for p in r.entries}
     rows: list[dict[str, Any]] = []
-    for path, par in sorted(calset.entries().items()):
-        row: dict[str, Any] = {
-            "path": path,
-            "routine": routine_of.get(path, ""),
-            "after": float(par.value),
-            "sigma": float(par.sigma),
-            "unit": par.unit,
-        }
-        for key, rd in (("before", before), ("truth", truth)):
-            if rd is None:
-                row[key] = None
-                continue
-            try:
-                row[key] = float(rd.resolve(path).value_si)
-            except Exception:
-                row[key] = None
+
+    def add(
+        path: str, routine: str, par: tuple[float, float, str | None], known: dict[str, float | None]
+    ) -> None:
+        value, sigma, unit = par
+        row: dict[str, Any] = {"path": path, "routine": routine, "after": value, "sigma": sigma, "unit": unit}
+        row |= known
+        row["effective"] = (routine, path.rsplit(".", 1)[-1]) in _EFFECTIVE
+        if row["effective"]:
+            row["truth"] = None
         if row["truth"] is not None:
             row["error_after"] = abs(row["after"] - row["truth"])
             row["error_before"] = None if row["before"] is None else abs(row["before"] - row["truth"])
             row["z_after"] = (row["after"] - row["truth"]) / row["sigma"] if row["sigma"] > 0 else None
         rows.append(row)
+
+    def resolved(rd: RealizedDevice | None, path: str) -> float | None:
+        try:
+            return None if rd is None else float(rd.resolve(path).value_si)
+        except Exception:
+            return None
+
+    for path, p in sorted(calset.entries().items()):
+        known = {"before": resolved(before, path), "truth": resolved(truth, path)}
+        add(path, routine_of.get(path, ""), (float(p.value), float(p.sigma), p.unit), known)
+    links = {
+        k: {} if rd is None else {(ln.heater, ln.target): ln.r_th for ln in rd.crosstalk_links()}
+        for k, rd in (("before", before), ("truth", truth))
+    }
+    for ln in calset.thermal():
+        r_th = {k: v.get((ln.heater, ln.target)) for k, v in links.items()}
+        name = f"thermal.{ln.heater}->{ln.target}.r_th"
+        add(name, "thermal_crosstalk", (float(ln.r_th), float(ln.uncertainty or 0.0), "K/W"), r_th)
     return {
         "routines": sorted({r.routine for r in calset.results}),
         "shots": int(calset.shots),

@@ -1,6 +1,6 @@
-"""bug.md UI-03、05、07、08、10、11、13、15、22 的前端部分，在瀏覽器中檢查。
+"""bug.md UI-03、05、07–13、15、22 的前端部分，在瀏覽器中檢查。
 
-The front-end part of bug.md UI-03, 05, 07, 08, 10, 11, 13, 15 and 22, checked in a browser.
+The front-end part of bug.md UI-03, 05, 07–13, 15 and 22, checked in a browser.
 """
 
 from __future__ import annotations
@@ -192,6 +192,30 @@ def test_bug_ui_08_run_page_says_when_the_pattern_was_not_stored(server: str, br
     assert "not stored in this bundle" in page.locator("#run-pattern").inner_text()
     show_page(page, "results")
     assert "vs ideal" not in page.locator("#chart-counts").inner_text()
+    assert errors == []
+    page.close()
+
+
+def test_bug_ui_09_effective_parameters_have_no_truth(server: str, browser: Any, runs: Path) -> None:
+    doc = json.loads((runs / "cal-b1/calibration.json").read_text(encoding="utf-8"))
+    row = doc["entries"][0]
+    assert row["effective"] is False
+    row.update(effective=True, truth=None, z_after=None)
+    page = browser.new_page()
+    page.route("**/api/runs/cal-b1/calibration", lambda r: r.fulfill(json=doc))
+    page.goto(f"{server}/?run=cal-b1#calibration")
+    page.wait_for_selector("body[data-ready='calibration']", timeout=READY)
+    cells = page.locator("#cal-table tbody tr").nth(0).locator("td").all_inner_texts()
+    assert cells[0] == row["path"]
+    assert cells[6:] == ["有效參數 effective", "—"]
+    assert "not compared with a single hidden value" in page.locator("#cal-note").inner_text()
+    page.close()
+
+
+def test_bug_ui_12_ideal_runs_say_why_there_are_no_sliders(server: str, browser: Any) -> None:
+    page, errors = open_page(browser, f"{server}/?run=bell-bare#noise", "noise")
+    assert page.locator("#whatif input").count() == 0
+    assert "they are ideal (L0)" in page.locator("#whatif").inner_text()
     assert errors == []
     page.close()
 

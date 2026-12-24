@@ -106,11 +106,11 @@
 | INT-19 | Medium | 「採用繪製值」不會採用 MZI 耦合器尺寸 | fixed |
 | UI-06 | Medium | 任何網頁都能改變儀表板狀態（CSRF、DNS rebinding） | fixed |
 | UI-07 | Medium | run bundle 裡的文字會被當成腳本執行 | fixed |
-| UI-08 | Medium | `qcsope run` 的 bundle 缺儀表板需要的檔案，Run 頁因此說錯話 | open |
-| UI-09 | Medium | 校正頁拿有效參數去比不同定義的「真值」，正確的校正顯示 z = 1500 | open |
+| UI-08 | Medium | `qcsope run` 的 bundle 缺儀表板需要的檔案，Run 頁因此說錯話 | fixed |
+| UI-09 | Medium | 校正頁拿有效參數去比不同定義的「真值」，正確的校正顯示 z = 1500 | fixed |
 | UI-10 | Medium | 在 Device 頁切換資料包後頁面壞掉 | fixed |
 | UI-11 | Medium | 前一個 run 的 what-if 結果出現在新選的 run 底下 | fixed |
-| UI-12 | Medium | 對理想（L0）元件提供沒有作用的 what-if 滑桿 | open |
+| UI-12 | Medium | 對理想（L0）元件提供沒有作用的 what-if 滑桿 | fixed |
 | UI-13 | Medium | 程式庫寫出的 T2 bundle 沒有 QEC 頁，並顯示「shots undefined」 | fixed |
 | COMP-10 | Low | M 搜尋超過 64 會跳號，結果不是最小 M | fixed |
 | COMP-12 | Low | `detection_window_s` 在後選擇與 FBQC 路線被忽略 | fixed |

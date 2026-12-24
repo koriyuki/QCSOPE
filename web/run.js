@@ -84,8 +84,8 @@ export async function renderRun(run) {
 export async function renderWhatIf(run) {
   const box = $("#whatif");
   const info = await getJSON(`/api/runs/${run}/what_if`).catch(() => null);
-  if (!info || (!info.knobs.length && info.reason)) {
-    box.innerHTML = `<p class="note">此 run 沒有可重建的電路與裝置（circuit.json、device.qhdl.yaml）/ this run cannot be rebuilt for what-if${info && info.reason ? `<br>${esc(info.reason)}` : ""}</p>`;
+  if (!info || (!info.knobs.length && info.reason && (info.supported || !info.tier))) {
+    box.innerHTML = `<p class="note">what-if 滑桿無法使用 / the what-if sliders are not available: ${esc(info ? info.reason : "—")}</p>`;
     return;
   }
   if (!info.supported) {
