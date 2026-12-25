@@ -220,13 +220,15 @@ def _check_dynamics(device: str | Path, arch: str) -> list[str]:
     return errs
 
 
-def _check_overrides(vb: Any, prog: Any, probs: Mapping[str, float]) -> list[str]:
-    """plugin override 通道（spec §5.5）：noise budget 群組的覆寫要真的到達物理模型，且不寫回裝置。
+def _check_overrides(vb: Any, prog: Any, probs: Mapping[str, float], tol: float) -> list[str]:
+    """plugin override 通道（spec §5.5）：noise budget 群組的覆寫要真的到達物理模型，且不寫回裝置；全部群組理想
+    時要得到理想的 Bell 同位（spec §17），除非 plugin 宣告了裝置上有無法理想化的誤差來源。
     The plug-in override channel: the noise-budget group overrides reach the physics model and are
-    never written back to the device."""
+    never written back to the device; with all groups ideal the Bell parity is ideal (spec §17), unless the
+    plug-in declares an error source of this device that cannot be idealized."""
     from qcsope.analysis.noise_budget import device_groups, excluded_groups, ideal_settings
     from qcsope.backends.executor import ExecutionSettings
-    from qcsope.hardware.registry.plugins import plugin_noise_groups
+    from qcsope.hardware.registry.plugins import plugin_noise_exclusions, plugin_noise_groups
 
     errs: list[str] = []
     rd = vb.realized
@@ -247,6 +249,15 @@ def _check_overrides(vb: Any, prog: Any, probs: Mapping[str, float]) -> list[str
         errs.append(f"idealizing {mine} did not change the outcome: the overrides do not reach the model")
     if after != dict(probs):
         errs.append("an overridden run changed later runs: overrides were written back")
+    declared = plugin_noise_exclusions(vb.architecture)
+    why = excluded_groups(rd, declared)
+    active = [g for g, (_type, _param, reason) in declared.items() if why.get(g) == reason]
+    both, _ = _bell_quality(ideal)
+    if 1.0 - both > tol and not active:
+        errs.append(
+            f"all noise groups ideal gives P00+P11={both:.6f}, not 1 (spec §17): register a noise group for the "
+            "missing effect, or a noise_exclusion with the reason"
+        )
     return errs
 
 
@@ -328,7 +339,7 @@ def check_plugin(
         if preset == "literature_2026" and both >= 1.0 - 1e-12:
             imperfect_errs.append("the realistic preset gives a perfect Bell state")
         if preset == "literature_2026":
-            override_errs.extend(_check_overrides(vb, prog, probs))
+            override_errs.extend(_check_overrides(vb, prog, probs, ideal_tol))
     record("pir", pir_errs)
     record("probabilities", prob_errs, len(ran) == 2)
     record("ideal", ideal_errs, "ideal" in ran)

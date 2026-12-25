@@ -12,7 +12,7 @@ import math
 from qcsope.hardware.registry import ComponentSpec, FieldSpec, PortSpec, ValidityDomain
 from qcsope.hardware.registry.plugins import ComponentPlugin
 
-__all__ = ["EFFECTS", "NAMESPACE", "NOISE_GROUPS", "SPECS", "component_plugin"]
+__all__ = ["EFFECTS", "NAMESPACE", "NOISE_EXCLUSIONS", "NOISE_GROUPS", "SPECS", "component_plugin"]
 
 INF = math.inf
 
@@ -161,7 +161,7 @@ SPECS: tuple[ComponentSpec, ...] = (
         {
             "dispersive_shift": _q("frequency", req=True, phys=_POS, typ=(0.1e6, 5e6)),
             "linewidth": _q("frequency", req=True, phys=_POS, typ=(0.5e6, 20e6)),
-            "readout_photons": _num(phys=(0.0, 1e3), typ=(1.0, 50.0)),
+            "readout_photons": _num(phys=(0.0, INF), typ=(1.0, 50.0)),
             "integration_time": _q("time", phys=_POS, typ=(50e-9, 5e-6)),
             "measurement_efficiency": _num(phys=(0.0, 1.0)),
         },
@@ -204,15 +204,31 @@ REFERENCES: dict[str, str] = {
 }
 
 
-#: noise budget 誤差群組（spec §5.5、§17）：群組 → (元件型別, 參數, 理想值) / noise-budget error groups
-#: 殘餘耦合沒有可單獨理想化的參數，不列群組：CZ 以已知的殘餘耦合校正，只在模擬中關掉它會使 CZ 失準；沒有補償的
-#: 部分見 COMP-W070 / the residual coupling has no parameter that idealizes it alone, so it gets no group:
-#: the CZ is calibrated with the known coupling, and turning it off in the simulation only would spoil the
-#: CZ; COMP-W070 reports the part that is not compensated
-NOISE_GROUPS: dict[str, tuple[tuple[str, str, float], ...]] = {
+#: noise budget 誤差群組（spec §5.5、§17）：群組 → (元件型別, 參數, 理想值)；None = 控制系統所知的值 /
+#: noise-budget error groups; None is the value the control system knows
+#:
+#: * ``energy_relaxation`` 也包含讀出期間的弛豫（由 T1 決定）/ includes the relaxation during readout (set by T1)
+#: * ``readout_assignment``：探測光子數 → ∞，IQ 分布完全分開 / infinitely many probe photons: the IQ blobs
+#:   separate completely
+#: * ``uncalibrated_frequency``：抽樣的製程頻率偏差 / the sampled fabrication offset of the frequency
+NOISE_GROUPS: dict[str, tuple[tuple[str, str, float | None], ...]] = {
     "superconducting:energy_relaxation": (("transmon", "t1", INF),),
     "superconducting:pure_dephasing": (("transmon", "t2", INF),),
     "superconducting:thermal_excitation": (("transmon", "effective_temperature", 0.0),),
+    "superconducting:readout_assignment": (("readout_resonator", "readout_photons", INF),),
+    "superconducting:uncalibrated_frequency": (("transmon", "max_frequency", None),),
+}
+
+#: 無法單獨理想化的誤差來源（列在 ``excluded``）/ error sources that cannot be idealized alone
+NOISE_EXCLUSIONS: dict[str, tuple[str, str, str]] = {
+    "superconducting:residual_coupling": (
+        "tunable_coupler",
+        "residual_coupling",
+        "CZ 以已知的殘餘耦合校正，只在模擬中關掉它會使 CZ 失準；沒有補償的部分見 PIR 的 "
+        "known_model_circuit_infidelity（COMP-W070），全部群組理想時仍在 / the CZ is calibrated with the known "
+        "residual coupling, so turning it off in the simulation only would spoil the CZ; the uncompensated part "
+        "is known_model_circuit_infidelity in the PIR (COMP-W070) and remains with all groups ideal",
+    ),
 }
 
 
@@ -220,4 +236,4 @@ def component_plugin() -> ComponentPlugin:
     """``qcsope.components`` entry point."""
     from qcsope_superconducting.models import MODELS
 
-    return ComponentPlugin(SPECS, MODELS, EFFECTS, NAMESPACE, NOISE_GROUPS)
+    return ComponentPlugin(SPECS, MODELS, EFFECTS, NAMESPACE, NOISE_GROUPS, NOISE_EXCLUSIONS)

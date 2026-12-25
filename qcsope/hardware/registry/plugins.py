@@ -66,15 +66,21 @@ class ComponentPlugin:
             physical-effect terms, all ``<namespace>:<term>`` (spec §5.5).
         namespace: 效應詞彙的命名空間 = plugin 的架構名 / effect namespace = the architecture name.
         noise_groups: noise budget 誤差群組 ``<namespace>:<group>`` → (元件型別, 參數, 理想值) 規則
-            （spec §5.5、§17）/ noise-budget error groups ``<namespace>:<group>`` → rules of (component
-            type, parameter, ideal value).
+            （spec §5.5、§17）；理想值 None = 控制系統所知的值，用來理想化抽樣的製程偏差 / noise-budget error
+            groups ``<namespace>:<group>`` → rules of (component type, parameter, ideal value); the ideal
+            value None is the value the control system knows, which idealizes a sampled fabrication deviation.
+        noise_exclusions: 沒有辦法單獨理想化的誤差來源 ``<namespace>:<group>`` → (元件型別, 參數, 原因)；元件的
+            該參數不為 0 時，noise budget 把它與原因列在 ``excluded`` / error sources that cannot be idealized
+            on their own → (component type, parameter, reason); listed with the reason under ``excluded`` of
+            a noise budget when a component has a non-zero value of the parameter.
     """
 
     specs: tuple[ComponentSpec, ...]
     models: Mapping[str, type[ComponentModel]] = field(default_factory=dict)
     effects: tuple[str, ...] = ()
     namespace: str = ""
-    noise_groups: Mapping[str, tuple[tuple[str, str, float], ...]] = field(default_factory=dict)
+    noise_groups: Mapping[str, tuple[tuple[str, str, float | None], ...]] = field(default_factory=dict)
+    noise_exclusions: Mapping[str, tuple[str, str, str]] = field(default_factory=dict)
 
 
 _MANUAL: dict[str, dict[str, Any]] = {g: {} for g in ENTRY_POINT_GROUPS}
@@ -115,26 +121,49 @@ def plugin_objects(group: str) -> dict[str, Any]:
     return dict(_CACHE[group])
 
 
-def plugin_noise_groups(architecture: str) -> dict[str, tuple[tuple[str, str, float], ...]]:
+def _of_architecture(architecture: str) -> list[ComponentPlugin]:
+    """此架構的 plugin，群組名稱已檢查 / the architecture's plug-ins, with their group names checked.
+
+    Raises:
+        ValueError: 群組名稱沒有該 plugin 的命名空間 / a group name without the plug-in's namespace.
+    """
+    out = []
+    for obj in plugin_objects("qcsope.components").values():
+        plugin = obj() if callable(obj) else obj
+        if not isinstance(plugin, ComponentPlugin) or plugin.namespace != architecture:
+            continue
+        for name in (*plugin.noise_groups, *plugin.noise_exclusions):
+            if not name.startswith(f"{plugin.namespace}:"):
+                raise ValueError(
+                    f"noise group {name!r} must be namespaced {plugin.namespace!r}: (spec §5.5) / "
+                    "誤差群組須帶 plugin 的命名空間"
+                )
+        out.append(plugin)
+    return out
+
+
+def plugin_noise_groups(architecture: str) -> dict[str, tuple[tuple[str, str, float | None], ...]]:
     """此架構的 plugin 所登錄的 noise budget 群組（spec §5.5）/ the noise-budget groups registered by
     the plug-ins of this architecture.
 
     Raises:
         ValueError: 群組名稱沒有該 plugin 的命名空間 / a group name without the plug-in's namespace.
     """
-    out: dict[str, tuple[tuple[str, str, float], ...]] = {}
-    for obj in plugin_objects("qcsope.components").values():
-        plugin = obj() if callable(obj) else obj
-        if not isinstance(plugin, ComponentPlugin) or plugin.namespace != architecture:
-            continue
-        for name, rules in plugin.noise_groups.items():
-            if not name.startswith(f"{plugin.namespace}:"):
-                raise ValueError(
-                    f"noise group {name!r} must be namespaced {plugin.namespace!r}: (spec §5.5) / "
-                    "誤差群組須帶 plugin 的命名空間"
-                )
-            out[name] = tuple((str(t), str(q), float(v)) for t, q, v in rules)
-    return out
+    return {
+        name: tuple((str(t), str(q), None if v is None else float(v)) for t, q, v in rules)
+        for plugin in _of_architecture(architecture)
+        for name, rules in plugin.noise_groups.items()
+    }
+
+
+def plugin_noise_exclusions(architecture: str) -> dict[str, tuple[str, str, str]]:
+    """此架構的 plugin 宣告為無法單獨理想化的誤差來源 / the error sources that the architecture's plug-ins
+    declare impossible to idealize on their own.
+
+    Raises:
+        ValueError: 名稱沒有該 plugin 的命名空間 / a name without the plug-in's namespace.
+    """
+    return {k: v for plugin in _of_architecture(architecture) for k, v in plugin.noise_exclusions.items()}
 
 
 def load_component_specs(registry: dict[str, ComponentSpec]) -> tuple[str, ...]:

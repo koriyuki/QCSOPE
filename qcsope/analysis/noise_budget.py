@@ -25,9 +25,10 @@ from qcsope.compiler.mbqc import MBQCProgram
 from qcsope.engines.t0.network import FIBER_CONNECTIONS
 from qcsope.frontend import LogicalIR, QuantumCircuit
 from qcsope.hardware import RealizedDevice
-from qcsope.hardware.registry.plugins import plugin_noise_groups
+from qcsope.hardware.registry.plugins import plugin_noise_exclusions, plugin_noise_groups
 from qcsope.physics import component_params
 from qcsope.physics.env_model import EnvironmentModel
+from qcsope.physics.models import physical_range
 from qcsope.results import B1_LABEL_EN, B1_LABEL_ZH, Estimate, Result
 from qcsope.results.result import register_analysis
 from qcsope.rng import make_generator
@@ -166,19 +167,21 @@ def probability_metric(fn: Callable[[Mapping[str, float]], float]) -> Metric:
 
 
 def device_groups(rd: RealizedDevice) -> tuple[str, ...]:
-    """此裝置可用的群組：§17 的預設群組，加上該架構 plugin 登錄的命名空間群組（spec §5.5）/ the groups
-    available on this device: the §17 defaults plus the namespaced groups of the architecture's
-    plug-in."""
+    """此裝置的群組：§17 的預設群組，加上該架構 plugin 登錄的命名空間群組，含它宣告為無法單獨理想化的（spec
+    §5.5）/ the groups of this device: the §17 defaults plus the namespaced groups of the architecture's
+    plug-in, those it declares impossible to idealize alone included."""
     arch = rd.device.architecture
-    extra = tuple(plugin_noise_groups(arch)) if arch != "photonic" else ()
-    return DEFAULT_GROUPS + extra
+    if arch == "photonic":
+        return DEFAULT_GROUPS
+    return (*DEFAULT_GROUPS, *plugin_noise_groups(arch), *plugin_noise_exclusions(arch))
 
 
 def _rules(rd: RealizedDevice, group: str) -> tuple[tuple[str, str, object], ...]:
     if group in _RULES:
         return _RULES[group]
     arch = rd.device.architecture
-    return plugin_noise_groups(arch).get(group, ()) if arch != "photonic" else ()
+    mine = plugin_noise_groups(arch).get(group, ()) if arch != "photonic" else ()
+    return tuple((t, p, _DESIGN if v is None else v) for t, p, v in mine)
 
 
 def group_overrides(rd: RealizedDevice, group: str) -> dict[str, dict[str, float]]:
@@ -201,9 +204,21 @@ def group_overrides(rd: RealizedDevice, group: str) -> dict[str, dict[str, float
             if v is _DESIGN:
                 if p in params and p in known_params and params[p].source_layer == "fabrication_sampled":
                     out.setdefault(cid, {})[p] = known_params[p].value_si
-            elif p in params or comp.type == "qd_single_photon_source":  # QD 選填參數有模型預設值
+            # QD 與 plugin 元件沒寫在 QHDL 的選填參數有模型預設值 / optional parameters of a QD or a
+            # plug-in component that QHDL leaves out have model defaults
+            elif p in params or comp.type == "qd_single_photon_source" or group not in _RULES:
                 out.setdefault(cid, {})[p] = float(v)  # type: ignore[arg-type]
     return out
+
+
+def _acts(rd: RealizedDevice, component_type: str, param: str) -> bool:
+    """裝置上是否有該型別的元件帶著非零的參數 / whether a component of the type has a non-zero value of it."""
+    values = (
+        component_params(rd, cid).get(param)
+        for cid, c in rd.device.components.items()
+        if c.type == component_type
+    )
+    return any(v is not None and v.value_si != 0.0 for v in values)
 
 
 def excluded_groups(
@@ -217,6 +232,8 @@ def excluded_groups(
     """
     model = EnvironmentModel.from_device(rd)
     known = device_groups(rd)
+    arch = rd.device.architecture
+    declared = plugin_noise_exclusions(arch) if arch != "photonic" else {}
     out: dict[str, str] = {}
     for g in groups if groups is not None else known:
         if g not in known:
@@ -231,8 +248,20 @@ def excluded_groups(
                 )
         elif g == "source_multiphoton" and _has_spdc(rd):
             continue  # SPDC：以每埠光子數上限理想化（ideal_settings）/ idealized by the occupation cap
+        elif g in declared and _acts(rd, declared[g][0], declared[g][1]):
+            out[g] = declared[g][2]
         elif not group_overrides(rd, g):
-            out[g] = "裝置上沒有此群組可理想化的元件參數 / no component parameter of this group on the device"
+            if g in declared:
+                out[g] = "裝置上沒有這個效應 / the device does not have this effect"
+            elif any(v is _DESIGN for _, _, v in _rules(rd, g)) and g not in _RULES:
+                out[g] = (
+                    "這個實體沒有抽樣的製程偏差 / this instance has no sampled fabrication deviation of the "
+                    "group's parameters"
+                )
+            else:
+                out[g] = (
+                    "裝置上沒有此群組可理想化的元件參數 / no component parameter of this group on the device"
+                )
     return out
 
 
@@ -253,14 +282,14 @@ def sensitivity_parameters(rd: RealizedDevice, groups: Iterable[str] = DEFAULT_G
     sensitivity method (``type.param`` present on the device and non-zero, since ln needs > 0)."""
     out: dict[str, None] = {}
     for g in groups:
-        for t, p, v in _RULES.get(g, ()):
+        for t, p, v in _rules(rd, g):
             if v is _DESIGN:
                 continue
             for cid, comp in rd.device.components.items():
                 if comp.type != t:
                     continue
                 params = component_params(rd, cid)
-                if p in params and params[p].value_si > 0:
+                if p in params and 0.0 < params[p].value_si < math.inf:
                     out[f"{t}.{p}"] = None
                     break
     return tuple(out)
@@ -552,8 +581,14 @@ def _sensitivity(
         lo = _evaluate(
             backend, circuit, metric, ExecutionSettings(overrides=down, env_batches=eb), shots, seed
         )
-        bounded = unit_bounded(name) and any(v > 1.0 for pv in up.values() for v in pv.values())
-        if bounded:
+        # plugin 的效率不在 _RULES 中，物理上限取自元件型別 / plug-in efficiencies are not in _RULES; their
+        # physical limit comes from the component type
+        over = any(
+            v > (physical_range(rd, cid, p) or (0.0, math.inf))[1]
+            for cid, pv in up.items()
+            for p, v in pv.items()
+        )
+        if over or (unit_bounded(name) and any(v > 1.0 for pv in up.values() for v in pv.values())):
             out[name] = derivative(full, lo, step, "backward_difference")
         else:
             hi = _evaluate(
