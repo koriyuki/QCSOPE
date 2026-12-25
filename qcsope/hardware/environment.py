@@ -178,14 +178,28 @@ def temperature_drifts(env: Mapping[str, Any]) -> dict[str, TemperatureDrift]:
     return out
 
 
-def environment_assumptions(env: Mapping[str, Any]) -> tuple[str, ...]:
-    """RunManifest ``environment_assumptions``：使用到的預設值（§7.14 規則 1、§21.1）。
-    The defaults used, as recorded in the RunManifest field ``environment_assumptions``."""
-    return tuple(
+def environment_assumptions(env: Mapping[str, Any], noisy_lasers: Sequence[str] = ()) -> tuple[str, ...]:
+    """RunManifest ``environment_assumptions``：使用到的預設值（§7.14 規則 1、§21.1）與沒有算進去的雷射功率起伏。
+    The defaults used, and the laser power noise left out, as recorded in the RunManifest field
+    ``environment_assumptions``.
+
+    Args:
+        env: QHDL ``environment`` 區塊 / the QHDL ``environment`` block.
+        noisy_lasers: ``power_rms_fraction`` 不為 0 的雷射 id。它的時間尺度不在 QHDL 中，所以功率起伏只由
+            ``pump_drift`` 描述 / ids of the lasers with a non-zero ``power_rms_fraction``. QHDL does not give
+            its time scale, so only ``pump_drift`` describes a power fluctuation.
+    """
+    out = [
         f"{d.qhdl_key}.correlation_time = {d.correlation_time_s:g} s (default)"
         for d in temperature_drifts(env).values()
         if d.defaulted
-    )
+    ]
+    if environment_quantity(env, "pump_drift.std") is None:
+        out += [
+            f"{cid}.power_rms_fraction not applied: give environment.pump_drift (std, correlation_time)"
+            for cid in noisy_lasers
+        ]
+    return tuple(out)
 
 
 def check_environment(env: Any, source: str, diags: DiagnosticList) -> None:

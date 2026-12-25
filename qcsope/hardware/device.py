@@ -796,6 +796,18 @@ class RealizedDevice:
             },
         }
 
+    def environment_assumptions(self) -> tuple[str, ...]:
+        """環境模型用到的預設值與沒有算進去的雷射功率起伏（spec §7.14 規則 1）/ the defaults the environment
+        model uses and the laser power noise it leaves out (spec §7.14 rule 1)."""
+        lasers = [
+            cid
+            for cid, c in sorted(self.device.components.items())
+            if c.type == "pulsed_laser"
+            and _design_numeric(c).get("power_rms_fraction") is not None
+            and self.resolve(f"{cid}.power_rms_fraction").value_si > 0.0
+        ]
+        return environment_assumptions(self.device.raw.get("environment") or {}, lasers)
+
     def manifest_fields(self) -> dict[str, Any]:
         """寫入 run manifest 的裝置欄位（spec §21.1，含 ``twin_level``）。
         Device fields for the run manifest (spec §21.1, including ``twin_level``)."""
@@ -821,9 +833,7 @@ class RealizedDevice:
             "fidelity_levels": dict(self.device.fidelity_levels()),
             "calibration_sources": list(self.calibration_sources),
             "model_validity_warnings": [d.code for d in self.diagnostics if d.code == "QHDL-W004"],
-            "environment_assumptions": list(
-                environment_assumptions(self.device.raw.get("environment") or {})
-            ),
+            "environment_assumptions": list(self.environment_assumptions()),
             **(
                 {
                     # spec §18：manifest["device"]["injections"]（SPEC-API-009）

@@ -46,7 +46,6 @@ from qcsope.hardware import RealizedDevice, ResolvedParam, RuntimeState
 from qcsope.hardware.environment import (
     DEFAULT_CORRELATION_TIME_S,
     VIBRATION_BAND_HZ,
-    environment_assumptions,
     environment_quantity,
     psd_integral,
     temperature_drifts,
@@ -141,7 +140,11 @@ class EnvironmentModel:
         if vib is not None:
             procs.append(vib)
         procs.extend(_processes(rd, env))
-        return cls(means, {}, stages, aliases, tuple(procs), environment_assumptions(env))
+        for cid in _always_dark(
+            rd
+        ):  # 常數，名義環境也看得到 / a constant, seen by the nominal environment too
+            means[f"{cid}.blink_state"] = 0.0
+        return cls(means, {}, stages, aliases, tuple(procs), rd.environment_assumptions())
 
     @property
     def stochastic(self) -> bool:
@@ -326,6 +329,19 @@ def _processes(rd: RealizedDevice, env: Mapping[str, Any]) -> tuple[EnvironmentP
         # 一條軌跡、多個鍵：以第一個量子點的鍵為名，其餘為別名 / one trajectory, aliased keys
         procs.append(OUProcess("pump_power_factor", tuple(qds), 1.0, sd, tau))
     return tuple(procs)
+
+
+def _always_dark(rd: RealizedDevice) -> tuple[str, ...]:
+    """會變暗（off_rate > 0）但不會再亮（on_rate = 0）的量子點；off_rate = 0 則永遠亮，與沒有閃爍相同。
+    Dots that turn dark (off_rate > 0) and never on again (on_rate = 0); with off_rate = 0 a dot is always
+    on, the same as without blinking."""
+    return tuple(
+        cid
+        for cid, c in sorted(rd.device.components.items())
+        if c.type == "qd_single_photon_source"
+        and _param(rd, f"{cid}.blinking.on_rate") == 0.0
+        and _param(rd, f"{cid}.blinking.off_rate")
+    )
 
 
 def _param(rd: RealizedDevice, path: str) -> float | None:

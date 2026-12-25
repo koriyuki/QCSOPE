@@ -319,8 +319,11 @@ class TabulatedPSDProcess(EnvironmentProcess):
 
 
 def telegraph_correlation(rate_on: float, rate_off: float, dt_s: float) -> float:
-    """二態過程的自共變 π_on π_off e^{−k|Δt|} / telegraph autocovariance."""
+    """二態過程的自共變 π_on π_off e^{−k|Δt|}；兩個速率都是 0 時狀態不變，為 0 / telegraph autocovariance;
+    0 when both rates are 0, because the state never changes."""
     k = rate_on + rate_off
+    if k == 0.0:
+        return 0.0
     p_on = rate_on / k
     return p_on * (1.0 - p_on) * math.exp(-k * abs(dt_s))
 

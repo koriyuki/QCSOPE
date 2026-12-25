@@ -72,6 +72,8 @@ class FieldSpec:
         choices: enum 可選值 / enum choices.
         ref_type: ref 指向的 template 型別 / template type a ref must point to.
         description_en: 簡短英文說明 / short English description.
+        needs: 模型要一起讀的參數；這個值不為 0 而缺少其中之一時它會被忽略，所以是 QHDL-E011 / parameters the
+            model reads together with this one; a non-zero value would be ignored without them → E011.
     """
 
     kind: FieldKind
@@ -84,6 +86,7 @@ class FieldSpec:
     choices: tuple[str, ...] = ()
     ref_type: str | None = None
     description_en: str = ""
+    needs: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)

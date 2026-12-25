@@ -28,7 +28,7 @@ from typing import Any
 
 from qcsope.hardware import Device
 from qcsope.hardware.model import FieldValue
-from qcsope.hardware.registry import BIBLIOGRAPHY
+from qcsope.hardware.registry import BIBLIOGRAPHY, LAYERS, Layer
 from qcsope.hardware.registry.photonic import PHOTONIC_SPECS
 from qcsope.hardware.yamlio import safe_load
 from qcsope.physics.materials.sellmeier import MATERIALS_FILE
@@ -68,9 +68,9 @@ class PresetEntry:
     refs: tuple[str, ...]
     verified: bool
     bound: str | None  # None | "min" | "max"
-    layer: str = "design"
+    layer: Layer = "design"
 
-    def device_value(self, layers: Mapping[str, Mapping[str, FieldValue]]) -> float | None:
+    def device_value(self, layers: Mapping[Layer, Mapping[str, FieldValue]]) -> float | None:
         """裝置在此列的層與參數上的值（SI；fabrication 為 σ）；沒有時為 None / the device's value for this
         row's layer and parameter (SI; σ for fabrication), None if absent."""
         fv = layers.get(self.layer, {}).get(self.param)
@@ -132,7 +132,7 @@ def preset_table(name: str = "literature_2026", directory: Path | None = None) -
             refs=tuple(str(r) for r in e.get("refs") or ()),
             verified=bool(e["verified"]),
             bound=None if e.get("bound") is None else str(e["bound"]),
-            layer=str(e.get("layer", "design")),
+            layer=next(ly for ly in LAYERS if ly == e.get("layer", "design")),
         )
         for e in doc.get("entries") or ()
     )
@@ -163,7 +163,7 @@ def _material_flags() -> dict[str, tuple[str, bool, bool]]:
     return out
 
 
-def _blocks(device: Device) -> Iterator[tuple[str, str, Mapping[str, Mapping[str, FieldValue]]]]:
+def _blocks(device: Device) -> Iterator[tuple[str, str, Mapping[Layer, Mapping[str, FieldValue]]]]:
     """(名稱, 型別, 層 → 欄位)：元件與 template（只有 design）/ (name, type, layer → fields) of components and
     templates (design only)."""
     for cid, comp in sorted(device.components.items()):

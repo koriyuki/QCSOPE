@@ -72,7 +72,8 @@ class FiberDelayLine(PhysicalComponent):
         n = silica.n(wavelength_m)
         phase = 2.0 * math.pi * n * length / wavelength_m
         if self.fidelity == "L2":
-            dndt = self._opt(params, "dn_dT") or silica.dn_dT()
+            given = self._opt(params, "dn_dT")
+            dndt = silica.dn_dT() if given is None else given
             dT = self.temperature(params, env) - T_REF_K
             phase += 2.0 * math.pi / wavelength_m * (dndt + n * FIBER_THERMAL_EXPANSION) * length * dT
             phase += env.scalar(f"{self.id}.vibration_phase", 0.0)

@@ -32,7 +32,7 @@ from qcsope.hardware.environment import check_environment
 from qcsope.hardware.fieldparse import parse_layer, parse_layer_into
 from qcsope.hardware.model import ComponentDecl, Connection, FieldValue, OpticalGraph, TemplateDecl
 from qcsope.hardware.overlays import Overlay, overlay_from_mapping
-from qcsope.hardware.registry import LAYERS, REGISTRY, Layer, PortSpec, get_spec
+from qcsope.hardware.registry import LAYERS, REGISTRY, ComponentSpec, Layer, PortSpec, get_spec
 from qcsope.hardware.thermal import parse_crosstalk
 from qcsope.hardware.yamlio import load_file
 from qcsope.units import parse_quantity
@@ -530,6 +530,48 @@ def _check_refs(pd: ParsedDocument, diags: DiagnosticList) -> None:
                 )
 
 
+def _check_companions(pd: ParsedDocument, diags: DiagnosticList) -> None:
+    """每個 ``FieldSpec.needs``：不為 0 的值所需的其他參數也要有，可以來自元件本身或它的 template。
+    Every ``FieldSpec.needs``: the parameters a non-zero value needs must be given too, by the component
+    itself or by its template."""
+
+    def check(spec: ComponentSpec, values: list[tuple[str, FieldValue]]) -> None:
+        given = {fv.param for _, fv in values}
+        for location, fv in values:
+            field = spec.design_fields.get(fv.param)
+            missing = [p for p in field.needs if p not in given] if field is not None else []
+            if missing and fv.value_si != 0.0 and (location, fv.param) not in seen:
+                seen.add((location, fv.param))
+                diags.add(
+                    "QHDL-E011",
+                    f"'{fv.param}' 需要 {missing}，單獨給不會有作用",
+                    f"'{fv.param}' has no effect without {missing}",
+                    location,
+                    f"加上 {missing}，或移除 '{fv.param}'",
+                    f"add {missing}, or remove '{fv.param}'",
+                )
+
+    def walk(spec: ComponentSpec, values: list[tuple[str, FieldValue]], active: tuple[str, ...]) -> None:
+        values = list(values)
+        for _, fv in tuple(values):
+            tmpl = pd.templates.get(fv.text or "") if fv.kind == "ref" else None
+            inner = get_spec(tmpl.type) if tmpl is not None else None
+            if tmpl is None or inner is None or tmpl.id in active:
+                continue
+            block = [(f"{tmpl.source}:templates[{tmpl.id}].{tv.field}", tv) for tv in tmpl.values.values()]
+            if tmpl.type == spec.type_name:  # 例如波導的 cross_section / a waveguide's cross_section, say
+                values += block
+            else:
+                walk(inner, block, (*active, tmpl.id))
+        check(spec, values)
+
+    seen: set[tuple[str, str]] = set()
+    for comp in pd.components.values():
+        root = f"{comp.source}:components[{comp.id}]"
+        layers: tuple[Layer, ...] = ("design", "fabrication")
+        walk(comp.spec, [(f"{root}.{ly}.{v.field}", v) for ly in layers for v in comp.layer(ly).values()], ())
+
+
 #: ``fbqc`` 可用的基元名稱（即 ``qcsope.channels.primitives`` 中適用者）/ the primitive names an ``fbqc``
 #: block may use (those of ``qcsope.channels.primitives`` that fit)
 FBQC_PRIMITIVES: Mapping[str, tuple[str, ...]] = {
@@ -954,6 +996,7 @@ def parse_document(
             pd.components[cid] = ComponentDecl(
                 comp.id, comp.type, comp.fidelity, comp.spec, new_values, comp.ports, comp.source
             )
+    _check_companions(pd, diags)
     if now is not None:
         for comp in pd.components.values():
             check_calibration_staleness(
