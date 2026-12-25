@@ -13,12 +13,12 @@
 | 硬體描述、單位、前端 QHDL, units, front end | 0 | 2 | 8 | 12 | 22 | 22 | 0 |
 | 糾錯、演算法、分析 QEC, algorithms, analysis | 0 | 2 | 6 | 9 | 17 | 17 | 0 |
 | 外掛與校正 Plug-ins and calibration | 0 | 3 | 5 | 6 | 14 | 13 | 1 |
-| 真實硬體整合 Real-hardware integration | 0 | 6 | 15 | 18 | 39 | 38 | 1 |
+| 真實硬體整合 Real-hardware integration | 0 | 6 | 15 | 18 | 39 | 39 | 0 |
 | 指令列、儀表板、文件 CLI, dashboard, docs | 0 | 5 | 9 | 12 | 26 | 26 | 0 |
-| **合計 Total** | 1 | 27 | 64 | 79 | 171 | 169 | 2 |
+| **合計 Total** | 1 | 27 | 64 | 79 | 171 | 170 | 1 |
 
-**[中]** INT-31…INT-39 與 UI-23…UI-26 是修復期間查證或發現的，不在最初的 158 筆內。待決定的是 PLUG-08 與 INT-39，需要決定的事寫在索引的狀態欄。
-**[EN]** INT-31…INT-39 and UI-23…UI-26 were confirmed or found while fixing and are not among the original 158. PLUG-08 and INT-39 wait for a decision, which the status column of the index states.
+**[中]** INT-31…INT-39 與 UI-23…UI-26 是修復期間查證或發現的，不在最初的 158 筆內。待決定的只剩 PLUG-08，需要決定的事寫在索引的狀態欄。
+**[EN]** INT-31…INT-39 and UI-23…UI-26 were confirmed or found while fixing and are not among the original 158. Only PLUG-08 waits for a decision, which the status column of the index states.
 
 **[中]** 共同根因：QEC-11 ⊂ ENG-08（override 沒驗證，PLUG-10 為外掛版）；QEC-07 與 ENG-14、ENG-02 同屬邏輯模型快取；HW-02 含 PHYS-16；HW-01 與 PHYS-08 都是快取 key 不完整；COMP-04／05／16／17 都缺共用的前端驗證；COMP-02／09／10 都在 M 搜尋；INT-10 含 `cli.main` 只接兩種例外。
 
@@ -184,7 +184,7 @@
 | INT-36 | Low | `parts --where` 的條件用別的單位寫時，因捨入而找不到數值相同的零件（查證「未確認」的容差時發現）· a `parts --where` limit equal to the part's value misses it when written in another unit, by rounding (found while checking the tolerance under “Unconfirmed”) | fixed |
 | INT-37 | Low | 手動改過的 overlay 照樣載入，與紀錄的參數不符也不說（由「未確認」證實）· a history overlay edited by hand is loaded although it disagrees with the recorded parameters (confirmed from “Unconfirmed”) | fixed |
 | INT-38 | Low | 寫入中斷的最後一行讓整份校正紀錄無法讀取（由「未確認」證實）· one interrupted append makes the whole calibration history unreadable (confirmed from “Unconfirmed”) | fixed |
-| INT-39 | Low | 儀器讀回值與要求值不同時（例如要求 10 mW、讀回 2 mW）只記錄、不提醒（由「未確認」證實）· a read-back that differs from the requested value (10 mW asked, 2 mW reported) is recorded but not reported (confirmed from “Unconfirmed”) | needs decision: 允差隨儀器而異，需決定寫在哪個檔（lab.yaml 或 safety.yaml）、預設值，以及超出時是警告或錯誤 · the tolerance depends on the instrument; decide where it is stated (lab.yaml or safety.yaml), its default, and whether exceeding it warns or fails |
+| INT-39 | Low | 儀器讀回值與要求值不同時（例如要求 10 mW、讀回 2 mW）只記錄、不提醒（由「未確認」證實）· a read-back that differs from the requested value (10 mW asked, 2 mW reported) is recorded but not reported (confirmed from “Unconfirmed”) | fixed |
 | UI-14 | Low | 不合法請求或壞檔讓 API 回 HTTP 500 | fixed |
 | UI-15 | Low | 沒有外形的裝置，Machine 頁按鈕無效且不說明原因 | fixed |
 | UI-16 | Low | README 硬體段落照順序執行會失敗 | fixed |

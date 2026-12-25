@@ -5,10 +5,24 @@ into the ``RuntimeState`` (spec §12.6.4 rules 3 and 4).
 
 同一介面可由多台儀器分擔，依通道轉送 / several instruments may share one interface; calls are routed by
 channel.
+
+讀回值與要求值相差超過允差時提醒，不中止 / a read-back further from the request than the tolerance is a
+warning, not an error::
+
+    |讀回 − 要求 / read-back − request| > readback_tolerance × (hi − lo)
+
+``hi − lo`` 是這個控制量的安全範圍，所以要求 0 附近的值時允差不會變成 0，同一個比例也適用於一台儀器的所有通道
+（功率、電壓）。角度差整圈是同一個位置，範圍以一圈為限。``RuntimeState`` 一律是讀回的值；校正掃描在超過允差時
+也改用讀回的值（:meth:`~qcsope.calibration.session.LabSession.scan`）。
+``hi − lo`` is the control's safe range: the tolerance does not vanish for requests near 0, and one fraction
+serves every channel of an instrument, powers and voltages alike. Angles whole turns apart are the same
+position, and their range counts as one turn at most. The ``RuntimeState`` always holds the value read back;
+a calibration scan switches to it beyond the tolerance (:meth:`~qcsope.calibration.session.LabSession.scan`).
 """
 
 from __future__ import annotations
 
+import math
 import time
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
@@ -33,9 +47,13 @@ from qcsope.backends.drivers import (
 from qcsope.compiler.pir import PhysicalIR
 from qcsope.errors import BackendError, HardwareError
 from qcsope.hardware import RuntimeState
-from qcsope.integration.drivers.safety import SafetyLimits
+from qcsope.integration.drivers.safety import SafetyLimits, with_unit
 
-__all__ = ["Guard", "WriteRecord", "guard_drivers", "guard_of"]
+__all__ = ["READBACK_TOLERANCE", "Guard", "WriteRecord", "guard_drivers", "guard_of"]
+
+#: 沒有另外指定時的讀回允差（安全範圍的比例）；高於一般儀器的解析度與讀回準確度 / the read-back tolerance unless
+#: stated otherwise (a fraction of the safe range); above the usual resolution and read-back accuracy
+READBACK_TOLERANCE = 0.01
 
 
 @dataclass(frozen=True, slots=True)
@@ -47,12 +65,14 @@ class WriteRecord:
         path: ``元件.欄位`` 或指令名稱 / ``component.field`` or the command name.
         value: 要求的值（SI）/ the requested value (SI).
         readback: 儀器回報的值；沒有時為 None / the value reported back, if any.
+        deviates: 兩者相差超過允差 / whether the two differ by more than the tolerance.
     """
 
     t_s: float
     path: str
     value: float | None = None
     readback: float | None = None
+    deviates: bool = False
 
 
 @dataclass
@@ -65,7 +85,12 @@ class Guard:
     #: 寫入前的額外關卡（閉環校正的人工確認，AC-19.2）/ an extra gate before writes (the closed loop's
     #: human approval, AC-19.2)
     gate: Callable[[str, float | None], None] | None = None
+    #: 通道 → 讀回允差（安全範圍的比例），其餘用 ``READBACK_TOLERANCE`` / channel → read-back tolerance (a
+    #: fraction of the safe range); ``READBACK_TOLERANCE`` for the others
+    tolerance: Mapping[str, float] = field(default_factory=dict)
     _t0: float = field(default_factory=time.monotonic)
+    #: 控制量 → 第一次不符的說明 / control → the text of its first deviation
+    _deviations: dict[str, str] = field(default_factory=dict)
 
     def now(self) -> float:
         return time.monotonic() - self._t0
@@ -88,20 +113,73 @@ class Guard:
         if self.gate is not None:
             self.gate(path, value)
         send(value)
-        back = None if read is None else float(read())
-        if back is not None and not np.isfinite(back):
-            raise HardwareError(
-                "HW-E003", f"{path} 讀回的值不是有限值", f"the value read back from {path} is not finite"
-            )
+        back = None if read is None else _finite(path, read())
         t = self.now()
         self.runtime.set(path, value if back is None else back, t)
-        self.log.append(WriteRecord(t, path, value, back))
+        self.log.append(self._record(t, path, value, back))
+
+    def arrived(self, path: str, read: Callable[[], float]) -> None:
+        """馬達到位：讀回並補進那次移動的紀錄 / a motor has arrived: read back and complete the record of that
+        move.
+
+        Raises:
+            HardwareError: HW-E003。
+        """
+        back = _finite(path, read())
+        self.runtime.set(path, back, self.now())
+        i = next((i for i in reversed(range(len(self.log))) if self.log[i].path == path), None)
+        if i is not None and self.log[i].readback is None:
+            self.log[i] = self._record(self.log[i].t_s, path, self.log[i].value, back)
+
+    def _record(self, t: float, path: str, value: float | None, back: float | None) -> WriteRecord:
+        if value is None or back is None:
+            return WriteRecord(t, path, value, back)
+        lim = self.limits.limits[path]
+        off, span = back - value, lim.hi - lim.lo
+        if path.endswith(".fast_axis_angle"):
+            off, span = math.remainder(off, math.tau), min(span, math.tau)
+        share = self.tolerance.get(path.rpartition(".")[0], READBACK_TOLERANCE)
+        # 換算單位的捨入誤差不算 / the rounding of unit conversions does not count
+        tol = max(share * span, 1e-9 * max(abs(lim.lo), abs(lim.hi)))
+        if abs(off) <= tol:
+            return WriteRecord(t, path, value, back)
+        asked, got, diff, allowed = (with_unit(path, v) for v in (value, back, abs(off), tol))
+        self._deviations.setdefault(
+            path,
+            f"{path}：要求 {asked}，儀器讀回 {got}（相差 {diff}，允差 {allowed}） / "
+            f"{path}: requested {asked}, the instrument reports {got} (off by {diff}, tolerance {allowed})",
+        )
+        return WriteRecord(t, path, value, back, True)
+
+    def mark(self) -> int:
+        """寫入紀錄目前的位置，用作 ``since`` / the present position in the log, to be used as ``since``."""
+        return len(self.log)
+
+    def deviating(self, since: int = 0) -> frozenset[str]:
+        """``since`` 之後讀回值與要求值相差超過允差的控制量 / the controls whose read-back differed from the
+        request by more than the tolerance after ``since``."""
+        return frozenset(r.path for r in self.log[since:] if r.deviates)
+
+    def warnings(self, since: int = 0) -> tuple[str, ...]:
+        """:meth:`deviating` 的每個控制量一則說明；文字在整個連線期間不變（第一次不符）/ one line for every
+        control of :meth:`deviating`; its text stays the same for the whole connection (the first deviation)."""
+        late = self.deviating(since)
+        return tuple(text for path, text in self._deviations.items() if path in late)
 
     def command(self, name: str, value: float | None = None) -> None:
         """記錄不含類比量的指令 / record a command that sets no analogue quantity."""
         if self.gate is not None:
             self.gate(name, value)
         self.log.append(WriteRecord(self.now(), name, value))
+
+
+def _finite(path: str, value: float) -> float:
+    back = float(value)
+    if not math.isfinite(back):
+        raise HardwareError(
+            "HW-E003", f"{path} 讀回的值不是有限值", f"the value read back from {path} is not finite"
+        )
+    return back
 
 
 class _Routed:
@@ -237,7 +315,7 @@ class _Mount(WaveplateDriver):
 
     def wait_until_ready(self, timeout_s: float) -> None:
         self._d.wait_until_ready(timeout_s)
-        self._g.runtime.set(self._path, self._d.get_angle(), self._g.now())
+        self._g.arrived(self._path, self._d.get_angle)
 
 
 class _Switch(_Routed, SwitchDriver):
@@ -304,6 +382,27 @@ def guard_of(drivers: DriverSet) -> Guard | None:
     return drivers.timing._g if isinstance(drivers.timing, _Timing) else None
 
 
+@dataclass(frozen=True, slots=True)
+class _Guarded(DriverSet):
+    """讀回值由 ``Guard`` 比對的驅動 / drivers whose read-backs the ``Guard`` compares."""
+
+    def reported(self, path: str, requested: float) -> float:
+        g = guard_of(self)
+        return requested if g is None or not g.runtime.has(path) else g.runtime.get(path)
+
+    def mark(self) -> int:
+        g = guard_of(self)
+        return 0 if g is None else g.mark()
+
+    def deviating(self, since: int = 0) -> frozenset[str]:
+        g = guard_of(self)
+        return frozenset() if g is None else g.deviating(since)
+
+    def warnings(self, since: int = 0) -> tuple[str, ...]:
+        g = guard_of(self)
+        return () if g is None else g.warnings(since)
+
+
 def guard_drivers(
     guard: Guard,
     timing: TimingController,
@@ -325,7 +424,7 @@ def guard_drivers(
     for plate, d in get(WaveplateDriver).items():
         assert isinstance(d, WaveplateDriver)
         mounts[plate] = _Mount(guard, plate, d)
-    return DriverSet(
+    return _Guarded(
         timing=_Timing(guard, timing, identity),
         detectors=_Detectors(detectors),
         heater=_Heater(guard, get(HeaterDriver)) if get(HeaterDriver) else None,

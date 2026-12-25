@@ -50,8 +50,10 @@ optical table take `position`, equipment in a rack takes `rack` and `u`; a place
 
 **[中]** 儀器連線（`lab.yaml`）、安全限制（`safety.yaml`）、校正、數位分身與閉環校正的步驟見
 [docs/hardware.md](../docs/hardware.md)。`reference` 放只有外部資料才能做的驗證，放好後執行
-`qcsope data verify my_lab`；檔案格式見 `qcsope/integration/reference.py`。
+`qcsope data verify my_lab`；檔案格式見 `qcsope/integration/reference.py`。儀器讀回值與要求值相差多少才提醒，由
+`lab.yaml` 中每台儀器的 `readback_tolerance` 決定（安全範圍的比例，預設 0.01）。
 **[EN]** Instrument connections (`lab.yaml`), safety limits (`safety.yaml`), calibration, digital twins and the
-closed loop are described in [docs/hardware.md](../docs/hardware.md). `reference` holds data for checks that only
-outside data make possible; run them with `qcsope data verify my_lab`. The formats are documented in
-`qcsope/integration/reference.py`.
+closed loop are described in [docs/hardware.md](../docs/hardware.md). Each instrument's `readback_tolerance` in
+`lab.yaml` (a fraction of the safe range, 0.01 by default) sets how far a read-back may be from the request before
+you are warned. `reference` holds data for checks that only outside data make possible; run them with
+`qcsope data verify my_lab`. The formats are documented in `qcsope/integration/reference.py`.

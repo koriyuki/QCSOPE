@@ -11,15 +11,23 @@
             address: tcp://192.168.0.20:5025
             channels: {mzi_a.internal_phase: 1, mzi_a.external_phase: 2}
             options: {timeout_s: 5}
+            readback_tolerance: 0.01            # 可省略 / optional
 
 ``channels`` 把元件通道對應到儀器通道，真實儀器必須寫明；模擬器可省略。
 ``channels`` maps component channels to instrument channels. Real instruments must state it; simulators may
 omit it.
+
+``readback_tolerance`` 是讀回值與要求值可相差多少，以每個控制量安全範圍的比例計（預設 1 %）；超過時提醒，不中止
+（:mod:`~qcsope.integration.drivers.guard`）。
+``readback_tolerance`` is how far a read-back may be from the request, as a fraction of each control's safe
+range (default 1 %); beyond it there is a warning, and the run goes on
+(:mod:`~qcsope.integration.drivers.guard`).
 """
 
 from __future__ import annotations
 
 import fnmatch
+import sys
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -39,6 +47,7 @@ from qcsope.backends.drivers import (
     SwitchDriver,
     TimingController,
     WaveplateDriver,
+    add_warnings,
     put_back,
 )
 from qcsope.backends.lab import SimulatedLab
@@ -47,7 +56,7 @@ from qcsope.errors import HardwareError
 from qcsope.hardware import Device, RuntimeState
 from qcsope.hardware.yamlio import load_file
 from qcsope.integration.datapack import DataPack, active_pack
-from qcsope.integration.drivers.guard import Guard, WriteRecord, guard_drivers
+from qcsope.integration.drivers.guard import READBACK_TOLERANCE, Guard, WriteRecord, guard_drivers
 from qcsope.integration.drivers.memory import MemoryLab
 from qcsope.integration.drivers.plugin import DriverPlugin, Simulator, find_plugin
 from qcsope.integration.drivers.safety import SafetyLimits, load_safety_file
@@ -146,6 +155,12 @@ class LabConnection:
     def log(self) -> list[WriteRecord]:
         return self.guard.log
 
+    @property
+    def warnings(self) -> tuple[str, ...]:
+        """讀回值與要求值不符的控制量，每個一則 / the controls whose read-back differed from the request, one
+        line each."""
+        return self.guard.warnings()
+
     def close(self) -> None:
         """關閉所有連線（不改變儀器設定）/ close every connection (instrument settings stay)."""
         # 一條連線關閉失敗不影響其他連線，也不影響儀器的狀態 / a connection that fails to close affects neither
@@ -159,11 +174,30 @@ class LabConnection:
     def __exit__(
         self, exc_type: type[BaseException] | None, exc: BaseException | None, tb: TracebackType | None
     ) -> None:
+        if exc is not None:  # 可能就是失敗的原因 / possibly the very cause
+            add_warnings(exc, self.warnings)
         self.close()
 
 
 def _bad(source: str, zh: str, en: str) -> HardwareError:
     return HardwareError("HW-E010", f"{source}：{zh}", f"{source}: {en}")
+
+
+def _tolerance(source: str, ins: Mapping[str, Any]) -> float:
+    """儀器的讀回允差 / the read-back tolerance of an instrument.
+
+    Raises:
+        HardwareError: HW-E010，不是有限且 ≥ 0 的數字 / not a finite number ≥ 0.
+    """
+    v = ins.get("readback_tolerance", READBACK_TOLERANCE)
+    if isinstance(v, bool) or not isinstance(v, int | float) or not 0 <= v <= sys.float_info.max:
+        raise _bad(
+            source,
+            f"'{ins.get('id')}' 的 readback_tolerance 必須是 ≥ 0 的有限數字，得到 {v!r}（安全範圍的比例，例如 0.01 = 1 %）",
+            f"'{ins.get('id')}': readback_tolerance must be a finite number ≥ 0, got {v!r} (a fraction of the "
+            "safe range, e.g. 0.01 = 1 %)",
+        )
+    return float(v)
 
 
 def load_lab_file(path: str | Path) -> dict[str, list[dict[str, Any]]]:
@@ -192,7 +226,8 @@ def load_lab_file(path: str | Path) -> dict[str, list[dict[str, Any]]]:
             if not isinstance(ins, Mapping):
                 raise _bad(p.name, f"'{pat}' 的儀器必須是對應表", f"'{pat}': an instrument must be a mapping")
             iid = str(ins.get("id", ""))
-            extra = sorted(set(ins) - {"id", "driver", "part", "address", "channels", "options"})
+            known = {"id", "driver", "part", "address", "channels", "options", "readback_tolerance"}
+            extra = sorted(set(ins) - known)
             if not iid or iid in seen or extra or not ins.get("address"):
                 raise _bad(
                     p.name,
@@ -204,6 +239,7 @@ def load_lab_file(path: str | Path) -> dict[str, list[dict[str, Any]]]:
                     raise _bad(p.name, f"'{iid}' 的 {key} 必須是對應表", f"'{iid}': {key} must be a mapping")
             if not ins.get("driver") and not ins.get("part"):
                 raise _bad(p.name, f"'{iid}' 需要 driver 或 part", f"'{iid}' needs driver or part")
+            _tolerance(p.name, ins)
             seen.add(iid)
         out[str(pat)] = [dict(i) for i in instruments]
     return out
@@ -259,9 +295,9 @@ def open_lab(
         rel = pack.doc.get("safety") if pack is not None else None
         extra = load_safety_file(pack.path(str(rel))) if pack is not None and rel else None
         limits = SafetyLimits.from_device(device, extra)
-    guard = Guard(limits)
     needs = wiring(device)
     plan = _plan(instruments, needs)
+    guard = Guard(limits, tolerance={c: _tolerance("instruments", i) for i, _, ch in plan for c in ch})
     wired = {(k, c) for _, plugin, ch in plan for k in plugin.implements for c in ch if c in needs.get(k, ())}
     missing = tuple(
         sorted(f"{k.__name__}:{c}" for k, chans in needs.items() for c in chans if (k, c) not in wired)

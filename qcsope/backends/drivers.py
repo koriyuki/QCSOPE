@@ -27,8 +27,8 @@ from __future__ import annotations
 
 import time
 from abc import ABC, abstractmethod
-from collections.abc import Callable, Iterator, Mapping, MutableMapping, Sequence
-from contextlib import contextmanager
+from collections.abc import Callable, Iterable, Iterator, Mapping, MutableMapping, Sequence
+from contextlib import contextmanager, suppress
 from dataclasses import dataclass, field
 
 import numpy as np
@@ -51,6 +51,7 @@ __all__ = [
     "TimeTagStream",
     "TimingController",
     "WaveplateDriver",
+    "add_warnings",
     "apply_control",
     "apply_pir",
     "brief",
@@ -210,6 +211,9 @@ class DriverSet:
         detectors: 探測器（必要）/ detectors (required).
         heater, switch, eo, tuning, delay, laser: 其餘驅動，可省略 / optional drivers.
         waveplates: 波片 id → 旋轉台驅動 / wave-plate id → mount driver.
+
+    讀回值由受保護的驅動（``open_lab``）比對；這裡是沒有比對時的答案 / guarded drivers (``open_lab``) compare the
+    values read back; the answers here are those of drivers that do not.
     """
 
     timing: TimingController
@@ -221,6 +225,24 @@ class DriverSet:
     delay: DelayStageDriver | None = None
     waveplates: Mapping[str, WaveplateDriver] = field(default_factory=dict)
     laser: LaserDriver | None = None
+
+    def reported(self, path: str, requested: float) -> float:
+        """儀器回報的控制量（SI）；沒有讀回時為要求的值 / the control value the instrument reports (SI), or the
+        requested one when nothing is read back."""
+        return requested
+
+    def mark(self) -> int:
+        """寫入紀錄目前的位置，用作 ``since`` / the present position in the write log, to be used as ``since``."""
+        return 0
+
+    def deviating(self, since: int = 0) -> frozenset[str]:
+        """``since`` 之後讀回值與要求值相差超過允差的控制量 / the controls whose read-back differed from the
+        request by more than the tolerance after ``since``."""
+        return frozenset()
+
+    def warnings(self, since: int = 0) -> tuple[str, ...]:
+        """:meth:`deviating` 的每個控制量一則說明 / one line for every control of :meth:`deviating`."""
+        return ()
 
 
 def _need(driver: object | None, kind: str, path: str) -> object:
@@ -368,6 +390,16 @@ def _not_restored(initial: Mapping[str, float]) -> tuple[str, str]:
         f"沒有還原的控制量，儀器可能仍在輸出（應為，SI）：{names}",
         f"controls NOT restored, the instruments may still be energised (should be, SI): {names}",
     )
+
+
+def add_warnings(exc: BaseException, warnings: Iterable[str]) -> None:
+    """把提醒附在錯誤上，已附的不重複 / attach warnings to an error; those it already carries are not repeated."""
+    said: list[str] = []
+    with suppress(AttributeError):  # 沒有附註時不存在 / absent without notes
+        said = exc.__notes__
+    for note in [f"⚠ {w}" for w in warnings]:
+        if note not in said:
+            exc.add_note(note)
 
 
 def brief(exc: Exception) -> str:

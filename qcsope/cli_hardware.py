@@ -360,7 +360,13 @@ def calibrate_with_lab(args: argparse.Namespace, dev: Device, root: Path, rid: s
         root,
         rid,
         "calibration",
-        {**after.manifest_fields(), "tier": "lab", "seed": int(args.seed), "source": lab.source},
+        {
+            **after.manifest_fields(),
+            "tier": "lab",
+            "seed": int(args.seed),
+            "source": lab.source,
+            "warnings": list(cal.warnings()),
+        },
         {"calibration": calibration_report(cal, model, None, lab.source)},
         name=f"Calibration {dev.id} ({lab.source})",
     )
@@ -539,6 +545,15 @@ def _cmd_loop(args: argparse.Namespace) -> int:
                 "--auto 只能用在模擬的實驗室；真實儀器的每次寫入都要由人確認",
                 "--auto works on simulated labs only; a person confirms every write to real instruments",
             )
+        told: set[str] = set()
+
+        def once(warnings: Sequence[str]) -> tuple[str, ...]:
+            """讀回值的提醒在整個工作階段只印一次；報告檔每次都有 / a read-back warning is printed once per
+            session; the report files carry it every time."""
+            new = tuple(w for w in warnings if w not in told)
+            told.update(set(new) & set(lab.warnings))
+            return new
+
         active = history.active
         backend = RealBackend(dev, lab.drivers, calibration=() if active is None else active.overlays)
         loop = ClosedLoopCalibrator(
@@ -548,14 +563,15 @@ def _cmd_loop(args: argparse.Namespace) -> int:
             circuits,
             args.tvd,
             not args.auto,
-            approver=_ask,
+            approver=lambda request: _ask(replace(request, warnings=once(request.warnings))),
             history=history,
             shots=args.shots,
             instance_id=args.instance or UNKNOWN_CHIP,
         )
         reports = loop.run(lambda r: r.accepted, args.max_loops)
     for r in reports:
-        print(replace(r, request=None).text())  # 內容已在詢問時印出 / the request was printed when asking
+        # 詢問的內容已印出 / the request was printed when asking
+        print(replace(r, request=None, warnings=once(r.warnings)).text())
     print(f"  紀錄 / history → {folder} ({lab.source})")
     return 0 if reports[-1].accepted else 1
 

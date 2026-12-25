@@ -21,6 +21,26 @@ and can only tighten a range the design already has. A field without a limit is 
 `type:<type>.<field>` or `<component id>.<field>`; a key that matches no writable field of the device is an error
 (HW-E010), and globs are not supported.
 
+**[中]** 每次寫入後都會讀回。讀回值與要求值相差超過允差時，命令列會提醒（例如要求 10 mW、儀器只到 2 mW），工作照常
+繼續。允差由每台儀器的 `readback_tolerance` 決定（可省略，預設 0.01），是該控制量安全範圍（上限減下限）的比例：
+安全範圍 0–60 mW 時，0.01 就是 0.6 mW。以範圍計算，所以要求 0 附近的值時允差也不會變成 0。角度差整圈視為相同，
+範圍以一圈為限。設為 0 時，任何差異都會提醒；不是有限值或小於 0 時是錯誤（HW-E010）。儀器解析度較粗時請調大。
+**[EN]** Every write is read back. When the read-back differs from the request by more than a tolerance, the command
+line says so (10 mW requested, only 2 mW reached, for example) and the work goes on. The tolerance is each
+instrument's `readback_tolerance` (optional, 0.01 by default), a fraction of the control's safe range (upper minus
+lower limit): 0.01 of 0–60 mW is 0.6 mW. Because it counts from the range, it does not vanish for requests near 0.
+Angles that differ by whole turns are the same, and their range counts as one turn at most. With 0 every difference
+is reported; a value that is negative or not finite is an error (HW-E010). Raise it for an instrument of coarse
+resolution.
+
+```yaml
+      - id: heaters
+        driver: scpi-heater
+        address: tcp://192.168.0.20:5025
+        channels: {mzi_a.internal_phase: 1}
+        readback_tolerance: 0.002          # 安全範圍的 0.2 % / 0.2 % of the safe range
+```
+
 ## 2. 檢查與預演 · Check and rehearse
 
 ```bash
@@ -43,6 +63,20 @@ failing instrument does not stop the others. Controls that could not be restored
 (`NOT restored`); switch those off at the instrument. Finished scans are saved all the same. `data/run1` is a
 dataset (`manifest.json` + CSV); the format is documented in `qcsope/integration/dataset.py`, and data taken with
 other software can use it too.
+
+**[中]** 儀器沒有照要求設定時（見第 1 節的 `readback_tolerance`），每個控制量提醒一次，寫明要求值與讀回值，並存進
+`--out` 的 `manifest.json`；`RealBackend.run` 的 manifest 與閉環校正的報告也有。只要掃描中有一點超過允差，擬合與
+存下的資料就整段改用讀回值，因此 P_π、V_π 對應的是儀器回報的功率與電壓。允差內則保留要求值，讓校正與之後的執行用
+同一個刻度，電源的小誤差會互相抵消。提醒出現後請先檢查儀器：電路執行時仍以要求值寫入，不會替儀器補償。控制量
+完全不動時，掃描決定不了參數，結果是 CAL-E001。
+**[EN]** When an instrument does not do as requested (`readback_tolerance` in section 1), every control concerned is
+reported once with the requested value and the read-back, and the warning is kept in the `manifest.json` of `--out`,
+in the manifest of `RealBackend.run` and in the reports of the closed loop. As soon as one point of a scan is beyond
+the tolerance, the fit and the saved data use the read-back values for that whole scan, so P_π and V_π refer to the
+power and voltage the instrument reports. Within the tolerance the requested values are kept: calibration and later
+runs then share one scale, and a small error of the supply cancels. After such a warning, look at the instrument
+first: circuits still write the requested values and do not compensate for it. A control that does not move at all
+determines no parameter, and the result is CAL-E001.
 
 ## 4. 建立數位分身 · Build the twin
 
@@ -95,10 +129,12 @@ tolerance.
 ## 寫自己的驅動 · Writing a driver
 
 **[中]** 繼承 `qcsope.integration.drivers.DriverPlugin`，以 entry point `qcsope.drivers` 登錄，並附協定模擬器；
-`check_plugin(plugin)` 回傳空清單即通過。範本是 `qcsope/integration/drivers/reference.py`。
+`check_plugin(plugin)` 回傳空清單即通過。範本是 `qcsope/integration/drivers/reference.py`。`get_*` 必須回傳儀器實際
+到達、已穩定的值，不是最後一次要求的值：提醒與校正都以它為準。
 **[EN]** Subclass `qcsope.integration.drivers.DriverPlugin`, register it under the `qcsope.drivers` entry point and
 ship a protocol simulator; `check_plugin(plugin)` must return an empty list. Take
-`qcsope/integration/drivers/reference.py` as a template.
+`qcsope/integration/drivers/reference.py` as a template. `get_*` must return the settled value the instrument really
+reached, not the last request: warnings and calibration rely on it.
 
 ## 硬體測試 · Hardware tests
 

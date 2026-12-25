@@ -374,6 +374,7 @@ class RealBackend(QuantumBackend):
             )
         t0 = time.perf_counter()
         pir, n_clbits, name, prog = self._pir(program)
+        start = self.drivers.mark()
         self.load(pir)
         if settle_s > 0:
             self.drivers.timing.wait(float(settle_s))
@@ -385,7 +386,8 @@ class RealBackend(QuantumBackend):
         ident = self.identity
         manifest: dict[str, Any] = {
             **model.manifest_fields(),
-            **literature_manifest_fields(model.device),
+            # 含沒有照要求設定的控制量 / incl. the controls that were not set as requested
+            **literature_manifest_fields(model.device, self.drivers.warnings(start)),
             # 控制系統模型的適用範圍（spec §7.17）/ validity of the control model (spec §7.17)
             **validity_manifest_fields(model, wavelength_of(pir), pir_runtime(model, pir)),
             "qcsope_version": qcsope_version(),
