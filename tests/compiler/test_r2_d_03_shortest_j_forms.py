@@ -102,7 +102,5 @@ def test_r2_d_03_x_rotations_need_no_extra_nodes_or_feedforward() -> None:
 
 def test_r2_d_03_rx_compiles_with_the_default_options() -> None:
     """以前是 COMP-E030（最佳成功率 0.316 < 0.5）/ used to be COMP-E030 (best success 0.316 < 0.5)."""
-    prog = compile(
-        QuantumCircuit(1).rx(0.4, 0).measure_all(), p2_cached(), CompileOptions(route="mbqc")
-    )
+    prog = compile(QuantumCircuit(1).rx(0.4, 0).measure_all(), p2_cached(), CompileOptions(route="mbqc"))
     assert prog.predicted_shot_success >= 0.5

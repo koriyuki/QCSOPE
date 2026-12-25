@@ -932,16 +932,16 @@ class ModuleInstruments:
             out["environment"] = dict(self.fixed_environment.key())
         return out
 
-    def buffer_transmission(self, duration_s: float) -> float:
-        """在最短的延遲線型式中等待 ``duration_s`` 的功率透射（重試的緩衝，spec §10.5）；以該線的損耗
-        依長度比例換算 / power transmission of waiting ``duration_s`` in the shortest delay-line type (the
-        retry buffer), scaled by length from that line's loss. 沒有延遲線時為 0（不能緩衝）/ 0 without
-        delay lines (no buffering possible)."""
+    def buffer_transmission(self, duration_s: float, component: str | None = None) -> float:
+        """在延遲線 ``component``（預設最短的型式）中等待 ``duration_s`` 的功率透射（重試的緩衝，spec
+        §10.5）；以該線的損耗依長度比例換算 / power transmission of waiting ``duration_s`` in the delay line
+        ``component`` (default: the shortest type; the retry buffer), scaled by length from that line's
+        loss. 沒有延遲線時為 0（不能緩衝）/ 0 without delay lines (no buffering possible)."""
         if duration_s <= 0.0:
             return 1.0
         if not self.inv.delay_lines:
             return 0.0
-        line = self.inv.delay_lines[0]
+        line = next((d for d in self.inv.delay_lines if d.component == component), self.inv.delay_lines[0])
         key = f"buffer:{line.component}"
         if key not in self._xsyn:
             self._xsyn[key] = self.delay_transmission(line.component)

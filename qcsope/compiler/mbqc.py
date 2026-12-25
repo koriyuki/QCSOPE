@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import json
 import math
+from collections import Counter
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field, replace
 from typing import Any
@@ -26,7 +27,7 @@ from qcsope.compiler.fusion import (
 )
 from qcsope.compiler.modules import FBQCInventory, ModuleInstruments
 from qcsope.compiler.native import NativeLogicalIR, decompose
-from qcsope.compiler.paths import resource_violations
+from qcsope.compiler.paths import constraint_violations, resource_violations
 from qcsope.compiler.pattern import MeasurementPattern, build_pattern, needs_feedforward, pattern_has_gflow
 from qcsope.compiler.pir import ASSEMBLY_HERALD, Instruction, LogicalBit, PhysicalIR, StaticSetting
 from qcsope.compiler.plan import (
@@ -42,7 +43,7 @@ from qcsope.compiler.plan import (
     op_parts,
     photonic_choice,
 )
-from qcsope.compiler.schedule import Schedule, schedule_network
+from qcsope.compiler.schedule import Schedule, assembly_retries, schedule_network, split_slot
 from qcsope.errors import CompileError
 from qcsope.frontend import LogicalIR, QuantumCircuit, prepare_circuit
 from qcsope.hardware import RealizedDevice
@@ -107,64 +108,281 @@ class MBQCProgram:
         }
 
 
-def _candidates(
-    parts: list[OpParts], ctx: PathSearchContext, gen: FBQCPathGenerator
-) -> list[list[CandidatePath]]:
-    return [list(gen.candidates(op, ctx)) for op in parts if not op.empty]
+@dataclass(frozen=True, slots=True)
+class _Solution:
+    """某個多工度 M 的 P4–P6 結果 / the P4–P6 result at one multiplexing M.
+
+    Attributes:
+        plan: 以排程的實際延遲重算成本後的計畫 / the plan with its costs at the scheduled delays.
+        problems: 排程後違反的硬限制（空 = 可接受）/ hard constraints the scheduled program violates (empty:
+            acceptable).
+        only_success: 唯一違反的是目標成功率 / the target success is the only violation.
+    """
+
+    plan: PhysicalPlan
+    network: FusionNetwork
+    schedule: Schedule
+    problems: tuple[str, ...]
+    only_success: bool
+
+    @property
+    def success(self) -> float:
+        return self.plan.program_cost.success_probability
+
+    def error(self) -> CompileError:
+        why = "; ".join(self.problems)
+        return CompileError(
+            "COMP-E060",
+            f"排程後不滿足限制（{why}）",
+            f"after scheduling the program violates the constraints ({why})",
+            "放寬限制、改變多工度或改用 multiplexing='auto'",
+            "relax the constraints, change the multiplexing or use multiplexing='auto'",
+        )
 
 
-def _select(
-    parts: list[OpParts],
-    ctx: PathSearchContext,
-    model: InstrumentCostModel,
-    m: int,
-    opts: CompileOptions,
-    *,
-    check_success: bool,
-    uncertainty: bool = True,
-) -> PhysicalPlan:
-    """在多工度 M 下選路徑 / select the paths at multiplexing M."""
-    at_m = replace(ctx, multiplexing=m)
-    selector = PathSelector(ctx.inv.counts(), m)
-    gen = FBQCPathGenerator(model, uncertainty)
-    return selector.select(_candidates(parts, at_m, gen), opts, check_success=check_success)
+#: 一個 M 最多重選幾次計畫 / how often the plan of one M is selected anew
+_MAX_REPLANS = 6
 
 
-def solve_multiplexing(
-    parts: list[OpParts], ctx: PathSearchContext, model: InstrumentCostModel, target: float
-) -> int:
-    """最小的 M，使該 M 下最佳路徑的預估 shot 成功率 ≥ target / the smallest M whose best paths reach target.
+def _with_transmission(c: CandidatePath, factor: float) -> CandidatePath:
+    """光子透射乘上 ``factor`` 的候選 / the candidate with its photon transmission scaled by ``factor``."""
+    if factor == 1.0:
+        return c
+    k = c.cost
+    return replace(c, cost=CostVector.of(
+        k.infidelity, 1.0 - (1.0 - k.photon_loss) * factor, k.failure_prob, k.latency_s, k.duration_s,
+        k.resources, k.uses_ancilla, k.uncertainty, k.log_success + math.log(factor),
+    ))  # fmt: skip
 
-    每個 M 都重新選路徑：最佳路徑隨 M 改變（例如 M 夠大時 boosted fusion 才划算）。成功率在同一個開關
-    級數（2^{k−1} < M ≤ 2^k）內隨 M 不減，只在多一級開關時可能下降，所以逐級檢查該級最大的 M，達到目標
+
+class _Planner:
+    """在給定的多工度 M 下選路徑、建網路並排程（P4.5、P4、P6）/ select the paths, build the network and
+    schedule it (P4.5, P4, P6) at a given multiplexing M."""
+
+    def __init__(
+        self,
+        ctx: PathSearchContext,
+        parts: list[OpParts],
+        model: InstrumentCostModel,
+        target: float | None,
+    ) -> None:
+        opts = ctx.options
+        self.ctx, self.parts, self.model = ctx, parts, model
+        self.opts = replace(opts, min_success_probability=target)
+        #: 只求最高成功率 / the highest success only
+        self.most = replace(
+            opts,
+            min_success_probability=None,
+            optimization_objective="weighted",
+            weights={"log_success": -1.0},
+        )
+        self.slot_s = 1.0 / float(ctx.device.device.f_rep_hz or 80e6)
+        self.by_op = {op.index: op for op in parts}
+        self.node_op: dict[int, int] = {}
+        for op in parts:
+            for v in (*op.nodes, *op.outputs):
+                self.node_op[v] = op.index
+            for v, _k in op.rs:
+                self.node_op.setdefault(v, op.index)
+        self.pieces: dict[int, list[str]] = {}
+        for op in parts:
+            for v, kind in op.rs:
+                self.pieces.setdefault(v, []).append(kind)
+        self._byproducts: Mapping[int, tuple[int, tuple[str, ...]]] | None = None
+
+    def solve(self, m: int, *, uncertainty: bool = True) -> _Solution:
+        """M 下的最佳計畫。先以估計的延遲損耗選路徑並排程，再檢查所有硬限制；不滿足時把每個操作的實際延遲
+        透射帶回估計、重新選擇，直到滿足或選不出新的計畫（此時回傳最接近的，``problems`` 非空）。
+        The best plan at M. Paths are selected with estimated delay losses and scheduled, then every hard
+        constraint is checked; if one fails, the scheduled delay transmission of each op goes back into
+        the estimates and the paths are selected anew, until the constraints hold or no new plan comes
+        out (the nearest one is returned, with ``problems``).
+
+        Raises:
+            CompileError: 沒有任何計畫可選或可排程 / no plan can be selected or scheduled.
+        """
+        ctx = replace(self.ctx, multiplexing=m)
+        gen = FBQCPathGenerator(self.model, uncertainty)
+        cands = [list(gen.candidates(op, ctx)) for op in self.parts if not op.empty]
+        raw = {(c.logical_op_index, c.id): c.cost for cs in cands for c in cs}
+        selector = PathSelector(ctx.inv.counts(), m)
+        factor: dict[int, float] = {}
+        tried: set[tuple[str, ...]] = set()
+        best: _Solution | None = None
+        for _ in range(_MAX_REPLANS):
+            seen = [[_with_transmission(c, factor.get(c.logical_op_index, 1.0)) for c in cs] for cs in cands]
+            try:
+                try:
+                    plan = selector.select(seen, self.opts)
+                except CompileError:
+                    # 估計值達不到目標：排程的延遲可能較短，試成功率最高的計畫；其他原因在此再次拋出 / the
+                    # estimate misses the target: the scheduled delays may be shorter, so try the most
+                    # successful plan; any other reason is raised again here
+                    plan = selector.select(seen, self.most, check_success=False)
+                key = tuple(p.id for p in plan.chosen)
+                if key in tried:
+                    break
+                tried.add(key)
+                sol = self._schedule(
+                    replace(plan, objective=self.opts.optimization_objective), ctx, uncertainty
+                )
+            except CompileError:
+                if best is None:
+                    raise
+                break
+            if not sol.problems:
+                return sol
+            if best is None or (sol.only_success, sol.success) > (best.only_success, best.success):
+                best = sol
+            for p in sol.plan.chosen:
+                before = raw[(p.logical_op_index, p.id)].log_success
+                if math.isfinite(before) and math.isfinite(p.cost.log_success):
+                    factor[p.logical_op_index] = math.exp(p.cost.log_success - before)
+        assert best is not None
+        return best
+
+    def _schedule(self, plan: PhysicalPlan, ctx: PathSearchContext, uncertainty: bool) -> _Solution:
+        """P4 與 P6，並以排程的實際延遲重算成本 / P4 and P6, with the costs at the scheduled delays."""
+        pattern, node_op, model = ctx.pattern, self.node_op, self.model
+        choice = {p.logical_op_index: photonic_choice(p) for p in plan.chosen}
+        # -- P4 ----------------------------------------------------------------------------------
+        fusion_kind = {
+            e: choice[pattern.edge_source.get(e, -1)].fusion
+            for e in pattern.edges
+            if pattern.edge_source.get(e, -1) in choice
+        }
+        node_module: dict[int, Any] = {}
+        for v, n in pattern.nodes.items():
+            ch = choice.get(node_op.get(v, -1))
+            if ch is not None and not n.is_output:
+                node_module[v] = ch.ff_module if needs_feedforward(n) else ch.static_module
+        merge = {v: choice[node_op[v]].fusion for v in pattern.nodes if node_op.get(v) in choice}
+        # 節點組裝的重試次數（與成本模型相同的選擇，§10.5）/ node-assembly retries (the cost model's choice)
+        retries = {
+            v: model.node_retries(ctx, v, kinds, merge.get(v, "II"))
+            for v, kinds in self.pieces.items()
+            if len(kinds) > 1
+        }
+        net = build_fusion_network(
+            pattern, multiplexing=ctx.multiplexing, fusion_kind=fusion_kind, merge_kind="II",
+            node_module=node_module, node_merge_kind=merge, retries=retries, byproducts=self._byproducts,
+        )  # fmt: skip
+        self._byproducts = net.byproducts
+        # -- P6 ----------------------------------------------------------------------------------
+        # 模組在時槽間重複使用：資源檢查在排程後依每個時槽的同時使用數進行（COMP-E030）/ modules are reused
+        # from slot to slot: resources are checked per slot after scheduling (COMP-E030)
+        route_of = {
+            ms.id: choice[node_op[ms.node]].ff_route
+            for ms in net.measurements
+            if ms.feedforward and ms.node is not None and node_op.get(ms.node) in choice
+        }
+        sched = schedule_network(net, ctx.inv, ctx.mods, route_of, self.slot_s)
+        # -- 以排程的實際延遲重算成本 / recompute costs with the scheduled delays ----------------------
+        delays = _node_delays(net, sched, ctx.mods)
+        final = tuple(
+            replace(p, cost=model.evaluate(p, self.by_op[p.logical_op_index], ctx, delays, uncertainty))
+            for p in plan.chosen
+        )
+        cost = combine_costs(c.cost for c in final)
+        res = {
+            **cost.resources,
+            "delay_length_m": math.ceil(sched.delay_length_m),
+            "delay_lines": sched.n_delay_lines,
+            # 每個時槽的同時使用峰值（實際需要的硬體數）/ per-slot peaks (the hardware actually needed)
+            **{f"peak.{k}": v for k, v in sched.peak_modules.items()},
+        }
+        cost = replace(
+            cost, latency_s=max(cost.latency_s, sched.latency_s), duration_s=sched.duration_s, resources=res
+        )
+        # 延遲損耗、延遲線與每時槽峰值排程後才知道，所以對最終成本檢查所有硬限制 / delay losses, delay lines and
+        # per-slot peaks are known only now, so every hard constraint is checked on the final costs
+        opts = self.opts
+        problems = [
+            f"op {p.logical_op_index}: {why}" for p in final for why in constraint_violations(p.cost, opts)
+        ]
+        if opts.max_latency is not None and sched.latency_s > opts.max_latency:
+            problems.append(
+                f"max_latency: feed-forward chain {sched.latency_s * 1e9:.1f} ns > {opts.max_latency * 1e9:.1f} ns"
+            )
+        problems += resource_violations(cost.resources, opts)
+        target = opts.min_success_probability
+        missed = target is not None and cost.success_probability < target * (1 - 1e-9)
+        only_success = missed and not problems
+        if missed:
+            problems.append(f"min_success_probability: {cost.success_probability:.4g} < {target:.4g}")
+        return _Solution(
+            replace(plan, chosen=final, program_cost=cost),
+            net.with_prediction(cost.success_probability),
+            sched,
+            tuple(problems),
+            only_success,
+        )
+
+
+def _node_delays(net: FusionNetwork, sched: Schedule, mods: ModuleInstruments) -> dict[int, float]:
+    """節點 → 其光子經過的所有延遲線（feed-forward、等待 fusion 夥伴、重試緩衝）的總透射 / node → total
+    transmission of every delay line its photons pass (feed-forward, waiting for a fusion partner, retry
+    buffer)."""
+    node_of = {q: r.node for r in net.resource_states for q in r.qubits}
+    tries = assembly_retries(net)
+    pieces = Counter(r.node for r in net.resource_states)
+    out = dict.fromkeys(node_of.values(), 1.0)
+    for i, t in sched.delay_transmission.items():
+        out[node_of[net.measurements[i].qubit]] *= t
+    for q, t in sched.wait_transmission.items():
+        out[node_of[q]] *= t
+    for v, line in sched.buffer_line.items():
+        # k 個片段經 k − 1 次合併剩下 k + 2 個光子 / k pieces keep k + 2 photons after k − 1 merges
+        out[v] *= mods.buffer_transmission((tries[v] - 1) * sched.slot_s, line) ** (pieces[v] + 2)
+    return out
+
+
+def solve_multiplexing(planner: _Planner) -> int:
+    """最小的 M，使該 M 下排程後的預估 shot 成功率 ≥ 目標（spec §10.5）/ the smallest M whose *scheduled*
+    shot success reaches the target (spec §10.5).
+
+    每個 M 都重新選路徑並排程：最佳路徑與延遲損耗都隨 M 改變（例如 M 夠大時 boosted fusion 才划算）。在同一個
+    開關級數（2^{k−1} < M ≤ 2^k）內成功率隨 M 不減：預告機率上升、重試次數與其緩衝減少，而光子的可用時間（因此
+    feed-forward 與等待的延遲）不隨重試次數改變；只有多一級開關或模組不足時可能下降。所以逐級檢查該級最大的 M，達到目標
     後在該級內二分。
-    The paths are selected anew at every M, because the best ones change with it (boosted fusion only pays
-    off once M is large, say). Within one number of switch stages (2^{k−1} < M ≤ 2^k) the success never
-    falls with M; only an extra stage can lower it. So test the largest M of each stage count and, once
-    one reaches the target, bisect within it.
+    Paths are selected and scheduled anew at every M, because the best paths and the delay losses change
+    with it (boosted fusion only pays off once M is large, say). Within one number of switch stages
+    (2^{k−1} < M ≤ 2^k) the success never falls with M: the herald probability rises, the retries and
+    their buffering shrink, and when the photons are available (hence every feed-forward and waiting
+    delay) does not depend on the retries; only an extra stage or a shortage of modules can lower it. So
+    test the largest M of each stage count and, once one reaches the target, bisect within it.
 
     Raises:
         CompileError: COMP-E030，裝置的產生器不足以達到目標 / not enough generators; 任何 M 都沒有可行路徑
             時為 M = 1 的錯誤，被使用者限制擋下時為 COMP-E060 / the error at M = 1 when no M is feasible,
             COMP-E060 when a user constraint stops the search.
     """
-    kinds = {kind for op in parts for _v, kind in op.rs}
+    inv = planner.ctx.inv
+    target = planner.opts.min_success_probability
+    assert target is not None
+    kinds = {kind for op in planner.parts for _v, kind in op.rs}
     # 一個位置同時用 M 個產生器，所以 M 不能超過裝置數量；更緊的每時槽限制由 P6 檢查 / one site uses M
     # generators at once, so M cannot exceed the device's count; P6 checks the tighter per-slot limit
-    m_max = max(1, min((ctx.inv.generators[k][1] for k in kinds if k in ctx.inv.generators), default=1))
+    m_max = max(1, min((inv.generators[k][1] for k in kinds if k in inv.generators), default=1))
     errors: dict[int, CompileError] = {}
     seen: dict[int, float] = {}
+    crowded: dict[int, bool] = {}
 
     def success(m: int) -> float:
         """不可行時為 −1 / −1 when infeasible."""
         if m not in seen:
             try:
-                plan = _select(parts, ctx, model, m, ctx.options, check_success=False, uncertainty=False)
-                seen[m] = plan.program_cost.success_probability
+                sol = planner.solve(m, uncertainty=False)
+                if sol.problems and not sol.only_success:
+                    raise sol.error()
+                seen[m], crowded[m] = sol.success, sol.schedule.crowded
             except CompileError as e:
                 errors[m] = e
                 seen[m] = -1.0
         return seen[m]
+
+    def reached(m: int) -> bool:
+        return success(m) >= target * (1 - 1e-9)
 
     def smallest(lo: int, hi: int, ok: Callable[[int], bool]) -> int:
         """ok(hi) 為真時，(lo, hi] 中最小的 M / the smallest M in (lo, hi] given ok(hi)."""
@@ -183,8 +401,15 @@ def solve_multiplexing(
             # 資源限制隨 M 變緊：取這一級中仍可行的最大 M / resource limits tighten with M: take the largest
             # feasible M of this stage count
             hi = smallest(lo + 1, hi, lambda m: success(m) < 0.0) - 1
-        if success(hi) >= target:
-            return smallest(lo, hi, lambda m: success(m) >= target)
+        if reached(hi):
+            return smallest(lo, hi, reached)
+        if crowded.get(hi, False):
+            # M 大到模組不夠、組裝被延後時，等待的損耗使成功率下降：也檢查這一級中不必延後的最大 M / once M is
+            # so large that assemblies are put off for want of modules, the waiting costs success: also
+            # test the largest M of this stage count at which none is
+            fits = smallest(lo, hi, lambda m: success(m) < 0.0 or crowded[m]) - 1
+            if fits > lo and reached(fits):
+                return smallest(lo, fits, reached)
         lo = min(max(2 * lo, 1), m_max)
     best = max(seen, key=lambda m: (seen[m], -m))
     if seen[best] < 0.0:
@@ -235,120 +460,22 @@ def compile_mbqc(
     owner = orient_edges(pattern)
     parts = op_parts(pattern, owner)
     auto = opts.multiplexing == "auto"
-    m0 = 1 if auto else int(opts.multiplexing)
-    ctx = PathSearchContext(known, opts, pattern, mods, inv, m0)
-    model = InstrumentCostModel(opts.cost_model_tier)
-    m = m0
+    target = opts.min_success_probability
+    if auto and target is None:
+        target = 0.5  # spec §10.5
+    m = 1 if auto else int(opts.multiplexing)
+    ctx = PathSearchContext(known, opts, pattern, mods, inv, m)
+    planner = _Planner(ctx, parts, InstrumentCostModel(opts.cost_model_tier), target)
     if auto:
-        target = opts.min_success_probability if opts.min_success_probability is not None else 0.5
-        m = solve_multiplexing(parts, ctx, model, target)
-        ctx = replace(ctx, multiplexing=m)
-    plan = _select(parts, ctx, model, m, opts, check_success=True)
-    # -- P4 --------------------------------------------------------------------------------------
-    choice = {p.logical_op_index: photonic_choice(p) for p in plan.chosen}
-    by_op = {op.index: op for op in parts}
-    node_op: dict[int, int] = {}
-    for op in parts:
-        for v in (*op.nodes, *op.outputs):
-            node_op[v] = op.index
-        for v, _k in op.rs:
-            node_op.setdefault(v, op.index)
-    fusion_kind = {
-        e: choice[pattern.edge_source.get(e, -1)].fusion
-        for e in pattern.edges
-        if pattern.edge_source.get(e, -1) in choice
-    }
-    node_module: dict[int, Any] = {}
-    for v, n in pattern.nodes.items():
-        ch = choice.get(node_op.get(v, -1))
-        if ch is not None and not n.is_output:
-            node_module[v] = ch.ff_module if needs_feedforward(n) else ch.static_module
-    merge = {v: choice[node_op[v]].fusion for v in pattern.nodes if node_op.get(v) in choice}
-    # 節點組裝的重試次數（與成本模型相同的選擇，§10.5）/ node-assembly retries (the cost model's choice)
-    pieces: dict[int, list[str]] = {}
-    for op in parts:
-        for v, kind in op.rs:
-            pieces.setdefault(v, []).append(kind)
-    retries = {
-        v: model.node_retries(ctx, v, kinds, merge.get(v, "II"))
-        for v, kinds in pieces.items()
-        if len(kinds) > 1
-    }
-    net = build_fusion_network(
-        pattern, multiplexing=m, fusion_kind=fusion_kind, merge_kind="II", node_module=node_module,
-        node_merge_kind=merge, retries=retries,
-    )  # fmt: skip
+        m = solve_multiplexing(planner)
+    sol = planner.solve(m)
+    if sol.problems:
+        raise sol.error()
+    plan, net, sched = sol.plan, sol.network, sol.schedule
+    cost = plan.program_cost
     # -- P5 --------------------------------------------------------------------------------------
     copies = _assign_copies(net)
     control = synthesize_controls(net, mods, copies)
-    # 模組在時槽間重複使用：資源檢查在排程後依每個時槽的同時使用數進行（P6，COMP-E030）/ modules are
-    # reused from slot to slot: resources are checked per slot after scheduling (P6, COMP-E030)
-    # -- P6 --------------------------------------------------------------------------------------
-    route_of = {
-        ms.id: choice[node_op[ms.node]].ff_route
-        for ms in net.measurements
-        if ms.feedforward and ms.node is not None and node_op.get(ms.node) in choice
-    }
-    slot = 1.0 / float(known.device.f_rep_hz or 80e6)
-    sched = schedule_network(net, inv, mods, route_of, slot)
-    if opts.max_latency is not None and sched.latency_s > opts.max_latency:
-        raise CompileError(
-            "COMP-E060",
-            f"feed-forward 鏈 {sched.latency_s * 1e9:.1f} ns 超過 max_latency {opts.max_latency * 1e9:.1f} ns",
-            f"the feed-forward chain {sched.latency_s * 1e9:.1f} ns exceeds max_latency {opts.max_latency * 1e9:.1f} ns",
-        )
-    # -- 以排程的實際延遲重算成本 / recompute costs with the scheduled delays --------------------------
-    node_delay = {
-        net.measurements[i].node: t
-        for i, t in sched.delay_transmission.items()
-        if net.measurements[i].node is not None
-    }
-    final = tuple(
-        replace(p, cost=model.evaluate(p, by_op[p.logical_op_index], ctx, node_delay))  # type: ignore[arg-type]
-        for p in plan.chosen
-    )
-    cost = combine_costs(c.cost for c in final)
-    wait = math.prod(sched.wait_transmission.values())
-    if wait < 1.0:
-        # fusion 前等待的延遲線損耗（程式層級）/ program-level loss of fusion photons waiting in delay lines
-        cost = CostVector.of(
-            cost.infidelity, 1.0 - (1.0 - cost.photon_loss) * wait, cost.failure_prob, cost.latency_s,
-            cost.duration_s, cost.resources, cost.uses_ancilla, cost.uncertainty,
-            cost.log_success + math.log(wait) if wait > 0 else -math.inf,
-        )  # fmt: skip
-    res = {
-        **cost.resources,
-        "delay_length_m": math.ceil(sched.delay_length_m),
-        "delay_lines": sched.n_delay_lines,
-        # 每個時槽的同時使用峰值（實際需要的硬體數）/ per-slot peaks (the hardware actually needed)
-        **{f"peak.{k}": v for k, v in sched.peak_modules.items()},
-    }
-    cost = replace(
-        cost, latency_s=max(cost.latency_s, sched.latency_s), duration_s=sched.duration_s, resources=res
-    )
-    plan = replace(plan, chosen=final, program_cost=cost)
-    net = net.with_prediction(cost.success_probability)
-    if (
-        opts.min_success_probability is not None
-        and cost.success_probability < opts.min_success_probability * (1 - 1e-9)
-    ):
-        raise CompileError(
-            "COMP-E060",
-            f"排程後的預估成功率 {cost.success_probability:.4g} < {opts.min_success_probability:.4g}",
-            f"after scheduling the predicted success {cost.success_probability:.4g} < "
-            f"{opts.min_success_probability:.4g}",
-        )
-    # 延遲線與每時槽峰值排程後才知道，所以最終成本再檢查一次 / delay lines and per-slot peaks are known only
-    # after scheduling, so the final cost is checked once more
-    over = resource_violations(cost.resources, opts)
-    if over:
-        raise CompileError(
-            "COMP-E060",
-            f"排程後不滿足限制（{'; '.join(over)}）",
-            f"the scheduled program violates the constraints ({'; '.join(over)})",
-            "放寬 max_resources，或降低多工度",
-            "relax max_resources or lower the multiplexing",
-        )
     pir = _pir(
         known, ir, net, sched, mods, copies, m, cost.success_probability, control, opts.detection_window_s
     )
@@ -420,11 +547,11 @@ def _pir(
     settings: dict[tuple[str, str], float] = {}
     # 每個有資源態產生的時槽都觸發光源；組裝重試的片段最多再晚 R − 1 個時槽 / the sources fire in every slot
     # in which a resource state is generated; pieces of a retried assembly up to R − 1 slots later
-    tries = {f.nodes[0]: f.retries for f in net.fusions if f.purpose == "merge"}
+    tries = assembly_retries(net)
     fired = {
         round(sched.birth_s.get(r.id, 0.0) / slot) + j
         for r in net.resource_states
-        for j in range(max(1, tries.get(r.node, 1)))
+        for j in range(tries.get(r.node, 1))
     }
     instr: list[Instruction] = [
         Instruction(k, 0.0, "trigger_source", s) for k in sorted(fired) for s in mods.photon_sources()
@@ -449,17 +576,14 @@ def _pir(
     for ms in net.measurements:
         prefix = add_mzi(ms)
         t = sched.time_s.get(ms.id, 0.0)
-        k = int(t // slot)
+        k, offset = split_slot(t, slot)
         for d in (f"{prefix}_d0", f"{prefix}_d1"):
-            instr.append(Instruction(k, t - k * slot, "detect_window", d, None, None, window_s))
+            instr.append(Instruction(k, offset, "detect_window", d, None, None, window_s))
         r = rule_of.get(ms.id)
         if r is not None:
-            t_set = max(t - 1e-9, 0.0)
-            k = int(t_set // slot)
+            k, offset = split_slot(max(t - 1e-9, 0.0), slot)
             instr.append(
-                Instruction(
-                    k, t_set - k * slot, "set_eo_phase", f"{prefix}_pm", None, "rad", None, f"ff.{r.id}"
-                )
+                Instruction(k, offset, "set_eo_phase", f"{prefix}_pm", None, "rad", None, f"ff.{r.id}")
             )
         meas_meta.append(
             {"id": ms.id, "signal": ms.signal, "module": ms.module, "copy": copies[ms.id], "angle": ms.angle,

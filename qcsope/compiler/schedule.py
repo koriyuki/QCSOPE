@@ -9,17 +9,26 @@
    feed-forward line before
    the classical frontier: B = max(0, R − d_ff) rounded up to a slot, with R the latest known signal time plus the
    electronics latency. Each photon then waits about one feed-forward hop, never the whole chain.
+   可重試的節點組裝（spec §10.5）最多用 R_v 個連續時槽，光子在最後一個時槽才可用（排程固定，先成功的那次在
+   延遲線中緩衝到該時槽），所以它提早 R_v − 1 個時槽開始，使「可用時間」落在 B。
+   A retried node assembly (spec §10.5) takes up to R_v consecutive slots and its photons are available
+   in the last one only (the schedule is fixed; an earlier success is buffered in delay lines until
+   then), so it starts R_v − 1 slots early to have them ready at B. 最後整體平移，使最早的產生在時槽 0 /
+   finally everything is shifted so that the earliest generation is in slot 0.
 2. 不需 feed-forward 的光子抵達即量測；需要的光子等到 X 依賴（含副產物 signal）經過電子鏈
    （time tagger → 控制器 → EO 致動器）後才量測，期間存放於延遲線（取最短的足夠長度）。fusion 中
    較早產生的光子也在延遲線中等待較晚的夥伴。
    Photons without feed-forward are measured on arrival; feed-forward photons wait in a delay line
    (the shortest sufficient length) until every X-dependency has passed the electronics chain. In a
    fusion the earlier photon also waits in a delay line for its partner.
-3. 檢查 / checks：沒有足夠長的延遲線 → COMP-E041；同一時槽進入同一種延遲線的光子多於裝置數量
+3. 模組在時槽間重複使用；同一時槽不夠時，節點組裝延後到有空的時槽（光子多等待，損耗計入）。
+   Modules are reused from slot to slot; when a slot has too few left, a node assembly is put off until
+   there are enough (the photons waiting for it lose more).
+4. 檢查 / checks：沒有足夠長的延遲線 → COMP-E041；同一時槽進入同一種延遲線的光子多於裝置數量
    （光纖可同時存放不同時槽的脈衝）→ COMP-E040；以熱光致動器做 feed-forward → COMP-E021。
    No line long enough → E041; more photons entering one line type in the same slot than the device
    has (a fiber holds pulses of different slots at once) → E040; thermo-optic feed-forward → E021.
-4. 輸出每個光子的延遲線損耗（延遲越長損耗越大）/ per-photon delay-line loss.
+5. 輸出每個光子的延遲線損耗（延遲越長損耗越大）/ per-photon delay-line loss.
 """
 
 from __future__ import annotations
@@ -33,7 +42,7 @@ from qcsope.compiler.fusion import FusionNetwork, MeasurementSlot
 from qcsope.compiler.modules import FBQCInventory, ModuleInstruments
 from qcsope.errors import CompileError
 
-__all__ = ["FFRule", "Schedule", "schedule_network"]
+__all__ = ["FFRule", "Schedule", "assembly_retries", "schedule_network", "split_slot"]
 
 
 @dataclass(frozen=True, slots=True)
@@ -81,14 +90,21 @@ class Schedule:
         delay_transmission: 量測 id → 延遲線功率透射 / delay-line power transmission.
         wait_transmission: qubit → fusion 前等待夥伴的延遲線透射 / transmission of a fusion photon that
             waited for its partner.
-        birth_s: 資源態 id → 產生時間 / resource-state id → generation time.
+        birth_s: 資源態 id → （第一次嘗試的）產生時間 / resource-state id → generation time (first attempt).
+        ready_s: 資源態 id → 其光子最早可用的時間：節點組裝最後一次重試的時槽 / resource-state id → when
+            its photons are available: the slot of the node assembly's last retry.
+        buffer_line: 節點 → 組裝先成功時緩衝到 ready_s 用的延遲線元件 / node → the delay line that buffers
+            its retried assembly until ready_s.
+        crowded: 有組裝因模組或緩衝線不足而延後 / some assembly was put off for want of modules or buffer
+            lines.
         wait_line: qubit → fusion 前等待用的延遲線元件（可串接多次）/ delay lines a waiting fusion photon
             used (possibly several passes).
         peak_modules: 每種模組在同一時槽的最大同時使用數（``generators.<kind>``、``fusion.<kind>``、
             ``measurement.<kind>``、``switch.switch``）；模組在不同時槽間重複使用 / peak per-slot use of
             each module kind; modules are reused from slot to slot.
         lines_used: 每種延遲線同一時槽的最大同時使用數 / peak per-slot use of each line type.
-        latency_s: 最長的 feed-forward 鏈 / longest feed-forward chain.
+        latency_s: 最長的 feed-forward 鏈，由鏈的第一個 signal 起算 / longest feed-forward chain, from the
+            chain's first signal.
         duration_s: 執行時間（時槽數 × t_slot）/ execution time.
     """
 
@@ -105,6 +121,9 @@ class Schedule:
     birth_s: Mapping[int, float] = field(default_factory=dict)
     wait_line: Mapping[int, tuple[str, ...]] = field(default_factory=dict)
     peak_modules: Mapping[str, int] = field(default_factory=dict)
+    ready_s: Mapping[int, float] = field(default_factory=dict)
+    buffer_line: Mapping[int, str] = field(default_factory=dict)
+    crowded: bool = False
 
     @property
     def n_delay_lines(self) -> int:
@@ -134,6 +153,19 @@ def _closure(
     return need
 
 
+def split_slot(t: float, slot_s: float) -> tuple[int, float]:
+    """時間 → (時槽, 時槽內偏移)，0 ≤ 偏移 < slot_s；k·slot_s 的浮點誤差不會落到前一個時槽 / time → (slot,
+    in-slot offset) with 0 ≤ offset < slot_s; the rounding error of k·slot_s never lands in slot k − 1."""
+    k = math.floor(t / slot_s + 1e-9)
+    return k, max(0.0, t - k * slot_s)
+
+
+def assembly_retries(net: FusionNetwork) -> dict[int, int]:
+    """節點 → 其組裝（片段製備與合併 fusion）的最多嘗試次數 / node → attempts of its assembly (pieces and
+    merge fusions)."""
+    return {f.nodes[0]: max(1, int(f.retries)) for f in net.fusions if f.purpose == "merge"}
+
+
 def _peak_modules(
     net: FusionNetwork,
     birth: Mapping[int, float],
@@ -142,20 +174,25 @@ def _peak_modules(
     slot_s: float,
     per_module: Callable[[str], int] = lambda key: 0,
 ) -> dict[str, int]:
-    """每種模組（與其探測器，``detectors.<模組>``）每個時槽的同時使用數的最大值 / peak per-slot use of
-    each module kind and of its detectors."""
+    """每種模組（與其探測器，``detectors.<模組>``）每個時槽的同時使用數的最大值；重試的組裝在每個嘗試時槽都
+    用一組新的片段與合併 fusion / peak per-slot use of each module kind and of its detectors; a retried
+    assembly uses fresh pieces and its merge fusions in every slot it may try in."""
     per: dict[tuple[str, int], int] = {}
 
-    def add(key: str, t: float, n: int) -> None:
-        k = (key, round(t / slot_s))
-        per[k] = per.get(k, 0) + n
+    def add(key: str, t: float, n: int, attempts: int = 1) -> None:
+        for j in range(attempts):
+            k = (key, round(t / slot_s) + j)
+            per[k] = per.get(k, 0) + n
 
+    tries = assembly_retries(net)
     for r in net.resource_states:
-        t = birth.get(r.id, 0.0)
-        add(f"generators.{r.kind}", t, r.multiplexing)
-        add("switch.switch", t, max(r.multiplexing - 1, 0))
+        t, n_try = birth.get(r.id, 0.0), tries.get(r.node, 1)
+        add(f"generators.{r.kind}", t, r.multiplexing, n_try)
+        add("switch.switch", t, max(r.multiplexing - 1, 0), n_try)
     for f in net.fusions:
-        add(f"fusion.{f.kind}", fusion_t.get(f.id, 0.0), 1)
+        # 合併 fusion 的 fusion_t 是最後一次嘗試 / a merge's fusion_t is its last attempt
+        n_try = tries[f.nodes[0]] if f.purpose == "merge" else 1
+        add(f"fusion.{f.kind}", fusion_t.get(f.id, 0.0) - (n_try - 1) * slot_s, 1, n_try)
     for m in net.measurements:
         add(f"measurement.{m.module}", time_s.get(m.id, 0.0), 1)
     # 探測器隨模組使用（每個時槽）/ detectors in use with their modules, per slot
@@ -239,8 +276,13 @@ def schedule_network(
             "shorten the electronics chain (tagger, controller, actuator) or add a longer delay line",
         )
 
-    def free(d: Any, t_in: float) -> bool:
-        return slot_of.get((d.component, round(t_in / slot_s)), 0) < caps[d.component]
+    def free(d: Any, t_in: float, n: int = 1) -> bool:
+        return slot_of.get((d.component, round(t_in / slot_s)), 0) + n <= caps[d.component]
+
+    def available(d: Any, t_in: float) -> Any:
+        """d 在該時槽已滿時改用較長的空線（光子只是多等一會）；都滿時仍為 d / a longer free line when d is
+        full in that slot (the photon merely waits longer); d itself when every one is full."""
+        return next((x for x in lines if x.delay_s >= d.delay_s and free(x, t_in)), d)
 
     def occupy(d: Any, t_in: float, what: str) -> None:
         key = (d.component, round(t_in / slot_s))
@@ -255,6 +297,24 @@ def schedule_network(
                 "add delay lines or reduce the number of feed-forward measurements",
             )
 
+    def store(t_in: float, wait: float, what: str) -> list[Any]:
+        """讓光子等待 ``wait``：用最短的空線；沒有夠長的空線時先過一次最長的空線再等剩下的時間（光纖迴圈記憶，
+        損耗相乘）/ hold a photon for ``wait``: the shortest free line that is long enough; without one,
+        pass the longest free line and hold for the rest (a fiber-loop memory; the losses multiply)."""
+        chain: list[Any] = []
+        while wait > 1e-15:
+            # 沒有任何延遲線 → COMP-E041；全都滿 → occupy 拋出 COMP-E040 / no line at all → COMP-E041; all
+            # full → occupy raises COMP-E040
+            best = line_for(min(wait, lines[-1].delay_s if lines else wait), what)
+            d = available(best, t_in)
+            if not free(d, t_in):
+                d = next((x for x in reversed(lines) if x.delay_s > 1e-15 and free(x, t_in)), d)
+            occupy(d, t_in, what)
+            chain.append(d)
+            t_in += d.delay_s
+            wait -= d.delay_s
+        return chain
+
     # 每個 feed-forward 跳躍的延遲線長度 / line length of one feed-forward hop
     d_ff = 0.0
     if any(m.feedforward for m in net.measurements) and lines:
@@ -262,6 +322,24 @@ def schedule_network(
         d_ff = hop.delay_s
     owner_of = {q: r.id for r in net.resource_states for q in r.qubits}
     birth: dict[int, float] = {}
+    ready: dict[int, float] = {}
+    buffer_line: dict[int, str] = {}
+    tries = assembly_retries(net)
+    pieces: dict[int, list[Any]] = {}
+    #: 節點組裝每個時槽用的模組 / the modules a node assembly uses in each of its slots
+    demand: dict[int, dict[str, int]] = {}
+    for rs in net.resource_states:
+        pieces.setdefault(rs.node, []).append(rs)
+        per = demand.setdefault(rs.node, {})
+        for key, n in ((f"generators.{rs.kind}", rs.multiplexing), ("switch.switch", rs.multiplexing - 1)):
+            per[key] = per.get(key, 0) + n
+    for fs in net.fusions:
+        if fs.purpose == "merge":
+            per = demand[fs.nodes[0]]
+            per[f"fusion.{fs.kind}"] = per.get(f"fusion.{fs.kind}", 0) + 1
+    have = {f"{group}.{kind}": n for group, table in inv.counts().items() for kind, n in table.items()}
+    busy: dict[tuple[str, int], int] = {}
+    crowded = False
     sig_t: dict[str, float] = {}
     time_s: dict[int, float] = {}
     line_of: dict[int, str | None] = {}
@@ -269,17 +347,68 @@ def schedule_network(
     wait_t: dict[int, float] = {}
     wait_line: dict[int, tuple[str, ...]] = {}
     rules: list[FFRule] = []
+    chain_t0: dict[str, float] = {}
     frontier = 0.0
     latency = 0.0
 
-    def born(r: int) -> float:
-        """資源態在第一次被使用時、於古典前緣前一個 feed-forward 跳躍產生 / a state is generated at its
-        first use, one feed-forward hop before the classical frontier."""
-        if r not in birth:
+    def assembly_window(node: int, first: int, extra: int) -> tuple[int, Any]:
+        """節點組裝的第一個時槽（≥ ``first``）與緩衝線：之後 ``extra`` + 1 個時槽都要有足夠的產生器、開關與合併
+        fusion 模組；最早在第一次嘗試就成功，所以每個合併 fusion 另占一條線到最後一個時槽（損耗則計入每個存活
+        的光子）。硬體不足時延後，連空的裝置都不夠時不延後，由 COMP-E030／E040 回報。
+        First slot (≥ ``first``) and buffer line of a node assembly: the next ``extra`` + 1 slots all need
+        enough generators, switches and merge-fusion modules, and as the first attempt may succeed, each
+        merge fusion also takes one line until the last slot (the loss counts for every surviving photon).
+        It is put off while the hardware is taken; when even an idle device is too small it is not, and
+        COMP-E030 / E040 reports that."""
+        need = {k: n for k, n in demand[node].items() if n <= have.get(k, 0)}
+        n_buf = len(pieces[node]) - 1
+        while True:
+            taken = [
+                k
+                for k in range(first, first + extra + 1)
+                if any(busy.get((key, k), 0) + n > have[key] for key, n in need.items())
+            ]
+            if taken:
+                first = taken[-1] + 1
+                continue
+            if not extra or not lines:
+                return first, None
+            last_full = []
+            for d in (d for d in lines if caps[d.component] >= n_buf):
+                full = [k for k in range(first, first + extra) if not free(d, k * slot_s, n_buf)]
+                if not full:
+                    return first, d
+                last_full.append(full[-1])
+            if not last_full:
+                return first, lines[0]
+            first = min(last_full) + 1
+
+    def available_at(r: int) -> float:
+        """資源態的光子可用的時間。節點的片段在第一次被使用時一起產生，使光子在古典前緣前一個 feed-forward
+        跳躍可用；重試 R 次的組裝提早 R − 1 個時槽開始 / when the photons of a state are available. A node's
+        pieces are generated together at its first use, so that they are ready one feed-forward hop before
+        the classical frontier; an assembly with R attempts starts R − 1 slots earlier."""
+        nonlocal crowded
+        if r not in ready:
+            node = net.resource_states[r].node
+            extra = tries.get(node, 1) - 1
             # 光源只在時槽上觸發，所以向上取到下一個時槽 / sources fire on the slot clock only, so round up
             # to the next slot
-            birth[r] = max(0, math.ceil((frontier - d_ff) / slot_s - 1e-6)) * slot_s
-        return birth[r]
+            wanted = max(0, math.ceil((frontier - d_ff) / slot_s - 1e-6)) - extra
+            first, buffer = assembly_window(node, wanted, extra)
+            crowded = crowded or first > wanted
+            for k in range(first, first + extra + 1):
+                for key, n in demand[node].items():
+                    busy[(key, k)] = busy.get((key, k), 0) + n
+            if buffer is not None:
+                buffer_line[node] = buffer.component
+                for k in range(first, first + extra):
+                    for _ in pieces[node][1:]:
+                        occupy(buffer, k * slot_s, f"retry buffer of node {node}")
+            for p in pieces[node]:
+                birth[p.id] = first * slot_s
+                ready[p.id] = (first + extra) * slot_s
+        return ready[r]
 
     fusion_t: dict[int, float] = {}
     for kind, i in net.steps:
@@ -287,50 +416,20 @@ def schedule_network(
             continue  # 延後到第一次使用時才產生 / generated lazily at first use
         if kind == "fuse":
             f = net.fusions[i]
-            ta, tb = (born(owner_of[q]) for q in f.qubits)
+            ta, tb = (available_at(owner_of[q]) for q in f.qubits)
             t_f = max(ta, tb)
             early = f.qubits[0] if ta < tb else f.qubits[1]
-            # 等待超過最長的線時串接多次（光纖迴圈記憶，損耗相乘）/ waits longer than the longest
-            # line chain several passes (a fiber-loop memory; losses multiply)
-            remaining, t_in, chain = abs(ta - tb), min(ta, tb), []
-            while lines and remaining > lines[-1].delay_s + 1e-15:
-                chain.append(lines[-1])
-                remaining -= lines[-1].delay_s
-            last = line_for(remaining, f"fusion f{f.id}")
-            if last is not None:
-                # 最短的合適線在該時槽已滿時改用較長的線（多等的時間只是讓早到的光子晚一點到）
-                # if the shortest fitting line is full in that slot, take a longer one
-                t_last = t_in + sum(d.delay_s for d in chain)
-                for d in lines:
-                    if d.delay_s >= last.delay_s and free(d, t_last):
-                        last = d
-                        break
-                chain.append(last)
-            if chain:
-                tr = 1.0
-                for d in chain:
-                    occupy(d, t_in, f"fusion f{f.id}")
-                    t_in += d.delay_s
-                    tr *= mods.delay_transmission(d.component)
-                wait_t[early] = tr
+            if abs(ta - tb) > 1e-15:
+                chain = store(min(ta, tb), abs(ta - tb), f"fusion f{f.id}")
+                wait_t[early] = math.prod(mods.delay_transmission(d.component) for d in chain)
                 wait_line[early] = tuple(d.component for d in chain)
-            retries = max(1, int(f.retries))
-            if retries > 1 and lines:
-                # 重試（spec §10.5）：每次失敗後，已組好的那一塊在最短的延遲線緩衝一個時槽，等新的一塊；
-                # 最壞情況下結果晚 (R−1) 個時槽，緩衝線在那些時槽被占用（損耗已在 plan 的 assembly_q）/
-                # retries: after each failure the assembled piece waits one slot in the shortest line
-                # for a fresh piece; the outcome is up to R−1 slots later and the buffer line is in use
-                # for those slots (its loss is already in the plan's assembly_q)
-                for j in range(retries - 1):
-                    occupy(lines[0], t_f + j * slot_s, f"retry buffer of fusion f{f.id}")
-                t_f += (retries - 1) * slot_s
             for s in (f"f{f.id}x", f"f{f.id}z"):
                 sig_t[s] = t_f
             fusion_t[f.id] = t_f
             frontier = max(frontier, t_f)
         else:
             m = net.measurements[i]
-            b = born(owner_of[m.qubit])
+            b = available_at(owner_of[m.qubit])
             if not m.feedforward:
                 time_s[i] = b
                 line_of[i] = None
@@ -350,9 +449,11 @@ def schedule_network(
             route = route_of.get(i, "fpga")
             lat = hop_latency(route)
             inputs = _closure(m, by_signal, by_clbit)
-            ready = max((sig_t.get(s, 0.0) for s in inputs), default=0.0)
-            need = max(ready + lat, b)
+            known = max((sig_t.get(s, 0.0) for s in inputs), default=0.0)
+            need = max(known + lat, b)
             d = line_for(need - b, f"{m.signal} 的 feed-forward / feed-forward for {m.signal}")
+            if d is not None:
+                d = available(d, b)
             t_m = b + (d.delay_s if d is not None else 0.0)
             if d is not None:
                 occupy(d, b, m.signal)
@@ -361,7 +462,10 @@ def schedule_network(
             trans[i] = mods.delay_transmission(d.component) if d is not None else 1.0
             sig_t[m.signal] = t_m
             frontier = max(frontier, t_m + lat)
-            latency = max(latency, t_m)
+            # 鏈從它最早的 signal 起算（不含鏈開始前的組裝時間）/ a chain runs from its earliest signal (the
+            # assembly before it is no feed-forward)
+            chain_t0[m.signal] = min((chain_t0.get(s, sig_t.get(s, 0.0)) for s in inputs), default=b)
+            latency = max(latency, t_m - chain_t0[m.signal])
             rules.append(
                 FFRule(
                     f"{m.signal}_phase",
@@ -372,10 +476,16 @@ def schedule_network(
                     tuple(sorted(inputs)),
                     route,
                     lat,
-                    t_m - ready,
+                    t_m - known,
                     m.c_terms,
                 )
             )
+    # 重試的組裝可能早於時間 0 開始：全部平移，讓最早的產生在時槽 0 / a retried assembly may start before
+    # time 0: shift everything so that the earliest generation is in slot 0
+    shift = -min((round(t / slot_s) for t in birth.values()), default=0) * slot_s
+    if shift > 0.0:
+        for times in (birth, ready, fusion_t, time_s):
+            times.update({k: t + shift for k, t in times.items()})
     peak = _peak_modules(net, birth, fusion_t, time_s, slot_s, inv.detectors_per_module)
     _check_peak(peak, inv)
     used: dict[str, int] = {}
@@ -383,8 +493,8 @@ def schedule_network(
         used[comp] = max(used.get(comp, 0), n)
     per_line = {d.component: d.length_m for d in lines}
     length = sum(per_line[c] * n for c, n in used.items())
-    end = max([*time_s.values(), *birth.values(), *fusion_t.values(), 0.0])
-    duration = (int(end // slot_s) + 1) * slot_s
+    end = max([*time_s.values(), *ready.values(), *fusion_t.values(), 0.0])
+    duration = (split_slot(end, slot_s)[0] + 1) * slot_s
     return Schedule(
         slot_s,
         time_s,
@@ -399,4 +509,7 @@ def schedule_network(
         birth,
         wait_line,
         peak,
+        ready,
+        buffer_line,
+        crowded,
     )
