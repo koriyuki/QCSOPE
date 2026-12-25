@@ -5,17 +5,20 @@
 
 ## 統計 · Summary
 
-| 區域 Area | Critical | High | Medium | Low | 合計 |
-|---|---:|---:|---:|---:|---:|
-| 編譯器 Compiler | 1 | 2 | 7 | 8 | 18 |
-| 引擎、後端、結果 Engines, backends, results | 0 | 3 | 5 | 7 | 15 |
-| 物理與通道 Physics and channels | 0 | 4 | 9 | 7 | 20 |
-| 硬體描述、單位、前端 QHDL, units, front end | 0 | 2 | 8 | 12 | 22 |
-| 糾錯、演算法、分析 QEC, algorithms, analysis | 0 | 2 | 6 | 9 | 17 |
-| 外掛與校正 Plug-ins and calibration | 0 | 3 | 5 | 6 | 14 |
-| 真實硬體整合 Real-hardware integration | 0 | 6 | 13 | 11 | 30 |
-| 指令列、儀表板、文件 CLI, dashboard, docs | 0 | 5 | 8 | 9 | 22 |
-| **合計 Total** | 1 | 27 | 61 | 69 | 158 |
+| 區域 Area | Critical | High | Medium | Low | 合計 | 已修 fixed | 待決定 needs decision |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| 編譯器 Compiler | 1 | 2 | 7 | 8 | 18 | 18 | 0 |
+| 引擎、後端、結果 Engines, backends, results | 0 | 3 | 5 | 7 | 15 | 15 | 0 |
+| 物理與通道 Physics and channels | 0 | 4 | 9 | 7 | 20 | 20 | 0 |
+| 硬體描述、單位、前端 QHDL, units, front end | 0 | 2 | 8 | 12 | 22 | 22 | 0 |
+| 糾錯、演算法、分析 QEC, algorithms, analysis | 0 | 2 | 6 | 9 | 17 | 17 | 0 |
+| 外掛與校正 Plug-ins and calibration | 0 | 3 | 5 | 6 | 14 | 13 | 1 |
+| 真實硬體整合 Real-hardware integration | 0 | 6 | 15 | 18 | 39 | 38 | 1 |
+| 指令列、儀表板、文件 CLI, dashboard, docs | 0 | 5 | 9 | 12 | 26 | 26 | 0 |
+| **合計 Total** | 1 | 27 | 64 | 79 | 171 | 169 | 2 |
+
+**[中]** INT-31…INT-39 與 UI-23…UI-26 是修復期間查證或發現的，不在最初的 158 筆內。待決定的是 PLUG-08 與 INT-39，需要決定的事寫在索引的狀態欄。
+**[EN]** INT-31…INT-39 and UI-23…UI-26 were confirmed or found while fixing and are not among the original 158. PLUG-08 and INT-39 wait for a decision, which the status column of the index states.
 
 **[中]** 共同根因：QEC-11 ⊂ ENG-08（override 沒驗證，PLUG-10 為外掛版）；QEC-07 與 ENG-14、ENG-02 同屬邏輯模型快取；HW-02 含 PHYS-16；HW-01 與 PHYS-08 都是快取 key 不完整；COMP-04／05／16／17 都缺共用的前端驗證；COMP-02／09／10 都在 M 搜尋；INT-10 含 `cli.main` 只接兩種例外。
 

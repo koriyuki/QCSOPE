@@ -39,6 +39,9 @@ pip install -e ".[dev]"          # Python 3.11 / 3.12, Windows or Linux
 python -c "import qcsope; print(qcsope.__version__)"
 ```
 
+**[中]** 只想使用、不修改程式時，可以改裝 wheel：`python -m build` 後 `pip install dist/qcsope-*.whl`。裝置檔隨套件安裝，在任何資料夾都能用 `qcsope.resources.data_dir("devices")` 找到；以下範例的 `devices/…` 假設在 QCSOPE 資料夾內執行。
+**[EN]** To use QCSOPE without changing it, install a wheel instead: `python -m build`, then `pip install dist/qcsope-*.whl`. The device files come with the package; `qcsope.resources.data_dir("devices")` finds them from any folder. The examples below write `devices/…` and assume the QCSOPE folder.
+
 ### 儀表板 · Dashboard
 
 ```bash
