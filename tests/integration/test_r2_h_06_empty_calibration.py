@@ -63,6 +63,16 @@ def test_r2_h_06_an_empty_list_of_routines_is_refused() -> None:
             ClosedLoopCalibrator(backend, backend.twin(), bad, [circ])
 
 
+def test_r2_h_06_a_routine_that_does_not_apply_leaves_no_overlay() -> None:
+    dev = load_device(DEV / "p1_single_qubit.qhdl.yaml", preset="literature_2026")
+    b = RealBackend(dev, MockLab(dev, seed=4))
+    level = b.model.twin_level
+    # 沒有 heralded 光源 / there is no heralded source
+    assert b.calibrate(["detector_efficiency"]).skipped == ("detector_efficiency",)
+    assert b.calibration == ()
+    assert b.model.twin_level == level
+
+
 @pytest.mark.parametrize("command", ["calibrate", "twin", "loop"])
 @pytest.mark.parametrize("text", ["", ",", " , "])
 def test_r2_h_06_empty_routines_on_the_command_line(

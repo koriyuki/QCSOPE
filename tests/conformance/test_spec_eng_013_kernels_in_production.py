@@ -46,16 +46,17 @@ def test_spec_eng_013_t3_uses_sv_apply_kernels(monkeypatch: pytest.MonkeyPatch) 
 
 
 def test_spec_eng_013_t3_kernels_match_tensordot() -> None:
-    from qcsope.engines.t3.engine import _TWO_QUBIT, T3Engine
+    from qcsope.engines.t3.engine import T3Engine
+    from qcsope.gatedefs import gate_matrix
 
     rng = np.random.default_rng(3)
     psi = rng.normal(size=(5, 2, 2, 2)) + 1j * rng.normal(size=(5, 2, 2, 2))
     u = np.linalg.qr(rng.normal(size=(2, 2)) + 1j * rng.normal(size=(2, 2)))[0]
     ref = np.moveaxis(np.tensordot(u, psi, axes=([1], [2])), 0, 2)
     assert np.allclose(T3Engine._apply_1q(psi.copy(), 1, u), ref, atol=1e-12)
-    cx = _TWO_QUBIT["cx"].reshape(2, 2, 2, 2)
+    cx = gate_matrix("cx").reshape(2, 2, 2, 2)
     ref2 = np.moveaxis(np.tensordot(cx, psi, axes=([2, 3], [3, 1])), (0, 1), (3, 1))
-    assert np.allclose(T3Engine._apply_2q(psi.copy(), 2, 0, _TWO_QUBIT["cx"]), ref2, atol=1e-12)
+    assert np.allclose(T3Engine._apply_2q(psi.copy(), 2, 0, gate_matrix("cx")), ref2, atol=1e-12)
 
 
 def test_spec_eng_013_t1_uses_sv_kernels(monkeypatch: pytest.MonkeyPatch) -> None:
