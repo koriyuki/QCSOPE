@@ -43,7 +43,7 @@ def _eta(path: Path = BENCH, **kw: object) -> float:
     return dev.realize(0).known().resolve(f"{cid}.system_efficiency").value_si
 
 
-def test_one_command_switches_every_device(packs: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_ac_17_8_one_command_switches_every_device(packs: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     before = {p: load_device(p, preset=None).hash() for p in (BENCH, SMALL)}
     assert main(["data", "use", "my_lab"]) == 0
     assert active_pack().name == "my_lab"
@@ -59,7 +59,9 @@ def test_one_command_switches_every_device(packs: Path, monkeypatch: pytest.Monk
     assert {p: load_device(p, preset=None).hash() for p in (BENCH, SMALL)} == before
 
 
-def test_real_data_is_not_hidden_by_example_overlays(packs: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_ac_17_8_real_data_is_not_hidden_by_example_overlays(
+    packs: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """p1_small 隨附的示意量測值不可蓋過真實資料表；圖紙雜湊不因換資料表而變 / the illustrative
     "measurements" shipped with p1_small must not hide real datasheets; the drawing's hash stays the same."""
     now = dt.datetime(2027, 3, 1, 12, tzinfo=dt.UTC)
@@ -73,7 +75,7 @@ def test_real_data_is_not_hidden_by_example_overlays(packs: Path, monkeypatch: p
     assert any("chip_0042" in w for w in after.raw["data_pack"]["warnings"])
 
 
-def test_a_broken_pack_never_becomes_active(packs: Path) -> None:
+def test_ac_17_8_a_broken_pack_never_becomes_active(packs: Path) -> None:
     write_pack(packs, "broken", entry={"bindings": {"type:snspd": {"part": DET}}}, colour="red")
     assert "broken" in discover()
     with pytest.raises(HardwareError) as ei:
@@ -84,7 +86,7 @@ def test_a_broken_pack_never_becomes_active(packs: Path) -> None:
     assert active_pack().name == "standin"
 
 
-def test_datasheet_values_beat_presets_and_overrides_beat_datasheets(
+def test_ac_17_8_datasheet_values_beat_presets_and_overrides_beat_datasheets(
     packs: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setenv("QCSOPE_DATAPACK", "my_lab")
@@ -94,7 +96,9 @@ def test_datasheet_values_beat_presets_and_overrides_beat_datasheets(
     assert _eta(overrides={f"{cid}.system_efficiency": 0.5}) == pytest.approx(0.5)
 
 
-def test_strict_mode_lists_what_is_still_missing(packs: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_ac_17_8_strict_mode_lists_what_is_still_missing(
+    packs: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     monkeypatch.setenv("QCSOPE_DATAPACK", "my_lab")
     monkeypatch.setenv("QCSOPE_DATAPACK_STRICT", "1")
     with pytest.raises(QHDLValidationError, match="HW-E010") as ei:
@@ -156,14 +160,16 @@ def test_r2_g_05_strict_mode_has_no_stand_in_shapes(packs: Path, monkeypatch: py
         assert real not in said
 
 
-def test_paths_may_not_leave_the_pack(packs: Path) -> None:
+def test_ac_17_8_paths_may_not_leave_the_pack(packs: Path) -> None:
     write_pack(packs, "leaky", entry={"pdk": {"file": "../my_lab/datapack.yaml"}})
     with pytest.raises(HardwareError) as ei:
         activate("leaky")
     assert ei.value.code == "HW-E010"
 
 
-def test_saved_runs_keep_their_own_data(packs: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_ac_17_8_saved_runs_keep_their_own_data(
+    packs: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """用替代資料跑的結果，在切換後重跑仍使用當時的數值 / a run made with stand-in data re-runs with the
     values it was made with, even after a switch."""
     qc = QuantumCircuit(1, 1)
@@ -177,7 +183,7 @@ def test_saved_runs_keep_their_own_data(packs: Path, tmp_path: Path, monkeypatch
     assert run.backend.device.data_pack()["name"] == "standin"
 
 
-def test_init_template_is_fillable_and_readiness_is_honest(
+def test_ac_17_8_init_template_is_fillable_and_readiness_is_honest(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     use_packs(tmp_path, monkeypatch)
