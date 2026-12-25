@@ -322,3 +322,115 @@ def test_bug_int_19_dimensions_that_cannot_be_adopted_are_named(
     said = out[out.index(str(adopted)) :]
     assert "mzi_a.coupler_a.gap" in said
     assert "mzi_a.coupler_b.gap" in said
+
+
+# --------------------------------------------------------------------------------------- bug-2.md G-02
+def _boxes(cell: Any) -> list[Any]:
+    """元件的加熱器或電極，由左到右、由下到上 / the heaters or electrodes, left to right, bottom to top."""
+    return sorted(cell.polygons, key=lambda g: tuple(g.bounding_box()[0]))
+
+
+def _shift(cid: str, dx: float, dy: float, which: slice = slice(None)) -> Edit:
+    def edit(cells: dict[str, Any]) -> None:
+        for g in _boxes(cells[cid])[which]:
+            g.translate(dx, dy)
+
+    return edit
+
+
+def _external_onto_internal(cells: dict[str, Any]) -> None:
+    first, second = _boxes(cells["mzi_a"])
+    second.translate(first.bounding_box()[0][0] - second.bounding_box()[0][0], 0.0)
+
+
+@pytest.mark.parametrize(
+    ("edit", "said"),
+    [
+        (_shift("eo_e", 0.0, 500.0), ["no pair of electrodes runs along both sides of a waveguide of eo_e"]),
+        (_shift("eo_e", 0.0, 8.0), ["an electrode of eo_e lies on a waveguide", "no pair of electrodes"]),
+        (_shift("eo_e", 6000.0, 0.0, slice(1)), ["no pair of electrodes runs along both sides"]),
+        (
+            _external_onto_internal,
+            [
+                "mzi_a.control.internal_phase needs exactly one heater between the couplers; the layout has 2",
+                "mzi_a.control.external_phase needs exactly one heater after coupler b; the layout has 0",
+            ],
+        ),
+        (
+            _shift("mzi_a", 0.0, -25.0, slice(1)),
+            ["the heater of mzi_a.control.internal_phase is on the in1–out1 waveguide"],
+        ),
+    ],
+    ids=["electrodes-away", "electrode-on-guide", "electrodes-apart", "external-on-arm", "other-arm"],
+)
+def test_r2_g_02_heaters_and_electrodes_must_be_where_they_act(
+    tmp_path: Path, pdk: PDKAdapter, edit: Edit, said: list[str]
+) -> None:
+    _, _, lvs, _ = _edited(tmp_path, pdk, edit)
+    assert len(lvs) == len(said), lvs
+    for text, found in zip(said, lvs, strict=True):
+        assert text in found
+
+
+@pytest.mark.parametrize(("quarter_turns", "mirrored"), [(1, False), (2, True), (3, False)])
+def test_r2_g_02_a_rotated_or_mirrored_component_is_judged_the_same(
+    tmp_path: Path, pdk: PDKAdapter, quarter_turns: int, mirrored: bool
+) -> None:
+    def turn(cells: dict[str, Any]) -> None:
+        for ref in cells["top"].references:
+            if ref.cell.name.endswith(("$eo_e", "$mzi_a")):
+                ref.rotation, ref.x_reflection = quarter_turns * math.pi / 2, mirrored
+
+    _, layout, _, _ = _edited(tmp_path, pdk, turn)
+    for cid in ("eo_e", "mzi_a"):
+        assert layout.components[cid].problems == ()
+    assert layout.components["eo_e"].geometry["length"] == pytest.approx(5e-3, abs=2e-9)
+
+    def turn_and_shift(cells: dict[str, Any]) -> None:
+        turn(cells)
+        _shift("eo_e", 0.0, 500.0)(cells)
+
+    _, layout, _, _ = _edited(tmp_path, pdk, turn_and_shift)
+    assert len(layout.components["eo_e"].problems) == 1
+
+
+def test_r2_g_02_only_the_length_with_an_electrode_on_either_side_counts(
+    tmp_path: Path, pdk: PDKAdapter
+) -> None:
+    _, layout, _, _ = _edited(tmp_path, pdk, _shift("eo_e", 1000.0, 0.0, slice(1)))
+    dev = load_device(
+        device_path("p1_lab_bench"), overrides={"eo_e.design.length": {"value": 5000, "unit": "um"}}
+    )
+    (found,) = check_layout_vs_qhdl(layout, dev)  # 5000 − 1000 µm
+    assert "eo_e.length is drawn as 4000.0000 µm; the QHDL says 5000.0000 µm" in found.message_en
+
+
+def test_r2_g_02_both_arms_of_a_switch_need_their_electrodes(tmp_path: Path, pdk: PDKAdapter) -> None:
+    dev, f = load_device(device_path("p2_fbqc_small")), tmp_path / "chip.gds"
+    LayoutIO().export_gds(
+        dev, pdk, f
+    )  # 未改動時沒有差異：INT-04 的測試 / unedited there is no finding: INT-04's test
+    lib = gdstk.read_gds(f, unit=1e-6)
+    cell = next(c for c in lib.cells if c.name.startswith("eo_switch$"))
+    _boxes(cell)[-1].translate(0.0, 300.0)  # 上臂外側的電極 / the electrode outside the upper arm
+    lib.write_gds(f)
+    (found,) = check_layout_vs_qhdl(LayoutIO().import_gds(f, pdk), dev)
+    assert "no pair of electrodes runs along both sides" in found.message_en
+
+
+def test_r2_g_02_each_heater_is_drawn_with_its_own_length(tmp_path: Path, pdk: PDKAdapter) -> None:
+    data = load_file(device_path("p1_calibration_bench"))
+    mzi = next(c for c in data["components"] if c["id"] == "mzi_a")
+    shorter = {**data["templates"][mzi["design"]["control"]["external_phase"]["ref"]]}
+    shorter["length"] = {"value": 120, "unit": "um"}
+    data["templates"]["ps_short"] = shorter
+    mzi["design"]["control"]["external_phase"]["ref"] = "ps_short"
+    f = tmp_path / "bench.qhdl.yaml"
+    f.write_text(json.dumps(data), encoding="utf-8")
+    dev = load_device(f)
+    LayoutIO().export_gds(dev, pdk, tmp_path / "chip.gds")
+    layout = LayoutIO().import_gds(tmp_path / "chip.gds", pdk)
+    geometry = layout.components["mzi_a"].geometry
+    assert geometry["control.internal_phase.length"] == pytest.approx(200e-6, abs=2e-9)
+    assert geometry["control.external_phase.length"] == pytest.approx(120e-6, abs=2e-9)
+    assert check_layout_vs_qhdl(layout, dev) == []
