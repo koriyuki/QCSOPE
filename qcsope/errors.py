@@ -6,6 +6,7 @@ QCSOPE exception classes: every error carries an error code, a bilingual message
 
 from __future__ import annotations
 
+import difflib
 from collections.abc import Iterable
 from typing import Any
 
@@ -24,6 +25,7 @@ __all__ = [
     "QHDLError",
     "QHDLUnitError",
     "SimulationError",
+    "choices",
     "critical_first",
     "is_critical",
 ]
@@ -42,6 +44,16 @@ def is_critical(warning: str) -> bool:
 def critical_first(warnings: Iterable[str]) -> tuple[str, ...]:
     """去除重複，嚴重警告排在最前面 / without repeats, the critical ones first."""
     return tuple(sorted(dict.fromkeys(warnings), key=lambda w: not is_critical(w)))
+
+
+def choices(options: Iterable[object], wanted: object = "", limit: int = 8) -> str:
+    """修正建議中的可用名稱：最接近 ``wanted`` 的在前，最多 ``limit`` 個；沒有時為 ``-``。
+    The available names, for a fix hint: the closest to ``wanted`` first, at most ``limit``; ``-`` for none."""
+    names = sorted({str(o) for o in options})
+    near = difflib.get_close_matches(str(wanted), names, n=3)
+    names = near + [n for n in names if n not in near]
+    more = f", … ({len(names)})" if len(names) > limit else ""
+    return (", ".join(names[:limit]) + more) or "-"
 
 
 class QCSOPEError(Exception):

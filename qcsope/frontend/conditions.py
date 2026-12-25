@@ -64,6 +64,8 @@ def _steps(op: LogicalOp) -> list[_Step]:
         "COMP-E020",
         f"'{n}' 不能加古典條件（只支援單 qubit 閘，以相位 feed-forward 實作）",
         f"'{n}' cannot carry a classical condition (single-qubit gates only, realized by phase feed-forward)",
+        f"把 '{n}' 分解為 cx 與單 qubit 閘，只把條件放在單 qubit 閘上",
+        f"decompose '{n}' into cx and single-qubit gates, and condition only the single-qubit gates",
     )
 
 
@@ -122,12 +124,17 @@ def lower_conditions_with_origin(ir: LogicalIR) -> tuple[LogicalIR, tuple[int, .
                 "CIRC-E002",
                 f"古典條件必須是 clbit ∈ [0, {ir.n_clbits}) 且值為 0 或 1",
                 f"a classical condition needs a clbit in [0, {ir.n_clbits}) and a value of 0 or 1",
+                f"目前為 clbit {c.clbit}、值 {c.value}；改正條件，或加大 LogicalIR 的 n_clbits",
+                f"got clbit {c.clbit} and value {c.value}; correct the condition or raise n_clbits of the "
+                "LogicalIR",
             )
         if len(op.qubits) != 1 or op.name in ("measure", "reset", "barrier", "rz_if"):
             raise CompileError(
                 "COMP-E020",
                 f"'{op.name}' 不能加古典條件",
                 f"'{op.name}' cannot carry a classical condition",
+                f"{'把它移到條件區塊之外' if len(op.qubits) == 1 else '分解為 cx 與單 qubit 閘，只把條件放在單 qubit 閘上'}",
+                f"{'move it out of the conditional block' if len(op.qubits) == 1 else 'decompose it into cx and single-qubit gates, and condition only the single-qubit gates'}",
             )
         ops.extend(_lower(op, c))
         origin.extend([i] * (len(ops) - len(origin)))

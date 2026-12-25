@@ -38,7 +38,7 @@ from typing import Any
 
 from qcsope.errors import QHDLUnitError
 
-__all__ = ["format_quantity", "parse_quantity", "si_unit"]
+__all__ = ["format_quantity", "parse_quantity", "si_unit", "unit_example"]
 
 # 維度向量的基底順序 / Base order of the dimension vector:
 # (m, kg, s, A, K, mol, cd, dB, rad)
@@ -168,7 +168,12 @@ def _parse_term(term: str) -> tuple[float, _Dim]:
         base_factor, dim = _SYMBOLS[symbol]
         factor = _PREFIXES[prefix] * base_factor
     if exp == 0:
-        raise _err(f"單位項 '{term}' 的指數為 0", f"unit term '{term}' has exponent 0")
+        raise _err(
+            f"單位項 '{term}' 的指數為 0",
+            f"unit term '{term}' has exponent 0",
+            "刪除該項，或寫出不為 0 的指數；無因次量的單位是 '1'",
+            "drop the term or give it a non-zero exponent; the unit of a dimensionless value is '1'",
+        )
     scaled_dim: _Dim = (
         dim[0] * exp,
         dim[1] * exp,
@@ -188,7 +193,12 @@ def _parse_unit(expr: str) -> tuple[float, _Dim]:
     """解析單位運算式 → (SI 係數, 維度)。 / Parse a unit expression → (SI factor, dimension)."""
     text = expr.strip().replace(" ", "")
     if not text:
-        raise _err("單位字串為空", "empty unit string")
+        raise _err(
+            "單位字串為空",
+            "empty unit string",
+            "無因次量寫 '1' 或省略 unit，其他寫出單位，例如 'nm'",
+            "write '1' or omit the unit for a dimensionless value, otherwise give the unit, e.g. 'nm'",
+        )
     if text in _SPECIAL:
         return _SPECIAL[text]
     tokens = re.split(r"([*/])", text)
@@ -200,14 +210,24 @@ def _parse_unit(expr: str) -> tuple[float, _Dim]:
             sign = 1 if tok == "*" else -1
             continue
         if tok == "":
-            raise _err(f"單位運算式 '{expr}' 格式錯誤", f"malformed unit expression '{expr}'")
+            raise _err(
+                f"單位運算式 '{expr}' 格式錯誤",
+                f"malformed unit expression '{expr}'",
+                "每個 '*' 與 '/' 的兩側都要有單位，例如 'ps/(nm*km)' 寫成 'ps/nm/km'",
+                "put a unit on both sides of every '*' and '/', and write 'ps/(nm*km)' as 'ps/nm/km'",
+            )
         try:
             f, dm = _parse_term(tok)
             factor = factor * f if sign > 0 else factor / f
         except ArithmeticError:
             factor = math.inf
         if not 0.0 < factor < math.inf:
-            raise _err(f"單位 '{expr}' 的指數太大", f"the exponents of unit '{expr}' are too large")
+            raise _err(
+                f"單位 '{expr}' 的指數太大",
+                f"the exponents of unit '{expr}' are too large",
+                "降低指數，或改用較接近該量級的字首",
+                "lower the exponents or choose prefixes closer to the size of the quantity",
+            )
         for j in range(len(dim)):
             dim[j] += sign * dm[j]
     return factor, (dim[0], dim[1], dim[2], dim[3], dim[4], dim[5], dim[6], dim[7], dim[8])
@@ -224,6 +244,12 @@ def si_unit(expected_dimension: str) -> str:
     return _dim_str(_expected_dim(expected_dimension))
 
 
+def unit_example(expected_dimension: str) -> str:
+    """可以寫進 QHDL 的單位，例如 ``length`` → ``m``；單位運算式原樣回傳 / a unit that QHDL accepts for the
+    dimension, e.g. ``length`` → ``m``; a unit expression is returned as it is."""
+    return _NAMED_DIMENSIONS.get(expected_dimension, expected_dimension)
+
+
 def _dim_str(dim: _Dim) -> str:
     parts = [f"{n}^{e}" if e != 1 else n for n, e in zip(_BASE_NAMES, dim, strict=True) if e != 0]
     return "·".join(parts) if parts else "1"
@@ -232,13 +258,28 @@ def _dim_str(dim: _Dim) -> str:
 def _as_float(value: Any, what: str) -> float:
     # numbers.Real 包含 NumPy 的純量（np.int64、np.float32），不含 np.bool_ / covers NumPy scalars, not np.bool_
     if isinstance(value, bool) or not isinstance(value, numbers.Real):
-        raise _err(f"{what} 不是數字：{value!r}", f"{what} is not a number: {value!r}")
+        raise _err(
+            f"{what} 不是數字：{value!r}",
+            f"{what} is not a number: {value!r}",
+            "寫成不加引號的數字，單位分開寫：{value: 5, unit: nm}",
+            "write a plain number without quotes and keep the unit apart: {value: 5, unit: nm}",
+        )
     try:
         v = float(value)
     except OverflowError as exc:
-        raise _err(f"{what} 太大", f"{what} is too large") from exc
+        raise _err(
+            f"{what} 太大",
+            f"{what} is too large",
+            "使用絕對值小於 1.8e308 的數字，或改用較大的單位",
+            "use a number below 1.8e308 in magnitude, or a larger unit",
+        ) from exc
     if math.isnan(v):
-        raise _err(f"{what} 為 NaN", f"{what} is NaN")
+        raise _err(
+            f"{what} 為 NaN",
+            f"{what} is NaN",
+            "改成實際的數字；不知道的值請整個省略該欄位",
+            "put in the real number, or leave the whole field out when the value is unknown",
+        )
     return v
 
 
@@ -275,7 +316,13 @@ def parse_quantity(obj: Any, expected_dimension: str) -> float:
         value = _as_float(raw, "value")
         unit = obj.get("unit", "1")
         if not isinstance(unit, str):
-            raise _err(f"unit 必須是字串：{unit!r}", f"unit must be a string: {unit!r}")
+            raise _err(
+                f"unit 必須是字串：{unit!r}",
+                f"unit must be a string: {unit!r}",
+                "把單位寫成文字，例如 unit: nm；無因次量寫 unit: '1'（要加引號）或省略",
+                "write the unit as text, e.g. unit: nm; for a dimensionless value write unit: '1' (with "
+                "the quotes) or omit it",
+            )
     else:
         value = _as_float(obj, "quantity")
         unit = "1"
