@@ -29,13 +29,13 @@ from qcsope.compiler.dialects import (
     compile_architecture,
 )
 from qcsope.compiler.provenance import STATIC_PLUGIN_ENV, op_traces
-from qcsope.engines.t0.network import FIBER_CONNECTIONS
+from qcsope.engines.t0.network import override_problems
 from qcsope.errors import BackendError, SimulationError
 from qcsope.hardware import RealizedDevice
 from qcsope.physics.env_model import EnvironmentModel
 from qcsope.physics.environment import EnvironmentSample
 from qcsope.physics.literature import literature_manifest_fields
-from qcsope.physics.models import override_error, override_value_error, validity_manifest_fields
+from qcsope.physics.models import validity_manifest_fields
 from qcsope.provenance.manifest import run_manifest
 from qcsope.provenance.version import qcsope_version
 from qcsope.results import Result
@@ -64,13 +64,7 @@ def check_overrides(rd: RealizedDevice, overrides: Mapping[str, Mapping[str, flo
         BackendError: BACK-E003，未知的元件或參數，或非物理值 / unknown component or parameter, or an
             unphysical value.
     """
-    bad = []
-    for c, params in (overrides or {}).items():
-        if c == FIBER_CONNECTIONS and set(params) <= {"loss"}:
-            bad += [f"{c}.loss = {v:g} (must be ≥ 0)" for v in params.values() if not v >= 0.0]
-        elif (why := override_error(rd, c, params) or override_value_error(rd, c, params)) is not None:
-            bad.append(why)
-    if bad:
+    if bad := override_problems(rd, overrides):
         raise BackendError(
             "BACK-E003",
             f"overrides 指向不存在的元件或參數，或含非物理值：{'; '.join(bad)}",

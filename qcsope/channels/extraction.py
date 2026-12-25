@@ -35,7 +35,7 @@ from numpy.typing import NDArray
 
 from qcsope.engines.t0.detection import click_pattern_distribution, detector_occupations
 from qcsope.engines.t0.fock import FockEngine, MixedInput
-from qcsope.engines.t0.network import NetworkBuilder, PortMode
+from qcsope.engines.t0.network import NetworkBuilder, PortMode, check_overrides
 from qcsope.hardware import RealizedDevice, ResolvedParam, RuntimeState
 from qcsope.hardware.canonical import sha256_of
 from qcsope.physics.base import DetectorPOVM
@@ -340,7 +340,12 @@ def extract_measurement(
         cache_dir: 快取目錄（spec §9.3 步驟 5，鍵為輸入的 SHA-256）；None = 預設目錄
             （:func:`channel_cache_dir`），False = 不快取 / cache directory keyed by the SHA-256 of all
             inputs; None = the default directory, False = no caching.
+
+    Raises:
+        ValueError: ``overrides`` 含未知的元件或參數，或非物理值 / ``overrides`` name an unknown component or
+            parameter, or give an unphysical value.
     """
+    check_overrides(rd, overrides)
     key = sha256_of(
         {
             "kind": "single_photon_measurement",
@@ -449,9 +454,10 @@ def extract_rotation(
         cache_dir: 快取目錄（鍵為全部輸入的 SHA-256）/ cache directory.
 
     Raises:
-        ValueError: 輸出埠出現多個偏振模式（dual-rail 需要每軌單一模式）/ an output rail carries more
-            than one polarization mode.
+        ValueError: 輸出埠出現多個偏振模式（dual-rail 需要每軌單一模式），或 ``overrides`` 無效 / an output
+            rail carries more than one polarization mode, or invalid ``overrides``.
     """
+    check_overrides(rd, overrides)
     key = sha256_of(
         {
             "kind": "single_photon_rotation",
