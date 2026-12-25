@@ -331,9 +331,13 @@ def _cmd_qec(args: argparse.Namespace) -> int:
     from qcsope.qec.decoders import Decoder
 
     root, rid = _bundle_target(args.out)
-    shots = int(float(args.shots))
-    if shots < 1 or shots != float(args.shots):
+    try:
+        count = float(args.shots)  # 可寫成 1e5 / may be written as 1e5
+    except ValueError:
+        count = 0.0
+    if count < 1 or not count.is_integer():  # inf 與 nan 也不是整數 / neither inf nor nan is an integer
         raise _UsageError(f"--shots 必須是正整數 / --shots must be a positive integer: {args.shots}")
+    shots = int(count)
     decoder: Decoder = UnionFindDecoder() if args.decoder == "uf" else MWPMDecoder()
     rd = _device(args.device, args.preset).realize(args.seed)
     doc = qec_doc(rd, args.d, args.rounds, shots, args.seed, decoder=decoder, detail_shots=args.detail_shots)
