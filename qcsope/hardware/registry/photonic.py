@@ -95,8 +95,9 @@ def string() -> FieldSpec:
 
 
 def control() -> FieldSpec:
-    """致動器宣告 / actuator declaration."""
-    return FieldSpec("control")
+    """致動器宣告；``range`` 限制的是 runtime 的 ``<相位>.power`` / actuator declaration; its ``range`` bounds
+    the runtime field ``<phase>.power``."""
+    return FieldSpec("control", "power", physical=NON_NEG)
 
 
 def comp_ref() -> FieldSpec:

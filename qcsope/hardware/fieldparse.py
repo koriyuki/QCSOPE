@@ -85,21 +85,37 @@ class _Ctx:
             return None
 
 
-def _parse_range(ctx: _Ctx, raw: Any, unit: str | None, dim: str | None) -> tuple[float, float] | None:
+def _parse_range(ctx: _Ctx, raw: Any, unit: str | None, spec: FieldSpec) -> tuple[float, float] | None:
+    """``{min, max, unit}``：維度與物理範圍同它所屬的欄位；沒寫單位時沿用 ``unit`` / same dimension and
+    physical range as the field it belongs to; without a unit of its own it inherits ``unit``."""
     if not isinstance(raw, Mapping) or "min" not in raw or "max" not in raw:
         ctx.err("QHDL-E011", "range 必須是 {min, max, unit}", "range must be {min, max, unit}")
         return None
+    extra = sorted(str(k) for k in set(raw) - {"min", "max", "unit"})
+    if extra:
+        ctx.err("QHDL-E013", f"range 含未知鍵 {extra}", f"range has unknown keys {extra}")
     u = raw.get("unit", unit if unit is not None else "1")
     if not isinstance(u, str):
         ctx.err("QHDL-E011", "range 的 unit 必須是字串", "range unit must be a string")
         return None
-    want = dim if dim is not None else u
-    lo = ctx.quantity({"value": raw["min"], "unit": u}, want)
-    hi = ctx.quantity({"value": raw["max"], "unit": u}, want)
+    lo = ctx.quantity({"value": raw["min"], "unit": u}, spec.dimension)
+    hi = ctx.quantity({"value": raw["max"], "unit": u}, spec.dimension)
     if lo is None or hi is None:
+        return None
+    if not (math.isfinite(lo) and math.isfinite(hi)):  # 它也是實驗室的安全限制 / also a lab safety limit
+        ctx.err("QHDL-E006", "range 的 min 與 max 必須有限", "range min and max must be finite")
         return None
     if lo > hi:
         ctx.err("QHDL-E006", "range 的 min 大於 max", "range min exceeds max")
+        return None
+    if spec.physical is not None and not (spec.physical[0] <= lo and hi <= spec.physical[1]):
+        ctx.err(
+            "QHDL-E006",
+            f"range [{lo:g}, {hi:g}]（SI）超出物理範圍 {spec.physical}",
+            f"range [{lo:g}, {hi:g}] (SI) leaves the physical range {spec.physical}",
+            "檢查數值與單位",
+            "check the values and their unit",
+        )
         return None
     return (lo, hi)
 
@@ -127,7 +143,7 @@ def _parse_numeric(
             if uncertainty is not None and uncertainty < 0:
                 ctx.err("QHDL-E006", "不確定度為負", "negative uncertainty")
         if "range" in raw:
-            rng = _parse_range(ctx, raw["range"], unit, dim)
+            rng = _parse_range(ctx, raw["range"], unit, spec)
         for k in ("calibrated_at", "routine", "source", "stabilization", "note"):
             if k in raw:
                 text = timestamp_text(raw[k]) if k == "calibrated_at" else str(raw[k])
@@ -342,7 +358,7 @@ def _parse_scalar(
                 ctx.err("QHDL-E011", "ref 必須是字串", "ref must be a string")
                 return None
             md["ref"] = raw["ref"]
-        rng = _parse_range(ctx, raw["range"], None, None) if "range" in raw else None
+        rng = _parse_range(ctx, raw["range"], None, spec) if "range" in raw else None
         return FieldValue(layer, name, param, kind, text=actuator, range_si=rng, meta=md)
     raise AssertionError(f"unhandled field kind {kind}")  # pragma: no cover
 

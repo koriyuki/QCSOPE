@@ -61,7 +61,8 @@ class FieldSpec:
 
     Attributes:
         kind: 欄位種類 / field kind.
-        dimension: ``parse_quantity`` 的預期維度（quantity / distribution）/ expected dimension.
+        dimension: ``parse_quantity`` 的預期維度（quantity / distribution；control 為其 ``range``）/
+            expected dimension (for a control: of its ``range``).
         required: 是否必填（只對 design 層有意義）/ required (meaningful for design only).
         param: 此欄位設定的標準參數名；預設為欄位名 / canonical parameter it sets (default: own name).
         mode: fabrication 層：``deviation`` 為相對 design 名義值的偏差，``absolute`` 為絕對值分布 /

@@ -894,6 +894,26 @@ def _physical_range(comp: ComponentDecl, name: str, param: str) -> tuple[float, 
     return next((fs.physical for n, fs in fields.items() if (fs.param or n) == param), None)
 
 
+def _nominal(dev: Device, comp: ComponentDecl, name: str, param: str) -> float | None:
+    """fabrication 偏差所加上的名義值：元件自己的 design 值，否則是同型別 template（如波導的
+    ``cross_section``）提供的值；兩者都沒有時為 None。獨立的偏差參數（沒有對應的 design 欄位）名義值為 0。
+    The nominal a fabrication deviation is added to: the component's own design value, else the one its
+    template of the same type (a waveguide's ``cross_section``) supplies; None when neither has one. A
+    standalone offset, which modifies no design field, has nominal 0."""
+    own = _design_numeric(comp).get(param)
+    if own is not None:
+        return own.value_si
+    if comp.spec.layer_fields("fabrication")[name].param is None:
+        return 0.0
+    for fname, fv in comp.layer("design").items():
+        fs = comp.spec.design_fields[fname]
+        tmpl = dev.templates.get(fv.text or "") if fv.kind == "ref" and fs.ref_type == comp.type else None
+        for tv in tmpl.values.values() if tmpl is not None else ():
+            if tv.param == param and tv.value_si is not None:
+                return tv.value_si
+    return None
+
+
 #: 抽到範圍外時的重抽次數上限 / redraws of a sample outside the physical range
 _MAX_REDRAWS = 100
 
@@ -941,17 +961,26 @@ def _realize(dev: Device, seed: int, instance: Overlay | None, diags: Diagnostic
     realized: dict[str, dict[str, ResolvedParam]] = {cid: dict(v) for cid, v in measured.items()}
     group_z: dict[str, float] = {}
     for comp in dev.components.values():
-        design = _design_numeric(comp)
         for name, fv in sorted(comp.layer("fabrication").items()):
             dist = fv.distribution
             if dist is None or fv.param in measured.get(comp.id, {}):
+                continue
+            nominal = _nominal(dev, comp, name, fv.param) if dist.mode == "deviation" else 0.0
+            if nominal is None:
+                diags.add(
+                    "QHDL-E011",
+                    f"偏差 '{comp.id}.{name}' 沒有名義值：design 與 template 都沒有 '{fv.param}'",
+                    f"deviation '{comp.id}.{name}' has no nominal: neither design nor a template gives "
+                    f"'{fv.param}'",
+                    fv.source_ref,
+                    f"在 design 加上 '{fv.param}'",
+                    f"add '{fv.param}' to design",
+                )
                 continue
             rng = make_generator(seed, (_stable_key("fab", comp.id, name),))
             g = dist.correlation_group
             if g is not None and g not in group_z:
                 group_z[g] = float(make_generator(seed, (_stable_key("corr", g),)).standard_normal())
-            nom_fv = design.get(fv.param)
-            nominal = nom_fv.value_si if nom_fv is not None and nom_fv.value_si is not None else 0.0
             low, high = _physical_range(comp, name, fv.param) or (-math.inf, math.inf)
             # 分布的尾端可能落在物理範圍外（效率 > 1、負損耗）：從同一個亂數流重抽，等同截斷的分布；群組的
             # 共同分量不變 / a tail may leave the physical range (efficiency > 1, negative loss): redraw
