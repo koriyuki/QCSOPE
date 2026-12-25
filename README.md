@@ -39,6 +39,9 @@ pip install -e ".[dev]"          # Python 3.11 / 3.12, Windows or Linux
 python -c "import qcsope; print(qcsope.__version__)"
 ```
 
+**[中]** 只想使用、不修改程式時，可以改裝 wheel：`python -m build` 後 `pip install dist/qcsope-*.whl`。裝置檔隨套件安裝，在任何資料夾都能用 `qcsope.resources.data_dir("devices")` 找到；以下範例的 `devices/…` 假設在 QCSOPE 資料夾內執行。
+**[EN]** To use QCSOPE without changing it, install a wheel instead: `python -m build`, then `pip install dist/qcsope-*.whl`. The device files come with the package; `qcsope.resources.data_dir("devices")` finds them from any folder. The examples below write `devices/…` and assume the QCSOPE folder.
+
 ### 儀表板 · Dashboard
 
 ```bash
@@ -47,12 +50,13 @@ qcsope dashboard --demo           # 先產生示範 run，再開 http://127.0.0.
 qcsope dashboard --runs runs/     # 之後只開儀表板 / afterwards just open the dashboard
 ```
 
-**[中]** `--demo` 會在 `runs/` 寫入 6 個由物理引擎實際計算的示範 run（約 1 分鐘），讓每一頁都有內容。裝置資料夾預設為目前資料夾的 `devices/`，否則為套件旁的 `devices/`；啟動時會印出兩個資料夾與數量，資料缺少時頁面頂端也會顯示搜尋的路徑與要執行的指令。
-**[EN]** `--demo` writes six demo runs computed by the physics engines (about a minute) so every page has content. The device folder defaults to `./devices`, else the `devices/` next to the package; startup prints both folders and counts, and the page shows the searched path and the command to run when data is missing.
+**[中]** `--demo` 會在 `runs/` 寫入 6 個由物理引擎實際計算的示範 run（約 1 分鐘），讓每一頁都有內容。裝置資料夾預設為目前資料夾的 `devices/`，否則為隨套件安裝的裝置檔；啟動時會印出兩個資料夾與數量，資料缺少時頁面頂端也會顯示搜尋的路徑與要執行的指令。
+**[EN]** `--demo` writes six demo runs computed by the physics engines (about a minute) so every page has content. The device folder defaults to `./devices`, else the device files installed with the package; startup prints both folders and counts, and the page shows the searched path and the command to run when data is missing.
 
 ```python
 from qcsope.algorithms import grover
 from qcsope.analysis import fbqc_report
+from qcsope.analysis.fbqc import fbqc_failure_rates
 from qcsope.backends import VirtualBackend
 from qcsope.compiler.compile import CompileOptions
 from qcsope.dashboard import write_run_bundle
@@ -60,9 +64,12 @@ from qcsope.dashboard import write_run_bundle
 vb = VirtualBackend("devices/photonic/p2_fbqc_small.qhdl.yaml", preset="literature_2026", tier="T1")
 # 預設的 multiplexing="auto" 要求每個 shot 50 % 成功率，這組參數達不到（COMP-E030），所以固定 M
 # the default multiplexing="auto" asks for a 50 % shot success, out of reach here (COMP-E030), so M is fixed
-rep = fbqc_report(vb, grover(2, "11"), shots=1000, options=CompileOptions(multiplexing=64))
+prog = vb.compile(grover(2, "11"), CompileOptions(multiplexing=64))
+rep = fbqc_report(vb, grover(2, "11"), shots=1000, program=prog)
 print(rep.show())                  # accepted_fraction、P(success | accepted)、TVD、資源 / resources
-write_run_bundle("runs", rep.result, ideal=rep.ideal, success_keys=rep.success_keys)
+# program 與 failure_rates 供 Run 與 Failures 頁使用 / for the Run and Failures pages
+write_run_bundle("runs", rep.result, ideal=rep.ideal, success_keys=rep.success_keys, program=prog,
+                 failure_rates=fbqc_failure_rates(prog, vb.realized))
 ```
 
 ### 實驗模式 · Experiment mode
@@ -229,16 +236,17 @@ rd.manifest_fields()["twin_level"]                             # "V2"（overlay 
 ### 真實零件與一鍵切換 · Real parts and the one-step switch (CP17–CP19)
 
 ```bash
-qcsope data use public                       # 內建的公開真實資料：19 種零件，附來源 / built-in public data: 19 part types with sources
-qcsope data init my_lab                      # 建立資料包範本 datapacks/my_lab（不進 git）/ create a pack template
-qcsope data check my_lab                     # 檢查，並列出仍缺的真實資料 / check it, list what is still missing
+qcsope data use standin                      # 內建的替代資料（預設），附模擬的儀器 / built-in stand-in data (the default) with simulated instruments
 qcsope calibrate --device devices/photonic/p1_lab_bench.qhdl.yaml --dry-run   # 儀器與數位分身見 docs/hardware.md / instruments and digital twins: docs/hardware.md
 qcsope loop run --device devices/photonic/p1_single_qubit.qhdl.yaml   # 閉環校正，寫入前由人確認 / closed loop with human approval
 qcsope assemble --device devices/photonic/p1_lab_bench.qhdl.yaml   # 整機裝不裝得起來（3D 見儀表板「整機 Machine」頁）/ assembly check; 3D view on the Machine page
-qcsope data use my_lab                       # 一次切換；或用儀表板右上角的選單 / switch, or use the dashboard menu
+qcsope layout export --device devices/photonic/p1_lab_bench.qhdl.yaml --gds chip.gds   # 需要 / needs qcsope[layout]
+qcsope data use public                       # 內建的公開真實資料：19 種零件，附來源 / built-in public data: 19 part types with sources
 qcsope bom --device devices/photonic/p1_lab_bench.qhdl.yaml --out bom.csv
 qcsope parts snspd --where 'reset_time<=30ns'
-qcsope layout export --device devices/photonic/p1_lab_bench.qhdl.yaml --gds chip.gds   # 需要 / needs qcsope[layout]
+qcsope data init my_lab                      # 建立資料包範本 datapacks/my_lab（不進 git）/ create a pack template
+qcsope data check my_lab                     # 檢查，並列出仍缺的真實資料 / check it, list what is still missing
+qcsope data use my_lab                       # 一次切換；或用儀表板右上角的選單 / switch, or use the dashboard menu
 ```
 
 **[中]** 一個資料包放一台機器的全部外部資料：零件資料表（`*.part.yaml`）、PDK、量測、安全限制與驗證參考資料。切換後，`load_device` 載入的每個裝置都改用它，程式與 QHDL 檔不用改；沒有涵蓋的元件沿用替代值並逐一標示（`fallback: error` 則直接報錯）。優先順序：QHDL／文獻值 ≺ 資料表與 PDK ≺ 實體量測 ≺ 明確的 overrides。內建的 `standin` 不是任何廠商的規格，使用它的結果標為替代資料，`twin_level` 維持 V1。

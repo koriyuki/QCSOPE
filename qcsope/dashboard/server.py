@@ -13,7 +13,7 @@ from pathlib import Path
 from typing import Any
 
 from qcsope.dashboard.api import RunNotFoundError, RunStore
-from qcsope.dashboard.bundle import SCHEMAS
+from qcsope.dashboard.bundle import SCHEMAS, BundleFileError
 from qcsope.dashboard.devices import (
     DeviceNotFoundError,
     DeviceStore,
@@ -24,9 +24,12 @@ from qcsope.dashboard.devices import (
     device_model,
     device_twin,
 )
+from qcsope.dashboard.guard import LocalOnly, content_security_policy
 from qcsope.dashboard.jobs import JobError, JobManager
-from qcsope.errors import HardwareError
+from qcsope.errors import HardwareError, QCSOPEError
+from qcsope.hardware import DEFAULT_PRESET
 from qcsope.integration.datapack import activate, discover
+from qcsope.resources import data_dir
 
 __all__ = [
     "DEFAULT_DEVICES",
@@ -41,8 +44,8 @@ __all__ = [
 
 #: 伺服器只綁定本機 / the server binds to localhost only.
 HOST = "127.0.0.1"
-#: 原始碼樹中的裝置目錄（安裝版可用 ``devices=`` 指定）/ the source tree's device directory.
-DEFAULT_DEVICES = Path(__file__).resolve().parents[2] / "devices"
+#: 隨套件附上的裝置目錄（repo 或 wheel）/ the device directory that comes with the package.
+DEFAULT_DEVICES = data_dir("devices")
 
 #: 沒有資料時建議的指令 / commands suggested when there is no data
 HINTS = {
@@ -55,7 +58,7 @@ def resolve_devices(devices: str | Path | None) -> Path:
     """裝置目錄：明確指定者優先，其次是目前資料夾的 ``devices/``，最後是隨套件的 ``devices/``。
 
     The device directory: an explicit path wins, then ``./devices`` if it holds QHDL files, then the
-    ``devices/`` folder next to the installed package (an editable install of the repository).
+    ``devices/`` that comes with the package.
     """
     if devices is not None:
         return Path(devices).expanduser().resolve()
@@ -68,8 +71,14 @@ def resolve_devices(devices: str | Path | None) -> Path:
 def status_doc(store: RunStore, dstore: DeviceStore) -> dict[str, Any]:
     """``GET /api/status``：搜尋的資料夾與數量，空的時候附上建議指令 / folders, counts and hints."""
     runs_dir = store.root.resolve()
+    runs, errors = store.scan()
     return {
-        "runs": {"dir": str(runs_dir), "exists": runs_dir.is_dir(), "n_runs": len(store.list_runs())},
+        "runs": {
+            "dir": str(runs_dir),
+            "exists": runs_dir.is_dir(),
+            "n_runs": len(runs),
+            "errors": errors,
+        },
         "devices": dstore.status(),
         "hints": HINTS,
     }
@@ -114,15 +123,25 @@ def create_app(runs: str | Path, devices: str | Path | None = DEFAULT_DEVICES) -
       between the stand-in and real data packs
     * ``POST /api/experiments`` → job（含 ``{"run": id, "what_if": {...}}``）、``GET /api/jobs/{id}`` →
       ``{status, progress, result}``
+
+    只接受本機名稱的請求；POST 的內容必須是 ``application/json``（:mod:`qcsope.dashboard.guard`）/ only requests
+    to local host names are answered, and a POST needs ``application/json`` (:mod:`qcsope.dashboard.guard`).
     """
     fastapi = _require()
     responses = _require("fastapi.responses")
     staticfiles = _require("fastapi.staticfiles")
     store = RunStore(runs)
-    dstore = DeviceStore(devices, presets=(None, "ideal", "literature_2026"))
+    dstore = DeviceStore(devices, presets=(None, "ideal", DEFAULT_PRESET))
     jobs = JobManager(dstore.by_file, store.bundle_dir)
     app = fastapi.FastAPI(title="QCSOPE dashboard", version="2")
     app.state.jobs = jobs
+    app.add_middleware(LocalOnly)
+
+    def damaged_file(request: Any, exc: Exception) -> Any:
+        """bundle 檔案損壞：422 與說明，不是伺服器錯誤 / a damaged bundle file: 422, not a server error."""
+        return responses.JSONResponse({"detail": str(exc)}, status_code=422)
+
+    app.add_exception_handler(BundleFileError, damaged_file)
 
     def not_found(e: Exception) -> Any:
         return fastapi.HTTPException(status_code=404, detail=f"not found: {e}")
@@ -167,8 +186,8 @@ def create_app(runs: str | Path, devices: str | Path | None = DEFAULT_DEVICES) -
             raise not_found(e) from e
         try:
             return {"schema": "qcsope.what_if_knobs/0.1", **bundle_knobs(d)}
-        except (FileNotFoundError, ValueError) as e:
-            # 無法重建（缺 circuit.json／device.qhdl.yaml）不是錯誤，頁面顯示說明 / not rebuildable
+        except (OSError, ValueError, QCSOPEError) as e:
+            # 無法重建（缺少或損壞的 circuit.json／device.qhdl.yaml）不是錯誤，頁面顯示說明 / not rebuildable
             return {"schema": "qcsope.what_if_knobs/0.1", "supported": False, "knobs": [], "reason": str(e)}
 
     def shot(run_id: str, k: int) -> dict[str, Any]:
@@ -237,7 +256,7 @@ def create_app(runs: str | Path, devices: str | Path | None = DEFAULT_DEVICES) -
             name = (await request.json())["use"]
         except Exception as e:
             raise fastapi.HTTPException(status_code=400, detail='body must be {"use": "<name>"}') from e
-        if name not in discover():
+        if not isinstance(name, str) or name not in discover():
             raise fastapi.HTTPException(status_code=404, detail=f"找不到資料包 / data pack not found: {name}")
         try:
             activate(name)
@@ -276,7 +295,10 @@ def create_app(runs: str | Path, devices: str | Path | None = DEFAULT_DEVICES) -
     static = static_dir()
 
     def index() -> Any:
-        return responses.FileResponse(static / "index.html")
+        html = (static / "index.html").read_text(encoding="utf-8")
+        return responses.HTMLResponse(
+            html, headers={"Content-Security-Policy": content_security_policy(html)}
+        )
 
     app.add_api_route("/", index, methods=["GET"])
     app.mount("/static", staticfiles.StaticFiles(directory=static), name="static")

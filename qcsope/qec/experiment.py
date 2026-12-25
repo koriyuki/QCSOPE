@@ -56,6 +56,7 @@ from qcsope.qec.latency import (
     LatencyStats,
     buffer_transmission,
     latency_stats,
+    layer_decode_times,
 )
 from qcsope.qec.lattice import FBQCLattice, Resource, build_fbqc_lattice
 from qcsope.results.result import Estimate
@@ -68,6 +69,7 @@ __all__ = [
     "QECResult",
     "SweepPoint",
     "crossing_threshold",
+    "decode_times",
     "device_qec_model",
     "direct_fusion_erasures",
     "erasure_only_threshold",
@@ -666,7 +668,7 @@ def _stats(
     numbers）/ latency stats; the queue's per-layer services use ``queue_seed`` so every fixed-point
     iteration shares the same random numbers."""
     r = lattice.rounds
-    return latency_stats(
+    return latency_stats(  # 每層的統計與 decode_times 相同 / per-layer statistics as in decode_times
         latency,
         model.chain,
         b.growth,
@@ -679,6 +681,40 @@ def _stats(
         layers=r,
         rng=make_generator(queue_seed),
     )
+
+
+def decode_times(
+    lattice: FBQCLattice,
+    model: DeviceQECModel,
+    decoder: Decoder,
+    shots: int,
+    rng: np.random.Generator,
+    buffer_time_s: float | Sequence[float] = 0.0,
+) -> NDArray[np.float64]:
+    """每個 shot、每層的解碼延遲（s），計算方式與記憶實驗的 ``decoder_latency`` 相同：解碼器自己的演算法
+    時序、primal 與 dual 並行、跨層佇列。
+    Decode latency (s) of every shot and layer, computed as the ``decoder_latency`` of a memory
+    experiment: the decoder's own algorithm timing, primal and dual in parallel, the queue across layers.
+
+    Args:
+        buffer_time_s: 記憶實驗所用的 Δt（``decoder_latency.buffer_time_per_layer_s``）/ the Δt the
+            memory experiment used.
+    Returns:
+        float[shots, rounds].
+    """
+    r = lattice.rounds
+    lem = lattice_model(lattice, model, buffer_time_s)
+    b = _decode_both(lattice, lem, decoder, shots, rng, True, list(lattice.spatial_cuts))
+    times, _, _ = layer_decode_times(
+        decoder.hardware_latency_model().on_hardware(model.latency),
+        b.growth,
+        b.clusters / r,
+        model.layer_period_s,
+        work_per_layer=b.work / r,
+        layers=r,
+        rng=rng,
+    )
+    return times
 
 
 #: 定點迭代的相對／絕對容差與上限 / fixed-point tolerances and iteration cap

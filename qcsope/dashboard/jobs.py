@@ -42,6 +42,9 @@ _PRESET_KWARGS = {
     "E8": {"latencies_us", "shots"},
 }
 _MAX_SHOTS = 200_000
+#: 保留的已完成 job 數；更早的刪除，長時間執行的伺服器才不會一直變大 / finished jobs kept; older ones are
+#: dropped, so that a long-lived server does not keep growing
+MAX_FINISHED_JOBS = 200
 
 
 class JobError(ValueError):
@@ -182,8 +185,13 @@ class JobManager:
         raise JobError("request needs 'knob', 'preset' or 'device' / 請求需要 knob、preset 或 device")
 
     def submit(self, req: Mapping[str, Any]) -> dict[str, Any]:
-        """排入一個 job；格式錯誤時拋出 :class:`JobError` / queue a job."""
-        work = self._work(req)
+        """排入一個 job；格式錯誤時拋出 :class:`JobError` / queue a job; a malformed request raises it."""
+        try:
+            work = self._work(req)
+        except JobError:
+            raise
+        except (TypeError, ValueError, OverflowError, KeyError) as e:
+            raise JobError(f"malformed request / 請求格式錯誤: {type(e).__name__}: {e}") from e
         jid = uuid.uuid4().hex[:12]
         job = {
             "id": jid,
@@ -195,6 +203,9 @@ class JobManager:
             "error": None,
         }
         with self._lock:
+            finished = [k for k, j in self._jobs.items() if j["status"] in ("done", "failed")]
+            for k in finished[: max(0, len(finished) - MAX_FINISHED_JOBS + 1)]:
+                del self._jobs[k]
             self._jobs[jid] = job
 
         def run() -> None:
@@ -212,7 +223,7 @@ class JobManager:
         return self.get(jid)
 
     def get(self, jid: str) -> dict[str, Any]:
-        """Raises: KeyError（未知 job / unknown job）。"""
+        """Raises: KeyError（未知或已刪除的 job / a job that is unknown or was dropped）。"""
         with self._lock:
             return dict(self._jobs[jid])
 

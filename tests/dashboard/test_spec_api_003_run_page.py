@@ -105,7 +105,7 @@ def test_spec_api_003_http_routes(runs_v2: Path) -> None:
 
     from qcsope.dashboard import create_app
 
-    c = TestClient(create_app(runs_v2))
+    c = TestClient(create_app(runs_v2), base_url="http://127.0.0.1:8765")
     r = c.get("/api/runs/h-p1/events", params={"offset": 2, "limit": 3})
     assert r.status_code == 200
     assert r.json()["offset"] == 2
@@ -178,7 +178,7 @@ def test_spec_api_003_shot_provenance(runs_v2: Path) -> None:
 
     from qcsope.dashboard import create_app
 
-    c = TestClient(create_app(runs_v2))
+    c = TestClient(create_app(runs_v2), base_url="http://127.0.0.1:8765")
     assert c.get(f"/api/runs/h-p1/shots/{k}").json()["shot"] == k
     assert c.get("/api/runs/h-p1/shots/-1").status_code == 422
     assert c.get("/api/runs/qec-p2/shots/0").status_code == 404

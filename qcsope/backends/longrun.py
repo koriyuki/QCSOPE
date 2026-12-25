@@ -50,7 +50,7 @@ from qcsope.hardware.overlays import Overlay
 from qcsope.jsontypes import JSONValue
 from qcsope.physics.environment import EnvironmentSample
 from qcsope.results import Result
-from qcsope.results.bundle import save_result
+from qcsope.results.bundle import save_result, write_text_atomic
 from qcsope.results.result import RunOrigin
 from qcsope.rng import make_generator
 
@@ -189,9 +189,7 @@ def merge_t1_results(parts: Sequence[T1Result]) -> T1Result:
 
 # ------------------------------------------------------------------------------------- files
 def _write_atomic(path: Path, doc: Mapping[str, Any]) -> None:
-    tmp = path.with_name(path.name + ".tmp")
-    tmp.write_text(json.dumps(doc, ensure_ascii=False, indent=1, allow_nan=False), "utf-8")
-    os.replace(tmp, path)
+    write_text_atomic(path, json.dumps(doc, ensure_ascii=False, indent=1, allow_nan=False))
 
 
 def read_progress(bundle: str | Path) -> dict[str, Any]:

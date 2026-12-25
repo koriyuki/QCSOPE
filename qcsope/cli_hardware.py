@@ -28,6 +28,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from qcsope.errors import HardwareError, QCSOPEError
+from qcsope.hardware import DEFAULT_PRESET, QHDLValidationError
 
 if TYPE_CHECKING:
     from qcsope.hardware import Device
@@ -35,18 +36,55 @@ if TYPE_CHECKING:
     from qcsope.integration.dataset import MeasurementDataset
     from qcsope.integration.drivers.guard import WriteRecord
 
-__all__ = ["add_parsers", "calibrate_with_lab"]
+__all__ = ["add_device_options", "add_parsers", "calibrate_with_lab", "open_device"]
 
 _STATUS = {"real": "✓ 真實 real", "stand_in": "○ 替代 stand-in", "missing": "– 缺少 missing"}
 
 
-def _load(args: argparse.Namespace) -> Device:
+def _at_least_one(text: str) -> int:
+    """≥ 1 的整數引數 / an argument that is an integer ≥ 1."""
+    if text.isascii() and text.isdigit() and int(text) >= 1:
+        return int(text)
+    raise argparse.ArgumentTypeError(f"必須是 ≥ 1 的整數 / must be an integer ≥ 1: {text!r}")
+
+
+def add_device_options(p: argparse.ArgumentParser, required: bool = True) -> None:
+    """``--device`` 與 ``--preset``；每個命令的預設都相同 / the same defaults in every command."""
+    p.add_argument("--device", required=required, default="", help="*.qhdl.yaml")
+    p.add_argument(
+        "--preset",
+        default=None,
+        help=f"preset 名稱；none = 不套用（預設 {DEFAULT_PRESET}）/ none: no preset (default {DEFAULT_PRESET})",
+    )
+
+
+def open_device(path: str | Path, preset: str | None) -> Device:
+    """命令列的裝置；沒有指定 ``--preset`` 時用共同的預設，檔案沒有定義它時不套用並告知。
+    The command line's device. Without ``--preset`` it uses the shared default; a file that does not define
+    that preset is used as written, and the user is told."""
     from qcsope.hardware import load_device
 
-    p = Path(args.device)
+    p = Path(path)
     if not p.is_file():
         raise ValueError(f"找不到裝置檔 / device file not found: {p}")
-    return load_device(p, preset=None if args.preset in (None, "none") else args.preset)
+    if preset is not None:
+        return load_device(p, preset=None if preset == "none" else preset)
+    try:
+        return load_device(p, preset=DEFAULT_PRESET)
+    except QHDLValidationError:
+        dev = load_device(p)
+        if DEFAULT_PRESET in dev.presets:
+            raise
+    print(
+        f"  {p.name} 沒有定義 preset '{DEFAULT_PRESET}'，使用檔案本身的值 / "
+        f"{p.name} defines no preset '{DEFAULT_PRESET}'; using the values as written",
+        file=sys.stderr,
+    )
+    return dev
+
+
+def _load(args: argparse.Namespace) -> Device:
+    return open_device(args.device, args.preset)
 
 
 def _cmd_data(args: argparse.Namespace) -> int:
@@ -322,7 +360,13 @@ def calibrate_with_lab(args: argparse.Namespace, dev: Device, root: Path, rid: s
         root,
         rid,
         "calibration",
-        {**after.manifest_fields(), "tier": "lab", "seed": int(args.seed), "source": lab.source},
+        {
+            **after.manifest_fields(),
+            "tier": "lab",
+            "seed": int(args.seed),
+            "source": lab.source,
+            "warnings": list(cal.warnings()),
+        },
         {"calibration": calibration_report(cal, model, None, lab.source)},
         name=f"Calibration {dev.id} ({lab.source})",
     )
@@ -399,8 +443,10 @@ def _cmd_twin(args: argparse.Namespace) -> int:
     from qcsope.integration.dataset import MeasurementDataset
     from qcsope.integration.twin import TwinBuilder, write_twin
 
-    dev = _load(args)
     data = MeasurementDataset.load(args.data)
+    # 沒有指定時用錄製資料時的 preset：校正與擬合要用同一個模型 / by default the preset the data were taken
+    # with, so that the fit starts from the model that controlled the measurement
+    dev = open_device(args.device, args.preset or data.preset)
     routines: Any = "all" if args.routines == "all" else [r for r in args.routines.split(",") if r]
     fit = TwinBuilder(threshold=args.threshold).fit(
         dev.realize(args.seed).known(), data, routines, args.method
@@ -499,6 +545,15 @@ def _cmd_loop(args: argparse.Namespace) -> int:
                 "--auto 只能用在模擬的實驗室；真實儀器的每次寫入都要由人確認",
                 "--auto works on simulated labs only; a person confirms every write to real instruments",
             )
+        told: set[str] = set()
+
+        def once(warnings: Sequence[str]) -> tuple[str, ...]:
+            """讀回值的提醒在整個工作階段只印一次；報告檔每次都有 / a read-back warning is printed once per
+            session; the report files carry it every time."""
+            new = tuple(w for w in warnings if w not in told)
+            told.update(set(new) & set(lab.warnings))
+            return new
+
         active = history.active
         backend = RealBackend(dev, lab.drivers, calibration=() if active is None else active.overlays)
         loop = ClosedLoopCalibrator(
@@ -508,21 +563,17 @@ def _cmd_loop(args: argparse.Namespace) -> int:
             circuits,
             args.tvd,
             not args.auto,
-            approver=_ask,
+            approver=lambda request: _ask(replace(request, warnings=once(request.warnings))),
             history=history,
             shots=args.shots,
             instance_id=args.instance or UNKNOWN_CHIP,
         )
         reports = loop.run(lambda r: r.accepted, args.max_loops)
     for r in reports:
-        print(replace(r, request=None).text())  # 內容已在詢問時印出 / the request was printed when asking
+        # 詢問的內容已印出 / the request was printed when asking
+        print(replace(r, request=None, warnings=once(r.warnings)).text())
     print(f"  紀錄 / history → {folder} ({lab.source})")
     return 0 if reports[-1].accepted else 1
-
-
-def _device_opt(p: argparse.ArgumentParser) -> None:
-    p.add_argument("--device", required=True, help="*.qhdl.yaml")
-    p.add_argument("--preset", default="none", help="preset 名稱；none = 不套用 / none: no preset")
 
 
 def add_parsers(sub: argparse._SubParsersAction[argparse.ArgumentParser]) -> None:
@@ -539,28 +590,27 @@ def add_parsers(sub: argparse._SubParsersAction[argparse.ArgumentParser]) -> Non
     p.add_argument("--where", action="append", default=[], help="例如 / e.g. 'reset_time<=30ns'")
     p.set_defaults(func=_cmd_parts)
     p = sub.add_parser("bom", help="匯出物料清單 / export the bill of materials")
-    _device_opt(p)
+    add_device_options(p)
     p.add_argument("--format", choices=("csv", "json"), default="csv")
     p.add_argument("--out", default="")
     p.add_argument("--scale-modules", action="store_true", help="乘上 fbqc 模組的 count / multiply by counts")
     p.set_defaults(func=_cmd_bom)
     p = sub.add_parser("suggest", help="零件替換建議 / part-substitution suggestions")
-    _device_opt(p)
+    add_device_options(p)
     p.add_argument("--objective", choices=("success_probability", "fidelity"), default="success_probability")
-    p.add_argument("--top", type=int, default=10)
+    p.add_argument("--top", type=_at_least_one, default=10)
     p.set_defaults(func=_cmd_suggest)
     p = sub.add_parser("assemble", help="整機 3D 組裝檢查 / check the 3D assembly of the machine")
-    _device_opt(p)
+    add_device_options(p)
     p.add_argument("--out", default="", help="寫出 JSON / write the assembly as JSON")
     p.set_defaults(func=_cmd_assemble)
     p = sub.add_parser("lab", help="儀器連線與驅動檢查 / check instrument connections and drivers")
     p.add_argument("action", choices=("check", "drivers"))
-    p.add_argument("--device", default="", help="*.qhdl.yaml")
-    p.add_argument("--preset", default="none", help="preset 名稱；none = 不套用 / none: no preset")
+    add_device_options(p, required=False)
     p.set_defaults(func=_cmd_lab)
     p = sub.add_parser("twin", help="由量測資料建立數位分身 / build a digital twin from measurement data")
     p.add_argument("action", choices=("fit",))
-    _device_opt(p)
+    add_device_options(p)
     p.add_argument("--data", required=True, help="資料集資料夾 / dataset folder")
     p.add_argument("--out", required=True, help="分身資料夾，例如 datapacks/real/twins/chip1 / twin folder")
     p.add_argument("--routines", default="all", help="all 或逗號分隔 / all or comma-separated")
@@ -570,7 +620,7 @@ def add_parsers(sub: argparse._SubParsersAction[argparse.ArgumentParser]) -> Non
     p.set_defaults(func=_cmd_twin)
     p = sub.add_parser("loop", help="閉環校正 / closed-loop calibration")
     p.add_argument("action", choices=("run", "status", "rollback"))
-    _device_opt(p)
+    add_device_options(p)
     p.add_argument(
         "--history",
         default="",
@@ -580,7 +630,7 @@ def add_parsers(sub: argparse._SubParsersAction[argparse.ArgumentParser]) -> Non
     p.add_argument("--routines", default="all", help="all 或逗號分隔 / all or comma-separated")
     p.add_argument("--tvd", type=float, default=0.01, help="接受門檻 / acceptance threshold")
     p.add_argument("--shots", type=int, default=100_000, help="每個基準電路的 shot 數 / shots per benchmark")
-    p.add_argument("--max-loops", type=int, default=5)
+    p.add_argument("--max-loops", type=_at_least_one, default=5)
     p.add_argument(
         "--instance", default="", help="晶片編號；每顆晶片有自己的紀錄 / chip id; each has its own history"
     )
@@ -590,7 +640,7 @@ def add_parsers(sub: argparse._SubParsersAction[argparse.ArgumentParser]) -> Non
     p.set_defaults(func=_cmd_loop)
     p = sub.add_parser("layout", help="晶片版圖（GDS）/ chip layout (GDS)")
     p.add_argument("action", choices=("export", "check"))
-    _device_opt(p)
+    add_device_options(p)
     p.add_argument("--gds", required=True)
     p.add_argument("--adopt", default="", help="把版圖尺寸寫成 overrides JSON / write as-drawn overrides")
     p.set_defaults(func=_cmd_layout)

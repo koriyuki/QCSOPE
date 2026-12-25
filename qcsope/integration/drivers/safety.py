@@ -36,7 +36,7 @@ from qcsope.hardware import Device
 from qcsope.hardware.yamlio import load_file
 from qcsope.units import parse_quantity
 
-__all__ = ["EO_V_PI_FACTOR", "WRITABLE", "Limit", "SafetyLimits", "load_safety_file"]
+__all__ = ["EO_V_PI_FACTOR", "WRITABLE", "Limit", "SafetyLimits", "load_safety_file", "with_unit"]
 
 #: 沒有另外指定時 EO 驅動電壓的上限（V_π 的倍數）；eo_vpi 掃描到 1.3 V_π / the EO drive limit in units of
 #: V_π unless stated otherwise; eo_vpi sweeps to 1.3 V_π
@@ -50,6 +50,8 @@ _DIMENSION = {
     "average_power": "W",
     "power": "W",
 }
+#: 顯示用的單位，與 ``safety`` 檔常用的相同 / units for display, those usual in a ``safety`` file
+_SHOWN = {"V": (1.0, "V"), "m": (1e3, "mm"), "rad": (180.0 / math.pi, "deg"), "W": (1e3, "mW")}
 #: 元件型別 → 驅動可寫入的類比欄位 / component type → the analogue fields a driver can write
 WRITABLE: Mapping[str, tuple[str, ...]] = {
     "mzi": ("internal_phase.power", "external_phase.power"),
@@ -156,6 +158,12 @@ class SafetyLimits:
                 f"{path} = {value_si:.6g} 超出安全範圍 [{lim.lo:.6g}, {lim.hi:.6g}]（{lim.source}）",
                 f"{path} = {value_si:.6g} is outside the safe range [{lim.lo:.6g}, {lim.hi:.6g}] ({lim.source})",
             )
+
+
+def with_unit(path: str, value_si: float) -> str:
+    """``元件.欄位`` 的值與單位 / a value of ``component.field`` with its unit, e.g. ``10 mW``."""
+    scale, unit = _SHOWN[_DIMENSION[path.rsplit(".", 1)[-1]]]
+    return f"{value_si * scale:.6g} {unit}"
 
 
 def _check_field(selector: str, ctype: str, fld: str, source: str) -> None:

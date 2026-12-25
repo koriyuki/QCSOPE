@@ -45,6 +45,7 @@ __all__ = [
     "LatencyStats",
     "buffer_transmission",
     "latency_stats",
+    "layer_decode_times",
     "mwpm_work",
     "queue_waits",
 ]
@@ -294,6 +295,36 @@ def queue_waits(service_s: np.ndarray, period_s: float, layers: int) -> np.ndarr
     return out
 
 
+def layer_decode_times(
+    model: DecoderLatencyModel,
+    growth_per_layer: np.ndarray,
+    clusters_per_layer: np.ndarray,
+    layer_period_s: float,
+    *,
+    work_per_layer: np.ndarray | None = None,
+    layers: int = 1,
+    rng: np.random.Generator | None = None,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """每個 shot、每層的解碼延遲 t_decode(k) = t_fixed + w_k + s_k（引數見 :func:`latency_stats`）。
+    Decode latency t_decode(k) = t_fixed + w_k + s_k of every shot and layer (arguments as in
+    :func:`latency_stats`).
+
+    Returns:
+        (t_decode float[S, layers], 佇列等待 w_k / queue waits float[S, layers], 每層週期數 / cycles
+        per layer float[S]).
+    """
+    g = np.asarray(growth_per_layer, dtype=float)
+    c = np.asarray(clusters_per_layer, dtype=float)
+    w = np.zeros_like(g) if work_per_layer is None else np.asarray(work_per_layer, dtype=float)
+    if g.size:
+        cyc = np.array([model.cycles(a, b, x) for a, b, x in zip(g, c, w, strict=True)])
+    else:
+        cyc = np.array([model.cycles(0.0, 0.0, 0.0)])
+    service = layer_services(cyc / model.f_clk_hz, layers, rng)
+    waits = queue_waits(service, layer_period_s, layers)
+    return model.t_fixed_s + service + waits, waits, cyc
+
+
 def latency_stats(
     model: DecoderLatencyModel,
     chain: FeedForwardChain,
@@ -317,16 +348,15 @@ def latency_stats(
         rng: 有則每層服務時間隨機（:func:`layer_services`），佇列為隨機 Lindley 過程 / if given, per-layer
             service times are random and the queue is a stochastic Lindley process.
     """
-    g = np.asarray(growth_per_layer, dtype=float)
-    c = np.asarray(clusters_per_layer, dtype=float)
-    w = np.zeros_like(g) if work_per_layer is None else np.asarray(work_per_layer, dtype=float)
-    if g.size:
-        cyc = np.array([model.cycles(a, b, x) for a, b, x in zip(g, c, w, strict=True)])
-    else:
-        cyc = np.array([model.cycles(0.0, 0.0, 0.0)])
-    service = layer_services(cyc / model.f_clk_hz, layers, rng)
-    waits = queue_waits(service, layer_period_s, layers)
-    t_dec = model.t_fixed_s + service + waits
+    t_dec, waits, cyc = layer_decode_times(
+        model,
+        growth_per_layer,
+        clusters_per_layer,
+        layer_period_s,
+        work_per_layer=work_per_layer,
+        layers=layers,
+        rng=rng,
+    )
     mean_t = float(t_dec.mean())
     buf = np.vectorize(chain.buffer_time, otypes=[float])(t_dec)  # [S, layers]
     dt = float(buf.mean())

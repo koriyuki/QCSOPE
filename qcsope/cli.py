@@ -48,7 +48,7 @@ from typing import TYPE_CHECKING, Any
 import yaml
 
 from qcsope import __version__
-from qcsope.cli_hardware import add_parsers
+from qcsope.cli_hardware import add_device_options, add_parsers, open_device
 from qcsope.errors import QCSOPEError
 from qcsope.jsontypes import as_int
 
@@ -95,7 +95,7 @@ def _cmd_resume(args: argparse.Namespace) -> int:
     if res is None:  # pragma: no cover - 只在 stop_after_chunks 時發生 / only with stop_after_chunks
         print("已中斷 / interrupted")
         return 1
-    write_run_bundle(bundle.parent, res, run_id=bundle.name)
+    write_run_bundle(bundle.parent, res, run_id=bundle.name, **_page_data(res))
     print(f"✓ {bundle}: {res.manifest['shots']} shots, accepted_fraction = {res.accepted_fraction:.4g}")
     return 0
 
@@ -106,8 +106,11 @@ def _dashboard_report(runs: Path, devices: Path) -> list[str]:
     from qcsope.dashboard.server import HINTS
 
     lines: list[str] = []
-    n_runs = len(RunStore(runs).list_runs())
+    found, damaged = RunStore(runs).scan()
+    n_runs = len(found)
     lines.append(f"  runs:    {runs}  ({n_runs} 個 run / runs)")
+    for err in damaged[:5]:
+        lines.append(f"    ✗ 略過 / skipped {err['id']}: {err['error']}")
     if n_runs == 0:
         lines.append(
             f"    ⚠ 沒有 run，多數頁面會是空的 / no runs, most pages will be empty → {HINTS['runs']}"
@@ -180,7 +183,15 @@ def load_circuit(path: str | Path) -> QuantumCircuit:
         return from_qasm3(p.read_text(encoding="utf-8"), name=p.stem)
     if p.suffix.lower() != ".py":
         raise ValueError(f"電路檔必須是 .py 或 .qasm / circuit files are .py or .qasm: {p}")
-    ns = runpy.run_path(str(p), run_name="__qcsope_circuit__")
+    folder = str(
+        p.resolve().parent
+    )  # 如同 python 檔.py：可以 import 同資料夾的模組 / as `python file.py` does
+    sys.path.insert(0, folder)
+    try:
+        ns = runpy.run_path(str(p), run_name="__qcsope_circuit__")
+    finally:
+        with contextlib.suppress(ValueError):  # 電路檔自己移除了 / removed by the circuit file itself
+            sys.path.remove(folder)
     for key in ("circuit", "qc"):
         if isinstance(ns.get(key), QuantumCircuit):
             return ns[key]  # type: ignore[no-any-return]
@@ -195,12 +206,9 @@ def load_circuit(path: str | Path) -> QuantumCircuit:
 
 
 def _device(path: str, preset: str | None) -> Any:
-    from qcsope.hardware import load_device
-
-    p = Path(path)
-    if not p.is_file():
-        raise _UsageError(f"找不到裝置檔 / device file not found: {p}")
-    return load_device(p, preset=None if preset in (None, "none") else preset)
+    if not Path(path).is_file():
+        raise _UsageError(f"找不到裝置檔 / device file not found: {path}")
+    return open_device(path, preset)
 
 
 def _bundle_target(out: str) -> tuple[Path, str]:
@@ -212,6 +220,13 @@ def _bundle_target(out: str) -> tuple[Path, str]:
             f"--out 的最後一段必須是合法 run id / the last part of --out must be a run id: {out}"
         )
     return p.parent, p.name
+
+
+def _port(text: str) -> int:
+    """TCP 連接埠 1–65535 / a TCP port 1–65535."""
+    if text.isascii() and text.isdigit() and 1 <= int(text) <= 65535:
+        return int(text)
+    raise argparse.ArgumentTypeError(f"必須是 1–65535 的整數 / must be an integer 1–65535: {text!r}")
 
 
 def _multiplexing(text: str) -> int | str:
@@ -260,6 +275,29 @@ def _cmd_compile(args: argparse.Namespace) -> int:
     return 0
 
 
+def _page_data(res: Any) -> dict[str, Any]:
+    """儀表板 Run、Results、Failure rates 頁需要的資料（spec §20.2）：已編譯的程式、小型電路的理想分布、FBQC
+    的失敗率。
+    What the dashboard's Run, Results and Failure-rates pages need (spec §20.2): the compiled program, the
+    ideal distribution of a small circuit, and the failure rates of an FBQC run."""
+    from qcsope.analysis.fbqc import fbqc_failure_rates
+    from qcsope.compiler.mbqc import MBQCProgram
+    from qcsope.frontend import QuantumCircuit
+    from qcsope.validation.ideal import ideal_distribution
+
+    run = res.origin
+    data: dict[str, Any] = {"program": run.program}
+    ir = run.circuit.to_ir() if isinstance(run.circuit, QuantumCircuit) else run.circuit
+    # 理想分布以稠密矩陣計算；約 1 秒內算得完的才算 / dense matrices: only what takes about a second at most
+    if ir.n_qubits <= 8 and ir.n_qubits + sum(o.name in ("measure", "reset") for o in ir.ops) <= 16:
+        data["ideal"] = ideal_distribution(ir)
+    # 執行時另有 overrides 的 run，裝置本身的失敗率不適用 / a run with extra overrides had other rates
+    if isinstance(run.program, MBQCProgram) and not res.manifest.get("execution_settings"):
+        mods = run.backend.module_instruments()
+        data["failure_rates"] = fbqc_failure_rates(run.program, run.backend.realized, mods)
+    return data
+
+
 def _cmd_run(args: argparse.Namespace) -> int:
     from qcsope.backends import VirtualBackend
     from qcsope.dashboard.bundle import write_run_bundle
@@ -268,9 +306,11 @@ def _cmd_run(args: argparse.Namespace) -> int:
     qc = load_circuit(args.circuit)
     dev = _device(args.device, args.preset)
     backend = VirtualBackend(dev, tier=args.tier, seed=args.seed)
-    program = qc if args.multiplexing is None else _compile(backend, qc, args.multiplexing)
+    # T3 執行邏輯電路本身 / T3 runs the logical circuit itself
+    circuit_only = backend.tier == "T3" and args.multiplexing is None
+    program = qc if circuit_only else _compile(backend, qc, args.multiplexing)
     res = backend.run(program, int(args.shots)).result()
-    path = write_run_bundle(root, res, run_id=rid, circuit=qc, device=dev)
+    path = write_run_bundle(root, res, run_id=rid, circuit=qc, device=dev, **_page_data(res))
     probs = res.probabilities()
     top = sorted(probs.items(), key=lambda kv: -kv[1])[:4]
     print(f"✓ {path}: tier {res.manifest.get('tier')}, {int(args.shots)} shots")
@@ -320,7 +360,7 @@ def _cmd_qec(args: argparse.Namespace) -> int:
 
 def _cmd_budget(args: argparse.Namespace) -> int:
     from qcsope.analysis import noise_budget
-    from qcsope.analysis.what_if import load_bundle_run
+    from qcsope.analysis.what_if import load_bundle_run, result_key
     from qcsope.dashboard.bundle import write_bundle_document
 
     bundle = Path(args.bundle)
@@ -328,8 +368,11 @@ def _cmd_budget(args: argparse.Namespace) -> int:
         run = load_bundle_run(bundle)
     except FileNotFoundError as exc:
         raise _UsageError(str(exc)) from exc
-    man, qc, backend, counts = run.manifest, run.program, run.backend, run.counts
-    key = args.metric or (max(counts, key=lambda k: counts[k]) if counts else "")
+    man, qc, backend = run.manifest, run.program, run.backend
+    try:
+        key = result_key(run, args.metric)
+    except ValueError as exc:
+        raise _UsageError(f"--metric: {exc}") from exc
     if not key:
         raise _UsageError("results.json 沒有計數，請用 --metric 指定位元串 / no counts; pass --metric")
 
@@ -488,12 +531,13 @@ def main(argv: Sequence[str] | None = None) -> int:
     p_cal.add_argument("--out", default="runs/calibration", help="runs/<run id>")
     p_cal.set_defaults(func=_cmd_calibrate)
     p_dash = sub.add_parser("dashboard", help="啟動本機儀表板 / start the local dashboard")
-    p_dash.add_argument("--port", type=int, default=8765)
+    p_dash.add_argument("--port", type=_port, default=8765)
     p_dash.add_argument("--runs", default="runs", help="run bundle 目錄 / run-bundle directory")
     p_dash.add_argument(
         "--devices",
         default=None,
-        help="QHDL 裝置目錄（預設 ./devices，否則為套件旁的 devices/）/ QHDL device directory",
+        help="QHDL 裝置目錄（預設 ./devices，否則用隨套件附上的）/ QHDL device directory (default ./devices, else "
+        "the devices that come with the package)",
     )
     p_dash.add_argument(
         "--demo", action="store_true", help="先產生示範 run（每頁都有內容）/ write demo runs first"
@@ -557,8 +601,7 @@ def _multiplexing_arg(p: argparse.ArgumentParser) -> None:
 
 
 def _device_args(p: argparse.ArgumentParser) -> None:
-    p.add_argument("--device", required=True, help="*.qhdl.yaml")
-    p.add_argument("--preset", default="literature_2026", help="preset 名稱；none = 不套用 / none: no preset")
+    add_device_options(p)
     p.add_argument("--seed", type=int, default=0)
 
 

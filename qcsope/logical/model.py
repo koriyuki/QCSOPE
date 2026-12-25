@@ -786,10 +786,16 @@ def build_logical_error_model(
         model: 預先計算的 :class:`DeviceQECModel`（重用）/ a precomputed device model.
 
     Raises:
-        ValueError: ``shots`` < 1，或未知的解碼器、蒸餾方式 / ``shots`` < 1, or an unknown decoder or
-            distillation.
+        ValueError: ``shots`` < 1、``synthesis_epsilon`` 不在 (0, 1)，或未知的解碼器、蒸餾方式、fusion 種類 /
+            ``shots`` < 1, ``synthesis_epsilon`` outside (0, 1), or an unknown decoder, distillation or
+            fusion kind.
     """
     check_shots(shots)
+    if not 0.0 < synthesis_epsilon < 1.0:  # 含 NaN / NaN included
+        raise ValueError(
+            f"synthesis_epsilon 必須滿足 / must satisfy 0 < ε < 1: {synthesis_epsilon!r}（≤ 0 會把任意角度當成沒有"
+            "成本的精確旋轉 / ≤ 0 would make arbitrary angles exact and free）"
+        )
     if distillation not in _DISTILLATIONS:
         raise ValueError(
             f"未知的蒸餾方式 / unknown distillation {distillation!r} ({' | '.join(_DISTILLATIONS)})"

@@ -31,7 +31,10 @@ from __future__ import annotations
 
 import json
 import math
+import os
 import shutil
+import threading
+import time
 from collections.abc import Iterable, Mapping
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -60,6 +63,7 @@ __all__ = [
     "read_provenance",
     "save_document_run",
     "save_result",
+    "write_text_atomic",
 ]
 
 #: 檔名（spec §21.1）/ file names
@@ -144,12 +148,55 @@ def _remove_stale(d: Path) -> None:
         (d / BUNDLE_LAYOUT["progress"]).unlink(missing_ok=True)
 
 
+#: 檔案正被別的程式開著時，重試取代多久 / how long a file that another program holds open is retried
+REPLACE_TIMEOUT_S = 10.0
+
+
+def write_text_atomic(path: Path, text: str) -> None:
+    """先寫暫存檔再改名：同時讀取的程式（儀表板）只看到舊的或新的完整檔案（UTF-8）。Windows 不能取代別的程式正
+    開著的檔案，所以會重試 :data:`REPLACE_TIMEOUT_S` 秒，長時間模擬的結果才不會因此寫不進去。
+    Write a temporary file, then rename: a concurrent reader (the dashboard) sees either the old or the
+    new complete file (UTF-8). Windows cannot replace a file that another program holds open, so the rename
+    is repeated for :data:`REPLACE_TIMEOUT_S`; the results of a long simulation are not lost to a reader.
+
+    Raises:
+        PermissionError: 時限內一直無法取代 / the file could not be replaced in that time.
+    """
+    tmp = path.with_name(f"{path.name}.{os.getpid()}-{threading.get_ident()}.tmp")
+    try:
+        tmp.write_text(text, encoding="utf-8")
+        end, wait_s = time.monotonic() + REPLACE_TIMEOUT_S, 0.005
+        while True:
+            try:
+                os.replace(tmp, path)
+                return
+            except PermissionError:
+                if time.monotonic() >= end:
+                    raise
+                time.sleep(wait_s)
+                wait_s = min(2.0 * wait_s, 0.1)
+    finally:
+        tmp.unlink(missing_ok=True)
+
+
 def _dump(path: Path, doc: Mapping[str, Any]) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(
-        json.dumps(_clean(doc), indent=1, sort_keys=True, ensure_ascii=False, allow_nan=False),
-        encoding="utf-8",
+    write_text_atomic(
+        path, json.dumps(_clean(doc), indent=1, sort_keys=True, ensure_ascii=False, allow_nan=False)
     )
+
+
+def _dump_lines(path: Path, records: Iterable[Mapping[str, Any]], *, sort_keys: bool = False) -> None:
+    """JSON Lines，一行一筆 / JSON Lines, one record per line."""
+    lines = (
+        json.dumps(_clean(r), ensure_ascii=False, sort_keys=sort_keys, allow_nan=False) + "\n"
+        for r in records
+    )
+    write_text_atomic(path, "".join(lines))
+
+
+def _dump_traces(path: Path, traces: Iterable[ProvenanceTrace]) -> None:
+    _dump_lines(path, ({"schema": SCHEMA["provenance"], **t.to_json()} for t in traces))
 
 
 def _clean(x: Any) -> Any:
@@ -275,9 +322,8 @@ def save_result(
         {"schema": RUN_MANIFEST_SCHEMA, **result.manifest, **dict(manifest_extra or {})},
     )
     if device_doc is not None:
-        (d / BUNDLE_LAYOUT["device"]).write_text(
-            yaml.safe_dump(device_doc, sort_keys=False, allow_unicode=True),
-            encoding="utf-8",
+        write_text_atomic(
+            d / BUNDLE_LAYOUT["device"], yaml.safe_dump(device_doc, sort_keys=False, allow_unicode=True)
         )
     if realized is not None:
         _dump(d / BUNDLE_LAYOUT["realized_device"], {**realized.to_json(), "role": role})
@@ -285,9 +331,9 @@ def save_result(
         ir = circuit.to_ir() if isinstance(circuit, QuantumCircuit) else circuit
         _dump(d / BUNDLE_LAYOUT["circuit"], ir.to_json())
     if result.physical_ir_json is not None:
-        (d / BUNDLE_LAYOUT["program"]).write_text(
+        write_text_atomic(
+            d / BUNDLE_LAYOUT["program"],
             json.dumps(result.physical_ir_json, sort_keys=True, indent=1, ensure_ascii=False),
-            encoding="utf-8",
         )
     _dump(d / BUNDLE_LAYOUT["channels"], _channels(result, d))
     if isinstance(result.events, EventBatch):
@@ -314,18 +360,13 @@ def save_result(
         **dict(results_extra or {}),
     }
     _dump(d / BUNDLE_LAYOUT["results"], summary)
-    with (d / BUNDLE_LAYOUT["provenance"]).open("w", encoding="utf-8") as fh:
-        for t in result.op_traces:
-            line = _clean({"schema": SCHEMA["provenance"], **t.to_json()})
-            fh.write(json.dumps(line, ensure_ascii=False, allow_nan=False) + "\n")
+    _dump_traces(d / BUNDLE_LAYOUT["provenance"], result.op_traces)
     if not (d / BUNDLE_LAYOUT["progress"]).exists():  # longrun 自己維護 / longrun maintains its own
         _dump(
             d / BUNDLE_LAYOUT["progress"],
             {"schema": SCHEMA["progress"], "status": "done", "shots_completed": result.n_shots},
         )
-    with (d / BUNDLE_LAYOUT["log"]).open("w", encoding="utf-8") as fh:
-        for rec in (*_log(result), *log):
-            fh.write(json.dumps(_clean(rec), ensure_ascii=False, sort_keys=True, allow_nan=False) + "\n")
+    _dump_lines(d / BUNDLE_LAYOUT["log"], (*_log(result), *log), sort_keys=True)
     return d
 
 
@@ -348,28 +389,23 @@ def save_document_run(
     d.mkdir(parents=True, exist_ok=True)
     _dump(d / BUNDLE_LAYOUT["manifest"], {"schema": RUN_MANIFEST_SCHEMA, **manifest})
     if realized is not None:
-        (d / BUNDLE_LAYOUT["device"]).write_text(
+        write_text_atomic(
+            d / BUNDLE_LAYOUT["device"],
             yaml.safe_dump(_bundled_device_doc(realized.device, d), sort_keys=False, allow_unicode=True),
-            encoding="utf-8",
         )
         _dump(d / BUNDLE_LAYOUT["realized_device"], {**realized.to_json(), "role": "instance"})
     _dump(d / BUNDLE_LAYOUT["results"], {"schema": SCHEMA["results"], **results})
-    with (d / BUNDLE_LAYOUT["provenance"]).open("w", encoding="utf-8") as fh:
-        for t in traces:
-            line = _clean({"schema": SCHEMA["provenance"], **t.to_json()})
-            fh.write(json.dumps(line, ensure_ascii=False, allow_nan=False) + "\n")
+    _dump_traces(d / BUNDLE_LAYOUT["provenance"], traces)
     shots = manifest.get("shots_completed")
     _dump(
         d / BUNDLE_LAYOUT["progress"],
         {"schema": SCHEMA["progress"], "status": "done", "shots_completed": shots},
     )
-    with (d / BUNDLE_LAYOUT["log"]).open("w", encoding="utf-8") as fh:
-        for rec in log:
-            fh.write(json.dumps(_clean(rec), ensure_ascii=False, sort_keys=True, allow_nan=False) + "\n")
+    _dump_lines(d / BUNDLE_LAYOUT["log"], log, sort_keys=True)
     for rel, doc in (documents or {}).items():
         target = d / rel
         target.parent.mkdir(parents=True, exist_ok=True)
-        target.write_text(json.dumps(doc, indent=1, sort_keys=True, ensure_ascii=False), encoding="utf-8")
+        write_text_atomic(target, json.dumps(doc, indent=1, sort_keys=True, ensure_ascii=False))
     return d
 
 

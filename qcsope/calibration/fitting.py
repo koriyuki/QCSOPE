@@ -135,13 +135,29 @@ def _finish(
 
 
 def _start(
-    x0: Sequence[float] | NDArray[np.float64], bounds: tuple[Sequence[float], Sequence[float]] | None
+    names: Sequence[str],
+    x0: Sequence[float] | NDArray[np.float64],
+    bounds: tuple[Sequence[float], Sequence[float]] | None,
 ) -> tuple[NDArray[np.float64], tuple[NDArray[np.float64], NDArray[np.float64]]]:
     """初值夾進界內：由計數得到的粗估可能落在外面 / the start value clamped into the bounds: a coarse guess made
-    from the counts can lie outside."""
+    from the counts can lie outside.
+
+    Raises:
+        FitError: CAL-E001，界取自掃描範圍，而掃描的控制量沒有改變 / a bound taken from the scan range is
+            empty because the scanned control never changed.
+    """
     x = np.asarray(x0, dtype=float)
     lo, hi = bounds if bounds is not None else ([-np.inf] * x.size, [np.inf] * x.size)
     low, high = np.asarray(lo, dtype=float), np.asarray(hi, dtype=float)
+    empty = [nm for nm, a, b in zip(names, low, high, strict=True) if not a < b]
+    if empty:
+        raise FitError(
+            "CAL-E001",
+            f"掃描的控制量沒有改變，資料無法決定 {', '.join(empty)}",
+            f"the scanned control did not change: the data do not determine {', '.join(empty)}",
+            hint_zh="確認儀器有照要求設定控制量",
+            hint_en="check that the instrument sets the control as requested",
+        )
     return np.clip(x, low, high), (low, high)
 
 
@@ -188,7 +204,7 @@ def fit_counts(
         p = np.clip(prob(theta), _P_FLOOR, 1.0 - _P_FLOOR)
         return np.asarray((k - n * p) / np.sqrt(n * p * (1.0 - p)))
 
-    x0, box = _start(x0, bounds)
+    x0, box = _start(names, x0, bounds)
     sol = least_squares(resid, x0, bounds=box, x_scale="jac", method="trf")
     if not sol.success:
         raise FitError("CAL-E001", f"擬合失敗：{sol.message}", f"fit failed: {sol.message}")
@@ -263,7 +279,7 @@ def multinomial_fit(
         p = np.clip(cells(theta), _P_FLOOR, 1.0)
         return np.asarray((k - n_total * p) / np.sqrt(n_total * p))
 
-    x0, box = _start(x0, bounds)
+    x0, box = _start(names, x0, bounds)
     sol = least_squares(resid, x0, bounds=box, x_scale="jac", method="trf")
     if not sol.success:
         raise FitError("CAL-E001", f"擬合失敗：{sol.message}", f"fit failed: {sol.message}")

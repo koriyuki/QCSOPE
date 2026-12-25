@@ -9,6 +9,7 @@ any example fails.
 from __future__ import annotations
 
 import argparse
+import io
 import os
 import subprocess
 import sys
@@ -25,6 +26,10 @@ def example_files() -> list[Path]:
 
 
 def main(argv: list[str] | None = None) -> int:
+    # Windows 重導輸出用系統編碼：編不出的字元改為「?」/ redirected output on Windows uses the system encoding:
+    # print "?" for characters it lacks
+    if isinstance(sys.stdout, io.TextIOWrapper):
+        sys.stdout.reconfigure(errors="replace")
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--full", action="store_true", help="完整 shot 數 / full shot counts (no smoke)")
     ap.add_argument("only", nargs="*", help="只執行這些編號 / only these numbers, e.g. 01 05")

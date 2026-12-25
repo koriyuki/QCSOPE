@@ -66,3 +66,6 @@ def use_packs(root: Path, monkeypatch: pytest.MonkeyPatch, active: str = "standi
     monkeypatch.setenv("QCSOPE_DATAPACKS", str(root))
     monkeypatch.setenv("QCSOPE_HOME", str(root / "_home"))
     monkeypatch.setenv("QCSOPE_DATAPACK", active)
+    # 同一個行程中先前的測試切換過的資料包，不算在這個測試裡 / forget the packs that earlier tests of this process
+    # switched to
+    monkeypatch.setattr("qcsope.integration.datapack._SET_HERE", [])

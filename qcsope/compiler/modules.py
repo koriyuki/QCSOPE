@@ -156,6 +156,19 @@ class FBQCInventory:
         out["detectors"] = {key: need * usable for key, (need, usable) in self.detectors.items()}
         return out
 
+    def fusion_primitive(self, kind: str) -> str:
+        """fusion 種類 ``kind`` 的原型 / the primitive of the fusion kind ``kind``.
+
+        Raises:
+            ValueError: 裝置沒有這種 fusion 模組 / the device has no fusion module of that kind.
+        """
+        if kind not in self.fusion:
+            raise ValueError(
+                f"裝置沒有 {kind!r} fusion 模組（可用：{', '.join(sorted(self.fusion)) or '無'}）/ the device has no "
+                f"fusion module {kind!r} (available: {', '.join(sorted(self.fusion)) or 'none'})"
+            )
+        return self.fusion[kind][0]
+
     def detectors_per_module(self, key: str) -> int:
         """一份 ``key`` 模組需要的探測器數 / detectors one copy of module ``key`` needs."""
         return self.detectors[key][0] if key in self.detectors else 0
@@ -618,7 +631,7 @@ class ModuleInstruments:
         if fam is not None:
             return self._at(("fusion", kind), fam, env)
         if kind not in self._fus:
-            prim = self.inv.fusion[kind][0]
+            prim = self.inv.fusion_primitive(kind)
             self._fus[kind] = _shared(
                 ("fusion", self._rd_key, prim, repr(self.wavelength_m), self._ov_key),
                 lambda: extract_instrument(
@@ -635,7 +648,7 @@ class ModuleInstruments:
     def fusion_at(self, kind: str, env: EnvironmentSample) -> Instrument:
         """在指定環境樣本下萃取的 fusion instrument（不內插）/ the fusion instrument extracted in a
         given environment sample (no interpolation)."""
-        prim = self.inv.fusion[kind][0]
+        prim = self.inv.fusion_primitive(kind)
         out: Instrument = _shared(
             ("fusion_at", self._rd_key, prim, repr(self.wavelength_m), self._ov_key, repr(env.key())),
             lambda: extract_instrument(
@@ -670,7 +683,7 @@ class ModuleInstruments:
         instrument family on the environment-process grid."""
         key = ("fusion_family", kind, 0, 0.0)
         if key not in self._fam:
-            prim = P1_PRIMITIVES[self.inv.fusion[kind][0]]
+            prim = P1_PRIMITIVES[self.inv.fusion_primitive(kind)]
 
             def at(vals: Mapping[str, float]) -> Instrument:
                 return extract_instrument(

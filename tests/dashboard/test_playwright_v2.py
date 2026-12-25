@@ -65,6 +65,8 @@ def browser() -> Iterator[Any]:
         b.close()
 
 
+# 頁面的 Content-Security-Policy 不允許 eval，所以 wait_for_function 要給函式，不能給運算式 / the page's
+# Content-Security-Policy forbids eval: pass functions to wait_for_function, not expressions
 def _open(browser: Any, url: str, page_name: str) -> tuple[Any, list[str]]:
     page = browser.new_page(viewport={"width": 1280, "height": 900})
     errors: list[str] = []
@@ -303,16 +305,16 @@ def test_ac_17_header_switches_the_data_pack(
     assert "stand-in" in page.locator("#pack-badge").inner_text()
     page.select_option("#pack-select", "my_lab")
     page.wait_for_function(
-        "document.querySelector('#pack-badge').textContent.includes('真實')"
+        "() => document.querySelector('#pack-badge').textContent.includes('真實')"
         " && document.body.dataset.ready === 'twin'",
         timeout=READY,
     )
     page.wait_for_function(
-        "document.querySelector('#twin-bindings').textContent.includes('DET-1')", timeout=READY
+        "() => document.querySelector('#twin-bindings').textContent.includes('DET-1')", timeout=READY
     )
     assert "目前資料包" in page.locator("#twin-warnings").inner_text()
     page.select_option("#pack-select", "standin")
-    page.wait_for_function("document.querySelector('#pack-badge').textContent.includes('stand-in')")
+    page.wait_for_function("() => document.querySelector('#pack-badge').textContent.includes('stand-in')")
     assert errors == []
     page.close()
 
@@ -325,7 +327,9 @@ def test_ac_17_machine_page_shows_the_whole_machine(browser: Any, server: str) -
         "#machine-select option", "e => e.find(x => x.textContent.startsWith('p1_lab_bench')).value"
     )
     page.select_option("#machine-select", value)
-    page.wait_for_function("window.qcsopeMachine.view?.doc.device === 'qcsope_p1_lab_bench'", timeout=READY)
+    page.wait_for_function(
+        "() => window.qcsopeMachine.view?.doc.device === 'qcsope_p1_lab_bench'", timeout=READY
+    )
     assert page.locator("#machine-standin").is_visible()
     assert page.locator("#machine-conflicts").is_hidden()
     calls = page.evaluate("window.qcsopeMachine.view.renderer.info.render.triangles")

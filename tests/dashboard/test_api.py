@@ -67,7 +67,7 @@ def test_http_contract(runs_dir: Path) -> None:
     from qcsope.dashboard import create_app
 
     assert HOST == "127.0.0.1"
-    c = TestClient(create_app(runs_dir))
+    c = TestClient(create_app(runs_dir), base_url="http://127.0.0.1:8765")
     r = c.get("/api/runs")
     assert r.status_code == 200
     assert {"bell-full", "bell-bare", "shor-compiled"} <= {x["id"] for x in r.json()}

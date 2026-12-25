@@ -95,8 +95,7 @@ def postselected_exact(
     settings: ExecutionSettings | None = None,
 ) -> ExactRun:
     """固定環境下的精確結果（T0）/ exact T0 outcome at the nominal environment."""
-    out = backend.exact(program, settings)
-    phys = backend.physics(program, settings)
+    out, phys = backend.exact_physics(program, settings)
     acc = {k: v for k, v in out.items() if k and k[0] in "01"}
     tot = sum(acc.values())
     dist = {k: v / tot for k, v in sorted(acc.items())} if tot > 0 else {}

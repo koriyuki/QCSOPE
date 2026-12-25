@@ -18,7 +18,7 @@ from typing import Any, Literal
 
 import yaml
 
-from qcsope.backends.drivers import DriverSet
+from qcsope.backends.drivers import DriverSet, add_warnings
 from qcsope.calibration.fitting import FitError
 from qcsope.calibration.routines import ROUTINES, Parameter, RoutineResult
 from qcsope.calibration.session import LabSession
@@ -85,10 +85,13 @@ class CalibrationSet:
     Attributes:
         results: 各流程結果（依執行順序）/ results in execution order.
         skipped: 沒有適用對象的流程 / routines with no applicable target.
+        instruments: 量測期間讀回值與要求值不符的控制量，每個一則 / the controls whose read-back differed from
+            the request during the measurements, one line each.
     """
 
     results: tuple[RoutineResult, ...] = ()
     skipped: tuple[str, ...] = ()
+    instruments: tuple[str, ...] = ()
 
     def entries(self) -> dict[str, Parameter]:
         """合併後的 overlay 項目（後執行者覆蓋）/ merged overlay entries (later wins)."""
@@ -106,8 +109,9 @@ class CalibrationSet:
         """使用結果前要知道的事 / what to know before using the results."""
         open_ = [undetermined_text(k, p) for k, p in self.undetermined().items()]
         if not open_:
-            return ()
-        return (f"資料無法決定，沒有寫入 / not determined by the data, not written: {', '.join(open_)}",)
+            return self.instruments
+        text = f"資料無法決定，沒有寫入 / not determined by the data, not written: {', '.join(open_)}"
+        return (*self.instruments, text)
 
     def thermal(self) -> tuple[CrosstalkLink, ...]:
         merged = {(ln.heater, ln.target): ln for r in self.results for ln in r.thermal}
@@ -244,6 +248,7 @@ def run_calibration(
     results: list[RoutineResult] = []
     skipped: list[str] = []
     current = model
+    start = drivers.mark()
     for name in names:
         session = LabSession(drivers, current) if session_factory is None else session_factory(name, current)
         kw = {**common, **dict((options or {}).get(name, {}))}
@@ -260,6 +265,8 @@ def run_calibration(
             else:
                 if moved:
                     exc.add_note(f"✓ 動過的控制量都已還原 / every touched control was restored: {moved}")
+            # 儀器沒有照要求設定，可能就是失敗的原因 / an instrument that did not do as told may be the cause
+            add_warnings(exc, drivers.warnings(start))
             raise
         session.restore()
         if not res:
@@ -273,4 +280,4 @@ def run_calibration(
             name,
         )
         current = current.with_calibration(ov, current.device.reference_time)
-    return CalibrationSet(tuple(results), tuple(skipped))
+    return CalibrationSet(tuple(results), tuple(skipped), drivers.warnings(start))

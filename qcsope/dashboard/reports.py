@@ -17,12 +17,13 @@ import numpy as np
 
 from qcsope.hardware import RealizedDevice
 from qcsope.provenance.trace import ProvenanceTrace, summarize_traces
-from qcsope.results import Result
+from qcsope.results import Estimate, Result
 from qcsope.rng import make_generator
 
 __all__ = [
     "calibration_report",
     "experiments_doc",
+    "library_qec_doc",
     "provenance_doc",
     "qec_doc",
     "qec_provenance_doc",
@@ -72,51 +73,45 @@ def qec_doc(
         decoder: 解碼器（預設 union-find）/ the decoder (default union-find).
         detail_shots: 逐 shot 解碼以取延遲分布與樣本的 shot 數（預設 = ``shots``；p_L 一律用全部
             ``shots``）/ shots decoded one by one for the latency histogram and the sample (default
-            ``shots``; p_L always uses all ``shots``)."""
+            ``shots``; p_L always uses all ``shots``).
+
+    ``latency_s`` 是 [shot][層] 的解碼延遲，計算方式與 ``result.decoder_latency`` 相同 / ``latency_s``
+    holds the decode latency per [shot][layer], computed as ``result.decoder_latency``."""
     from qcsope.qec import UnionFindDecoder
     from qcsope.qec.decoders import union_find_growth
-    from qcsope.qec.experiment import device_qec_model, lattice_model, memory_experiment
+    from qcsope.qec.experiment import decode_times, device_qec_model, lattice_model, memory_experiment
     from qcsope.qec.lattice import build_fbqc_lattice
 
     model = device_qec_model(device)
     lattice = build_fbqc_lattice(d, rounds, resource)  # type: ignore[arg-type]
-    lem = lattice_model(lattice, model)
+    dec = decoder if decoder is not None else UnionFindDecoder()
+    res = memory_experiment(device, d, rounds, shots, dec, seed=seed, model=model)
+    # 樣本與延遲分布都用記憶實驗收斂後的錯誤模型 / the sample and the latency distribution use the error
+    # model the memory experiment converged to
+    buffer = res.decoder_latency.buffer_time_per_layer_s
+    lem = lattice_model(lattice, model, buffer)
     rng = make_generator(int(seed))
-    n_detail = shots if detail_shots is None else min(int(detail_shots), shots)
+    n_detail = shots if detail_shots is None else min(max(int(detail_shots), 1), shots)
     ep, fp, _ed, _fd = lem.sample(n_detail, rng)
     graph = lattice.primal
-    dec = decoder if decoder is not None else UnionFindDecoder()
     syn = graph.syndrome(fp)
-    growth: list[float] = []
-    clusters: list[float] = []
-    work: list[float] = []
     sample: dict[str, Any] | None = None
-    for s in range(n_detail):
-        if not syn[s].any():
-            growth.append(0.0)
-            clusters.append(0.0)
-            work.append(0.0)
-            continue
-        corr = dec.decode(graph, syn[s], ep[s])
-        st = dec.last_stats
-        growth.append(float(st.growth_steps))
-        clusters.append(float(st.clusters))
-        work.append(float(st.work))
-        if sample is None and ep[s].any():
-            sample = {
-                "shot": s,
-                "erased": np.flatnonzero(ep[s]).tolist(),
-                "flipped": np.flatnonzero(fp[s] & ~ep[s]).tolist(),
-                "syndrome": np.flatnonzero(syn[s]).tolist(),
-                "correction": np.flatnonzero(corr).tolist(),
-                "logical_flip": bool(graph.logical_flips(fp[s] ^ corr, list(lattice.spatial_cuts)).any()),
-                # union-find 叢集成長的逐輪快照（成長動畫，SPEC-API-003）/ round-by-round union-find
-                # cluster growth (the growth animation)
-                "growth": union_find_growth(graph, syn[s], ep[s]),
-            }
-    lat = model.latency
-    t_dec = [lat.t_decode(g, c, w) for g, c, w in zip(growth, clusters, work, strict=True)]
-    res = memory_experiment(device, d, rounds, shots, dec, seed=seed, model=model)
+    shown = np.flatnonzero(syn.any(axis=1) & ep.any(axis=1))
+    if shown.size:
+        s = int(shown[0])
+        corr = dec.decode(graph, syn[s], ep[s], lem.edge_models()[0].weights())
+        sample = {
+            "shot": s,
+            "erased": np.flatnonzero(ep[s]).tolist(),
+            "flipped": np.flatnonzero(fp[s] & ~ep[s]).tolist(),
+            "syndrome": np.flatnonzero(syn[s]).tolist(),
+            "correction": np.flatnonzero(corr).tolist(),
+            "logical_flip": bool(graph.logical_flips(fp[s] ^ corr, list(lattice.spatial_cuts)).any()),
+            # union-find 叢集成長的逐輪快照（成長動畫，SPEC-API-003）/ round-by-round union-find
+            # cluster growth (the growth animation)
+            "growth": union_find_growth(graph, syn[s], ep[s]),
+        }
+    t_dec = decode_times(lattice, model, dec, n_detail, rng, buffer).tolist()
     curve = []
     for label, rd in curve_devices:
         for dd in curve_distances:
@@ -134,6 +129,30 @@ def qec_doc(
         "latency_s": t_dec,
         "result": res.to_json(),
         "curve": curve,
+    }
+
+
+def library_qec_doc(manifest: Mapping[str, Any], payload: Mapping[str, Any]) -> dict[str, Any]:
+    """QEC 頁的資料，來自程式庫寫出的 T2 bundle（``QECOptions(run_dir=…)`` 的 ``qec/memory.json`` 或
+    ``qec/block.json``）；它沒有 syndrome 圖、樣本與逐層延遲，頁面顯示說明。
+    Data of the QEC page from a T2 bundle written by the library (``qec/memory.json`` or
+    ``qec/block.json``); it holds no syndrome graph, sample or per-layer latencies, and the page says so."""
+    lattice = payload.get("lattice") or {}
+    result = {k: v for k, v in payload.items() if k != "schema"}
+    p = result["p_logical"]
+    # 邏輯區塊只存標準誤，零失敗時為 0 / logical blocks store a standard error only: 0 without a failure
+    if "low" not in p:
+        result["p_logical"] = Estimate.proportion(round(p["value"] * p["shots"]), p["shots"]).to_json()
+    return {
+        "d": manifest.get("d", payload.get("distance", lattice.get("d"))),
+        "rounds": manifest.get("rounds", lattice.get("rounds")),
+        "resource": manifest.get("resource", lattice.get("resource")),
+        "experiment": manifest.get("experiment"),
+        "graph": None,
+        "sample": None,
+        "latency_s": [],
+        "result": result,
+        "curve": [],
     }
 
 
@@ -187,6 +206,14 @@ _CALIBRATION_NOTES = {
 }
 
 
+#: 吸收了其他未知量的參數（流程, 欄位）：探測器效率含光源耦合與光路損耗，EO offset 含兩臂的傳播相位，路徑長度含
+#: 另一條路徑的長度誤差（見各流程的說明）。它們與同名的隱藏真值不是同一個量，不能相減
+#: Parameters that absorb other unknowns, as (routine, field): the detector efficiency holds the source coupling
+#: and the losses on the way, the EO offset the propagation phases of both arms, and the path length the length
+#: error of the other path (see the routines). They are not the same quantity as the hidden value of that name.
+_EFFECTIVE = frozenset({("mzi_fringe", "system_efficiency"), ("eo_vpi", "offset"), ("hom_dip", "length")})
+
+
 def calibration_report(
     calset: Any, before: RealizedDevice, truth: RealizedDevice | None = None, source: str = "mocklab"
 ) -> dict[str, Any]:
@@ -197,31 +224,48 @@ def calibration_report(
         before: 校正前的控制模型 / the control model before calibration.
         truth: MockLab 的隱藏真值（``reveal(lab).realized``；只供比較）/ MockLab's hidden truth.
         source: 量測來源（``mocklab``、``simulation``、``hardware``）/ where the data were measured.
+
+    每列是一個參數，熱串擾寫成 ``thermal.<加熱器>-><對象>.r_th``；``effective`` 的列是有效參數，沒有可比較的真值，
+    所以 ``truth`` 與 ``z_after`` 為 None。
+    One row per parameter, thermal cross-talk as ``thermal.<heater>-><target>.r_th``. ``effective`` rows are
+    effective parameters without a comparable truth: their ``truth`` and ``z_after`` are None.
     """
     level, note_zh, note_en = _CALIBRATION_NOTES[source]
     routine_of = {p: r.routine for r in calset.results for p in r.entries}
     rows: list[dict[str, Any]] = []
-    for path, par in sorted(calset.entries().items()):
-        row: dict[str, Any] = {
-            "path": path,
-            "routine": routine_of.get(path, ""),
-            "after": float(par.value),
-            "sigma": float(par.sigma),
-            "unit": par.unit,
-        }
-        for key, rd in (("before", before), ("truth", truth)):
-            if rd is None:
-                row[key] = None
-                continue
-            try:
-                row[key] = float(rd.resolve(path).value_si)
-            except Exception:
-                row[key] = None
+
+    def add(
+        path: str, routine: str, par: tuple[float, float, str | None], known: dict[str, float | None]
+    ) -> None:
+        value, sigma, unit = par
+        row: dict[str, Any] = {"path": path, "routine": routine, "after": value, "sigma": sigma, "unit": unit}
+        row |= known
+        row["effective"] = (routine, path.rsplit(".", 1)[-1]) in _EFFECTIVE
+        if row["effective"]:
+            row["truth"] = None
         if row["truth"] is not None:
             row["error_after"] = abs(row["after"] - row["truth"])
             row["error_before"] = None if row["before"] is None else abs(row["before"] - row["truth"])
             row["z_after"] = (row["after"] - row["truth"]) / row["sigma"] if row["sigma"] > 0 else None
         rows.append(row)
+
+    def resolved(rd: RealizedDevice | None, path: str) -> float | None:
+        try:
+            return None if rd is None else float(rd.resolve(path).value_si)
+        except Exception:
+            return None
+
+    for path, p in sorted(calset.entries().items()):
+        known = {"before": resolved(before, path), "truth": resolved(truth, path)}
+        add(path, routine_of.get(path, ""), (float(p.value), float(p.sigma), p.unit), known)
+    links = {
+        k: {} if rd is None else {(ln.heater, ln.target): ln.r_th for ln in rd.crosstalk_links()}
+        for k, rd in (("before", before), ("truth", truth))
+    }
+    for ln in calset.thermal():
+        r_th = {k: v.get((ln.heater, ln.target)) for k, v in links.items()}
+        name = f"thermal.{ln.heater}->{ln.target}.r_th"
+        add(name, "thermal_crosstalk", (float(ln.r_th), float(ln.uncertainty or 0.0), "K/W"), r_th)
     return {
         "routines": sorted({r.routine for r in calset.results}),
         "shots": int(calset.shots),

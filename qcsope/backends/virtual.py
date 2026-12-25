@@ -70,7 +70,7 @@ from qcsope.compiler.provenance import IID_PRIMITIVE_ENV, op_traces
 from qcsope.errors import BackendError
 from qcsope.experiment.core import Experiment
 from qcsope.frontend import LogicalIR, QuantumCircuit
-from qcsope.hardware import Device, RealizedDevice, load_device
+from qcsope.hardware import DEFAULT_PRESET, Device, RealizedDevice, load_device
 from qcsope.hardware.overlays import Overlay
 from qcsope.hardware.registry import get_spec
 from qcsope.physics.env_model import EnvironmentModel
@@ -80,7 +80,7 @@ from qcsope.physics.models import validity_manifest_fields
 from qcsope.provenance.manifest import run_manifest
 from qcsope.provenance.version import qcsope_version
 from qcsope.results import B1_LABEL_EN, B1_LABEL_ZH, Result, platform_label_for
-from qcsope.results.decode import decode_events
+from qcsope.results.decode import SHOT_CLASSES, decode_events
 from qcsope.results.result import RunOrigin
 from qcsope.rng import make_generator
 
@@ -100,6 +100,11 @@ Runnable = (
 _MULTI = {"cx", "cz", "ccx", "ccz", "swap", "cswap"}
 #: auto 抽樣：預期接受 shot 少於此數時改用重要性抽樣 / auto sampling threshold (expected accepted shots).
 _MIN_EXPECTED_ACCEPTED = 50.0
+
+
+#: :meth:`VirtualBackend.exact`：因低於 ``w_min`` 而略過的權重至多是接受率的這個比例 / the weight skipped below
+#: ``w_min`` is at most this fraction of the acceptance
+EXACT_TRUNCATION_RTOL = 1e-3
 
 
 def logical_circuit_of(program: Any) -> QuantumCircuit | LogicalIR | None:
@@ -129,6 +134,7 @@ def _reject_settings(settings: ExecutionSettings | None, where: str, supported: 
         "environment": settings.environment is not None,
         "max_photons": settings.max_photons != d.max_photons,
         "max_source_occupation": settings.max_source_occupation is not None,
+        "w_min": settings.w_min != d.w_min,
         "spectral_bins": settings.spectral_bins != d.spectral_bins,
         "ideal_fusion": settings.ideal_fusion,
     }
@@ -152,6 +158,12 @@ def _check_settings(rd: RealizedDevice, settings: ExecutionSettings | None) -> N
     if settings is None:
         return
     check_overrides(rd, settings.overrides)
+    if not 0.0 <= settings.w_min < 1.0:  # 含 NaN / NaN included
+        raise BackendError(
+            "BACK-E003",
+            f"ExecutionSettings.w_min 必須在 0 與 1 之間（得到 {settings.w_min}）",
+            f"ExecutionSettings.w_min must be between 0 and 1 (got {settings.w_min})",
+        )
     bad = []
     for cid, level in settings.fidelity.items():
         comp = rd.device.components.get(cid)
@@ -249,7 +261,7 @@ class VirtualBackend(QuantumBackend):
     def __init__(
         self,
         device: Device | str | Path | None = None,
-        preset: str | None = "literature_2026",
+        preset: str | None = DEFAULT_PRESET,
         tier: Literal["auto", "T0", "T1", "T2", "T3"] = "auto",
         seed: int = 0,
         env_batches: int = 16,
@@ -702,7 +714,14 @@ class VirtualBackend(QuantumBackend):
         settings: ExecutionSettings | None = None,
         env: EnvironmentSample | None = None,
     ) -> dict[str, float]:
-        """精確結果機率（固定環境）/ exact outcome probabilities (fixed environment)."""
+        """精確結果機率（固定環境）/ exact outcome probabilities (fixed environment).
+
+        接受率很低時（例如低亮度的預告光源），低於 ``w_min`` 的光源組態可能就是主要的結果：略過的權重超過接受率的
+        :data:`EXACT_TRUNCATION_RTOL` 時，自動降低 ``w_min`` 重算。
+        When few shots are accepted (e.g. dim heralded sources), the source configurations below ``w_min`` may
+        be most of the result: while the skipped weight exceeds :data:`EXACT_TRUNCATION_RTOL` of the
+        acceptance, ``w_min`` is lowered and the calculation repeated.
+        """
         if self.architecture != "photonic":
             arch = program if isinstance(program, ArchitectureProgram) else None
             if arch is None and isinstance(program, QuantumCircuit | LogicalIR):
@@ -722,13 +741,31 @@ class VirtualBackend(QuantumBackend):
         prog = self._program(program)
         _reject_settings(
             settings, "T0", ("overrides", "fidelity", "environment", "max_photons", "max_source_occupation",
-                             "spectral_bins"),
+                             "w_min", "spectral_bins"),
         )  # fmt: skip
-        phys = self.physics(prog, settings, env)
+        return self.exact_physics(prog, settings, env)[0]
+
+    def exact_physics(
+        self,
+        program: Program,
+        settings: ExecutionSettings | None = None,
+        env: EnvironmentSample | None = None,
+    ) -> tuple[dict[str, float], BatchPhysics]:
+        """:meth:`exact` 的結果（光子裝置）與所用的物理 / the outcome of :meth:`exact` (photonic devices) and the
+        physics it came from (e.g. its ``truncated_weight``)."""
+        prog = self._program(program)
         pir = prog.physical_ir
         recs = pir.frame_records()
         lbits = pir.rail_bits() if recs is None else []
-        return exact_outcomes(phys, lbits, pir.heralds, prog.logical_ir.n_clbits, measurements=recs)
+        opts = settings or ExecutionSettings()
+        while True:
+            phys = self.physics(prog, opts, env)
+            out = exact_outcomes(phys, lbits, pir.heralds, prog.logical_ir.n_clbits, measurements=recs)
+            tol = EXACT_TRUNCATION_RTOL * math.fsum(p for k, p in out.items() if k not in SHOT_CLASSES)
+            if phys.below_w_min <= tol:
+                return out, phys
+            w = min(0.1 * opts.w_min, max(tol, 1e-4 * opts.w_min))
+            opts = dataclasses.replace(opts, w_min=w if w > 1e-40 else 0.0)
 
     def extract_measurement(
         self,
@@ -909,7 +946,7 @@ class VirtualBackend(QuantumBackend):
         # fusion 的反事實只存在於 FBQC（T1）路線 / the fusion counterfactual exists on the FBQC route only
         _reject_settings(
             opts, "T0", ("overrides", "fidelity", "environment", "max_photons", "max_source_occupation",
-                         "spectral_bins"),
+                         "w_min", "spectral_bins"),
         )  # fmt: skip
         _check_settings(self.realized, opts)
         extra: dict[str, Any] = {}

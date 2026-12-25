@@ -418,6 +418,7 @@ class ClosedLoopCalibrator:
             return self._waiting(request)
         at = self.clock()
         model = self.backend.model
+        start = self.backend.drivers.mark()
         with self._restored_on_failure(), self._writes(lambda path, _value: path in request.ranges):
             before, _ = self._verify([self.backend.compile(c) for c in self.benchmarks])
             rec = Recorder(self.backend.drivers)
@@ -449,7 +450,7 @@ class ClosedLoopCalibrator:
             for c, v in sorted(ctl.items())
             if old[name].get(c) != v
         )
-        warnings = list(fit.warnings)
+        warnings = [*self.backend.drivers.warnings(start), *fit.warnings]
         if fit.missing_physics:
             warnings.append(
                 "模型可能缺少物理效應 / the model may be missing physics: " + ", ".join(fit.missing_physics)
@@ -475,6 +476,7 @@ class ClosedLoopCalibrator:
             return self._waiting(request, cand)
         present = self.backend.calibration
         self._use(cand.overlays)
+        start = self.backend.drivers.mark()
 
         def allowed(path: str, value: float) -> bool:
             return any(p == path and math.isclose(v, value, abs_tol=1e-15) for p, v in cand.controls)
@@ -489,7 +491,7 @@ class ClosedLoopCalibrator:
         # 未達門檻仍比原來好時留用，否則退回原本的校正 / below par but better than before: keep it; otherwise
         # return to the previous calibration
         applied = accepted or max(tvd.values()) < max(cand.tvd_before.values())
-        warnings = list(cand.warnings)
+        warnings = list(dict.fromkeys((*cand.warnings, *self.backend.drivers.warnings(start))))
         for k, s in sigma.items():
             if 2.0 * s > self.tvd_threshold:
                 warnings.append(

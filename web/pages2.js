@@ -1,6 +1,6 @@
 // 儀表板 v2 的頁面（CP13）：Device 3D、QEC、Experiments、Calibration、Provenance、Twin。
 // Dashboard v2 pages (CP13).
-import { $, platformBanner, getDoc, getJSON, postJSON, waitJob, layout, plot, empty, fmt, cards, css, esc, table } from "./core.js";
+import { $, platformBanner, getDoc, getJSON, postJSON, waitJob, layout, plot, empty, estimate, fmt, fmtTime, cards, css, esc, table } from "./core.js";
 import { Scene3D, webglAvailable } from "./scene.js";
 
 export const DEVICES = new Map(); // hash → {id, file, preset, …}
@@ -9,6 +9,7 @@ const ZONE_COLOR = { cryo: "#6ea8ec", chip: "#5dbb87", room: "#d9a441" };
 let deviceScene = null;
 let qecScene = null;
 const knobHistory = { eps: [], temp: [] };
+let knobRound = 0; // 換資料包後加一：之前送出的旋鈕工作不再畫出 / bumped by a pack switch; older jobs draw nothing
 
 // 測試與 bench 用的掛鉤 / hooks for tests and the bench
 window.qcsope = {
@@ -26,6 +27,23 @@ function no3d(el, msg) {
   el.innerHTML = `<div class="empty">${esc(msg)}</div>`;
 }
 
+export function report(e) {
+  $("#status").textContent = `錯誤 / error: ${e.message}`;
+  console.error(e);
+}
+
+/** 裝置選單；保留原來選的裝置（換資料包後雜湊會變，改以檔名與 preset 認）/ fills a device menu and keeps the
+    choice; a data-pack switch changes the hashes, so the file and preset identify the device then. */
+export function fillDevices(sel) {
+  const prev = sel.value; const name = sel.selectedOptions[0]?.textContent;
+  sel.innerHTML = [...DEVICES.values()]
+    .map((d) => `<option value="${esc(d.hash)}">${esc(d.file)} · ${esc(d.preset ?? "—")}</option>`).join("");
+  const opts = [...sel.options];
+  const same = opts.find((o) => o.value === prev) || opts.find((o) => o.textContent === name);
+  if (same) sel.value = same.value;
+  return Boolean(same);
+}
+
 async function manifestOf(run) {
   return run ? getDoc(run, "manifest") : null;
 }
@@ -33,11 +51,8 @@ async function manifestOf(run) {
 // ------------------------------------------------------------------------------------------ Device
 export async function renderDevice(run) {
   const sel = $("#device-select");
-  if (!sel.options.length) {
-    sel.innerHTML = [...DEVICES.values()]
-      .map((d) => `<option value="${d.hash}">${esc(d.file)} · ${esc(d.preset ?? "—")}</option>`).join("");
-    sel.addEventListener("change", () => showDevice(sel.value));
-  }
+  fillDevices(sel);
+  sel.onchange = () => { $("#status").textContent = ""; showDevice(sel.value).catch(report); };
   const man = await manifestOf(run);
   if (man && DEVICES.has(man.device_hash) && sel.dataset.fromRun !== run) {
     sel.value = man.device_hash;
@@ -54,16 +69,18 @@ export async function renderDevice(run) {
 async function showDevice(hash) {
   platformBanner((DEVICES.get(hash) || {}).platform_label);
   const lay = await getJSON(`/api/devices/${hash}/layout`);
+  if ($("#device-select").value !== hash) return; // 已改選別的裝置 / another device has been chosen meanwhile
+  if (!lay) throw new Error("裝置檔已改變，請重新載入頁面 / the device files have changed; reload the page");
   $("#device-note").textContent = lay.auto_layout
     ? "佈局由光路拓樸自動產生（QHDL 尚無幾何；CP17 加入版圖）/ auto layout from the optical topology"
     : "";
   const byId = new Map(lay.components.map((c) => [c.id, c]));
   $("#device-components").innerHTML = lay.components
-    .map((c) => `<li><button type="button" data-cid="${esc(c.id)}" style="border-left:6px solid ${ZONE_COLOR[c.zone]}">${esc(c.id)} <span class="muted">${esc(c.type)} · ${esc(c.fidelity)}</span></button></li>`)
+    .map((c) => `<li><button type="button" data-cid="${esc(c.id)}" style="border-left:6px solid ${ZONE_COLOR[c.zone] || "#888"}">${esc(c.id)} <span class="muted">${esc(c.type)} · ${esc(c.fidelity)}</span></button></li>`)
     .join("");
   $("#device-components").onclick = (ev) => {
     const b = ev.target.closest("button[data-cid]");
-    if (b) selectComponent(hash, b.dataset.cid);
+    if (b) selectComponent(hash, b.dataset.cid).catch(report);
   };
   const el = $("#device-3d");
   if (deviceScene) { deviceScene.dispose(); deviceScene = null; }
@@ -82,12 +99,13 @@ async function showDevice(hash) {
   deviceScene.frame(lay.components.map((c) => c.geometry.position));
   deviceScene.renderer.domElement.addEventListener("click", (ev) => {
     const id = deviceScene.pick(ev.clientX, ev.clientY);
-    if (id) selectComponent(hash, id);
+    if (id) selectComponent(hash, id).catch(report);
   });
 }
 
 async function selectComponent(hash, cid) {
   const info = await getJSON(`/api/devices/${hash}/components/${encodeURIComponent(cid)}`);
+  if (!info || $("#device-select").value !== hash) return;
   const panel = $("#device-params");
   if (deviceScene) {
     deviceScene.recolor("components", (it) => (it.id === cid ? "#c0504d" : ZONE_COLOR[it.zone] || "#888"));
@@ -105,49 +123,102 @@ export async function renderQEC(run) {
   const q = await getDoc(run, "qec");
   if (!q) {
     cards("#qec-summary", []);
-    no3d($("#qec-3d"), "此 run 沒有 QEC 資料 / this run has no QEC data");
+    noSyndrome("此 run 沒有 QEC 資料 / this run has no QEC data");
+    $("#qec-note").textContent = "";
     empty("chart-pl", "—"); empty("chart-latency", "—");
     return;
   }
   const r = q.result;
-  const lat = q.latency_s;
-  const meanLat = lat.length ? lat.reduce((a, b) => a + b, 0) / lat.length : NaN;
-  cards("#qec-summary", [
+  const lat = r.decoder_latency;
+  const items = [
     ["d × rounds", `${q.d} × ${q.rounds}`],
-    ["p_L", `${fmt(r.p_logical.value)} [${fmt(r.p_logical.low)}, ${fmt(r.p_logical.high)}]`],
-    ["未編碼 unencoded / round", fmt(r.p_unencoded_per_round)],
-    ["平均解碼延遲 mean decode latency", `${fmt(meanLat * 1e9, 1)} ns`],
-    ["吞吐量 backlog ok", String(r.backlog_ok)],
+    ["p_L", estimate(r.p_logical)],
     ["資源態 resource", q.resource],
-  ]);
-  drawSyndrome(q);
-  // p_L vs p（每個碼距一條曲線）/ one curve per distance
+  ];
+  if (q.experiment) items.unshift(["模擬 simulation", q.experiment]);
+  if (r.p_unencoded_per_round != null) items.push(["未編碼 unencoded / round", fmt(r.p_unencoded_per_round)]);
+  if (lat) {
+    // 模擬採用的延遲（每層，含排隊）/ the latency the simulation used (per layer, with queueing)
+    items.push(["平均解碼延遲 mean decode latency / layer", fmtTime(lat.t_decode_mean_s)], ["p99", fmtTime(lat.t_decode_p99_s)],
+      ["吞吐量 backlog ok", String(lat.backlog_ok)]);
+  }
+  for (const k of ["p_x", "p_y", "p_z"]) if (r[k] != null) items.push([`輸出錯誤 output ${k}`, fmt(r[k])]);
+  for (const [k, v] of Object.entries(r.output_pauli_errors || {})) items.push([`輸出錯誤 output ${k}`, fmt(v)]);
+  cards("#qec-summary", items);
+  if (q.graph) drawSyndrome(q);
+  else noSyndrome("這個 bundle 沒有存 syndrome 圖；qcsope qec 寫出的有 / no syndrome graph is stored in this bundle; those of qcsope qec have one");
+  const notes = drawCurve(q.curve || []);
+  $("#qec-note").textContent = notes.join(" ");
+  drawLatency(q.latency_s);
+}
+
+// p_L 對 p（每個碼距一條曲線）；回傳要說明的事 / p_L against p, one curve per distance; returns remarks
+function drawCurve(curve) {
+  if (!curve.length) {
+    empty("chart-pl", "這個 run 沒有 p_L 對 p 的曲線 / this run has no p_L against p curve");
+    return [];
+  }
+  const notes = [];
+  // 對數軸畫不出 0：零失敗的點畫在 95% 上限；p = 0 的點只能用文字說明 / a log axis cannot show 0: points without a
+  // failure are drawn at their 95% upper limit, points at p = 0 are named in the text
+  const none = (pt) => !(pt.p_logical.value > 0);
+  if (curve.some((pt) => pt.p > 0 && none(pt))) notes.push("▽ 沒有任何失敗的點，畫的是 95% 上限 / no failure seen: the 95% upper limit is drawn.");
+  const off = curve.filter((pt) => !(pt.p > 0));
+  if (off.length) notes.push(`p = 0，不在圖上 / p = 0, not in the chart: ${off.map((pt) => `d = ${pt.d} (${pt.label}) p_L = ${estimate(pt.p_logical)}`).join("; ")}.`);
   const byD = new Map();
-  for (const pt of q.curve || []) {
+  for (const pt of curve.filter((q) => q.p > 0)) {
     if (!byD.has(pt.d)) byD.set(pt.d, []);
     byD.get(pt.d).push(pt);
   }
   const traces = [...byD.entries()].map(([d, pts]) => {
     pts.sort((a, b) => a.p - b.p);
-    return { type: "scatter", mode: "lines+markers", name: `d = ${d}`, x: pts.map((p) => p.p), y: pts.map((p) => p.p_logical.value),
-      text: pts.map((p) => p.label),
-      error_y: { type: "data", array: pts.map((p) => p.p_logical.high - p.p_logical.value), arrayminus: pts.map((p) => p.p_logical.value - p.p_logical.low), visible: true } };
+    return { type: "scatter", mode: "lines+markers", name: `d = ${d}`, x: pts.map((p) => p.p),
+      y: pts.map((p) => (none(p) ? p.p_logical.high : p.p_logical.value)),
+      text: pts.map((p) => (none(p) ? `${p.label}: 0 次失敗 failures, 95% 上限 upper limit` : p.label)),
+      marker: { size: 9, symbol: pts.map((p) => (none(p) ? "triangle-down-open" : "circle")) },
+      error_y: { type: "data", visible: true, array: pts.map((p) => (none(p) ? 0 : p.p_logical.high - p.p_logical.value)),
+        arrayminus: pts.map((p) => (none(p) ? 0 : p.p_logical.value - p.p_logical.low)) } };
   });
+  // 只有一個 p 值時自動範圍會退化，所以自己留邊 / with a single p the automatic range collapses, so add a margin here
+  const lp = curve.filter((pt) => pt.p > 0).map((pt) => Math.log10(pt.p));
+  const lo = Math.min(...lp); const hi = Math.max(...lp); const pad = Math.max(0.1 * (hi - lo), 0.2);
+  const range = lp.length ? { range: [lo - pad, hi + pad] } : {};
   plot("chart-pl", traces, layout("p_L vs p（未編碼每層錯誤率）· p_L vs unencoded p", {
-    xaxis: { type: "log", title: { text: "p" } }, yaxis: { type: "log", title: { text: "p_L" } } }));
-  // 延遲分布（直方圖以 bar 繪製）/ latency distribution as bars
-  const ns = lat.map((x) => x * 1e9);
-  const lo = Math.min(...ns, 0); const hi = Math.max(...ns, 1);
-  const nb = 30; const w = (hi - lo) / nb || 1;
+    xaxis: { type: "log", title: { text: "p" }, ...range }, yaxis: { type: "log", title: { text: "p_L" } } }));
+  return notes;
+}
+
+// 延遲分布（直方圖以 bar 繪製）；latency_s 是 [shot][層] / latency distribution as bars; latency_s is [shot][layer]
+function drawLatency(latency) {
+  const lat = latency || [];
+  if (!lat.length) {
+    empty("chart-latency", "這個 bundle 沒有逐層的解碼延遲 / no per-layer decode latencies are stored in this bundle");
+    return;
+  }
+  if (!Array.isArray(lat[0])) {
+    empty("chart-latency", "舊版 QCSOPE 寫出的逐層延遲不正確，請重新執行 qcsope qec / per-layer latencies written by an earlier QCSOPE are wrong; run qcsope qec again");
+    return;
+  }
+  const ns = lat.flat().map((x) => x * 1e9);
+  const hi = ns.reduce((a, b) => Math.max(a, b), 1); const lo = 0;
+  const nb = 30; const w = (hi - lo) / nb;
   const counts = new Array(nb).fill(0);
   ns.forEach((x) => { counts[Math.min(nb - 1, Math.floor((x - lo) / w))] += 1; });
   plot("chart-latency", [{ type: "bar", x: counts.map((_, i) => lo + (i + 0.5) * w), y: counts, marker: { color: css("--accent") } }],
     layout("每層解碼延遲分布 · per-layer decode latency (ns)", { xaxis: { type: "linear" }, bargap: 0.02, showlegend: false }));
 }
 
+function noSyndrome(msg) {
+  if (qecScene) { qecScene.dispose(); qecScene = null; }
+  $("#qec-stages").onclick = null;
+  document.querySelectorAll("#qec-stages button").forEach((b) => { b.disabled = true; });
+  no3d($("#qec-3d"), msg);
+}
+
 function drawSyndrome(q) {
   const el = $("#qec-3d");
   if (qecScene) { qecScene.dispose(); qecScene = null; }
+  document.querySelectorAll("#qec-stages button").forEach((b) => { b.disabled = false; });
   if (!webglAvailable()) { no3d(el, "此瀏覽器沒有 WebGL / WebGL unavailable"); return; }
   qecScene = new Scene3D(el);
   const g = q.graph;
@@ -233,6 +304,15 @@ export async function renderExperiments(run) {
   bindKnob("#knob-temp", "#knob-temp-value", "chip_temperature", "temp", 1);
 }
 
+// 旋鈕結果屬於某一個資料包，換了就清掉 / knob results belong to one data pack and go when it is switched
+export function resetKnobs() {
+  knobRound += 1;
+  knobHistory.eps.length = 0;
+  knobHistory.temp.length = 0;
+  $("#knob-results").innerHTML = "";
+  delete $("#knob-results").dataset.done;
+}
+
 function drawKnobChart() {
   const e = knobHistory.eps; const t = knobHistory.temp;
   plot("chart-knob", [
@@ -253,18 +333,20 @@ function bindKnob(inputSel, outSel, knob, key, digits) {
   input.addEventListener("change", async () => {
     const value = Number(input.value);
     const box = $("#knob-results");
+    const round = knobRound;
     box.dataset.busy = knob;
     $("#status").textContent = `重算中 / recomputing ${knob} = ${value}…`;
     try {
       const job = await postJSON("/api/experiments", { knob, value });
       const res = await waitJob(job);
+      $("#status").textContent = "";
+      if (round !== knobRound) return;
       knobHistory[key].push(res);
       const items = Object.entries(res.metrics).map(([m, v]) => [`${m} @ ${knob} = ${value}`, fmt(v)]);
       const prev = [...box.querySelectorAll(".card")].filter((c) => c.dataset.knob !== knob).map((c) => c.outerHTML).join("");
       box.innerHTML = prev + items.map(([l, v]) => `<div class="card" data-knob="${knob}"><div class="label">${esc(l)}</div><div class="value">${esc(v)}</div></div>`).join("");
       box.dataset.done = `${knob}:${value}`;
       drawKnobChart();
-      $("#status").textContent = "";
     } catch (e) {
       $("#status").textContent = `錯誤 / error: ${e.message}`;
       console.warn(e);
@@ -283,8 +365,11 @@ export async function renderCalibration(run) {
     $("#cal-table").innerHTML = "";
     return;
   }
-  $("#cal-note").textContent = `${c.note_zh} ${c.note_en}`;
   const rows = c.entries;
+  // 有效參數吸收了其他未知量，沒有同名的真值可以比較 / effective parameters absorb other unknowns; no hidden value of
+  // that name is the same quantity
+  $("#cal-note").textContent = `${c.note_zh} ${c.note_en}` + (rows.some((r) => r.effective)
+    ? " 「有效參數」包含其他未知量（例如光源耦合、傳播相位），不與單一真值比較。Parameters marked effective include other unknowns (source coupling, propagation phases) and are not compared with a single hidden value." : "");
   const zs = rows.filter((r) => r.z_after != null).map((r) => Math.abs(r.z_after));
   cards("#cal-summary", [
     ["流程 routines", c.routines.join(", ")],
@@ -300,8 +385,8 @@ export async function renderCalibration(run) {
   ], layout("相對誤差 |x − 真值| / |真值| · relative error vs hidden truth", { barmode: "group", yaxis: { type: "log" }, xaxis: { tickangle: -40 } }));
   plot("chart-cal-z", [{ type: "bar", x: withTruth.map((r) => r.path), y: withTruth.map((r) => r.z_after), marker: { color: css("--accent") } }],
     layout("校正後 z = (擬合 − 真值)/σ · after-calibration z-score", { showlegend: false, xaxis: { tickangle: -40 } }));
-  table("cal-table", ["參數 path", "流程 routine", "校正前 before", "校正後 after", "σ", "真值 truth (MockLab)", "z"],
-    rows.map((r) => [r.path, r.routine, r.before == null ? "—" : fmt(r.before), fmt(r.after), fmt(r.sigma), r.truth == null ? "—" : fmt(r.truth), r.z_after == null ? "—" : fmt(r.z_after, 2)]));
+  table("cal-table", ["參數 path", "流程 routine", "單位 unit (SI)", "校正前 before", "校正後 after", "σ", "真值 truth (MockLab)", "z"],
+    rows.map((r) => [r.path, r.routine, r.unit || "1", fmt(r.before), fmt(r.after), fmt(r.sigma), r.effective ? "有效參數 effective" : fmt(r.truth), fmt(r.z_after, 2)]));
 }
 
 // -------------------------------------------------------------------------------------- Provenance
@@ -323,7 +408,7 @@ export async function renderProvenance(run) {
     || "<li>none</li>";
   const traces = p.traces || [];
   sel.innerHTML = traces.length
-    ? traces.map((t, i) => `<option value="${i}">#${t.logical_op_index} ${esc(t.logical_op)}</option>`).join("")
+    ? traces.map((t, i) => `<option value="${i}">#${esc(t.logical_op_index)} ${esc(t.logical_op)}</option>`).join("")
     : `<option value="-1">${esc(p.tier)} 記憶實驗 / memory experiment</option>`;
   const draw = () => {
     const t = traces[Number(sel.value)];
@@ -331,7 +416,7 @@ export async function renderProvenance(run) {
     const chain = steps.map((a) => `<tr><td>${esc(a.from_tier)} → ${esc(a.to_tier)}</td><td>${esc(a.method)}</td><td>${(a.discarded || []).map(esc).join(", ")}</td></tr>`).join("");
     let html = `<h2>近似鏈 · approximation chain</h2><table><thead><tr><th>步驟 step</th><th>方法 method</th><th>丟棄 discarded</th></tr></thead><tbody>${chain}</tbody></table>`;
     if (t) {
-      html = `<h2>#${t.logical_op_index} ${esc(t.logical_op)}</h2>
+      html = `<h2>#${esc(t.logical_op_index)} ${esc(t.logical_op)}</h2>
         <p><strong>元件 components</strong>：${t.components.map(esc).join(", ")}</p>
         <p><strong>效應 effects</strong>：${t.effects_included.map(esc).join(", ")}</p>
         <p><strong>instrument</strong>：${t.instrument_hashes.map((h) => `<code>${esc(h.slice(0, 19))}…</code>`).join(" ")}</p>` + html
@@ -356,16 +441,18 @@ async function bindShot(run, nShots) {
   const box = $("#prov-shot-detail");
   if (!nShots) { box.hidden = true; input.disabled = true; return; }
   input.max = String(nShots - 1);
+  const chosen = () => Math.min(nShots - 1, Math.max(0, Math.floor(Number(input.value) || 0)));
   const show = async () => {
-    const k = Math.min(nShots - 1, Math.max(0, Math.floor(Number(input.value) || 0)));
+    const k = chosen();
     const s = await getJSON(`/api/runs/${run}/shots/${k}`).catch(() => null);
+    if (input.onchange !== show || k !== chosen()) return; // 已換 run 或 shot / another run or shot by now
     if (!s) { box.hidden = true; input.disabled = true; return; }
     input.disabled = false;
     input.max = String(s.n_shots - 1);
     box.hidden = false;
     const ev = s.events.map((e) => `<tr><td>${esc(e.detector)}</td><td>${fmt(e.t_in_slot_s * 1e9, 3)}</td><td>${esc(e.true_cause)}</td></tr>`).join("");
-    const ops = s.ops.map((o) => `<tr><td>#${o.index ?? "—"} ${esc(o.op)}</td><td>${esc(o.tier)}</td><td>${o.discarded.map(esc).join(", ")}</td></tr>`).join("");
-    box.innerHTML = `<h2>Shot ${s.shot} / ${s.n_shots}</h2>
+    const ops = s.ops.map((o) => `<tr><td>#${esc(o.index ?? "—")} ${esc(o.op)}</td><td>${esc(o.tier)}</td><td>${o.discarded.map(esc).join(", ")}</td></tr>`).join("");
+    box.innerHTML = `<h2>Shot ${esc(s.shot)} / ${esc(s.n_shots)}</h2>
       <p><strong>分類 class</strong>：${esc(s.shot_class)}${s.bits !== null ? ` · <strong>位元 bits</strong>：<code>${esc(s.bits)}</code>` : ""}</p>
       <h2>事件 · events（true_cause 只有模擬可得 / simulation only）</h2>
       <table><thead><tr><th>探測器 detector</th><th>t (ns, in slot)</th><th>true_cause</th></tr></thead><tbody>${ev || "<tr><td colspan=3>—</td></tr>"}</tbody></table>

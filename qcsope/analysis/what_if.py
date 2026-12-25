@@ -41,6 +41,7 @@ __all__ = [
     "bundle_knobs",
     "bundle_what_if",
     "load_bundle_run",
+    "result_key",
 ]
 
 
@@ -77,6 +78,10 @@ KNOBS = (
     Knob("waveguide_loss", "波導損耗", "waveguide loss", ("waveguide",), "loss", "1/m", 0.0, 50.0, 0.5),
 )  # fmt: skip
 _BY_KEY = {k.key: k for k in KNOBS}
+_NO_TARGET = (
+    "這個 run 的裝置沒有滑桿可以改變的元件：相關元件都是理想的（L0），或裝置上沒有 / the device of this run has "
+    "no component that a slider could change: they are ideal (L0) or not present"
+)
 #: what-if 支援的 tier：T0 精確機率；T1（FBQC／MBQC）以抽樣重跑 / tiers with what-if: T0 exactly, T1
 #: (FBQC / MBQC) by re-sampling
 SUPPORTED_TIERS = ("T0", "T1")
@@ -107,7 +112,10 @@ class BundleRun:
 
 
 def _read(path: Path) -> dict[str, Any]:
-    doc = json.loads(path.read_text(encoding="utf-8"))
+    try:
+        doc = json.loads(path.read_text(encoding="utf-8-sig"))
+    except ValueError as exc:  # 含 JSONDecodeError、UnicodeDecodeError / includes both
+        raise ValueError(f"無法讀取 {path} / cannot read it: {exc}") from exc
     if not isinstance(doc, dict):
         raise ValueError(f"{path} 不是 JSON 物件 / is not a JSON object")
     return doc
@@ -119,7 +127,9 @@ def load_bundle_run(bundle: str | Path) -> BundleRun:
 
     Raises:
         FileNotFoundError: bundle 缺少必要檔案 / required files are missing.
-        ValueError: 裝置雜湊與 manifest 不符 / the device hash does not match the manifest.
+        ValueError: 檔案損壞，或裝置雜湊與 manifest 不符 / a damaged file, or the device hash does not match
+            the manifest.
+        QHDLError: ``device.qhdl.yaml`` 有錯 / errors in ``device.qhdl.yaml``.
     """
     d = Path(bundle)
     need = ("manifest.json", "results.json", "circuit.json", "device.qhdl.yaml")
@@ -128,6 +138,15 @@ def load_bundle_run(bundle: str | Path) -> BundleRun:
         raise FileNotFoundError(
             f"{d} 缺少 {', '.join(missing)}（請重新執行以產生 §21.1 bundle）/ is missing {', '.join(missing)}"
         )
+    try:
+        return _rebuild(d)
+    except (LookupError, TypeError, AttributeError) as exc:
+        raise ValueError(
+            f"{d} 的內容損壞，無法重建 / holds damaged files and cannot be rebuilt: {type(exc).__name__}: {exc}"
+        ) from exc
+
+
+def _rebuild(d: Path) -> BundleRun:
     man = _read(d / "manifest.json")
     qc = QuantumCircuit.from_ir(LogicalIR.from_json(_read(d / "circuit.json")))
     dev = load_device(d / "device.qhdl.yaml", preset=None)
@@ -153,15 +172,19 @@ def load_bundle_run(bundle: str | Path) -> BundleRun:
 
 
 def _targets(rd: RealizedDevice, knob: Knob) -> list[str]:
+    """滑桿作用的元件。L0 是理想元件（沒有效率、損耗與暗計數），改這些參數沒有作用，所以不算 / the components a
+    slider acts on. L0 is the ideal component (no inefficiency, loss or dark counts): changing these
+    parameters does nothing there, so it is left out."""
     return sorted(
         cid
         for cid, c in rd.device.components.items()
-        if c.type in knob.component_types and knob.param in rd.params(cid)
+        if c.type in knob.component_types and c.fidelity != "L0" and knob.param in rd.params(cid)
     )
 
 
 def bundle_knobs(bundle: str | Path) -> dict[str, Any]:
-    """bundle 可用的滑桿與目前值（各目標元件的平均）/ sliders available for a bundle and their values."""
+    """bundle 可用的滑桿與目前值（各目標元件的平均）；沒有可用的滑桿時 ``reason`` 說明原因 / the sliders available
+    for a bundle and their values; ``reason`` says why when there is none."""
     run = load_bundle_run(bundle)
     rd = run.backend.realized
     knobs = []
@@ -190,8 +213,9 @@ def bundle_knobs(bundle: str | Path) -> dict[str, Any]:
         # T0 給精確機率；T1 以抽樣重跑（同 seed、同 shot 數）/ T0 is exact; T1 re-samples
         "exact": tier == "T0",
         "shots": None if tier == "T0" else _default_shots(run),
-        "metric_key": _metric_key(run, None),
+        "metric_key": result_key(run, None),
         "knobs": knobs,
+        "reason": None if knobs else _NO_TARGET,
     }
 
 
@@ -206,10 +230,23 @@ def _default_shots(run: BundleRun) -> int:
     return max(1, min(int(n), T1_WHAT_IF_SHOTS))
 
 
-def _metric_key(run: BundleRun, key: str | None) -> str:
-    if key:
-        return key
-    return max(run.counts, key=lambda k: run.counts[k]) if run.counts else ""
+def result_key(run: BundleRun, key: str | None) -> str:
+    """指標 P(key) 的位元串：預設為最常見的結果（沒有計數時為空字串）/ the bitstring of the metric P(key); by
+    default the most frequent outcome (empty without counts).
+
+    Raises:
+        ValueError: ``key`` 不可能是這個 run 的結果（不是 0/1，或位元數不同）/ ``key`` cannot be an outcome of
+            this run (characters other than 0/1, or another number of bits).
+    """
+    if not key:
+        return max(run.counts, key=lambda k: run.counts[k]) if run.counts else ""
+    bits = len(next(iter(run.counts))) if run.counts else run.circuit.n_clbits
+    if set(key) - {"0", "1"} or len(key) != bits:
+        raise ValueError(
+            f"指標位元串必須是 {bits} 個 0/1 字元（得到 {key!r}）/ the metric bitstring must be {bits} characters "
+            f"of 0 and 1 (got {key!r})"
+        )
+    return key
 
 
 def _evaluate(
@@ -238,8 +275,9 @@ def bundle_what_if(
             :data:`T1_WHAT_IF_SHOTS`）/ None means exact probabilities (T0); for a T1 run None takes the
             bundle's shot count (capped at :data:`T1_WHAT_IF_SHOTS`).
     Raises:
-        ValueError: 未知滑桿、值超出範圍，或 tier 不支援（T2/T3/外掛）/ unknown slider, value out of
-            range, or an unsupported tier (T2/T3/plug-ins).
+        ValueError: 未知或沒有作用的滑桿、值超出範圍、不可能出現的 ``metric_key``，或 tier 不支援（T2/T3/外掛）/ a
+            slider that is unknown or has no effect, a value out of range, a ``metric_key`` that cannot occur,
+            or an unsupported tier (T2/T3/plug-ins).
     """
     run = load_bundle_run(bundle)
     tier = _tier(run)
@@ -259,9 +297,12 @@ def bundle_what_if(
         val = float(v)
         if not (math.isfinite(val) and knob.lo <= val <= knob.hi):
             raise ValueError(f"{key} = {val} 超出範圍 / out of range [{knob.lo}, {knob.hi}]")
-        for cid in _targets(rd, knob):
+        targets = _targets(rd, knob)
+        if not targets:
+            raise ValueError(f"{key}: {_NO_TARGET}")
+        for cid in targets:
             overrides.setdefault(cid, {})[knob.param] = val
-    key = _metric_key(run, metric_key)
+    key = result_key(run, metric_key)
     seed = as_int(run.manifest.get("seed", 0))
     eb = run.backend.env_batches
     base = _evaluate(run, ExecutionSettings(env_batches=eb), key, shots, seed)

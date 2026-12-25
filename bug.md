@@ -5,17 +5,20 @@
 
 ## 統計 · Summary
 
-| 區域 Area | Critical | High | Medium | Low | 合計 |
-|---|---:|---:|---:|---:|---:|
-| 編譯器 Compiler | 1 | 2 | 7 | 8 | 18 |
-| 引擎、後端、結果 Engines, backends, results | 0 | 3 | 5 | 7 | 15 |
-| 物理與通道 Physics and channels | 0 | 4 | 9 | 7 | 20 |
-| 硬體描述、單位、前端 QHDL, units, front end | 0 | 2 | 8 | 12 | 22 |
-| 糾錯、演算法、分析 QEC, algorithms, analysis | 0 | 2 | 6 | 9 | 17 |
-| 外掛與校正 Plug-ins and calibration | 0 | 3 | 5 | 6 | 14 |
-| 真實硬體整合 Real-hardware integration | 0 | 6 | 13 | 11 | 30 |
-| 指令列、儀表板、文件 CLI, dashboard, docs | 0 | 5 | 8 | 9 | 22 |
-| **合計 Total** | 1 | 27 | 61 | 69 | 158 |
+| 區域 Area | Critical | High | Medium | Low | 合計 | 已修 fixed | 維持現狀 kept as is |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| 編譯器 Compiler | 1 | 2 | 7 | 8 | 18 | 18 | 0 |
+| 引擎、後端、結果 Engines, backends, results | 0 | 3 | 5 | 7 | 15 | 15 | 0 |
+| 物理與通道 Physics and channels | 0 | 4 | 9 | 7 | 20 | 20 | 0 |
+| 硬體描述、單位、前端 QHDL, units, front end | 0 | 2 | 8 | 12 | 22 | 22 | 0 |
+| 糾錯、演算法、分析 QEC, algorithms, analysis | 0 | 2 | 6 | 9 | 17 | 17 | 0 |
+| 外掛與校正 Plug-ins and calibration | 0 | 3 | 5 | 6 | 14 | 13 | 1 |
+| 真實硬體整合 Real-hardware integration | 0 | 6 | 15 | 18 | 39 | 39 | 0 |
+| 指令列、儀表板、文件 CLI, dashboard, docs | 0 | 5 | 9 | 12 | 26 | 26 | 0 |
+| **合計 Total** | 1 | 27 | 64 | 79 | 171 | 170 | 1 |
+
+**[中]** INT-31…INT-39 與 UI-23…UI-26 是修復期間查證或發現的，不在最初的 158 筆內。PLUG-08 由使用者決定維持現狀（2026-12-25），其餘全部修好。
+**[EN]** INT-31…INT-39 and UI-23…UI-26 were confirmed or found while fixing and are not among the original 158. PLUG-08 is kept as it is by the user's decision (2026-12-25); everything else is fixed.
 
 **[中]** 共同根因：QEC-11 ⊂ ENG-08（override 沒驗證，PLUG-10 為外掛版）；QEC-07 與 ENG-14、ENG-02 同屬邏輯模型快取；HW-02 含 PHYS-16；HW-01 與 PHYS-08 都是快取 key 不完整；COMP-04／05／16／17 都缺共用的前端驗證；COMP-02／09／10 都在 M 搜尋；INT-10 含 `cli.main` 只接兩種例外。
 
@@ -46,11 +49,11 @@
 | INT-04 | High | 匯出的 GDS 把不同波導疊在一起，LVS／DRC 卻說沒問題 | fixed |
 | INT-05 | High | 波導或加熱器被切斷、刪除、縮放時，LVS 回報 0 個問題 | fixed |
 | INT-06 | High | `calibrate --save-data` 寫進既有資料夾時，量完才失敗並丟掉全部資料 | fixed |
-| UI-01 | High | 用 wheel 安裝後什麼都跑不了（沒打包 `devices/`、`data/`） | open |
-| UI-02 | High | `runs/` 裡一個壞的 `manifest.json` 讓整個儀表板停擺 | open |
-| UI-03 | High | 切換資料包後，實驗旋鈕與預設實驗仍用第一個資料包 | open |
-| UI-04 | High | 照 docs/hardware.md 操作會建出錯的 twin（預設 preset 不一致） | open |
-| UI-05 | High | QEC 頁的解碼延遲顯示錯誤（MWPM 小了 16000 倍） | open |
+| UI-01 | High | 用 wheel 安裝後什麼都跑不了（沒打包 `devices/`、`data/`） | fixed |
+| UI-02 | High | `runs/` 裡一個壞的 `manifest.json` 讓整個儀表板停擺 | fixed |
+| UI-03 | High | 切換資料包後，實驗旋鈕與預設實驗仍用第一個資料包 | fixed |
+| UI-04 | High | 照 docs/hardware.md 操作會建出錯的 twin（預設 preset 不一致） | fixed |
+| UI-05 | High | QEC 頁的解碼延遲顯示錯誤（MWPM 小了 16000 倍） | fixed |
 | COMP-04 | Medium | 沒有量測的電路在三條路線上行為不同（Bell 態回傳 100% `00`） | fixed |
 | COMP-05 | Medium | 沒寫入的古典位元在計數 key 中變成 `-1` | fixed |
 | COMP-06 | Medium | 硬性限制（資源、最低成功率）在直接與後選擇路線被忽略 | fixed |
@@ -90,7 +93,7 @@
 | PLUG-05 | Medium | 離子 L2 光頻移說有補償，其實沒有（每個 MS 閘 3.6 %） | fixed |
 | PLUG-06 | Medium | Stark 係數為負時 `source_tuning` 當掉 | fixed |
 | PLUG-07 | Medium | CZ 相位錯 1.5 rad 的外掛仍通過一致性測試 | fixed |
-| PLUG-08 | Medium | `energy_relaxation` 群組把 T1 衰減變成額外去相位，貢獻可為負 | needs decision: spec §5.5 寫明此群組「sets the transmon T1 to infinity」，現在的實作照做並固定 T2（1/T_φ = 1/T2 − 1/(2·T1)），所以理想化後純去相位變快。要決定的是固定 T2 還是固定 T_φ。literature_2026 的 `energy_relaxation` 貢獻：Bell P00+P11 為 +3.331e-3（固定 T2）或 +3.765e-3（固定 T_φ）；H·CZ⁶·H 的 P(00) 為 −4.773e-5（固定 T2）或 +2.074e-3（固定 T_φ）。未改程式 · spec §5.5 says "sets the transmon T1 to infinity"; the code does so at fixed T2. Decide whether T2 or T_φ is held (numbers above). No code change |
+| PLUG-08 | Medium | `energy_relaxation` 群組把 T1 衰減變成額外去相位，貢獻可為負 | kept as is（使用者決定，2026-12-25）: 理想化 T1 時維持固定 T2，與 spec §5.5 相同，不改程式。因為 1/T_φ = 1/T2 − 1/(2·T1)，拿掉 T1 衰減後純去相位變快，所以此群組的貢獻可能是小的負值，不代表 T1 衰減有幫助。literature_2026：Bell P00+P11 為 +3.331e-3（固定 T_φ 則為 +3.765e-3）；H·CZ⁶·H 的 P(00) 為 −4.773e-5（固定 T_φ 則為 +2.074e-3） · decided by the user: T1 is idealized at fixed T2, as spec §5.5 has it, and the code is unchanged. Pure dephasing then gets faster, so this group can show a small negative contribution; it does not mean that T1 decay helps |
 | INT-07 | Medium | 驅動程式把 numpy 數值送成 `np.float64(0.0005)` | fixed |
 | INT-08 | Medium | `typ` 是文字時被丟掉改用 min/max，還附錯誤說明 | fixed |
 | INT-09 | Medium | `data check` 放行其實載不進來或數值不可能的資料包 | fixed |
@@ -104,14 +107,15 @@
 | INT-17 | Medium | `parts --where` 用一般文字或未知規格時，默默找不到 | fixed |
 | INT-18 | Medium | `import_json` 遇到 BOM 或壞 JSON 噴原始錯誤 | fixed |
 | INT-19 | Medium | 「採用繪製值」不會採用 MZI 耦合器尺寸 | fixed |
-| UI-06 | Medium | 任何網頁都能改變儀表板狀態（CSRF、DNS rebinding） | open |
-| UI-07 | Medium | run bundle 裡的文字會被當成腳本執行 | open |
-| UI-08 | Medium | `qcsope run` 的 bundle 缺儀表板需要的檔案，Run 頁因此說錯話 | open |
-| UI-09 | Medium | 校正頁拿有效參數去比不同定義的「真值」，正確的校正顯示 z = 1500 | open |
-| UI-10 | Medium | 在 Device 頁切換資料包後頁面壞掉 | open |
-| UI-11 | Medium | 前一個 run 的 what-if 結果出現在新選的 run 底下 | open |
-| UI-12 | Medium | 對理想（L0）元件提供沒有作用的 what-if 滑桿 | open |
-| UI-13 | Medium | 程式庫寫出的 T2 bundle 沒有 QEC 頁，並顯示「shots undefined」 | open |
+| UI-06 | Medium | 任何網頁都能改變儀表板狀態（CSRF、DNS rebinding） | fixed |
+| UI-07 | Medium | run bundle 裡的文字會被當成腳本執行 | fixed |
+| UI-08 | Medium | `qcsope run` 的 bundle 缺儀表板需要的檔案，Run 頁因此說錯話 | fixed |
+| UI-09 | Medium | 校正頁拿有效參數去比不同定義的「真值」，正確的校正顯示 z = 1500 | fixed |
+| UI-10 | Medium | 在 Device 頁切換資料包後頁面壞掉 | fixed |
+| UI-11 | Medium | 前一個 run 的 what-if 結果出現在新選的 run 底下 | fixed |
+| UI-12 | Medium | 對理想（L0）元件提供沒有作用的 what-if 滑桿 | fixed |
+| UI-13 | Medium | 程式庫寫出的 T2 bundle 沒有 QEC 頁，並顯示「shots undefined」 | fixed |
+| UI-23 | Medium | 低亮度預告光源的精確機率略過了決定結果的多光子組態，`compare_sources` 的多光子差異變成 0（查證時證實）· exact probabilities of dim heralded sources skip the configurations that decide the result, so the multi-photon effect of `compare_sources` becomes 0 (confirmed while checking) | fixed |
 | COMP-10 | Low | M 搜尋超過 64 會跳號，結果不是最小 M | fixed |
 | COMP-12 | Low | `detection_window_s` 在後選擇與 FBQC 路線被忽略 | fixed |
 | COMP-13 | Low | `max_resources["delay_lines"]` 從未生效 | fixed |
@@ -180,16 +184,19 @@
 | INT-36 | Low | `parts --where` 的條件用別的單位寫時，因捨入而找不到數值相同的零件（查證「未確認」的容差時發現）· a `parts --where` limit equal to the part's value misses it when written in another unit, by rounding (found while checking the tolerance under “Unconfirmed”) | fixed |
 | INT-37 | Low | 手動改過的 overlay 照樣載入，與紀錄的參數不符也不說（由「未確認」證實）· a history overlay edited by hand is loaded although it disagrees with the recorded parameters (confirmed from “Unconfirmed”) | fixed |
 | INT-38 | Low | 寫入中斷的最後一行讓整份校正紀錄無法讀取（由「未確認」證實）· one interrupted append makes the whole calibration history unreadable (confirmed from “Unconfirmed”) | fixed |
-| INT-39 | Low | 儀器讀回值與要求值不同時（例如要求 10 mW、讀回 2 mW）只記錄、不提醒（由「未確認」證實）· a read-back that differs from the requested value (10 mW asked, 2 mW reported) is recorded but not reported (confirmed from “Unconfirmed”) | needs decision: 允差隨儀器而異，需決定寫在哪個檔（lab.yaml 或 safety.yaml）、預設值，以及超出時是警告或錯誤 · the tolerance depends on the instrument; decide where it is stated (lab.yaml or safety.yaml), its default, and whether exceeding it warns or fails |
-| UI-14 | Low | 不合法請求或壞檔讓 API 回 HTTP 500 | open |
-| UI-15 | Low | 沒有外形的裝置，Machine 頁按鈕無效且不說明原因 | open |
-| UI-16 | Low | README 硬體段落照順序執行會失敗 | open |
-| UI-17 | Low | `budget --metric` 接受不可能出現的字串並存下全零結果 | open |
-| UI-18 | Low | `loop run --max-loops 0` 噴 IndexError | open |
-| UI-19 | Low | 電路檔無法 import 同資料夾的模組 | open |
-| UI-20 | Low | 從 stdin 讀腳本且自動多工時可能永不結束 | open |
-| UI-21 | Low | Windows 上把範例輸出重導到檔案會當掉 | open |
-| UI-22 | Low | p_L 對 p 圖默默丟掉零失敗的點 | open |
+| INT-39 | Low | 儀器讀回值與要求值不同時（例如要求 10 mW、讀回 2 mW）只記錄、不提醒（由「未確認」證實）· a read-back that differs from the requested value (10 mW asked, 2 mW reported) is recorded but not reported (confirmed from “Unconfirmed”) | fixed |
+| UI-14 | Low | 不合法請求或壞檔讓 API 回 HTTP 500 | fixed |
+| UI-15 | Low | 沒有外形的裝置，Machine 頁按鈕無效且不說明原因 | fixed |
+| UI-16 | Low | README 硬體段落照順序執行會失敗 | fixed |
+| UI-17 | Low | `budget --metric` 接受不可能出現的字串並存下全零結果 | fixed |
+| UI-18 | Low | `loop run --max-loops 0` 噴 IndexError | fixed |
+| UI-19 | Low | 電路檔無法 import 同資料夾的模組 | fixed |
+| UI-20 | Low | 從 stdin 讀腳本且自動多工時可能永不結束 | fixed |
+| UI-21 | Low | Windows 上把範例輸出重導到檔案會當掉 | fixed |
+| UI-22 | Low | p_L 對 p 圖默默丟掉零失敗的點 | fixed |
+| UI-24 | Low | 不存在的 `fusion_kind` 噴原始 KeyError（查證時證實）· an unknown `fusion_kind` raises a bare KeyError (confirmed while checking) | fixed |
+| UI-25 | Low | 接受 ≤ 0 的 `synthesis_epsilon`，任意角度變成沒有錯誤也沒有成本（查證時證實）· a `synthesis_epsilon` ≤ 0 is accepted and makes arbitrary angles exact and free (confirmed while checking) | fixed |
+| UI-26 | Low | 儀表板的 job 從不刪除（由「未確認」證實）· dashboard jobs are never removed (confirmed from “Unconfirmed”) | fixed |
 
 ## 編譯器 Compiler
 
@@ -2395,6 +2402,40 @@ Paths below are relative to the repo. `P=devices/photonic`. Helper scripts and l
 - Actual: the legend lists d = 5 but nothing is drawn (p_L = 0 on a log axis), so the page never shows the d = 3 / d = 5 comparison it is for; a CLI `qec` run has no curve at all and shows empty axes without a message.
 - Fix: draw zero-failure points as upper limits (the interval is in the data) and show a note when `curve` is empty.
 
+### UI-23  低亮度預告光源的精確機率略過了決定結果的多光子組態
+
+**[EN]** Exact probabilities of dim heralded sources skip the source configurations that decide the result
+- Severity: Medium
+- Location: qcsope/backends/executor.py `batch_physics` (the engine's fixed `w_min` = 1e-7), qcsope/backends/virtual.py `exact`, qcsope/analysis/comparison.py `compare_sources`
+- Reproduce: `compare_sources({"bell": bell}, qd, spdc, pump_powers_w=[5e-5, 2e-4, 1e-3, 2e-3, 5e-3, 2e-2])` on p1_postselected_cz and p1_postselected_cz_spdc, preset `literature_2026`
+- Actual: the multi-photon effect is −0.0085 at 5 mW but −3e-9 at 2 and 1 mW. At 0.2 mW the single-pair configurations are skipped as well: acceptance 4.5e-22 and P(success | accepted) = 0.5000. Configurations below 1e-7 per trigger are skipped, but the results are conditioned on accepted shots, which are only about μ² of the triggers.
+- Expected: effect ∝ μ and acceptance ∝ μ². After the fix: −0.00345 at 2 mW, −0.00174 at 1 mW, −0.00035 at 0.2 mW, acceptance 3.2e-9 at 0.2 mW. Results at 5 mW and above do not change.
+- Fix: `VirtualBackend.exact` lowers `w_min` until the skipped weight is at most 1e-3 of the acceptance; `w_min` is a field of `ExecutionSettings` (the default of spec §8.1 stays).
+
+### UI-24  不存在的 `fusion_kind` 噴原始 KeyError
+
+**[EN]** An unknown `fusion_kind` raises a bare KeyError
+- Severity: Low
+- Location: qcsope/compiler/modules.py `fusion`, `fusion_at`, `fusion_family`; analytic_cost.py
+- Reproduce: `device_qec_model(rd, fusion_kind="bogus")` or `QECOptions(fusion_kind="bogus")` at T3
+- Actual: `KeyError: 'bogus'`. Fix: a ValueError that lists the fusion modules of the device.
+
+### UI-25  接受 ≤ 0 的 `synthesis_epsilon`
+
+**[EN]** A `synthesis_epsilon` ≤ 0 is accepted
+- Severity: Low
+- Location: qcsope/logical/model.py `build_logical_error_model`; lowering.py `op_cost` treats ε ≤ 0 as the ideal model
+- Reproduce: `build_logical_error_model(rd, 2, shots=5, synthesis_epsilon=-1e-3)`, then a circuit with `rz(0.3)`
+- Actual: the rotation has no T gates, no error and takes no time. Compiling to Clifford+T already refuses such values.
+- Fix: require 0 < ε < 1; `LogicalErrorModel.ideal` keeps its exact rotations.
+
+### UI-26  儀表板的 job 從不刪除
+
+**[EN]** Dashboard jobs are never removed
+- Severity: Low
+- Location: qcsope/dashboard/jobs.py `JobManager`
+- Actual: every slider move and preset run stays in memory, with its result, until the server stops. Fix: keep the last 200 finished jobs.
+
 ## 未確認 · Unconfirmed（先查證再修 check before fixing）
 
 ### 編譯器 Compiler
@@ -2461,5 +2502,7 @@ From reading, or observed but arguably by design:
 ### 指令列、儀表板、文件 CLI, dashboard, docs
 
 - E7 (cryo ε) with the `public` pack: M is 0.93994 at 0.5, 20 and 300 K because the pack's source filters the phonon sideband and has a temperature coefficient of 0; the preset still expects "decreasing". May be intended for the data; I did not check the 300 K physics.
+  Checked: the pack does this on purpose (`Prometheus.part.yaml`: the catalogue's HOM figure already contains phonons and dephasing, so `phonon.model: none` and coefficient 0). The catalogue states no temperature response, so with `public` the ε knob has no effect on the source and E7 shows its trend as ✗. Not changed: a response could only come from other data or from an assumption.
 - A fresh `data init` template has `origin: real`, so it is shown as "真實資料 real" with 0/30 real items (CLI and dashboard badge). Possibly intended.
-- `jobs` in JobManager are never removed, so a long-lived server grows; not measured.
+  Checked: intended. `origin: real` (spec §12.6) says what the pack is for; the count of real items stands next to it in the badge (`0/30`), `data use` and `data check`, and every part taken from the stand-in pack is labelled in the results.
+- `jobs` in JobManager are never removed: confirmed and fixed, now UI-26.

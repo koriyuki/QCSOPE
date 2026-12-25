@@ -278,7 +278,7 @@ class AnalyticCostModel:
         """(成功機率, erasure 機率, 成功時解碼正確率)，與 ``fusion_quality`` 同義 / as ``fusion_quality``."""
         key = ("fusion", kind)
         if key not in self._cache:
-            prim = self._primitive(self.inv.fusion[kind][0], f"fusion '{kind}'")
+            prim = self._primitive(self.inv.fusion_primitive(kind), f"fusion '{kind}'")
             comps = list(prim.components)
             if prim.ancilla_state is not None:
                 comps += list(P1_PRIMITIVES[prim.ancilla_state].components)

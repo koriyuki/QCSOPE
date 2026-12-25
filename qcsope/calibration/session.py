@@ -13,7 +13,7 @@ windows and topology — never the hidden true device.
 from __future__ import annotations
 
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from functools import partial
 
 import numpy as np
@@ -38,7 +38,8 @@ class Counts:
         detectors: 探測器順序 / detector order.
         shots: shot 數 / number of shots.
         patterns: 點擊樣式（每個探測器是否點擊）→ shot 數 / click pattern → shots.
-        controls: 量測時的控制量 / controls during the measurement.
+        controls: 量測時的控制量；儀器沒有照要求設定時是讀回的值 / controls during the measurement: the values
+            read back where an instrument did not do as requested.
     """
 
     detectors: tuple[str, ...]
@@ -95,10 +96,34 @@ class LabSession:
         points: Sequence[Mapping[str, float]],
         shots: int,
     ) -> list[Counts]:
-        """依序量測 ``points``。流程必須使用回傳的 ``controls`` 與 ``shots``：離線資料的取樣點可能與要求的
-        不同。Measure ``points`` in order. Routines must use the returned ``controls`` and ``shots``:
-        recorded data may hold other points than the requested ones."""
-        return [self.measure(sources, detectors, p, shots) for p in points]
+        """依序量測 ``points``。流程必須使用回傳的 ``controls`` 與 ``shots``：儀器實際設定的值與離線資料的
+        取樣點可能與要求的不同。Measure ``points`` in order. Routines must use the returned ``controls`` and
+        ``shots``: what an instrument really set, and the points of recorded data, may differ from the
+        request.
+
+        允差之內視為照要求設定，保留要求的值：之後的執行也以要求的值下指令，所以電源的小幅刻度誤差在校正與執行
+        之間抵消（spec §12.5 測試 C：同一份 PIR 在虛擬與真實後端一致）。只要有一點超出允差，要求的值就不能描述
+        元件的響應，這個控制量在整個掃描都改用儀器回報的值（spec §6.3 規則 4、§12.6.4 規則 4）；一個掃描不混用
+        兩種刻度。
+        Within the tolerance the request counts as carried out and is kept: later runs give their commands as
+        requested values too, so a small scale error of a supply cancels between calibration and run (spec
+        §12.5 Test C: the same PIR agrees on the virtual and the real back end). Once a single point exceeds
+        it, requested values no longer describe the response of the component, and that control takes the
+        values the instrument reports (spec §6.3 rule 4, §12.6.4 rule 4) throughout the scan: one scan never
+        mixes the two scales.
+        """
+        mark = self.drivers.mark()
+        rows, back = [], []
+        for p in points:
+            rows.append(self.measure(sources, detectors, p, shots))
+            back.append({k: self.drivers.reported(k, v) for k, v in p.items()})
+        off = self.drivers.deviating(mark)
+        if not off:
+            return rows
+        return [
+            replace(c, controls={k: b[k] if k in off else v for k, v in c.controls.items()})
+            for c, b in zip(rows, back, strict=True)
+        ]
 
     def derive(self, model: RealizedDevice | None = None, window_s: float | None = None) -> LabSession:
         """同一實驗室、不同模型或視窗的工作階段 / the same lab with another model or window."""
@@ -179,12 +204,15 @@ class LabSession:
         shots: int,
     ) -> Counts:
         """設定控制量、觸發並計算點擊樣式 / set controls, trigger and tally click patterns."""
+        mark = self.drivers.mark()
         rt0 = self.model.device.runtime_state()
         for path, v in controls.items():
             if path not in self._touched:
                 self._touched[path] = float(rt0.get(path)) if rt0.has(path) else 0.0
             apply_control(self.drivers, path, float(v))
-        pir = self.pir(sources, detectors, controls)
+        off = self.drivers.deviating(mark)
+        actual = {k: self.drivers.reported(k, v) if k in off else v for k, v in controls.items()}
+        pir = self.pir(sources, detectors, actual)
         self.drivers.timing.configure_sequence(pir)
         with recording(self.drivers):
             self.drivers.timing.trigger(int(shots))
@@ -201,7 +229,7 @@ class LabSession:
             t_in_shot = stream.t_click_s[sel] - stream.shot[sel] * stream.slot_s
             hit = (t_in_shot >= start) & (t_in_shot <= start + width)
             clicked[stream.shot[sel][hit], j] = True
-        return Counts(tuple(detectors), int(shots), _tally(clicked), dict(controls))
+        return Counts(tuple(detectors), int(shots), _tally(clicked), actual)
 
     def restore(self) -> None:
         """把量測動過的控制量還原為模型的初始 runtime 值（避免殘留的加熱功率經熱串擾影響之後的量測）。
