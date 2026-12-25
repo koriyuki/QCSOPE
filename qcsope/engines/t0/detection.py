@@ -15,7 +15,13 @@ from collections.abc import Sequence
 import numpy as np
 from numpy.typing import NDArray
 
-from qcsope.engines.t0.fock import FockEngine, LinearOpticalNetwork, MixedInput
+from qcsope.engines.t0.fock import (
+    FockEngine,
+    LinearOpticalNetwork,
+    MixedInput,
+    check_mixture,
+    finish_mixture,
+)
 from qcsope.physics.base import DetectorPOVM
 
 __all__ = ["DetectorOccupations", "capture_probability", "click_pattern_distribution", "detector_occupations"]
@@ -94,6 +100,7 @@ def _mixed_output(
     configurations is solved once. 權重可以為負（見 :class:`MixedInput`）：抵銷後的捨入誤差設為 0 / weights may
     be negative (see :class:`MixedInput`): rounding left by the cancellation is set to 0.
     """
+    check_mixture(inputs)
     solved: dict[tuple[bytes, ...], dict[tuple[int, ...], float]] = {}
     total: dict[tuple[int, ...], float] = {}
     truncated = 0.0
@@ -115,7 +122,7 @@ def _mixed_output(
             dist = _convolve(dist, solved[key]) if dist else solved[key]
         for occ, p in dist.items():
             total[occ] = total.get(occ, 0.0) + inp.weight * p
-    return {occ: max(p, 0.0) for occ, p in total.items()}, truncated
+    return finish_mixture(total), truncated
 
 
 def _independent_groups(inp: MixedInput) -> list[list[int]]:

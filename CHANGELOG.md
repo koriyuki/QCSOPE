@@ -5,6 +5,26 @@
 
 ## [Unreleased]
 
+### 第二輪審查修正（一）：編譯器、引擎、硬體描述、物理 · Round-2 audit fixes (1): compiler, engines, hardware description, physics
+
+[bug-2.md](bug-2.md) 列出全部項目與重現方式 / lists every item with its reproduction.
+
+- **加熱器的 `range` 必須有功率單位**（漏寫或寫成 V 是 QHDL-E010），以前會下達 47.5 W 並成為安全上限 · **a heater `range` needs a power unit** (missing or `V` is QHDL-E010); it used to command 47.5 W and become the safety limit (R2-A-01)
+- 製程偏差以模板的標稱值為準 · fabrication deviations take their nominal from the template (R2-A-02)
+- **M 在每個精度層級都是兩個一般光子的重疊，再激發的額外光子可區分**：L1 裝置的 HOM 可見度降低約 g2（5 ps 脈衝 0.979 → 0.959）。Tomm 2021 的 M 因此不再是 L2 的無擬合預測（0.989 對 0.975），改以殘餘純去相位擬合；g2 仍是無擬合預測 · **M is the overlap of two regular photons at every fidelity level, and the re-excitation photon is distinguishable**: HOM visibility of L1 devices drops by about g2 (0.979 → 0.959 at 5 ps). Tomm 2021's M is therefore no longer a no-fit prediction of L2 (0.989 against 0.975) but fitted with a residual pure dephasing; g2 still is one (R2-B-01)
+- SPDC 的 signal 與 idler 頻率偏移反號，單獨一對光子用 JSA 的交換重疊；簡併 type-0/I 加入二階色散；波長超出 Sellmeier 範圍為 QHDL-W004（B1 的 405 nm 泵浦會出現此警告）· SPDC signal and idler shift in opposite directions and a lone pair uses the JSA exchange overlap; degenerate type-0/I has second-order dispersion; wavelengths outside the Sellmeier fit give QHDL-W004 (B1's 405 nm pump now does) (R2-B-02, 04, 05)
+- **沒有模型的激發方式是 PHYS-E002**，不再默默當成共振激發 · **excitation schemes without a model are PHYS-E002** instead of silently resonant (R2-B-03)
+- **QHDL 檢查更嚴格，以前默默忽略的輸入現在是錯誤**：對不到晶片的校正（E014）、校正的未知欄位（E012）、`fbqc`/`gate_model` 的懸空參照（E009）、`medium` 的拼錯字、yes/no/on/off 布林值、非物理的有效期與 `f_rep`、缺少搭配參數的色散或閃爍欄位（E011）· **stricter QHDL checks; input that used to be ignored is now an error**: calibrations that match no chip (E014), unknown calibration fields (E012), dangling `fbqc`/`gate_model` references (E009), misspelt `medium`, yes/no/on/off booleans, unphysical validity and `f_rep`, dispersion or blinking fields without their companion (E011) (R2-A-03, 05, 06, 08, 13, 15, R2-B-07, 09)
+- **p1_small 與 b1_polarization 的時間標記器與 FPGA 數值改為 §5.2 的預設，設計雜湊因此改變**：自己的 overlay 要更新 `design_hash` · **p1_small and b1_polarization use the §5.2 values for the time tagger and FPGA, so their design hashes change**: update `design_hash` in your own overlays (R2-A-11)
+- 新增表列振動頻譜 `vibration.psd_table`、校正條件的保存、`mdeg`/`mdB`、全部 stdgates 閘與單位元 `if`、NumPy 數值的 override · new: tabulated vibration spectra `vibration.psd_table`, kept calibration conditions, `mdeg`/`mdB`, every stdgates gate and one-bit `if` in OpenQASM, NumPy numbers in overrides (R2-A-04, 07, 09, 10, 14, 16, 17)
+- 每種元件都有實驗文獻；free-space 溫度、`dn_dT: 0` 生效；不使用的參數有說明 · every component type cites an experiment; the free-space temperature and `dn_dT: 0` take effect; unused parameters say so (R2-A-19, R2-B-06, 08, 10)
+- **旋轉用最短的 J 分解**（spec §10.3）：理想裝置上 `rx` 的成功率 0.157 → 0.566（M = 64），節點與前饋更少 · **rotations use the shortest J form** (spec §10.3): `rx` succeeds with 0.566 instead of 0.157 on an ideal device (M = 64), with fewer nodes and less feed-forward (R2-D-03)
+- **自動 M 以排程後的成功率求解，排程計入重試時間與等待損耗**，不再誤報 COMP-E030/E040/E060；預估成功率可能比以前低，但更誠實。硬性限制在排程後重新檢查 · **automatic M is solved on the scheduled success, and the schedule counts retry time and waiting loss**: no more false COMP-E030/E040/E060; predicted success can be lower than before but is honest. Hard limits are checked again after scheduling (R2-D-01, 02, 04, 05, 06)
+- SPDC 裝置直接路線的預估成功率含預告機率；`duration_s`、`entangling_route="auto"`、`fusion_boosting=0`、熱光模組的角度修正 · predicted success of SPDC devices includes the herald; fixes for `duration_s`, `entangling_route="auto"`, `fusion_boosting=0` and the angles of thermo-optic modules (R2-D-07 – 10, 12)
+- **時槽內偏移必須在 [0, 時槽)**：以前存下、偏移為負的 PIR 檔是 PIR-E003，請重新編譯 · **in-slot offsets must lie in [0, slot)**: saved PIR files with negative offsets are PIR-E003, compile again (R2-D-11)
+- T1 條件化組裝的權重精確；erasure 記錄正確；T3 支援 16 個邏輯 qubit，分批執行 · exact weights for conditioned assembly in T1, correct erasure records, T3 runs 16 logical qubits in batches (R2-C-01, 02, 06, 10)
+- C++ 與 NumPy kernel 都檢查形狀與索引（以前 C++ 會越界寫入或當掉）；損壞的快取檔會重算；不可能的 Gram 矩陣、權重與機率是錯誤；萃取函式的參數順序依 §9.3，`extract_preparation` 的 `control` 只能用關鍵字 · C++ and NumPy kernels check shapes and indices (C++ used to write out of bounds or crash); damaged cache files are recomputed; impossible Gram matrices, weights and probabilities are errors; extraction functions take the §9.3 parameter order, with `control` of `extract_preparation` keyword-only (R2-C-03, 04, 05, 07, 08, 09, 11, 12, R2-A-18)
+
 ### 命令列、儀表板與文件修正 · Command-line, dashboard and documentation fixes
 
 - **以 wheel 安裝（不是 editable）也能使用**：`devices/` 與 `data/literature/` 隨套件附上（wheel 中為 `qcsope/_data/`，以 `qcsope.resources.data_dir("devices")` 取得位置），CI 在 Windows 與 Linux 上實際建置、安裝並在 repo 之外執行 · **a wheel install (not editable) works**: `devices/` and `data/literature/` come with the package (`qcsope/_data/` in the wheel; `qcsope.resources.data_dir("devices")` gives the folder), and CI builds, installs and runs it outside the repository on Windows and Linux (UI-01)

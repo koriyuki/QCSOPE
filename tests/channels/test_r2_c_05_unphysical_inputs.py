@@ -112,10 +112,13 @@ def test_r2_c_05_detection_windows_must_be_times(window: float, device: Realized
         DetectorPOVM(0.9, 100.0, 0.0, "d", "L1", ()).dark_probability(window)
 
 
-@pytest.mark.parametrize("weight", [-0.1, 1.5, float("nan")])
+@pytest.mark.parametrize("weight", [-1.1, 2.1, float("nan")])
 def test_r2_c_05_mixture_weights_are_probabilities(weight: float) -> None:
+    """[-1, 2] 是交換重疊 E 與 1 − E 的範圍（B-02）/ [-1, 2] is the range of E and 1 - E (B-02)."""
     with pytest.raises(ValueError, match="weight"):
         MixedInput(weight, PHOTONS)
+    with pytest.raises(ValueError, match="negative probability"):
+        FockEngine().mixed_output_distribution(_beamsplitter(), [MixedInput(-0.1, PHOTONS)])
     with pytest.raises(ValueError, match="sum"):
         FockEngine().output_distribution(
             _beamsplitter(), [MixedInput(0.7, PHOTONS), MixedInput(0.7, PHOTONS)]

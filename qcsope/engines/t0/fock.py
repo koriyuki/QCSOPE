@@ -163,9 +163,11 @@ class MixedInput:
     t_emit_s: tuple[float, ...] = ()
 
     def __post_init__(self) -> None:
-        if not -1e-12 <= self.weight <= 1.0 + 1e-9:
+        # E ∈ [−1, 1] 與 1 − E；負權重組合是否合法由 finish_mixture 檢查 / E in [-1, 1] and 1 - E;
+        # finish_mixture checks that a combination with negative weights is a distribution
+        if not -1.0 - 1e-9 <= self.weight <= 2.0 + 1e-9:
             raise ValueError(
-                f"組態權重必須在 [0, 1]：{self.weight!r} / a configuration's weight must be in [0, 1]"
+                f"組態權重必須在 [-1, 2]：{self.weight!r} / a configuration's weight must be in [-1, 2]"
             )
         if self.internal is not None:
             if self.gram is not None:
@@ -225,12 +227,23 @@ class DensityMatrixFock:
         return out
 
 
-def _check_mixture(inputs: Sequence[MixedInput]) -> None:
+def check_mixture(inputs: Sequence[MixedInput]) -> None:
     """組態權重是機率：總和不得超過 1（不足的部分是截斷權重）/ configuration weights are probabilities: they
     sum to at most 1 (the rest is truncated weight)."""
     total = math.fsum(inp.weight for inp in inputs)
     if total > 1.0 + 1e-6:
         raise ValueError(f"組態權重總和 {total:.6g} > 1 / the configuration weights sum to {total:.6g} > 1")
+
+
+def finish_mixture(total: dict[tuple[int, ...], float]) -> dict[tuple[int, ...], float]:
+    """加權和的捨入誤差設為 0；真正的負機率代表輸入不是任何物理狀態 / rounding left by a cancellation is set
+    to 0; a truly negative probability means that the inputs describe no physical state."""
+    low = min(total.values(), default=0.0)
+    if low < -1e-9:
+        raise ValueError(
+            f"組態權重給出負機率 {low:.3g} / the configuration weights give a negative probability {low:.3g}"
+        )
+    return {occ: max(p, 0.0) for occ, p in total.items()}
 
 
 #: Gram 矩陣檢查的數值容差（重疊積分的數值誤差）/ tolerance of the Gram-matrix checks (quadrature errors)
@@ -516,7 +529,7 @@ class FockEngine:
         self, net: LinearOpticalNetwork, inputs: Sequence[MixedInput]
     ) -> tuple[dict[tuple[int, ...], float], float]:
         """加權組態的輸出分布與截斷權重 / output distribution over weighted configurations, truncated weight."""
-        _check_mixture(inputs)
+        check_mixture(inputs)
         total: dict[tuple[int, ...], float] = {}
         truncated = 0.0
         for inp in inputs:
@@ -525,7 +538,7 @@ class FockEngine:
                 continue
             for occ, p in self._configuration_output(net, inp.photons, inp.gram, inp.internal).items():
                 total[occ] = total.get(occ, 0.0) + inp.weight * p
-        return {occ: max(p, 0.0) for occ, p in total.items()}, truncated
+        return finish_mixture(total), truncated
 
     def conditional_state(
         self,
@@ -574,7 +587,7 @@ class FockEngine:
             raise ValueError("herald and output modes must be distinct / 預示與輸出模式須互不重疊")
         if any(not 0 <= x < m_out for x in herald + outs):
             raise ValueError("mode index out of range / 模式索引超出範圍")
-        _check_mixture(inputs)
+        check_mixture(inputs)
         if any(inp.weight < 0.0 for inp in inputs):
             raise ValueError("a conditional state needs non-negative weights / 條件態的權重不可為負")
         kept = [inp for inp in inputs if inp.weight >= self.w_min]
