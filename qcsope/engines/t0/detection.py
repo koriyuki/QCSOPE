@@ -91,13 +91,14 @@ def _mixed_output(
     Groups of photons whose internal states share no support are independent: their occupations add and
     their distributions are convolved. ``max_photons`` still holds for the whole configuration;
     ``max_modes`` limits the size of each problem actually solved. A group that recurs in many
-    configurations is solved once.
+    configurations is solved once. 權重可以為負（見 :class:`MixedInput`）：抵銷後的捨入誤差設為 0 / weights may
+    be negative (see :class:`MixedInput`): rounding left by the cancellation is set to 0.
     """
     solved: dict[tuple[bytes, ...], dict[tuple[int, ...], float]] = {}
     total: dict[tuple[int, ...], float] = {}
     truncated = 0.0
     for inp in inputs:
-        if inp.weight < engine.w_min:
+        if abs(inp.weight) < engine.w_min:
             truncated += inp.weight
             continue
         groups = _independent_groups(inp)
@@ -114,7 +115,7 @@ def _mixed_output(
             dist = _convolve(dist, solved[key]) if dist else solved[key]
         for occ, p in dist.items():
             total[occ] = total.get(occ, 0.0) + inp.weight * p
-    return total, truncated
+    return {occ: max(p, 0.0) for occ, p in total.items()}, truncated
 
 
 def _independent_groups(inp: MixedInput) -> list[list[int]]:

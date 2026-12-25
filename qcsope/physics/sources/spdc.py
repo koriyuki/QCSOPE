@@ -15,6 +15,8 @@ L2：聯合頻譜振幅（JSA）與 Schmidt 分解 / joint spectral amplitude an
     P = Σ λ_k²,  K = 1/P
     每個 Schmidt 模式：sinh² r_k = μ_k，r_k = B √λ_k，Σ μ_k = μ；p_k(n) = (1 − x_k) x_k^n，x_k = tanh² r_k
     總對數分布 = 各模式分布的摺積 / total pair distribution = convolution over modes
+    E = ∬ f*(Ω₁, Ω₂) f(Ω₂, Ω₁)           （信號與閒置的交換重疊 / signal–idler exchange overlap）
+    P(1,1) = (1 − E)/2                   （同一對在 50:50 分束器後 / one pair behind a 50:50 splitter）
 
 k' = n_g / c 由材料 Sellmeier 資料計算（KTP：type-II 泵浦/信號沿 y、閒置沿 z；type-0 全沿 z）。
 k' = n_g / c from the material Sellmeier data. Heralded g2 conditions the signal photon number on a
@@ -88,6 +90,8 @@ class JointSpectrum:
         jsa: f(Ω_s, Ω_i)，Σ|f|² ΔΩ_s ΔΩ_i = 1 / normalized JSA.
         schmidt: λ_k（遞減，總和 1）/ Schmidt coefficients (descending, sum 1).
         phase_matching_efficiency: Σ|f(Δk₀)|² / Σ|f(0)|²。
+        exchange_overlap: E = ∬ f*(Ω₁, Ω₂) f(Ω₂, Ω₁) ∈ [−1, 1]，e^{iΔkL/2}（晶體內信號與閒置的走離）視為已
+            補償 / with the walk-off phase e^{iΔkL/2} taken as compensated.
     """
 
     omega_s: NDArray[np.float64]
@@ -97,6 +101,7 @@ class JointSpectrum:
     #: 中心相位失配 Δk₀ 造成的對產生效率（相對於 Δk₀ = 0）/ pair-generation efficiency from the central
     #: phase mismatch Δk₀, relative to Δk₀ = 0
     phase_matching_efficiency: float = 1.0
+    exchange_overlap: float = 1.0
 
     @property
     def purity(self) -> float:
@@ -233,17 +238,25 @@ def joint_spectral_amplitude(
     if dk0 != 0.0 and (filter_sigma is not None or _degenerate(dk_signal, dk_idler)):
         # 其他情況 Δk₀ 只平移 JSA，效率不變 / otherwise Δk₀ only translates the JSA: no loss of rate
         eff = float(np.sum(np.abs(f) ** 2) / np.sum(np.abs(_grid_jsa(ws, wi, *args)) ** 2))
-    f = f / math.sqrt(float(np.sum(np.abs(f) ** 2)) * d * d)
+    norm = 1.0 / math.sqrt(float(np.sum(np.abs(f) ** 2)) * d * d)
+    f = f * norm
     # e^{iΔkL/2} 可分離，不影響奇異值：改對實矩陣求 F Fᵀ 的特徵值 / e^{iΔkL/2} separates and leaves the
     # singular values unchanged: take the eigenvalues of the real F Fᵀ instead
     phase = np.exp(-0.5j * crystal_length * dk_signal * ws)[:, None]
     phase = phase * np.exp(-0.5j * crystal_length * (dk0 + dk_idler * wi))[None, :]
     g = (f * phase).real if apodization != "gaussian" else f.real
+    # f(Ω_i, Ω_s) 在同一組點上直接由解析式求值（兩軸範圍不同）/ f(Ω_i, Ω_s) at the same points, evaluated
+    # from the formula because the two axes have different ranges
+    swapped = _grid_jsa(wi, ws, *args, dk0).T
+    if apodization != "gaussian":
+        swapped = swapped * np.exp(-0.5j * crystal_length * dk_signal * wi)[None, :]
+        swapped = swapped * np.exp(-0.5j * crystal_length * (dk0 + dk_idler * ws))[:, None]
+    exchange = float(np.sum(g * swapped.real)) * norm * d * d
     if g.shape[0] > g.shape[1]:
         g = g.T
     lam = np.clip(np.linalg.eigvalsh(g @ g.T)[::-1], 0.0, None)
     lam = lam / lam.sum()
-    return JointSpectrum(ws, wi, f, np.asarray(lam, dtype=float), eff)
+    return JointSpectrum(ws, wi, f, np.asarray(lam, dtype=float), eff, max(-1.0, min(exchange, 1.0)))
 
 
 def multimode_pair_distribution(
@@ -450,12 +463,15 @@ class SPDCSource(PhysicalComponent):
             assumptions_zh=(
                 "泵浦不耗盡",
                 "單一 Schmidt 模式熱統計",
-                "溫度失配：有濾波器時為窄頻 sinc²(Δk₀L/2)，否則為信號頻移",
+                "溫度失配：有濾波器時為窄頻 sinc²(Δk₀L/2)，否則信號與閒置反向頻移",
+                "信號與閒置為兩個獨立的高斯波包",
             ),
             assumptions_en=(
                 "undepleted pump",
                 "single-Schmidt-mode thermal statistics",
-                "temperature mismatch: narrowband sinc²(Δk₀L/2) when filtered, else a signal shift",
+                "temperature mismatch: narrowband sinc²(Δk₀L/2) when filtered, else opposite signal and "
+                "idler shifts",
+                "signal and idler are two separate Gaussian wavepackets",
             ),
             references=("Graffitti2018",),
         ),
@@ -543,7 +559,8 @@ class SPDCSource(PhysicalComponent):
         )
 
     def frequency_offset_hz(self, params: ParamMap, env: EnvironmentSample | None = None) -> float:
-        """未濾波時晶體溫度失配造成的信號光子頻移 / the signal photon's shift from a temperature mismatch.
+        """未濾波時晶體溫度失配造成的信號光子頻移（閒置為其負值）/ the signal photon's shift from a
+        temperature mismatch (the idler's is its negative).
 
         沿泵浦中心線 ω_s = −ω_i，一階相位匹配 Δk₀ + (k'_p−k'_s)ω_s + (k'_p−k'_i)ω_i = 0 給出
         ω_s = −Δk₀/(Δk'_s − Δk'_i)（閒置光子反向移動）。有濾波器時中心由濾波器固定（失配改為降低對產生率）；
@@ -635,6 +652,12 @@ class SPDCSource(PhysicalComponent):
                 internal={"purity": 1.0, **self._bandwidth(params)},
             )
         probs, trunc, purity = self.pair_distribution(params, env)
+        shift = self.frequency_offset_hz(params, env)
+        pair = (
+            {"pair_exchange_overlap": self.spectrum(params, env).exchange_overlap}
+            if self.fidelity == "L2"
+            else {}
+        )
         dist: dict[tuple[int, ...], float] = {(n, n): p for n, p in enumerate(probs)}
         return SourceEmission(
             ("signal", "idler"),
@@ -650,7 +673,9 @@ class SPDCSource(PhysicalComponent):
                 "purity": purity,
                 "schmidt_number": 1.0 / purity,
                 "center_frequency_hz": C0 / lam,
-                "frequency_offset_hz": self.frequency_offset_hz(params, env),
+                "frequency_offset_hz": shift,
+                "frequency_offset_hz.idler": -shift,  # ω_s + ω_i = ω_p
+                **pair,
                 **self._bandwidth(params),
             },
         )
