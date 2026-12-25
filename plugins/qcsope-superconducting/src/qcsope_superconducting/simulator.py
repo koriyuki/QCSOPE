@@ -43,8 +43,9 @@ def simulate(
     t_end = max((p.end for p in pulses), default=0.0)
     t_meas = min((float(m["t_s"]) for m in meas), default=t_end)
     open_system = any(q.gamma1 > 0 or q.gamma_phi > 0 for q in system.qubits)
-    rho = evolve(system, system.initial_state(), pulses, 0.0, max(t_end, t_meas), open_system)
-    diag = np.clip(np.real(np.diag(rho)), 0.0, None)
+    t_read = max(t_end, t_meas)
+    rho = evolve(system, system.initial_state(), pulses, 0.0, t_read, open_system)
+    diag = np.clip(system.level_populations(rho, t_read), 0.0, None)
     diag = diag / diag.sum()
     # 每個 qubit 的讀出：能階 ≥ 1 判為激發態（|2⟩ 讀成 1）/ level ≥ 1 reads as excited
     n_clbits = program.logical_ir.n_clbits
@@ -84,7 +85,7 @@ def simulate(
         if cid in driven:
             driven |= {system.qubits[i].id, system.qubits[j].id}
     offsets = [
-        uncalibrated_frequency_warning(q.id, "max_frequency", q.idle_hz, system.frame_hz(k), t_end)
+        uncalibrated_frequency_warning(q.id, "max_frequency", system.qubit_hz[k], system.frame_hz(k), t_end)
         for k, q in enumerate(system.qubits)
         if q.id in driven
     ]

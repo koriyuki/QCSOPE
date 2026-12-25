@@ -149,7 +149,10 @@ SPECS: tuple[ComponentSpec, ...] = (
         "Tunable coupler: flux sets the effective exchange coupling g(Φ_c)(a†b + ab†) between two "
         "transmons; off, g drops to its residual value.",
         ("Yan2018",),
-        ("Coupler mode adiabatically eliminated; g set linearly by the control amplitude.",),
+        (
+            "Coupler mode adiabatically eliminated; g set linearly by the control amplitude.",
+            "The ZZ phase of a residual coupling is compensated inside the CZ only, not while idle.",
+        ),
         "qcsope_superconducting.models:TunableCoupler",
     ),
     _spec(
@@ -202,9 +205,10 @@ REFERENCES: dict[str, str] = {
 
 
 #: noise budget 誤差群組（spec §5.5、§17）：群組 → (元件型別, 參數, 理想值) / noise-budget error groups
-#: 讀出（有限 SNR）與殘餘耦合（編譯器以已知模型補償）沒有可單獨理想化的參數，不列群組 /
-#: readout (finite SNR) and residual coupling (compensated by the compiler's known model) have no
-#: parameter that idealizes them alone, so they get no group
+#: 殘餘耦合沒有可單獨理想化的參數，不列群組：CZ 以已知的殘餘耦合校正，只在模擬中關掉它會使 CZ 失準；沒有補償的
+#: 部分見 COMP-W070 / the residual coupling has no parameter that idealizes it alone, so it gets no group:
+#: the CZ is calibrated with the known coupling, and turning it off in the simulation only would spoil the
+#: CZ; COMP-W070 reports the part that is not compensated
 NOISE_GROUPS: dict[str, tuple[tuple[str, str, float], ...]] = {
     "superconducting:energy_relaxation": (("transmon", "t1", INF),),
     "superconducting:pure_dephasing": (("transmon", "t2", INF),),
