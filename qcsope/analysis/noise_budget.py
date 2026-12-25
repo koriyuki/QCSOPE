@@ -29,7 +29,7 @@ from qcsope.hardware.registry.plugins import plugin_noise_groups
 from qcsope.physics import component_params
 from qcsope.physics.env_model import EnvironmentModel
 from qcsope.results import B1_LABEL_EN, B1_LABEL_ZH, Estimate, Result
-from qcsope.results.result import register_analysis
+from qcsope.results.result import register_analysis, weighted_bootstrap
 from qcsope.rng import make_generator
 
 __all__ = [
@@ -449,7 +449,7 @@ def _evaluate(
     man = {"shots": shots, "bootstrap": True}
     rng = make_generator(0)
     if res.weights is not None:
-        rows = _weighted_bootstrap(res, rng, 200)
+        rows = weighted_bootstrap(res, rng, 200)
         vals = np.array([metric(Result.from_probabilities(row, man)) for row in rows])
         se = float(vals.std(ddof=1))
         return Estimate(v, v - 1.96 * se, v + 1.96 * se, se, shots, "bootstrap")
@@ -465,45 +465,6 @@ def _evaluate(
     )
     se = float(vals.std(ddof=1))
     return Estimate(v, v - 1.96 * se, v + 1.96 * se, se, shots, "bootstrap")
-
-
-def _weighted_bootstrap(res: Result, rng: np.random.Generator, n_boot: int) -> list[dict[str, float]]:
-    """重要性抽樣結果的 bootstrap（``sampling="fusions"``）：重抽的是 shot，不是估計出的機率。
-    Bootstrap of an importance-sampled result: shots are resampled, not the estimated probabilities.
-
-    抽到的 shot 幾乎全被接受、各帶權重；接受率 ∝ Σw / shots，所以每次重抽：各位元串的 shot 數
-    m_k ~ Multinomial(n, n_k/n)，權重和 W_k* ≈ m_k·w̄_k + √m_k·s_k·z（s_k 為該鍵的權重標準差），
-    接受率 acc* = acc·ΣW*/ΣW。直接對 ``probabilities(include_rejected=True)``（接受率可小到 1e-5）做
-    multinomial 會讓幾乎每次重抽都只剩被拒絕的分類，標準誤嚴重失真。
-    The sampled shots are (almost) all accepted and weighted; the accepted fraction is ∝ Σw / shots,
-    so each replicate draws per-key shot counts m_k ~ Multinomial(n, n_k/n), weight sums
-    W_k* ≈ m_k·w̄_k + √m_k·s_k·z, and acc* = acc·ΣW*/ΣW. A multinomial over
-    ``probabilities(include_rejected=True)`` (acceptance down to 1e-5) leaves nearly every replicate
-    with rejected classes only and badly distorts the standard error.
-    """
-    weights = res.weights or {}
-    counts = res.counts
-    keys = sorted(weights)
-    n = res.n_shots
-    n_k = np.array([counts.get(k, 0) for k in keys], dtype=float)
-    w = np.array([weights[k][0] for k in keys])
-    w2 = np.array([weights[k][1] for k in keys])
-    safe = np.maximum(n_k, 1.0)
-    mean = w / safe
-    sd = np.sqrt(np.maximum(w2 / safe - mean * mean, 0.0))
-    p = np.append(n_k, max(n - n_k.sum(), 0.0))
-    total = w.sum()
-    acc = res.accepted_fraction
-    out = []
-    for m in rng.multinomial(n, p / p.sum(), size=n_boot):
-        mk = m[:-1].astype(float)
-        wk = np.maximum(mk * mean + np.sqrt(mk) * sd * rng.standard_normal(len(keys)), 0.0)
-        tot = wk.sum()
-        acc_b = acc * tot / total if total > 0 else 0.0
-        row = {k: acc_b * x / tot for k, x in zip(keys, wk, strict=True)} if tot > 0 else {}
-        row["aborted_herald"] = max(0.0, 1.0 - acc_b)
-        out.append(row)
-    return out
 
 
 def _diff(a: Estimate, b: Estimate) -> Estimate:

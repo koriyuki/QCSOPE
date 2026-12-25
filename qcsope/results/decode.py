@@ -44,10 +44,10 @@ class DecodedShots:
     def counts(self) -> dict[str, int]:
         """接受的 shot：位元串 → 次數 / accepted shots: bitstring → count."""
         acc = self.bits[self.shot_class == 0]
-        out: dict[str, int] = {}
-        for row in acc:
-            key = "".join(str(int(b)) for b in row)
-            out[key] = out.get(key, 0) + 1
+        if acc.shape[1] == 0:
+            return {"": len(acc)} if len(acc) else {}
+        rows, n = np.unique(acc, axis=0, return_counts=True)
+        out = {"".join(str(int(b)) for b in row): int(k) for row, k in zip(rows, n, strict=True)}
         return dict(sorted(out.items()))
 
     def class_counts(self) -> dict[str, int]:

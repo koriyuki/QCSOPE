@@ -94,6 +94,7 @@ __all__ = [
     "platform_label_for",
     "register_analysis",
     "total_variation",
+    "weighted_bootstrap",
     "wilson_interval",
 ]
 
@@ -174,9 +175,12 @@ class TimingReport:
 
 def wilson_interval(k: int, n: int, z: float = _Z95) -> tuple[float, float]:
     """Wilson 分數區間 / Wilson score interval."""
-    if n == 0:
-        return (0.0, 1.0)
-    p = k / n
+    return _wilson(k / n, n, z) if n else (0.0, 1.0)
+
+
+def _wilson(p: float, n: float, z: float = _Z95) -> tuple[float, float]:
+    """比例 ``p``、樣本數 ``n``（可以不是整數）的 Wilson 區間 / the Wilson interval of a proportion ``p``
+    from ``n`` samples (``n`` need not be an integer)."""
     den = 1.0 + z * z / n
     centre = (p + z * z / (2 * n)) / den
     half = z * math.sqrt(p * (1 - p) / n + z * z / (4 * n * n)) / den
@@ -226,6 +230,66 @@ class Estimate:
         lo, hi = wilson_interval(k, n)
         se = math.sqrt(p * (1 - p) / n) if n else 1.0
         return Estimate(p, lo, hi, se, n, "wilson")
+
+    @staticmethod
+    def weighted_proportion(p: float, std_error: float, n_eff: float) -> Estimate:
+        """重要性抽樣的比例：以有效樣本數計算的 Wilson 區間 / a proportion from importance sampling: the
+        Wilson interval at the effective sample size.
+
+        有效樣本數取 ``n_eff`` = (Σw)²/Σw² 與「產生同樣標準誤的樣本數」p(1−p)/σ² 中較小者；所有權重相等時
+        兩者都是 shot 數，結果與 :meth:`proportion` 相同。p = 0 或 1 時 σ = 0，只有前者有意義。
+        The effective size is the smaller of ``n_eff`` = (Σw)²/Σw² and the sample size p(1−p)/σ² that would
+        give the same standard error. With equal weights both are the number of shots, which gives
+        :meth:`proportion`; at p = 0 or 1, where σ = 0, only the first one means anything.
+
+        Args:
+            p: 加權比例 / the weighted proportion.
+            std_error: 其標準誤（delta 方法）/ its standard error (delta method).
+        """
+        if n_eff <= 0:
+            return Estimate(0.0, 0.0, 1.0, 1.0, 0, "wilson")
+        n = min(n_eff, p * (1.0 - p) / std_error**2) if std_error > 0 and 0.0 < p < 1.0 else n_eff
+        lo, hi = _wilson(p, n)
+        return Estimate(p, lo, hi, std_error, max(1, round(n_eff)), "wilson")
+
+
+def weighted_bootstrap(res: Result, rng: np.random.Generator, n_boot: int) -> list[dict[str, float]]:
+    """重要性抽樣結果的 bootstrap（``sampling="fusions"``）：重抽的是 shot，不是估計出的機率。
+    Bootstrap of an importance-sampled result: shots are resampled, not the estimated probabilities.
+
+    抽到的 shot 幾乎全被接受、各帶權重；接受率 ∝ Σw / shots，所以每次重抽：各位元串的 shot 數
+    m_k ~ Multinomial(n, n_k/n)，權重和 W_k* ≈ m_k·w̄_k + √m_k·s_k·z（s_k 為該鍵的權重標準差），
+    接受率 acc* = acc·ΣW*/ΣW。直接對 ``probabilities(include_rejected=True)``（接受率可小到 1e-5）做
+    multinomial 會讓幾乎每次重抽都只剩被拒絕的分類，標準誤嚴重失真。
+    The sampled shots are (almost) all accepted and weighted; the accepted fraction is ∝ Σw / shots,
+    so each replicate draws per-key shot counts m_k ~ Multinomial(n, n_k/n), weight sums
+    W_k* ≈ m_k·w̄_k + √m_k·s_k·z, and acc* = acc·ΣW*/ΣW. A multinomial over
+    ``probabilities(include_rejected=True)`` (acceptance down to 1e-5) leaves nearly every replicate
+    with rejected classes only and badly distorts the standard error.
+    """
+    weights = res.weights or {}
+    counts = res.counts
+    keys = sorted(weights)
+    n = res.n_shots
+    n_k = np.array([counts.get(k, 0) for k in keys], dtype=float)
+    w = np.array([weights[k][0] for k in keys])
+    w2 = np.array([weights[k][1] for k in keys])
+    safe = np.maximum(n_k, 1.0)
+    mean = w / safe
+    sd = np.sqrt(np.maximum(w2 / safe - mean * mean, 0.0))
+    p = np.append(n_k, max(n - n_k.sum(), 0.0))
+    total = w.sum()
+    acc = res.accepted_fraction
+    out = []
+    for m in rng.multinomial(n, p / p.sum(), size=n_boot):
+        mk = m[:-1].astype(float)
+        wk = np.maximum(mk * mean + np.sqrt(mk) * sd * rng.standard_normal(len(keys)), 0.0)
+        tot = wk.sum()
+        acc_b = acc * tot / total if total > 0 else 0.0
+        row = {k: acc_b * x / tot for k, x in zip(keys, wk, strict=True)} if tot > 0 else {}
+        row["aborted_herald"] = max(0.0, 1.0 - acc_b)
+        out.append(row)
+    return out
 
 
 def _normalize(ref: Mapping[str, float]) -> dict[str, float]:
@@ -553,9 +617,10 @@ class Result:
         return {k: v / n_acc for k, v in counts.items()} if n_acc else {}
 
     def success_probability(self, predicate: Callable[[str], bool]) -> Estimate:
-        """accepted shot 中滿足條件的比例（Wilson 95 %；加權時以比例估計量的 delta 方法；只有精確機率時沒有
-        統計誤差）/ fraction of accepted shots satisfying predicate (Wilson 95 %; delta method for weighted
-        results; no statistical error for exact ones)."""
+        """accepted shot 中滿足條件的比例（Wilson 95 %；加權時用有效樣本數，見
+        :meth:`Estimate.weighted_proportion`；只有精確機率時沒有統計誤差）/ fraction of accepted shots
+        satisfying predicate (Wilson 95 %; at the effective sample size for weighted results, see
+        :meth:`Estimate.weighted_proportion`; no statistical error for exact ones)."""
         if self.exact_only:
             probs = self.probabilities()
             if not probs:  # 沒有任何結果被接受 / nothing is accepted
@@ -564,41 +629,58 @@ class Result:
         if self.weights is not None:
             tot = sum(w for w, _ in self.weights.values())
             if tot <= 0:
-                return Estimate(0.0, 0.0, 1.0, 1.0, 0, "weighted")
-            p = sum(w for k, (w, _) in self.weights.items() if predicate(k)) / tot
-            var = sum(((1.0 if predicate(k) else 0.0) - p) ** 2 * w2 for k, (_, w2) in self.weights.items())
-            se = math.sqrt(max(var, 0.0)) / tot
-            n_eff = int(tot * tot / max(sum(w2 for _, w2 in self.weights.values()), 1e-300))
-            return Estimate(p, max(0.0, p - _Z95 * se), min(1.0, p + _Z95 * se), se, n_eff, "weighted")
+                return Estimate.weighted_proportion(0.0, 0.0, 0.0)
+            hit = {k: predicate(k) for k in self.weights}
+            p = math.fsum(w for k, (w, _) in self.weights.items() if hit[k]) / tot
+            var = sum((hit[k] - p) ** 2 * w2 for k, (_, w2) in self.weights.items())
+            # 全部（不）滿足時 p 應正好是 1（0），捨入誤差不得留下假的標準誤 / all or none satisfied: exactly
+            # 1 or 0, without a false standard error from rounding
+            p, var = (float(all(hit.values())), 0.0) if len(set(hit.values())) == 1 else (p, var)
+            return Estimate.weighted_proportion(p, math.sqrt(var) / tot, self._effective_shots())
         counts = self.counts
         n = sum(counts.values())
         k = sum(v for b, v in counts.items() if predicate(b))
         return Estimate.proportion(k, n)
 
+    def _effective_shots(self) -> float:
+        """加權結果的有效樣本數 (Σw)²/Σw²，其他結果為 accepted shot 數 / the effective sample size
+        (Σw)²/Σw² of a weighted result, the accepted shots of any other."""
+        if self.weights is None:
+            return float(sum(self.counts.values()))
+        sq = sum(w2 for _, w2 in self.weights.values())
+        return sum(w for w, _ in self.weights.values()) ** 2 / sq if sq > 0 else 0.0
+
     def class_fraction(self, name: str) -> Estimate:
-        """某分類佔全部 shot 的比例 / fraction of all shots in a class."""
+        """某分類佔全部 shot 的比例 / fraction of all shots in a class.
+
+        加權結果（條件化抽樣）與 :attr:`accepted_fraction`、``probabilities(include_rejected=True)`` 相同：
+        抽到的 shot 幾乎全被接受，被拒絕的機率 1 − 接受率全部記為 ``aborted_herald``，不再細分。
+        Weighted results (conditioned sampling) agree with :attr:`accepted_fraction` and
+        ``probabilities(include_rejected=True)``: nearly every sampled shot is an accepted one, and the
+        rejected mass 1 − accepted fraction is all reported as ``aborted_herald``.
+        """
         if name not in SHOT_CLASSES:
             raise ValueError(f"unknown shot class {name!r}")
         if self.exact_only:
             return _exact(self.accepted_fraction if name == "accepted" else (self.exact or {}).get(name, 0.0))
+        if self.weights is not None and "accepted_fraction" in self.manifest:
+            acc = self.accepted_fraction
+            v = {"accepted": acc, "aborted_herald": max(0.0, 1.0 - acc)}.get(name, 0.0)
+            se = as_float(self.manifest.get("accepted_fraction_sigma"), 0.0) if v else 0.0
+            lo, hi = max(0.0, v - _Z95 * se), min(1.0, v + _Z95 * se)
+            return Estimate(v, lo, hi, se, self.n_shots, "weighted")
         return Estimate.proportion(self.shot_classes[name], self.n_shots)
 
     def _bootstrap(self, stat: Callable[[Mapping[str, float]], float]) -> Estimate:
-        if self.exact_only and (exact := self.probabilities()):
-            return _exact(float(stat(exact)))
-        counts = self.counts
-        if self.weights is not None:
-            probs = self.probabilities()
-            n_eff = sum(w for w, _ in self.weights.values()) ** 2 / max(
-                sum(w2 for _, w2 in self.weights.values()), 1e-300
-            )
-            counts = {k: max(1, round(v * n_eff)) for k, v in probs.items()}
-        keys = sorted(counts)
-        n = sum(counts.values())
+        probs = self.probabilities()
+        if self.exact_only and probs:
+            return _exact(float(stat(probs)))
+        keys = sorted(probs)
+        n = round(self._effective_shots())
         if n == 0:
             return Estimate(float("nan"), float("nan"), float("nan"), float("nan"), 0, "bootstrap")
-        p = np.array([counts[k] / n for k in keys])
-        value = stat(dict(zip(keys, p, strict=True)))
+        value = stat(probs)
+        p = np.array([probs[k] for k in keys])
         rng = make_generator(0)  # 固定 seed：同一結果得同一區間 / fixed seed
         samples = rng.multinomial(n, p, size=_BOOTSTRAP) / n
         vals = np.array([stat(dict(zip(keys, row, strict=True))) for row in samples])
@@ -658,36 +740,25 @@ class Result:
         )
 
     def _stat_error(self, metric: Callable[[Result], float]) -> float:
-        """以 bootstrap 估計指標的統計誤差（精確結果為 0）/ bootstrap statistical error of a metric (0 for
-        an exact result)."""
+        """以 bootstrap 估計指標的統計誤差（精確結果為 0）；重抽全部 shot，含被拒絕的，所以接受率與 erasure
+        的指標也有誤差 / bootstrap statistical error of a metric (0 for an exact result); all shots are
+        resampled, rejected ones included, so metrics on acceptance and erasure have an error too."""
         if self.exact_only:
             return 0.0
-        probs = self.probabilities()
-        keys = sorted(probs)
-        if not keys:
-            return 0.0
-        n = (
-            max(
-                1,
-                int(
-                    sum(w for w, _ in self.weights.values()) ** 2
-                    / max(sum(w2 for _, w2 in self.weights.values()), 1e-300)
-                ),
-            )
-            if self.weights is not None
-            else max(1, sum(self.counts.values()))
-        )
-        p = np.array([probs[k] for k in keys])
         rng = make_generator(0)
-        out = []
-        for row in rng.multinomial(n, p / p.sum(), size=100) / n:
-            fake = Result(
-                self.decoded,
-                self.manifest,
-                weights={k: (float(v), float(v) ** 2) for k, v in zip(keys, row, strict=True)},
-            )
-            out.append(metric(fake))
-        return float(np.std(out, ddof=1))
+        vals: list[float] = []
+        if self.weights is not None:
+            for row in weighted_bootstrap(self, rng, 100):
+                man = {**self.manifest, "accepted_fraction": 1.0 - row.pop("aborted_herald")}
+                vals.append(
+                    metric(Result(self.decoded, man, weights={k: (v, v * v) for k, v in row.items()}))
+                )
+        else:
+            for _ in range(100):
+                pick = rng.integers(0, max(self.n_shots, 1), size=self.n_shots)
+                shots = DecodedShots(self.decoded.shot_class[pick], self.decoded.bits[pick])
+                vals.append(metric(Result(shots, self.manifest)))
+        return float(np.std(vals, ddof=1))
 
     def fidelity_to(self, reference: Mapping[str, float]) -> Estimate:
         """古典（Bhattacharyya）fidelity，只用 accepted shot / classical fidelity on accepted shots."""

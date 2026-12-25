@@ -211,9 +211,7 @@ def group_device_overrides(rd: RealizedDevice, groups: Iterable[str]) -> dict[st
 
 
 def _conditional(res: T1Result, keys: Sequence[str]) -> Estimate:
-    p, se = res.conditional(keys)
-    n = int(res.effective_samples())
-    return Estimate(p, max(0.0, p - _Z95 * se), min(1.0, p + _Z95 * se), se, n, "weighted")
+    return Estimate.weighted_proportion(*res.conditional(keys), res.effective_samples())
 
 
 def _simulate(
