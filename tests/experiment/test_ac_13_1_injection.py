@@ -46,9 +46,16 @@ CASES: dict[str, tuple[str, str, float, str | None, str]] = {
 }
 
 
+#: 只有 L2 探測器有 dead time；裝置檔的探測器是 L1（E-01：在 L1 注入是 EXP-E001）/ only an L2 detector has a
+#: dead time, and the device files use L1 (E-01: injecting at L1 is EXP-E001)
+FIDELITY = {"dead_time": (("det_r0.fidelity", "L2"),)}
+
+
 @cache
-def _backend(name: str) -> VirtualBackend:
-    return VirtualBackend(load_device(device_path(name), preset="literature_2026"), seed=0)
+def _backend(name: str, overrides: tuple[tuple[str, str], ...] = ()) -> VirtualBackend:
+    return VirtualBackend(
+        load_device(device_path(name), preset="literature_2026", overrides=dict(overrides)), seed=0
+    )
 
 
 def test_every_effect_has_a_case() -> None:
@@ -58,7 +65,7 @@ def test_every_effect_has_a_case() -> None:
 @pytest.mark.parametrize("effect", sorted(CASES))
 def test_ac_13_1_effect_changes_physics_only(effect: str) -> None:
     dev, comp, value, unit, mode = CASES[effect]
-    b = _backend(dev)
+    b = _backend(dev, FIDELITY.get(effect, ()))
     base = b.realized
     exp = Experiment(b).inject(comp, effect, value, unit, mode)  # type: ignore[arg-type]
     rd = exp.realized()

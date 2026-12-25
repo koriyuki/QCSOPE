@@ -17,12 +17,12 @@ from __future__ import annotations
 
 import math
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Literal
 
 from qcsope.errors import QCSOPEError
 from qcsope.hardware import RealizedDevice
-from qcsope.physics.base import ClassicalTiming, ModeTransfer
+from qcsope.physics.base import ClassicalTiming, ModeTransfer, overrides_model
 from qcsope.physics.components.phase_shifter import heater_from_params
 from qcsope.physics.env_model import EnvironmentModel
 from qcsope.physics.environment import EnvironmentSample
@@ -77,19 +77,23 @@ class Target:
         encoding: 效果值 → 參數值的轉換 / effect value → parameter value.
         default: 參數不存在時的效果值（例如未校正的角度偏移 = 0）/ effect value when the parameter is
             absent.
-        levels: 此目標適用的精度層級；空 = 全部。其他層級的模型不含此效果，注入會拋出 EXP-E001
-            而非靜默無效 / fidelity levels whose model contains the effect; empty = all. Injecting at
-            another level raises EXP-E001 instead of silently doing nothing.
+        levels: 模型含此效果的精度層級（必填）；在其他層級注入會拋出 EXP-E001 而非靜默無效 / fidelity
+            levels whose model contains the effect (required). Injecting at another level raises EXP-E001
+            instead of silently doing nothing.
+        shadowed_by: 這些參數全部已校正（或由 runtime 給定）時，模型不讀 ``param``，注入會拋出 EXP-E004 /
+            when all of these are calibrated (or given by the runtime layer) the model does not read
+            ``param`` any more, and injecting raises EXP-E004.
     """
 
     component_type: str
     param: str
     encoding: Encoding = "identity"
     default: float | None = None
-    levels: tuple[str, ...] = ()
+    levels: tuple[str, ...] = field(kw_only=True)
+    shadowed_by: tuple[str, ...] = ()
 
     def applies_at(self, fidelity: str) -> bool:
-        return not self.levels or fidelity in self.levels
+        return fidelity in self.levels
 
 
 @dataclass(frozen=True, slots=True)
@@ -144,6 +148,27 @@ class Effect:
             "EXP-E003",
             f"{cid} 的 {self.name} 必須{zh}（得到 {x:g}）",
             f"{self.name} of {cid} must be {en} (got {x:g})",
+        )
+
+    def check_measured(self, rd: RealizedDevice, cid: str) -> None:
+        """量測值取代了效果的參數時拒絕，不靜默無效 / refuse when a measured value replaces the effect's
+        parameter instead of silently doing nothing.
+
+        Raises:
+            ExperimentError: EXP-E004.
+        """
+        t = self._target(rd, cid)
+        params = component_params(rd, cid) if t.shadowed_by else {}
+        if not t.shadowed_by or not all(p in params and overrides_model(params[p]) for p in t.shadowed_by):
+            return
+        measured = ", ".join(t.shadowed_by)
+        raise ExperimentError(
+            "EXP-E004",
+            f"{cid} 使用量測到的 {measured}，模型不再讀 {t.param}；注入 {self.name} 不會有任何物理作用",
+            f"{cid} uses the measured {measured} and its model no longer reads {t.param}; injecting "
+            f"{self.name} would have no physical effect",
+            "在沒有這些校正值的裝置上注入",
+            "inject on a device without these calibrated values",
         )
 
     # -- effect space ↔ parameter space --------------------------------------------------------------
@@ -387,6 +412,11 @@ def _e(
 
 
 _DET = ("snspd", "spad")
+#: 每個目標都列出含此效果的層級；L0 元件是理想規格，通常什麼都不含（測試逐一比對元件模型）/ every target
+#: lists the levels that contain the effect; an L0 part is the ideal specification and mostly contains none
+#: (a test compares every entry with the component models)
+_L12 = ("L1", "L2")
+_L123 = ("L1", "L2", "L3")
 EFFECTS: Mapping[str, Effect] = {
     e.name: e
     for e in (
@@ -395,8 +425,8 @@ EFFECTS: Mapping[str, Effect] = {
             "angle",
             "波片快軸角度偏移 θ_offset",
             "waveplate fast-axis offset θ_offset",
-            Target("half_wave_plate", "angle_offset", default=0.0),
-            Target("quarter_wave_plate", "angle_offset", default=0.0),
+            Target("half_wave_plate", "angle_offset", default=0.0, levels=_L12),
+            Target("quarter_wave_plate", "angle_offset", default=0.0, levels=_L12),
         ),
         _e(
             "phase_drift",
@@ -414,16 +444,22 @@ EFFECTS: Mapping[str, Effect] = {
             "length",
             "定向耦合器 gap（MZI：耦合器 gap 偏差）",
             "directional-coupler gap (MZI: coupler gap deviation)",
-            Target("directional_coupler", "gap"),
-            Target("mzi", "coupler_gap_deviation", default=0.0),
+            Target("directional_coupler", "gap", levels=_L123, shadowed_by=("coupling_angle",)),
+            Target(
+                "mzi",
+                "coupler_gap_deviation",
+                default=0.0,
+                levels=_L123,
+                shadowed_by=("coupler_a.coupling_angle", "coupler_b.coupling_angle"),
+            ),
         ),
         _e(
             "waveguide_loss",
             "attenuation",
             "晶片波導傳播損耗 α",
             "on-chip waveguide propagation loss α",
-            Target("waveguide", "loss", default=0.0),
-            Target("mzi", "waveguide.loss", default=0.0),
+            Target("waveguide", "loss", default=0.0, levels=_L123),
+            Target("mzi", "waveguide.loss", default=0.0, levels=_L123),
         ),
         _e(
             "absorption",
@@ -431,16 +467,16 @@ EFFECTS: Mapping[str, Effect] = {
             "材料吸收係數 α_abs（獨立參數 ``absorption``；總衰減 α = loss + absorption）",
             "material absorption coefficient α_abs (its own ``absorption`` parameter; total "
             "attenuation α = loss + absorption)",
-            Target("waveguide", "absorption", default=0.0, levels=("L1", "L2", "L3")),
-            Target("mzi", "waveguide.absorption", default=0.0, levels=("L1", "L2", "L3")),
-            Target("fiber_delay_line", "absorption", default=0.0, levels=("L1", "L2")),
+            Target("waveguide", "absorption", default=0.0, levels=_L123),
+            Target("mzi", "waveguide.absorption", default=0.0, levels=_L123),
+            Target("fiber_delay_line", "absorption", default=0.0, levels=_L12),
         ),
         _e(
             "source_efficiency",
             "dimensionless",
             "量子點光纖耦合效率 η_fiber",
             "QD fiber-coupling efficiency η_fiber",
-            Target("qd_single_photon_source", "fiber_coupling_efficiency", default=1.0),
+            Target("qd_single_photon_source", "fiber_coupling_efficiency", default=1.0, levels=_L12),
         ),
         _e(
             "source_g2",
@@ -461,22 +497,22 @@ EFFECTS: Mapping[str, Effect] = {
             "rate",
             "純去相位率 γ*",
             "pure dephasing rate γ*",
-            Target("qd_single_photon_source", "pure_dephasing_rate_0K", default=0.0),
+            Target("qd_single_photon_source", "pure_dephasing_rate_0K", default=0.0, levels=_L12),
         ),
         _e(
             "spectral_mismatch",
             "frequency",
             "量子點中心頻率偏移",
             "QD centre-frequency offset",
-            Target("qd_single_photon_source", "center_frequency_offset", default=0.0),
+            Target("qd_single_photon_source", "center_frequency_offset", default=0.0, levels=_L12),
         ),
         _e(
             "photon_bandwidth",
             "frequency",
             "波包頻寬（量子點：τ = 1/(2πΔν)；SPDC：濾波頻寬）",
             "wavepacket bandwidth (QD: τ = 1/(2πΔν); SPDC: filter bandwidth)",
-            Target("qd_single_photon_source", "radiative_lifetime", "bandwidth_to_lifetime"),
-            Target("spdc_source", "filter_bandwidth"),
+            Target("qd_single_photon_source", "radiative_lifetime", "bandwidth_to_lifetime", levels=_L12),
+            Target("spdc_source", "filter_bandwidth", levels=("L0", "L1", "L2")),
         ),
         _e(
             "timing_offset",
@@ -484,51 +520,51 @@ EFFECTS: Mapping[str, Effect] = {
             "光子到達時間差：改變光程長度使群延遲 τ_g = n_g L / c 增加 Δt（自由空間或晶片波導）",
             "photon arrival-time offset: the path length changes so that the group delay "
             "τ_g = n_g L / c grows by Δt (free space or on-chip waveguide)",
-            Target("free_space_path", "length", "time_to_length"),
-            Target("waveguide", "length", "time_to_length", levels=("L1", "L2", "L3")),
+            Target("free_space_path", "length", "time_to_length", levels=("L0", "L1", "L2")),
+            Target("waveguide", "length", "time_to_length", levels=_L123),
         ),
         _e(
             "detector_efficiency",
             "dimensionless",
             "探測器系統效率 η",
             "detector system efficiency η",
-            *(Target(t, "system_efficiency") for t in _DET),
+            *(Target(t, "system_efficiency", levels=_L12) for t in _DET),
         ),
         _e(
             "dark_count",
             "rate",
             "暗計數率",
             "dark-count rate",
-            *(Target(t, "dark_count_rate", default=0.0) for t in _DET),
+            *(Target(t, "dark_count_rate", default=0.0, levels=_L12) for t in _DET),
         ),
         _e(
             "dead_time",
             "time",
-            "死時間（SNSPD：reset time）",
-            "dead time (SNSPD: reset time)",
-            Target("snspd", "reset_time", default=0.0),
-            Target("spad", "dead_time", default=0.0),
+            "死時間（SNSPD：reset time）；只有含探測器記憶的 L2 模型",
+            "dead time (SNSPD: reset time); only the L2 models, which contain detector memory",
+            Target("snspd", "reset_time", default=0.0, levels=("L2",)),
+            Target("spad", "dead_time", default=0.0, levels=("L2",)),
         ),
         _e(
             "jitter",
             "time",
             "時間抖動 FWHM",
             "timing-jitter FWHM",
-            *(Target(t, "timing_jitter_fwhm", default=0.0) for t in _DET),
+            *(Target(t, "timing_jitter_fwhm", default=0.0, levels=_L12) for t in _DET),
         ),
         _e(
             "switch_extinction",
             "decibel",
             "EO 開關消光比（耦合器失衡）",
             "EO-switch extinction ratio (coupler imbalance)",
-            Target("eo_switch", "extinction_ratio"),
+            Target("eo_switch", "extinction_ratio", levels=_L12),
         ),
         _e(
             "delay_line_loss",
             "attenuation",
             "光纖延遲線衰減 α",
             "fiber delay-line attenuation α",
-            Target("fiber_delay_line", "loss", default=0.0),
+            Target("fiber_delay_line", "loss", default=0.0, levels=_L12),
         ),
         _e(
             "decoder_latency",
