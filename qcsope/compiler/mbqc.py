@@ -29,7 +29,14 @@ from qcsope.compiler.modules import FBQCInventory, ModuleInstruments
 from qcsope.compiler.native import NativeLogicalIR, decompose
 from qcsope.compiler.paths import constraint_violations, resource_violations
 from qcsope.compiler.pattern import MeasurementPattern, build_pattern, needs_feedforward, pattern_has_gflow
-from qcsope.compiler.pir import ASSEMBLY_HERALD, Instruction, LogicalBit, PhysicalIR, StaticSetting
+from qcsope.compiler.pir import (
+    ASSEMBLY_HERALD,
+    Instruction,
+    LogicalBit,
+    PhysicalIR,
+    StaticSetting,
+    split_slot,
+)
 from qcsope.compiler.plan import (
     CandidatePath,
     CostVector,
@@ -43,7 +50,7 @@ from qcsope.compiler.plan import (
     op_parts,
     photonic_choice,
 )
-from qcsope.compiler.schedule import Schedule, assembly_retries, schedule_network, split_slot
+from qcsope.compiler.schedule import Schedule, assembly_retries, schedule_network
 from qcsope.errors import CompileError
 from qcsope.frontend import LogicalIR, QuantumCircuit, prepare_circuit
 from qcsope.hardware import RealizedDevice

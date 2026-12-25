@@ -40,9 +40,10 @@ from typing import Any
 
 from qcsope.compiler.fusion import FusionNetwork, MeasurementSlot
 from qcsope.compiler.modules import FBQCInventory, ModuleInstruments
+from qcsope.compiler.pir import split_slot
 from qcsope.errors import CompileError
 
-__all__ = ["FFRule", "Schedule", "assembly_retries", "schedule_network", "split_slot"]
+__all__ = ["FFRule", "Schedule", "assembly_retries", "schedule_network"]
 
 
 @dataclass(frozen=True, slots=True)
@@ -153,13 +154,6 @@ def _closure(
     return need
 
 
-def split_slot(t: float, slot_s: float) -> tuple[int, float]:
-    """時間 → (時槽, 時槽內偏移)，0 ≤ 偏移 < slot_s；k·slot_s 的浮點誤差不會落到前一個時槽 / time → (slot,
-    in-slot offset) with 0 ≤ offset < slot_s; the rounding error of k·slot_s never lands in slot k − 1."""
-    k = math.floor(t / slot_s + 1e-9)
-    return k, max(0.0, t - k * slot_s)
-
-
 def assembly_retries(net: FusionNetwork) -> dict[int, int]:
     """節點 → 其組裝（片段製備與合併 fusion）的最多嘗試次數 / node → attempts of its assembly (pieces and
     merge fusions)."""
@@ -175,8 +169,12 @@ def _peak_modules(
     per_module: Callable[[str], int] = lambda key: 0,
 ) -> dict[str, int]:
     """每種模組（與其探測器，``detectors.<模組>``）每個時槽的同時使用數的最大值；重試的組裝在每個嘗試時槽都
-    用一組新的片段與合併 fusion / peak per-slot use of each module kind and of its detectors; a retried
-    assembly uses fresh pieces and its merge fusions in every slot it may try in."""
+    用一組新的片段與合併 fusion。熱光量測模組 ``mx_static`` 的角度是靜態設定（τ_th ≫ t_slot，spec §7.4），一個
+    模組在整個程式（每個 shot 重複）只有一個角度：需要的模組數是各角度的最大同時使用數之和。
+    Peak per-slot use of each module kind and of its detectors; a retried assembly uses fresh pieces and its
+    merge fusions in every slot it may try in. The angle of a thermo-optic ``mx_static`` module is a static
+    setting (τ_th ≫ t_slot, spec §7.4), one per module for the whole program (which every shot repeats): the
+    modules needed are the sum over the angles of each angle's peak use."""
     per: dict[tuple[str, int], int] = {}
 
     def add(key: str, t: float, n: int, attempts: int = 1) -> None:
@@ -193,8 +191,19 @@ def _peak_modules(
         # 合併 fusion 的 fusion_t 是最後一次嘗試 / a merge's fusion_t is its last attempt
         n_try = tries[f.nodes[0]] if f.purpose == "merge" else 1
         add(f"fusion.{f.kind}", fusion_t.get(f.id, 0.0) - (n_try - 1) * slot_s, 1, n_try)
+    fixed: dict[tuple[float, int], int] = {}  # (靜態角度, 時槽) → 使用數 / (static angle, slot) → uses
     for m in net.measurements:
-        add(f"measurement.{m.module}", time_s.get(m.id, 0.0), 1)
+        t = time_s.get(m.id, 0.0)
+        if m.module == "mx_static":
+            use = (round(m.angle % (2.0 * math.pi), 9) % round(2.0 * math.pi, 9), round(t / slot_s))
+            fixed[use] = fixed.get(use, 0) + 1
+        else:
+            add(f"measurement.{m.module}", t, 1)
+    if fixed:
+        by_angle: dict[float, int] = {}
+        for (angle, _slot), n in fixed.items():
+            by_angle[angle] = max(by_angle.get(angle, 0), n)
+        per[("measurement.mx_static", 0)] = sum(by_angle.values())
     # 探測器隨模組使用（每個時槽）/ detectors in use with their modules, per slot
     det: dict[tuple[str, int], int] = {}
     for (key, sl), n in per.items():

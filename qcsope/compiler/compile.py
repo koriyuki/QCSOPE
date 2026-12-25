@@ -22,6 +22,7 @@ import numpy as np
 
 from qcsope.compiler.angles import Rotation, rotation_of
 from qcsope.compiler.layout import QubitLayout, find_layout
+from qcsope.compiler.linear_optics import herald_click
 from qcsope.compiler.passes import CompileContext, CompilerPass, run_passes
 from qcsope.compiler.paths import (
     COST_SCALARS,
@@ -30,7 +31,14 @@ from qcsope.compiler.paths import (
     is_resource_key,
     program_violations,
 )
-from qcsope.compiler.pir import Instruction, LogicalBit, PhysicalIR, StaticSetting
+from qcsope.compiler.pir import (
+    Instruction,
+    LogicalBit,
+    PhysicalIR,
+    StaticSetting,
+    photon_sequence,
+    sequence_duration,
+)
 from qcsope.compiler.plan import CostVector, Objective, PhysicalPlan, route_plan
 from qcsope.compiler.synthesis import (
     MAX_RESIDUAL,
@@ -155,6 +163,12 @@ class CompileOptions:
         for name, value, allowed in literals:
             if value not in allowed:
                 _bad_option(name, value, "one of / 必須為 " + ", ".join(map(repr, allowed)))
+        # 0、1、np.bool_ 與 True／False 相等：存成 bool，之後的 ``is False`` 才成立 / 0, 1 and np.bool_ equal
+        # True / False: store the bool, so that a later ``is False`` holds
+        if self.fusion_boosting != "auto":
+            object.__setattr__(self, "fusion_boosting", bool(self.fusion_boosting))
+        object.__setattr__(self, "allow_ancilla", bool(self.allow_ancilla))
+        object.__setattr__(self, "optimization_level", int(self.optimization_level))
         counts: tuple[tuple[str, object, tuple[object, ...]], ...] = (
             ("multiplexing", self.multiplexing, ("auto",)),
             ("max_node_degree", self.max_node_degree, ("auto", None)),
@@ -479,9 +493,9 @@ class SchedulePass(CompilerPass):
         runtime = known.device.runtime_state()
         for s in settings:
             runtime.set(f"{s.component}.{s.field}", s.value, 0.0)
-        instr: list[Instruction] = [Instruction(0, 0.0, "trigger_source", layout.source)]
+        start = [Instruction(0, 0.0, "trigger_source", layout.source)]
         if layout.demux is not None and layout.routes is not None:
-            instr.append(Instruction(0, 0.0, "set_switch", layout.demux, float(layout.routes[0])))
+            start.append(Instruction(0, 0.0, "set_switch", layout.demux, float(layout.routes[0])))
             runtime.set(f"{layout.demux}.route", float(layout.routes[0]), 0.0)
         nb = NetworkBuilder(known, runtime, env, lam)
         emission = nb.action(layout.source)
@@ -490,7 +504,18 @@ class SchedulePass(CompilerPass):
             PortMode(f"{layout.source}.{m}", emission.polarization.get(m, "")) for m in emission.modes_out
         ]
         net = nb.network(starts)
-        cost = _direct_cost(nb, net, emission, layout, syn)
+        arrival: dict[str, float] = {}
+        for label, d in zip(net.modes_out, net.delays_s, strict=True):
+            arrival.setdefault(label.split(":", 1)[0], float(d))
+        slot_s = 1.0 / known.device.f_rep_hz if known.device.f_rep_hz else 12.5e-9
+        windows: dict[str, tuple[float, float]] = {}
+        for det in (*layout.detectors, *layout.heralds):
+            resp = nb.action(det)
+            assert isinstance(resp, DetectorPOVM)
+            width = max(opts.detection_window_s, 10.0 * resp.jitter_sigma_s)
+            windows[det] = (emission.emission_delay_s + arrival.get(det, 0.0), width)
+        instr = photon_sequence(start, windows, slot_s)
+        cost = _direct_cost(nb, net, emission, layout, syn, sequence_duration(instr, slot_s))
         # 使用者的硬限制同樣約束直接路徑（spec §10.6 步驟 1）/ the user's hard constraints bind the
         # direct path too
         why = program_violations(cost, opts)
@@ -503,21 +528,6 @@ class SchedulePass(CompilerPass):
                 "放寬限制，或改用 MBQC 路線",
                 "relax the constraints, or use the MBQC route",
             )
-        arrival: dict[str, float] = {}
-        for label, d in zip(net.modes_out, net.delays_s, strict=True):
-            arrival.setdefault(label.split(":", 1)[0], float(d))
-        slot_s = 1.0 / known.device.f_rep_hz if known.device.f_rep_hz else 12.5e-9
-        for det in (*layout.detectors, *layout.heralds):
-            resp = nb.action(det)
-            assert isinstance(resp, DetectorPOVM)
-            width = max(opts.detection_window_s, 10.0 * resp.jitter_sigma_s)
-            t_arr = emission.emission_delay_s + arrival.get(det, 0.0)
-            slot = int(t_arr // slot_s)
-            instr.append(
-                Instruction(
-                    slot, t_arr - slot * slot_s - width / 2.0, "detect_window", det, None, None, width
-                )
-            )
         raw_dev = known.device.raw.get("device") or {}
         a, b, g = dec.rotation.euler_zyz()
         pir = PhysicalIR(
@@ -525,7 +535,7 @@ class SchedulePass(CompilerPass):
             clock_source=str((known.device.raw.get("timing") or {}).get("clock_source", "pump_laser")),
             slot_s=slot_s,
             static_settings=settings,
-            instructions=tuple(instr),
+            instructions=instr,
             logical_bits=tuple(
                 LogicalBit(op.clbits[0], layout.encoding, layout.detectors)
                 for op in dec.ir.ops
@@ -564,31 +574,46 @@ class SchedulePass(CompilerPass):
 
 
 def _direct_cost(
-    nb: NetworkBuilder, net: Any, emission: SourceEmission, layout: QubitLayout, syn: SynthesisResult
+    nb: NetworkBuilder,
+    net: Any,
+    emission: SourceEmission,
+    layout: QubitLayout,
+    syn: SynthesisResult,
+    duration_s: float,
 ) -> CostVector:
     """直接路徑的 CostVector（spec §10.6，已知模型）/ the direct path's CostVector (known model).
 
-    photon_loss = 1 − P(發射 ≥ 1 光子) · Σ_d |S_{d,in}|² η_d（光路透射 × 探測效率）；infidelity =
-    r²/4（純態 Bloch 距離 r 的不忠實度）；沒有 herald、fusion，failure_prob = 0。
-    photon_loss = 1 − P(emit ≥ 1) · Σ_d |S_{d,in}|² η_d; infidelity = r²/4 (pure states at Bloch
-    distance r); no heralds or fusions, so failure_prob = 0.
+    成功 = 預告點擊且兩個探測器恰好一個點擊。源的每種光子數 (n, m)：n 個訊號光子各以 r_d = |S_d|²η_d
+    到達探測器 d，P(只有一個點擊) = Σ_d (1 − r_{d'})ⁿ − 2(1 − r_0 − r_1)ⁿ。failure_prob = 1 − P(預告)
+    （沒有預告探測器時為 0），photon_loss 是其餘；infidelity = r²/4（純態 Bloch 距離 r 的不忠實度）。
+    Success = the herald clicks and exactly one of the two detectors does. Per source occupation (n, m)
+    each of the n signal photons reaches detector d with r_d = |S_d|²η_d, so P(one click) =
+    Σ_d (1 − r_{d'})ⁿ − 2(1 − r_0 − r_1)ⁿ. failure_prob = 1 − P(herald) (0 without herald detectors) and
+    photon_loss is the rest; infidelity = r²/4 (pure states at Bloch distance r).
     """
     port = layout.source_port if layout.source_port in emission.modes_out else emission.modes_out[0]
     k = emission.modes_out.index(port)
-    p_emit = sum(p for occ, p in emission.distribution.items() if occ[k] >= 1)
     col = [i for i, m in enumerate(net.modes_in) if m.startswith(f"{layout.source}.{port}")]
-    reach = 0.0
+    reach = []
     for det in layout.detectors:
         resp = nb.action(det)
         assert isinstance(resp, DetectorPOVM)
         rows = [i for i, m in enumerate(net.modes_out) if m.split(":", 1)[0] == det]
-        reach += resp.efficiency * sum(float(abs(net.S[r, c]) ** 2) for r in rows for c in col[:1])
+        reach.append(resp.efficiency * sum(float(abs(net.S[r, c]) ** 2) for r in rows for c in col[:1]))
+    r0, r1 = reach
+    click = herald_click(nb, net.modes_in, net.modes_out, net.S, layout.source, layout.heralds)
+    heralded = sum(p * click[occ] for occ, p in emission.distribution.items())
+    accepted = sum(
+        p * click[occ] * ((1.0 - r0) ** occ[k] + (1.0 - r1) ** occ[k] - 2.0 * (1.0 - r0 - r1) ** occ[k])
+        for occ, p in emission.distribution.items()
+    )
+    failure = 1.0 - heralded if layout.heralds else 0.0
     return CostVector.of(
         syn.residual**2 / 4.0,
-        1.0 - p_emit * reach,
+        min(max(1.0 - accepted / (1.0 - failure), 0.0), 1.0) if failure < 1.0 else 0.0,
+        failure,
         0.0,
-        0.0,
-        0.0,
+        duration_s,
         {"sources": 1, "detectors": len(layout.detectors) + len(layout.heralds)},
         False,
     )
