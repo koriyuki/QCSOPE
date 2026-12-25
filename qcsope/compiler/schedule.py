@@ -21,9 +21,9 @@
    Photons without feed-forward are measured on arrival; feed-forward photons wait in a delay line
    (the shortest sufficient length) until every X-dependency has passed the electronics chain. In a
    fusion the earlier photon also waits in a delay line for its partner.
-3. 模組在時槽間重複使用；同一時槽不夠時，節點組裝延後到有空的時槽（光子多等待，損耗計入）。
-   Modules are reused from slot to slot; when a slot has too few left, a node assembly is put off until
-   there are enough (the photons waiting for it lose more).
+3. 模組在時槽間重複使用；同一時槽不夠時，節點組裝與節點間的 fusion 延後到有空的時槽（光子多等待，損耗計入）。
+   Modules are reused from slot to slot; when a slot has too few left, a node assembly or a fusion between
+   nodes is put off until there are enough (the photons waiting for it lose more).
 4. 檢查 / checks：沒有足夠長的延遲線 → COMP-E041；同一時槽進入同一種延遲線的光子多於裝置數量
    （光纖可同時存放不同時槽的脈衝）→ COMP-E040；以熱光致動器做 feed-forward → COMP-E021。
    No line long enough → E041; more photons entering one line type in the same slot than the device
@@ -89,15 +89,15 @@ class Schedule:
         time_s: 量測 id → 量測時間（自產生起算）/ measurement id → measurement time.
         delay_line: 量測 id → 使用的延遲線元件（None = 不延遲）/ delay line used.
         delay_transmission: 量測 id → 延遲線功率透射 / delay-line power transmission.
-        wait_transmission: qubit → fusion 前等待夥伴的延遲線透射 / transmission of a fusion photon that
-            waited for its partner.
+        wait_transmission: qubit → fusion 前等待夥伴（或空的 fusion 模組）的延遲線透射 / transmission of a
+            fusion photon that waited for its partner (or for a free fusion module).
         birth_s: 資源態 id → （第一次嘗試的）產生時間 / resource-state id → generation time (first attempt).
         ready_s: 資源態 id → 其光子最早可用的時間：節點組裝最後一次重試的時槽 / resource-state id → when
             its photons are available: the slot of the node assembly's last retry.
         buffer_line: 節點 → 組裝先成功時緩衝到 ready_s 用的延遲線元件 / node → the delay line that buffers
             its retried assembly until ready_s.
-        crowded: 有組裝因模組或緩衝線不足而延後 / some assembly was put off for want of modules or buffer
-            lines.
+        crowded: 模組或延遲線被占用，使某個組裝、fusion 或光子等得比在空的裝置上久 / taken modules or delay
+            lines made some assembly, fusion or photon wait longer than on an idle device.
         wait_line: qubit → fusion 前等待用的延遲線元件（可串接多次）/ delay lines a waiting fusion photon
             used (possibly several passes).
         peak_modules: 每種模組在同一時槽的最大同時使用數（``generators.<kind>``、``fusion.<kind>``、
@@ -267,6 +267,7 @@ def schedule_network(
 
     lat_default = hop_latency("fpga") if "fpga" in inv.feedforward else 0.0
     slot_of: dict[tuple[str, int], int] = {}
+    crowded = False
 
     def line_for(wait: float, what: str) -> Any:
         if wait <= 1e-15:
@@ -291,6 +292,8 @@ def schedule_network(
     def available(d: Any, t_in: float) -> Any:
         """d 在該時槽已滿時改用較長的空線（光子只是多等一會）；都滿時仍為 d / a longer free line when d is
         full in that slot (the photon merely waits longer); d itself when every one is full."""
+        nonlocal crowded
+        crowded = crowded or not free(d, t_in)
         return next((x for x in lines if x.delay_s >= d.delay_s and free(x, t_in)), d)
 
     def occupy(d: Any, t_in: float, what: str) -> None:
@@ -335,7 +338,8 @@ def schedule_network(
     buffer_line: dict[int, str] = {}
     tries = assembly_retries(net)
     pieces: dict[int, list[Any]] = {}
-    #: 節點組裝每個時槽用的模組 / the modules a node assembly uses in each of its slots
+    #: 節點組裝每個時槽用的模組；節點間的 fusion 另由 fusion_slot 安排 / the modules a node assembly uses in each
+    #: of its slots; fusion_slot places the fusions between nodes
     demand: dict[int, dict[str, int]] = {}
     for rs in net.resource_states:
         pieces.setdefault(rs.node, []).append(rs)
@@ -348,7 +352,6 @@ def schedule_network(
             per[f"fusion.{fs.kind}"] = per.get(f"fusion.{fs.kind}", 0) + 1
     have = {f"{group}.{kind}": n for group, table in inv.counts().items() for kind, n in table.items()}
     busy: dict[tuple[str, int], int] = {}
-    crowded = False
     sig_t: dict[str, float] = {}
     time_s: dict[int, float] = {}
     line_of: dict[int, str | None] = {}
@@ -369,6 +372,7 @@ def schedule_network(
         merge fusion also takes one line until the last slot (the loss counts for every surviving photon).
         It is put off while the hardware is taken; when even an idle device is too small it is not, and
         COMP-E030 / E040 reports that."""
+        nonlocal crowded
         need = {k: n for k, n in demand[node].items() if n <= have.get(k, 0)}
         n_buf = len(pieces[node]) - 1
         while True:
@@ -382,10 +386,11 @@ def schedule_network(
                 continue
             if not extra or not lines:
                 return first, None
-            last_full = []
+            last_full: list[int] = []
             for d in (d for d in lines if caps[d.component] >= n_buf):
                 full = [k for k in range(first, first + extra) if not free(d, k * slot_s, n_buf)]
                 if not full:
+                    crowded = crowded or bool(last_full)
                     return first, d
                 last_full.append(full[-1])
             if not last_full:
@@ -419,19 +424,35 @@ def schedule_network(
                 ready[p.id] = (first + extra) * slot_s
         return ready[r]
 
+    def fusion_slot(kind: str, t: float) -> float:
+        """節點間的 fusion 的時間：``t`` 起第一個還有空模組的時槽，光子在延遲線中等待；沒有延遲線時不能等，由
+        COMP-E030 回報 / when a fusion between nodes takes place: the first slot from ``t`` on with a free module,
+        while the photons wait in delay lines; without delay lines they cannot, and COMP-E030 reports it."""
+        nonlocal crowded
+        key, first = f"fusion.{kind}", round(t / slot_s)
+        k = first
+        if lines and have.get(key, 0) > 0:
+            while busy.get((key, k), 0) >= have[key]:
+                k += 1
+        busy[(key, k)] = busy.get((key, k), 0) + 1
+        crowded = crowded or k > first
+        return t if k == first else k * slot_s
+
     fusion_t: dict[int, float] = {}
     for kind, i in net.steps:
         if kind == "prep":
             continue  # 延後到第一次使用時才產生 / generated lazily at first use
         if kind == "fuse":
             f = net.fusions[i]
-            ta, tb = (available_at(owner_of[q]) for q in f.qubits)
-            t_f = max(ta, tb)
-            early = f.qubits[0] if ta < tb else f.qubits[1]
-            if abs(ta - tb) > 1e-15:
-                chain = store(min(ta, tb), abs(ta - tb), f"fusion f{f.id}")
-                wait_t[early] = math.prod(mods.delay_transmission(d.component) for d in chain)
-                wait_line[early] = tuple(d.component for d in chain)
+            arrive = [available_at(owner_of[q]) for q in f.qubits]
+            t_f = max(arrive)
+            if f.purpose != "merge":  # 合併屬於節點組裝 / merges belong to the node assembly
+                t_f = fusion_slot(f.kind, t_f)
+            for q, t_q in zip(f.qubits, arrive, strict=True):
+                if t_f - t_q > 1e-15:
+                    chain = store(t_q, t_f - t_q, f"fusion f{f.id}")
+                    wait_t[q] = math.prod(mods.delay_transmission(d.component) for d in chain)
+                    wait_line[q] = tuple(d.component for d in chain)
             for s in (f"f{f.id}x", f"f{f.id}z"):
                 sig_t[s] = t_f
             fusion_t[f.id] = t_f
