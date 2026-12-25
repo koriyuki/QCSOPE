@@ -113,7 +113,9 @@ def test_bug_comp_12_detection_window_reaches_every_route() -> None:
 
 
 def test_bug_comp_16_the_real_reason_is_reported() -> None:
-    qc = QuantumCircuit(1, 2).h(0).measure(0, 0).reset(0).x(0).measure(0, 1)
+    # ry 需要 3 個 J，成功率到不了 0.5；原本用的 x 只要 2 個 J，現在可以編譯（D-03）/ ry takes three J's and
+    # cannot reach the 0.5 target; the original x takes two and compiles now (D-03)
+    qc = QuantumCircuit(1, 2).h(0).measure(0, 0).reset(0).ry(0.4, 0).measure(0, 1)
     with pytest.raises(CompileError) as ei:
         compile(qc, p2_cached())
     assert ei.value.code != "COMP-E001"
