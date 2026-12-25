@@ -10,7 +10,7 @@ import math
 import numpy as np
 from numpy.typing import NDArray
 
-from qcsope.kernels.permanent import permanent_glynn
+from qcsope.kernels.permanent import MAX_PERMANENT_N, permanent_glynn
 
 __all__ = ["dilate_lossy", "fock_amplitudes", "sellmeier_n"]
 
@@ -47,6 +47,8 @@ def dilate_lossy(s: NDArray[np.complex128]) -> NDArray[np.complex128]:
     sq = np.asarray(s, dtype=np.complex128)
     if sq.ndim != 2 or sq.shape[0] != sq.shape[1]:
         raise ValueError("S must be square / S 須為方陣")
+    if not np.isfinite(sq).all():
+        raise ValueError("S must be finite / S 必須是有限數")
     w, sig, vh = np.linalg.svd(sq)
     sig = np.clip(sig, 0.0, 1.0)
     # √(1 − σ²) 在 σ → 1 時斜率發散：σ 的捨入誤差（不同 LAPACK 實作不同）會放大成 ~√ε 的差異。
@@ -73,8 +75,13 @@ def fock_amplitudes(
     U[t, s] repeats row j t_j times and column i s_i times; a t with another photon number gives 0.
     """
     uu = np.asarray(u, dtype=np.complex128)
+    if uu.ndim != 2 or uu.shape[0] != uu.shape[1]:
+        raise ValueError("U must be square / U 須為方陣")
     m = uu.shape[0]
-    occ_in = np.asarray(s, dtype=np.int64).reshape(m)
+    occ_in = np.asarray(s, dtype=np.int64)
+    if occ_in.size != m:
+        raise ValueError("s must have M entries / s 須有 M 個元素")
+    occ_in = occ_in.reshape(m)
     rows_out = np.asarray(outs, dtype=np.int64)
     if rows_out.ndim != 2 or rows_out.shape[1] != m:
         # 與 C++ 後端相同的邊界（M = 0 時仍有 r 列）/ the same contract as the C++ backend (r rows
@@ -82,6 +89,8 @@ def fock_amplitudes(
         raise ValueError("outs must be i64[r, M] / outs 須為 i64[r, M]")
     if np.any(occ_in < 0) or np.any(rows_out < 0):
         raise ValueError("occupations must be ≥ 0 / 佔據數須 ≥ 0")
+    if int(occ_in.sum()) > MAX_PERMANENT_N:
+        raise ValueError(f"at most {MAX_PERMANENT_N} photons / 最多 {MAX_PERMANENT_N} 個光子")
     cols = np.repeat(np.arange(m), occ_in)
     norm_in = math.prod(math.factorial(int(k)) for k in occ_in)
     out = np.zeros(rows_out.shape[0], dtype=np.complex128)

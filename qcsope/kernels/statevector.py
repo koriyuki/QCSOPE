@@ -25,6 +25,14 @@ def _n_qubits(psi: C128) -> int:
     return n
 
 
+def _operator(k: C128, d: int) -> C128:
+    """d×d 的算符 / a d×d operator."""
+    a = np.asarray(k, dtype=np.complex128)
+    if a.size != d * d:
+        raise ValueError(f"operator must be c128[{d}, {d}], got {a.shape} / 算符須為 {d}×{d}")
+    return a.reshape(d, d)
+
+
 def sv_apply_1q(psi: C128, q: int, k: C128) -> C128:
     """ψ' = (K)_q ψ，K 為任意 2×2（不必是么正）/ apply an arbitrary 2×2 operator on qubit q."""
     psi = np.asarray(psi, dtype=np.complex128)
@@ -32,7 +40,7 @@ def sv_apply_1q(psi: C128, q: int, k: C128) -> C128:
     q = int(q)
     if not 0 <= q < n:
         raise ValueError("qubit index out of range / qubit 索引超出範圍")
-    k = np.asarray(k, dtype=np.complex128).reshape(2, 2)
+    k = _operator(k, 2)
     t = psi.reshape(1 << q, 2, 1 << (n - 1 - q))
     out = np.einsum("ab,ibj->iaj", k, t)
     return np.ascontiguousarray(out.reshape(-1), dtype=np.complex128)
@@ -45,7 +53,7 @@ def sv_apply_2q(psi: C128, q0: int, q1: int, k: C128) -> C128:
     q0, q1 = int(q0), int(q1)
     if not (0 <= q0 < n and 0 <= q1 < n) or q0 == q1:
         raise ValueError("need two distinct qubits in range / 需要兩個不同且有效的 qubit")
-    k4 = np.asarray(k, dtype=np.complex128).reshape(2, 2, 2, 2)
+    k4 = _operator(k, 4).reshape(2, 2, 2, 2)
     t = psi.reshape((2,) * n)
     out = np.tensordot(k4, t, axes=([2, 3], [q0, q1]))  # 新軸 (a, b) 在前 / new axes first
     out = np.moveaxis(out, (0, 1), (q0, q1))
@@ -76,7 +84,7 @@ def sv_measure_project(psi: C128, q: int, p: C128) -> tuple[C128, float]:
     q = int(q)
     if not 0 <= q < n:
         raise ValueError("qubit index out of range / qubit 索引超出範圍")
-    k = np.asarray(p, dtype=np.complex128).reshape(2, 2)
+    k = _operator(p, 2)
     w = _rank1_row(k)
     t = psi.reshape(1 << q, 2, 1 << (n - 1 - q))
     out = (w[0] * t[:, 0, :] + w[1] * t[:, 1, :]).reshape(-1)
