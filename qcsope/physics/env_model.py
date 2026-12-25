@@ -140,9 +140,8 @@ class EnvironmentModel:
         if vib is not None:
             procs.append(vib)
         procs.extend(_processes(rd, env))
-        for cid in _always_dark(
-            rd
-        ):  # 常數，名義環境也看得到 / a constant, seen by the nominal environment too
+        # 常數，名義環境也看得到 / a constant, seen by the nominal environment too
+        for cid in _always_dark(rd):
             means[f"{cid}.blink_state"] = 0.0
         return cls(means, {}, stages, aliases, tuple(procs), rd.environment_assumptions())
 

@@ -46,9 +46,8 @@ def _canon_number(x: Any) -> Any:
     if isinstance(x, int | float):
         try:
             return _round(float(x))
-        except (
-            OverflowError
-        ):  # 超過 float64 的整數由驗證器回報 / the validator reports integers beyond float64
+        except OverflowError:
+            # 超過 float64 的整數由驗證器回報 / the validator reports integers beyond float64
             return hex(int(x))
     return x
 

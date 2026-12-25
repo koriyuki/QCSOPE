@@ -56,9 +56,8 @@ class FreeSpacePath(PhysicalComponent):
             return 1.0
         if self.fidelity == "L1":
             return air_index(wavelength_m)
-        temperature = self.temperature(
-            params, env
-        )  # 光路自己的溫度優先於室溫 / its own one wins over the room's
+        # 光路自己的溫度優先於室溫 / the path's own temperature wins over the room's
+        temperature = self.temperature(params, env)
         if "temperature" not in params and not env.has(f"{self.id}.temperature"):
             temperature = env.scalar("air_temperature", temperature)
         return air_index(

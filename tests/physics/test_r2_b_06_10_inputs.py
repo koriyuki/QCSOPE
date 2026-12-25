@@ -67,9 +67,8 @@ def test_r2_b_06_path_temperature_wins_over_the_room() -> None:
     at_room, hot = refractivity(room), refractivity({"air_temperature": 313.15})
     assert refractivity(room, temperature=313.15) == hot
     assert refractivity(room | {"p.temperature": 313.15}) == hot
-    assert (
-        refractivity(room | {"p.temperature": 313.15}, temperature=300.0) == hot
-    )  # 樣本優先 / the sample wins
+    # 環境樣本優先於 runtime 參數 / the environment sample wins over the runtime parameter
+    assert refractivity(room | {"p.temperature": 313.15}, temperature=300.0) == hot
     assert hot / at_room == pytest.approx(293.15 / 313.15, rel=2e-3)
 
 
