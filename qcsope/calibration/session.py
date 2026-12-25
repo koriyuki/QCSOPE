@@ -19,7 +19,16 @@ from functools import partial
 import numpy as np
 from numpy.typing import NDArray
 
-from qcsope.backends.drivers import DriverSet, apply_control, brief, put_back, recording, restore_controls
+from qcsope.backends.base import checked_shots
+from qcsope.backends.drivers import (
+    DriverSet,
+    TimeTagStream,
+    apply_control,
+    brief,
+    put_back,
+    recording,
+    restore_controls,
+)
 from qcsope.compiler.pir import Instruction, PhysicalIR, StaticSetting, photon_sequence
 from qcsope.engines.t0.network import NetworkBuilder, PortMode
 from qcsope.errors import BackendError, HardwareError
@@ -27,7 +36,7 @@ from qcsope.hardware import RealizedDevice
 from qcsope.physics.base import DetectorPOVM, SourceEmission
 from qcsope.physics.env_model import EnvironmentModel
 
-__all__ = ["Counts", "LabSession"]
+__all__ = ["Counts", "LabSession", "count_clicks"]
 
 
 @dataclass(frozen=True, slots=True)
@@ -204,6 +213,7 @@ class LabSession:
         shots: int,
     ) -> Counts:
         """設定控制量、觸發並計算點擊樣式 / set controls, trigger and tally click patterns."""
+        shots = checked_shots(shots)
         mark = self.drivers.mark()
         rt0 = self.model.device.runtime_state()
         for path, v in controls.items():
@@ -215,21 +225,10 @@ class LabSession:
         pir = self.pir(sources, detectors, actual)
         self.drivers.timing.configure_sequence(pir)
         with recording(self.drivers):
-            self.drivers.timing.trigger(int(shots))
+            self.drivers.timing.trigger(shots)
         stream = self.drivers.detectors.get_timestamps()
-        self.shots_used += int(shots)
-        clicked = np.zeros((int(shots), len(detectors)), dtype=bool)
-        windows = pir.windows()
-        for j, det in enumerate(detectors):
-            if det not in stream.detector_table:
-                continue
-            k = stream.detector_table.index(det)
-            start, width = windows[det]
-            sel = stream.detector == k
-            t_in_shot = stream.t_click_s[sel] - stream.shot[sel] * stream.slot_s
-            hit = (t_in_shot >= start) & (t_in_shot <= start + width)
-            clicked[stream.shot[sel][hit], j] = True
-        return Counts(tuple(detectors), int(shots), _tally(clicked), actual)
+        self.shots_used += shots
+        return count_clicks(stream, pir, detectors, shots, actual)
 
     def restore(self) -> None:
         """把量測動過的控制量還原為模型的初始 runtime 值（避免殘留的加熱功率經熱串擾影響之後的量測）。
@@ -283,6 +282,29 @@ class LabSession:
             )
         counts = self.drivers.detectors.get_counts()
         return {d: int(counts.get(d, 0)) for d in detectors}, float(duration_s)
+
+
+def count_clicks(
+    stream: TimeTagStream,
+    pir: PhysicalIR,
+    detectors: Sequence[str],
+    shots: int,
+    controls: Mapping[str, float] | None = None,
+) -> Counts:
+    """時間標記 → 每個 shot 在偵測視窗內的點擊樣式 / time tags → the click pattern of each shot within the
+    detection windows of ``pir``."""
+    clicked = np.zeros((int(shots), len(detectors)), dtype=bool)
+    windows = pir.windows()
+    for j, det in enumerate(detectors):
+        if det not in stream.detector_table:
+            continue
+        k = stream.detector_table.index(det)
+        start, width = windows[det]
+        sel = stream.detector == k
+        t_in_shot = stream.t_click_s[sel] - stream.shot[sel] * stream.slot_s
+        hit = (t_in_shot >= start) & (t_in_shot <= start + width)
+        clicked[stream.shot[sel][hit], j] = True
+    return Counts(tuple(detectors), int(shots), _tally(clicked), dict(controls or {}))
 
 
 def _tally(clicked: NDArray[np.bool_]) -> dict[tuple[bool, ...], int]:

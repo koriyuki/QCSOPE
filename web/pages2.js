@@ -288,15 +288,17 @@ export async function renderExperiments(run) {
   const drawPreset = () => {
     const p = presets[Number(sel.value)];
     if (!p) { empty("chart-preset", "此 run 沒有預設實驗結果 / no preset results in this run"); $("#preset-trend").textContent = ""; return; }
+    // 元件模型的閉式性質不是模擬結果，要標明 / a closed-form property of a component model is no simulation result
+    const label = (m) => (p.model_properties || []).includes(m) ? `${m} (元件模型 model)` : m;
     const traces = Object.entries(p.metrics).map(([m, ys], k) => ({
-      type: "scatter", mode: "lines+markers", name: m, x: p.values, y: ys, yaxis: k ? "y2" : "y",
+      type: "scatter", mode: "lines+markers", name: label(m), x: p.values, y: ys, yaxis: k ? "y2" : "y",
       error_y: { type: "data", array: p.errors[m] || [], visible: true },
     }));
     plot("chart-preset", traces, layout(`${p.id}: ${p.title_en}`, {
       xaxis: { type: "linear", title: { text: `${p.parameter} (${p.unit})` } },
       yaxis2: { overlaying: "y", side: "right", automargin: true } }));
     $("#preset-trend").textContent = Object.entries(p.trend_ok)
-      .map(([m, ok]) => `${m}: ${p.expected[m]} ${ok ? "✓" : "✗"}`).join(" · ");
+      .map(([m, ok]) => `${label(m)}: ${p.expected[m]} ${ok ? "✓" : "✗"}`).join(" · ");
   };
   sel.onchange = drawPreset;
   drawPreset();
