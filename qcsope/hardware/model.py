@@ -143,7 +143,8 @@ class Connection:
 
     Attributes:
         src / dst: ``元件.埠`` / ``component.port``.
-        medium: 傳輸介質（fiber / free_space / waveguide / electrical）/ medium type.
+        medium: 傳輸介質：光學連線為 fiber 或 free_space，其他為 electrical / medium type: fiber or
+            free_space for an optical connection, electrical for the others.
         length_m: 介質長度（m），未指定為 None / medium length (m) or None.
     """
 

@@ -14,6 +14,7 @@ import copy
 import datetime as _dt
 import fnmatch
 import json
+import math
 import os
 from collections.abc import Mapping, MutableMapping
 from dataclasses import replace
@@ -628,6 +629,47 @@ def _check_gate_model(raw: Any, pd: ParsedDocument, loc: str, diags: DiagnosticL
                     )
 
 
+def _parse_medium(
+    raw: Any, optical: bool, loc: str, diags: DiagnosticList
+) -> tuple[str | None, float | None]:
+    """連線的 ``medium: {type, length}`` / a connection's ``medium: {type, length}``."""
+    if raw is None:
+        return None, None
+    if not isinstance(raw, Mapping):
+        diags.add("QHDL-E011", "medium 必須是對應表", "medium must be a mapping", loc)
+        return None, None
+    extra = sorted(str(k) for k in set(raw) - {"type", "length"})
+    if extra:
+        diags.add("QHDL-E013", f"medium 含未知鍵 {extra}", f"medium has unknown keys {extra}", loc)
+    allowed = ("fiber", "free_space") if optical else ("electrical",)
+    mtype = raw.get("type")
+    if mtype not in allowed:
+        kind_zh, kind_en = ("光學", "optical") if optical else ("非光學", "non-optical")
+        diags.add(
+            "QHDL-E011",
+            f"{kind_zh}連線的 medium type 必須是 {' 或 '.join(allowed)}，不是 {mtype!r}",
+            f"{kind_en} connections need the medium type {' or '.join(allowed)}, not {mtype!r}",
+            loc,
+            "晶片上的波導請用 waveguide 元件（連線沒有損耗與折射率參數）",
+            "use a waveguide component for an on-chip guide (a connection has no loss or index parameters)",
+        )
+        mtype = None
+    length: float | None = None
+    if "length" in raw:
+        try:
+            length = parse_quantity(raw["length"], "length")
+        except QHDLUnitError as exc:
+            diags.add("QHDL-E010", exc.message_zh, exc.message_en, loc)
+        if length is not None and not 0.0 <= length < math.inf:
+            diags.add(
+                "QHDL-E006",
+                "介質長度必須是有限的非負值",
+                "the medium length must be finite and not negative",
+                loc,
+            )
+    return mtype, length
+
+
 def _parse_connections(pd: ParsedDocument, raw_list: Any, source: str, diags: DiagnosticList) -> None:
     inputs_used: dict[str, int] = {}
     outputs_used: dict[str, str] = {}
@@ -691,20 +733,7 @@ def _parse_connections(pd: ParsedDocument, raw_list: Any, source: str, diags: Di
                 "分光請使用耦合器或分束器元件",
                 "split light with a coupler or beam-splitter component",
             )
-        medium = raw.get("medium")
-        mtype: str | None = None
-        length: float | None = None
-        if isinstance(medium, Mapping):
-            mtype = str(medium.get("type")) if medium.get("type") is not None else None
-            if "length" in medium:
-                try:
-                    length = parse_quantity(medium["length"], "length")
-                except QHDLUnitError as exc:
-                    diags.add("QHDL-E010", exc.message_zh, exc.message_en, loc)
-                if length is not None and length < 0:
-                    diags.add("QHDL-E006", "介質長度為負", "negative medium length", loc)
-        elif medium is not None:
-            diags.add("QHDL-E011", "medium 必須是對應表", "medium must be a mapping", loc)
+        mtype, length = _parse_medium(raw.get("medium"), s_family == "optical", f"{loc}.medium", diags)
         pd.connections.append(Connection(raw["from"], raw["to"], mtype, length))
     nodes = sorted(f"{c.id}.{p.name}" for c in pd.components.values() for p in c.ports)
     pd.graph = OpticalGraph(tuple(nodes), tuple(pd.connections))

@@ -246,3 +246,32 @@ def test_r2_a_09_calibration_conditions_are_kept(doc: Doc, write_device: Write) 
 def test_r2_a_09_bad_calibration_conditions(doc: Doc, write_device: Write, extra: Doc, code: str) -> None:
     """A-09：不合法的條件要報錯 / malformed conditions are reported."""
     assert [c for c, _ in _errors(_calibrated(doc, write_device, _offset(**extra)))] == [code]
+
+
+# ----------------------------------------------------------------------------------------- A-06
+_KM20 = {"value": 20, "unit": "km"}
+
+
+@pytest.mark.parametrize(
+    ("medium", "code"),
+    [
+        ({"type": "fibre", "length": _KM20}, "QHDL-E011"),
+        ({"type": "waveguide", "length": _KM20}, "QHDL-E011"),  # 沒有損耗模型 / there is no loss model
+        ({"type": "electrical", "length": _KM20}, "QHDL-E011"),  # 光學連線 / on an optical connection
+        ({"length": _KM20}, "QHDL-E011"),
+        ({"type": "fiber", "lenght": _KM20}, "QHDL-E013"),
+        ({"type": "fiber", "length": _KM20, "loss": {"value": 0.2, "unit": "dB/km"}}, "QHDL-E013"),
+        ({"type": "fiber", "length": {"value": math.inf, "unit": "m"}}, "QHDL-E006"),
+        ({"type": "fiber", "length": {"value": -1, "unit": "m"}}, "QHDL-E006"),
+        ({"type": "fiber", "length": _KM20}, None),
+        ({"type": "free_space", "length": {"value": 1, "unit": "m"}}, None),
+    ],
+)
+def test_r2_a_06_connection_medium(doc: Doc, write_device: Write, medium: Doc, code: str | None) -> None:
+    """A-06：medium 拼錯時原本整段光纖的損耗默默消失（算成真空）。
+    A-06: a misspelt medium silently removed the whole fibre loss (it was computed as vacuum)."""
+    k = next(i for i, c in enumerate(doc["connections"]) if c["to"].startswith("det_"))
+    doc["connections"][k]["medium"] = medium
+    found = _errors(write_device(doc))
+    assert [c for c, _ in found] == ([] if code is None else [code])
+    assert all(f"connections[{k}].medium" in text for _, text in found)
