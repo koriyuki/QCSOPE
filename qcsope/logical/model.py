@@ -56,14 +56,14 @@ import numpy as np
 from qcsope.channels.extraction import Instrument
 from qcsope.channels.primitives import PreparationInstrument
 from qcsope.compiler.fusion import DETECTORS, FUSION_PRIMITIVE, PHOTONS, HardwareResourceReport
-from qcsope.compiler.modules import DEFAULT_WAVELENGTH_M, ModuleInstruments
+from qcsope.compiler.modules import ModuleInstruments
 from qcsope.compiler.provenance import lattice_trace
 from qcsope.engines.t3.pauli import PauliChannel
 from qcsope.frontend.ir import LogicalIR, LogicalOp
 from qcsope.hardware import RealizedDevice
 from qcsope.logical.lowering import lower_ir, op_cost
 from qcsope.physics.literature import literature_manifest_fields
-from qcsope.physics.models import excluded_effects, validity_manifest_fields
+from qcsope.physics.models import excluded_effects, source_wavelength, validity_manifest_fields
 from qcsope.provenance.manifest import run_manifest
 from qcsope.provenance.trace import ApproximationStep, ProvenanceTrace
 from qcsope.provenance.vocabulary import check_effects
@@ -574,7 +574,7 @@ def _bundle(
         "shots_requested": s.shots,
         "shots_completed": s.shots,
         **literature_manifest_fields(device.device),
-        **validity_manifest_fields(device, DEFAULT_WAVELENGTH_M),  # spec §7.17
+        **validity_manifest_fields(device, source_wavelength(device)),  # spec §7.17
         "wall_time_s": wall_time_s,
         # 每個 shot 一層一個 pump 週期 / one pump period per layer per shot
         "simulated_machine_time_s": s.shots * lattice.rounds * layer_period_s,
@@ -648,7 +648,7 @@ def _block_bundle(
         "shots_requested": shots,
         "shots_completed": shots,
         **literature_manifest_fields(device.device),
-        **validity_manifest_fields(device, DEFAULT_WAVELENGTH_M),  # spec §7.17
+        **validity_manifest_fields(device, source_wavelength(device)),  # spec §7.17
         "wall_time_s": wall_time_s,
         "simulated_machine_time_s": shots * block.layers * layer_period_s,
     }

@@ -29,7 +29,7 @@ from qcsope.hardware import RealizedDevice, ResolvedParam, RuntimeState
 from qcsope.hardware.model import FieldValue, TemplateDecl
 from qcsope.hardware.registry import LAYERS, ComponentSpec, Layer, get_spec, load_plugins
 from qcsope.hardware.registry.plugins import ComponentPlugin, plugin_objects
-from qcsope.physics.base import PhysicalComponent
+from qcsope.physics.base import PhysicalComponent, SourceEmission
 from qcsope.physics.components.demux import ActiveDemux
 from qcsope.physics.components.eo import EOPhaseModulator, EOSwitch
 from qcsope.physics.components.fiber import FiberCoupler, FiberDelayLine
@@ -42,11 +42,13 @@ from qcsope.physics.detectors import SNSPD, SPAD
 from qcsope.physics.electronics import FPGAController, RealtimeDecoder, TimeTagger
 from qcsope.physics.em.coupler import DirectionalCoupler
 from qcsope.physics.em.waveguide import Waveguide
+from qcsope.physics.environment import NOMINAL_ENVIRONMENT
 from qcsope.physics.sources import QuantumDotSource, SPDCSource
 from qcsope.physics.sources.laser import PulsedLaser
 from qcsope.physics.stages import CryostatStage, RotationStage
 
 __all__ = [
+    "DEFAULT_WAVELENGTH_M",
     "MODEL_REGISTRY",
     "PHYSICS_MODELS",
     "build_component",
@@ -56,6 +58,7 @@ __all__ = [
     "load_model_plugins",
     "model_validity_warnings",
     "physics_model",
+    "source_wavelength",
     "validity_manifest_fields",
 ]
 
@@ -240,6 +243,33 @@ def component_params(
             else ResolvedParam(f"{component_id}.{name}", float(value), None, "runtime", "override")
         )
     return out
+
+
+#: 沒有光源的裝置的工作波長 / working wavelength of a device without a source
+DEFAULT_WAVELENGTH_M = 925e-9
+_SOURCE_TYPES = ("qd_single_photon_source", "spdc_source")
+
+
+def source_wavelength(
+    rd: RealizedDevice,
+    source: str | None = None,
+    overrides: Mapping[str, Mapping[str, float]] | None = None,
+) -> float:
+    """光源的中心波長，即光路的工作波長 / a source's centre wavelength, at which the optics work.
+
+    ``source`` 為 None 或不在裝置中時取第一個光源（依 id 排序）；沒有光源時為 :data:`DEFAULT_WAVELENGTH_M` /
+    with ``source`` None or not on the device, the first source by id; without any source,
+    :data:`DEFAULT_WAVELENGTH_M`.
+    """
+    comps = rd.device.components
+    if source is None or source not in comps:
+        source = min((cid for cid, c in comps.items() if c.type in _SOURCE_TYPES), default=None)
+    if source is None:
+        return DEFAULT_WAVELENGTH_M
+    params = component_params(rd, source, overrides=overrides)
+    act = build_component(rd, source).derive_dynamics(params, NOMINAL_ENVIRONMENT, DEFAULT_WAVELENGTH_M)
+    assert isinstance(act, SourceEmission)
+    return float(act.wavelength_m)
 
 
 def _component_params(
