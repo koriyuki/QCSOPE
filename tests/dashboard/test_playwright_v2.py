@@ -18,10 +18,9 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from dashboard_helpers import chromium, need_browser_packages
 
-pytest.importorskip("fastapi")
-pytest.importorskip("uvicorn")
-sync_api = pytest.importorskip("playwright.sync_api")
+need_browser_packages()
 
 READY = 60_000
 
@@ -54,15 +53,8 @@ def server(runs_v2: Path) -> Iterator[str]:
 
 @pytest.fixture(scope="module")
 def browser() -> Iterator[Any]:
-    with sync_api.sync_playwright() as p:
-        try:
-            b = p.chromium.launch(
-                args=["--use-gl=angle", "--use-angle=swiftshader", "--enable-unsafe-swiftshader"]
-            )
-        except Exception as e:  # pragma: no cover - 依環境而定 / environment dependent
-            pytest.skip(f"chromium 無法啟動 / cannot launch chromium: {e}")
+    with chromium() as b:
         yield b
-        b.close()
 
 
 # 頁面的 Content-Security-Policy 不允許 eval，所以 wait_for_function 要給函式，不能給運算式 / the page's

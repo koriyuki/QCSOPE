@@ -14,10 +14,9 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from dashboard_helpers import chromium, need_browser_packages
 
-pytest.importorskip("fastapi")
-pytest.importorskip("uvicorn")
-sync_api = pytest.importorskip("playwright.sync_api")
+need_browser_packages()
 
 PAGES = {"results": 2, "noise": 2, "failures": 2}
 
@@ -50,13 +49,8 @@ def server(runs_dir: Path) -> Iterator[str]:
 
 @pytest.fixture(scope="module")
 def browser() -> Iterator[Any]:
-    with sync_api.sync_playwright() as p:
-        try:
-            b = p.chromium.launch()
-        except Exception as e:  # pragma: no cover - 依環境而定 / environment dependent
-            pytest.skip(f"chromium 無法啟動 / cannot launch chromium: {e}")
+    with chromium() as b:
         yield b
-        b.close()
 
 
 def _open(browser: Any, url: str) -> tuple[Any, list[str]]:
