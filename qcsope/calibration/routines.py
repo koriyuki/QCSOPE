@@ -188,7 +188,14 @@ def _any_source(model: RealizedDevice) -> str:
     for cid, comp in sorted(model.device.components.items()):
         if comp.type in ("qd_single_photon_source", "spdc_source"):
             return cid
-    raise CalibrationError("CAL-E002", "裝置沒有光源", "the device has no source")
+    raise CalibrationError(
+        "CAL-E002",
+        "裝置沒有光源",
+        "the device has no source",
+        "在 QHDL 加入 type 為 qd_single_photon_source 或 spdc_source 的元件，或在有光源的裝置上執行此流程",
+        "add a component of type qd_single_photon_source or spdc_source to the QHDL, or run this routine "
+        "on a device that has a source",
+    )
 
 
 def _two_detector_cells(
@@ -1472,6 +1479,11 @@ def detector_efficiency(
                 "CAL-E002",
                 "detector_efficiency 需要兩個 shot 數相同的設定（先 H 後 V）",
                 "detector_efficiency needs two settings (H, then V) with equal shots",
+                f"依序量測 H 與 V 兩個設定，且 shots 相同；收到 {len(measured)} 個設定，shots 為 "
+                f"{[int(x) for x in n]}（重播紀錄時請使用同一次執行的完整紀錄）",
+                f"measure the H setting and then the V setting with the same shots; got {len(measured)} "
+                f"setting(s) with shots {[int(x) for x in n]} (when replaying, use the complete record of "
+                "one run)",
             )
         settings = (dict(measured[0].controls), dict(measured[1].controls))
         for i, c in enumerate(measured):
