@@ -622,8 +622,7 @@ def _simulate(
             _check_modes(engine, s, len(set(labels)))
             terms = amplitude_terms(u, ins, labels, merge_rows=env_rows, protect_rows=out_rows)
         elif input_gram is not None:
-            g = np.ones((n_ph, n_ph), dtype=np.complex128)
-            g[: input_gram.shape[0], : input_gram.shape[1]] = input_gram
+            g = _full_gram(input_gram, n_ph)
             for k in private:
                 g[k, :] = 0.0
                 g[:, k] = 0.0
@@ -972,9 +971,12 @@ def _check_inputs(
     purity: Sequence[float] | None = None,
     transmission: float = 1.0,
     photon_g2: float | None = None,
+    window_s: float = 0.0,
+    gram: ComplexArray | None = None,
 ) -> None:
-    """公開萃取入口的輸入檢查：機率在 [0, 1]、長度相符、控制 key 存在 / input checks of the public
-    extraction entry points: probabilities within [0, 1], matching lengths, existing control keys.
+    """公開萃取入口的輸入檢查：機率在 [0, 1]、長度相符、控制 key 存在、視窗 ≥ 0、Gram 矩陣可由光子態實現 /
+    input checks of the public extraction entry points: probabilities within [0, 1], matching lengths,
+    existing control keys, a window ≥ 0, a Gram matrix that photon states can have.
 
     Raises:
         ValueError: 任一項不合法 / on any invalid input.
@@ -992,6 +994,27 @@ def _check_inputs(
         raise ValueError(f"transmission 必須在 [0, 1]：{transmission!r} / must be within [0, 1]")
     if photon_g2 is not None and not 0.0 <= float(photon_g2) <= 1.0:
         raise ValueError(f"photon_g2 必須在 [0, 1]：{photon_g2!r} / must be within [0, 1]")
+    if not 0.0 <= float(window_s) < math.inf:
+        raise ValueError(f"window_s 必須是 ≥ 0 的有限秒數：{window_s!r} / must be a finite time ≥ 0")
+    if gram is not None:
+        n_in, n_ph = len(prim.qubits_in), prim.n_photons
+        if gram.shape not in ((n_in, n_in), (n_ph, n_ph)):
+            raise ValueError(
+                f"{prim.name} 的 input_gram 形狀須為 ({n_in}, {n_in}) 或含輔助光子的 ({n_ph}, {n_ph})，得到 "
+                f"{gram.shape} / input_gram must be ({n_in}, {n_in}), or ({n_ph}, {n_ph}) with the ancilla "
+                f"photons, got {gram.shape}"
+            )
+        internal_coordinates(gram)
+        if n_in < n_ph and gram.shape == (n_in, n_in):
+            try:
+                internal_coordinates(_full_gram(gram, n_ph))
+            except ValueError as e:
+                raise ValueError(
+                    f"{prim.name} 有 {n_ph - n_in} 個輔助光子，不可能同時與彼此不同的輸入光子完全相同；請給含輔助"
+                    f"光子的 ({n_ph}, {n_ph}) Gram 矩陣（輸入在前）/ the {n_ph - n_in} ancilla photons cannot be "
+                    f"identical to input photons that differ from each other; give the ({n_ph}, {n_ph}) Gram "
+                    "matrix with the ancilla photons after the inputs"
+                ) from e
     for key, value in (control or {}).items():
         cid, _, name = key.partition(".")
         problem = override_error(rd, cid, [name])
@@ -999,6 +1022,14 @@ def _check_inputs(
             raise ValueError(f"未知的控制 / unknown control {key!r}: {problem}")
         if not math.isfinite(float(value)):
             raise ValueError(f"控制值必須有限 / control {key!r} must be finite, got {value!r}")
+
+
+def _full_gram(gram: ComplexArray, n_photons: int) -> ComplexArray:
+    """只給輸入光子的 Gram 矩陣時，輔助光子與所有光子相同（重疊 1）/ with a Gram matrix of the input photons
+    only, the ancilla photons are identical to every photon (overlap 1)."""
+    g = np.ones((n_photons, n_photons), dtype=np.complex128)
+    g[: gram.shape[0], : gram.shape[1]] = gram
+    return g
 
 
 def _runtime(rd: RealizedDevice, control: Mapping[str, float] | None) -> RuntimeState:
@@ -1097,7 +1128,11 @@ def extract_instrument(
         control: runtime 控制值（``元件.參數``）/ runtime control values.
         input_purity: 每個光子的純度 x（正交雜質模型，M = x_a x_b）；順序為輸入 qubit 光子、
             輔助光子 / per-photon purity x; order: input-qubit photons, then ancillas.
-        input_gram: 輸入光子內部態的 Gram 矩陣（左上角）/ Gram matrix of the input photons.
+        input_gram: 光子內部態的 Gram 矩陣 ⟨ξ_i|ξ_j⟩，順序同 ``input_purity``：全部光子，或只有輸入光子
+            （此時輔助光子與輸入光子完全相同，所以輸入光子也必須彼此相同）/ Gram matrix ⟨ξ_i|ξ_j⟩ of the
+            photons' internal states, in the order of ``input_purity``: of all photons, or of the input
+            photons only (the ancillas are then identical to the inputs, so the inputs must be identical
+            to each other).
         window_s: 暗計數視窗 / dark-count window.
         cache_dir: 快取目錄（鍵 = 全部輸入的 SHA-256）；None = 預設 ``~/.qcsope/cache/channels/``
             （:func:`~qcsope.channels.extraction.channel_cache_dir`），False = 不快取 / cache
@@ -1109,7 +1144,9 @@ def extract_instrument(
         shots: ``"sampled"`` 時每個設定（輸入態 × 輸出量測基底）的 shot 數 / shots per setting.
 
     Raises:
-        ValueError: ``tomography`` 不合法，或 ``"sampled"`` 沒有給正的 ``shots``。
+        ValueError: ``tomography`` 不合法，``"sampled"`` 沒有給正的 ``shots``，或輸入不合物理（純度、Gram
+            矩陣、視窗、控制）/ a bad ``tomography``, ``"sampled"`` without positive ``shots``, or unphysical
+            inputs (purity, Gram matrix, window, controls).
         SimulationError: SIM-E001（超過引擎上限 / engine limits）。
     """
     if tomography not in ("exact", "sampled"):
@@ -1119,7 +1156,9 @@ def extract_instrument(
     prim = P1_PRIMITIVES[primitive] if isinstance(primitive, str) else primitive
     if prim.kind != "instrument":
         raise ValueError(f"{prim.name} is a preparation; use extract_preparation / 請用 extract_preparation")
-    _check_inputs(rd, prim, control, purity=input_purity)
+    if input_gram is not None:
+        input_gram = np.asarray(input_gram, dtype=np.complex128)
+    _check_inputs(rd, prim, control, purity=input_purity, window_s=window_s, gram=input_gram)
     key = _cache_key(
         "instrument", rd, prim, control=dict(control or {}), env=env, wavelength_m=wavelength_m,
         overrides={k: dict(v) for k, v in (overrides or {}).items()},
@@ -1340,6 +1379,7 @@ def extract_preparation(
         purity=None if photon_purity is None else [photon_purity],
         transmission=transmission,
         photon_g2=photon_g2,
+        window_s=window_s,
     )
     key = _cache_key(
         "preparation", rd, prim, control=dict(control or {}), env=env, wavelength_m=wavelength_m,
