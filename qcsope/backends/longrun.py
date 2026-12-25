@@ -28,7 +28,6 @@ import datetime as _dt
 import hashlib
 import json
 import math
-import multiprocessing
 import os
 import re
 import time
@@ -39,7 +38,8 @@ from typing import Any
 
 import numpy as np
 
-from qcsope.backends.executor import ExecutionSettings, resolve_workers
+from qcsope.backends.base import checked_count, checked_interval, checked_seed, checked_shots
+from qcsope.backends.executor import ExecutionSettings, resolve_workers, spawned
 from qcsope.compiler.compile import CompileOptions
 from qcsope.compiler.mbqc import MBQCProgram
 from qcsope.engines.t1 import T1Engine, T1Result
@@ -383,10 +383,8 @@ def _run_chunks(
                 )
                 for c in todo
             ]
-            with multiprocessing.get_context("spawn").Pool(n_workers) as pool:
-                for part in pool.imap(
-                    _t1_chunk, jobs
-                ):  # 依序回收：存檔總是前綴 / in order: saves are prefixes
+            with spawned(n_workers) as run_all:
+                for part in run_all(_t1_chunk, jobs):  # 依序回收：存檔總是前綴 / in order: saves are prefixes
                     done(part)
         else:
             for c in todo:
@@ -461,10 +459,9 @@ def run_resumable(
         BackendError: BACK-E003（shots 或區塊大小不合法、程式不是 MBQC、``bundle`` 已有另一次執行）/
             invalid shots or chunk size, not an MBQC program, or ``bundle`` already holds a run.
     """
-    if int(shots) <= 0 or int(chunk_shots) <= 0:
-        raise BackendError(
-            "BACK-E003", "shots 與 chunk_shots 必須為正", "shots and chunk_shots must be positive"
-        )
+    shots, chunk_shots = checked_shots(shots), checked_count("chunk_shots", chunk_shots)
+    run_seed = backend.seed if seed is None else checked_seed(seed)
+    every = backend.checkpoint_every_s if checkpoint_every_s is None else checked_interval(checkpoint_every_s)
     out = Path(bundle)
     if (out / "job.json").exists():
         raise BackendError(
@@ -491,12 +488,10 @@ def run_resumable(
             "resumable runs support T1 / MBQC programs only",
         )
     out.mkdir(parents=True, exist_ok=True)
-    run_seed = backend.seed if seed is None else int(seed)
-    job = job_document(backend, prog, int(shots), run_seed, int(chunk_shots), int(max_live), settings)
+    job = job_document(backend, prog, shots, run_seed, chunk_shots, int(max_live), settings)
     _write_atomic(out / "job.json", job)
     progress = _new_progress(job)
     _write_atomic(out / "progress.json", progress)
-    every = backend.checkpoint_every_s if checkpoint_every_s is None else float(checkpoint_every_s)
     return _run_chunks(
         backend,
         prog,
@@ -702,6 +697,7 @@ def resume(
     """
     from qcsope.backends.virtual import VirtualBackend
 
+    every = checked_interval(checkpoint_every_s)
     out = Path(bundle)
     job = _read_document(out, "job.json", JOB_SCHEMA)
     progress = read_progress(out)
@@ -750,7 +746,7 @@ def resume(
         out,
         job,
         progress,
-        checkpoint_every_s=float(checkpoint_every_s),
+        checkpoint_every_s=every,
         stop_after_chunks=stop_after_chunks,
         t0=time.perf_counter(),
     )

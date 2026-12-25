@@ -7,15 +7,17 @@ machine has no such information.
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 import numpy as np
 from numpy.typing import NDArray
 
-__all__ = ["CAUSE_AFTERPULSE", "CAUSE_DARK", "CAUSE_MULTI", "CAUSE_PHOTON", "EventBatch"]
+__all__ = ["CAUSE_AFTERPULSE", "CAUSE_DARK", "CAUSE_MULTI", "CAUSE_PHOTON", "CAUSE_UNKNOWN", "EventBatch"]
 
 CAUSE_PHOTON, CAUSE_DARK, CAUSE_AFTERPULSE, CAUSE_MULTI = 0, 1, 2, 3
+#: 經由實驗室驅動讀到的點擊：沒有儀器知道成因 / clicks read through lab drivers: no instrument knows the cause
+CAUSE_UNKNOWN = -1
 
 
 @dataclass(frozen=True, slots=True)
@@ -26,7 +28,9 @@ class EventBatch:
         shot: int64[N] shot 編號 / shot index.
         detector: int32[N] 探測器在 ``detector_table`` 的索引 / detector index.
         t_click_s: float64[N] 點擊時間（含抖動，絕對時間）/ click time incl. jitter (absolute).
-        true_cause: int8[N] 0 光子、1 暗計數、2 afterpulse、3 多光子（僅模擬可得）/ ground truth.
+        true_cause: int8[N] 0 光子、1 暗計數、2 afterpulse、3 多光子（僅模擬可得）；−1 未知（經由實驗室驅動讀到，
+            含 MockLab）/ ground truth: 0 photon, 1 dark, 2 afterpulse, 3 multi-photon (simulation only);
+            −1 unknown (read through lab drivers, MockLab included).
         detector_table: 探測器 id / detector ids.
         n_shots: 總 shot 數（含沒有事件的 shot）/ total shots incl. shots without events.
         slot_s: 時槽長度 / slot length.
@@ -42,6 +46,10 @@ class EventBatch:
 
     def __len__(self) -> int:
         return int(self.shot.size)
+
+    def measured(self) -> EventBatch:
+        """儀器看得到的部分：沒有 ``true_cause`` / what an instrument sees: without ``true_cause``."""
+        return replace(self, true_cause=np.full(len(self), CAUSE_UNKNOWN, dtype=np.int8))
 
     @staticmethod
     def concatenate(batches: list[EventBatch]) -> EventBatch:

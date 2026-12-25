@@ -25,6 +25,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass, field
 from typing import Any
 
+from qcsope.backends.base import checked_seed
 from qcsope.backends.drivers import DriverSet
 from qcsope.backends.lab import SimulatedLab
 from qcsope.hardware import Device, RealizedDevice
@@ -103,9 +104,10 @@ class MockLab:
     def __init__(
         self, device: Device, seed: int = 1, hidden: HiddenSpec | None = None, drift: bool = True
     ) -> None:
+        seed = checked_seed(seed)
         spec = hidden or HiddenSpec()
-        base = device.realize(10_007 + int(seed))  # 與虛擬實體不同的製程抽樣 / a different fabrication draw
-        entries, values, thermal = _hidden_entries(base, spec, int(seed))
+        base = device.realize(10_007 + seed)  # 與虛擬實體不同的製程抽樣 / a different fabrication draw
+        entries, values, thermal = _hidden_entries(base, spec, seed)
         now = device.reference_time or _dt.datetime.now(_dt.UTC)
         overlay = Overlay(
             layer="calibration",
@@ -116,7 +118,7 @@ class MockLab:
             extra={"thermal": {"crosstalk": thermal}} if thermal else {},
         )
         truth_rd = base.as_mock().with_calibration(overlay, now)
-        rng = make_generator(int(seed), (41,))
+        rng = make_generator(seed, (41,))
         drift_rates = {
             k.rsplit(".", 1)[0]: (float(rng.normal(0.0, spec.drift_sigma)) if drift else 0.0)
             for k in sorted(values)
@@ -133,7 +135,7 @@ class MockLab:
 
         self._lab = SimulatedLab(
             truth_rd,
-            seed=int(seed) + 77,
+            seed=seed + 77,
             identity={"lab": "MockLab", "twin_level": "V3-mock", "device_id": device.id},
             overrides_at=overrides_at,
         )

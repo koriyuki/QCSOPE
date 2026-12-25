@@ -26,9 +26,7 @@ import math
 import time
 from collections.abc import Mapping, Sequence
 from pathlib import Path
-from typing import Any, Literal
-
-import numpy as np
+from typing import Any, Literal, get_args
 
 from qcsope.backends.architecture import (
     architecture_of,
@@ -37,7 +35,15 @@ from qcsope.backends.architecture import (
     exact_architecture,
     run_architecture,
 )
-from qcsope.backends.base import BackendCapabilities, Job, QuantumBackend
+from qcsope.backends.base import (
+    BackendCapabilities,
+    Job,
+    QuantumBackend,
+    checked_count,
+    checked_interval,
+    checked_seed,
+    checked_shots,
+)
 from qcsope.backends.executor import (
     BatchPhysics,
     ExecutionSettings,
@@ -97,6 +103,9 @@ Runnable = (
     | MBQCProgram
     | LogicalProgram
 )
+#: VirtualBackend 的選項值 / option values of VirtualBackend
+Fabrication = Literal["sampled", "known"]
+Sampling = Literal["auto", "direct", "fusions"]
 _MULTI = {"cx", "cz", "ccx", "ccz", "swap", "cswap"}
 #: auto 抽樣：預期接受 shot 少於此數時改用重要性抽樣 / auto sampling threshold (expected accepted shots).
 _MIN_EXPECTED_ACCEPTED = 50.0
@@ -158,6 +167,7 @@ def _check_settings(rd: RealizedDevice, settings: ExecutionSettings | None) -> N
     """
     if settings is None:
         return
+    checked_count("ExecutionSettings.env_batches", settings.env_batches)
     check_overrides(rd, settings.overrides)
     if not 0.0 <= settings.w_min < 1.0:  # 含 NaN / NaN included
         raise BackendError(
@@ -177,21 +187,6 @@ def _check_settings(rd: RealizedDevice, settings: ExecutionSettings | None) -> N
             f"ExecutionSettings.fidelity 指向不存在的元件或精度層級：{'; '.join(bad)}",
             f"ExecutionSettings.fidelity names unknown components or fidelity levels: {'; '.join(bad)}",
         )
-
-
-def _checked_shots(shots: Any) -> int:
-    """正整數的 shots；不強制轉型 / shots as a positive integer, never coerced.
-
-    Raises:
-        BackendError: BACK-E003。
-    """
-    if isinstance(shots, bool) or not isinstance(shots, int | np.integer) or shots <= 0:
-        raise BackendError(
-            "BACK-E003",
-            f"shots 必須為正整數（得到 {shots!r}）",
-            f"shots must be a positive integer (got {shots!r})",
-        )
-    return int(shots)
 
 
 def device_capabilities(
@@ -235,6 +230,17 @@ class VirtualBackend(QuantumBackend):
             ``"auto"``（裝置有 fbqc 區塊且電路有多 qubit 閘時用 T1）/ T0 multi-photon engine, T1
             MBQC trajectories (CP8), or automatic.
         seed: 實體抽樣與執行的根 seed / root seed for realization and runs.
+        workers: T0 環境批次的平行 worker 數（``multiprocessing`` spawn）；``"auto"`` 在第一批夠慢時
+            用 ``min(CPU 數, 批數)``；結果與 worker 數無關（spec §12.2）；大於 1 時，腳本需要
+            ``if __name__ == "__main__":`` / parallel workers for T0 environment batches and T1 chunks; results do
+            not depend on their number; more than one needs that guard in a script.
+        cache_dir: 通道萃取的磁碟快取（T1 的 fusion／量測 instrument 與 ``extract_measurement``；
+            spec §9.3 步驟 5）；``None`` = 預設 ``~/.qcsope/cache/channels/``（或 ``$QCSOPE_CACHE_DIR``），
+            ``False`` 不快取 / disk cache for channel extraction (None: the default directory, False: off).
+        checkpoint_every_s: T1 執行的存檔間隔：``run()`` 超過此時間時在 ``$QCSOPE_RUNS_DIR``（預設
+            ``~/.qcsope/runs``）建立可 ``qcsope resume`` 的 bundle 並定期存檔；
+            :func:`~qcsope.backends.longrun.run_resumable` 也用它 / checkpoint interval of T1 runs:
+            once ``run()`` outlasts it, a resumable bundle is written under ``$QCSOPE_RUNS_DIR``.
         env_batches: 每次執行的環境抽樣批數 / environment draws per run.
         fabrication: ``"sampled"``（預設）以 ``realize(seed)`` 抽樣製程誤差；``"known"`` 只模擬已知
             部分（數位分身）/ ``"sampled"`` draws fabrication error; ``"known"`` simulates the known
@@ -244,19 +250,9 @@ class VirtualBackend(QuantumBackend):
             （結果帶權重）；``"auto"``（預設）在預期接受 shot 數少於 50 時用 ``"fusions"`` / T1
             sampling: direct, importance sampling of heralds and fusion success (weighted results), or
             automatic (importance sampling when fewer than 50 accepted shots are expected).
-        checkpoint_every_s: T1 執行的存檔間隔：``run()`` 超過此時間時在 ``$QCSOPE_RUNS_DIR``（預設
-            ``~/.qcsope/runs``）建立可 ``qcsope resume`` 的 bundle 並定期存檔；
-            :func:`~qcsope.backends.longrun.run_resumable` 也用它 / checkpoint interval of T1 runs:
-            once ``run()`` outlasts it, a resumable bundle is written under ``$QCSOPE_RUNS_DIR``.
         qec: ``tier="T3"`` 的 QEC 選項（預設 ``QECOptions()``，d = 3）/ QEC options of ``tier="T3"``.
         logical_error_model: 直接使用的 :class:`~qcsope.logical.LogicalErrorModel`（例如理想極限），
             不由裝置推導 / a logical error model to use instead of deriving one (e.g. the ideal limit).
-        workers: T0 環境批次的平行 worker 數（``multiprocessing`` spawn）；``"auto"`` 在第一批夠慢時
-            用 ``min(CPU 數, 批數)``；結果與 worker 數無關（spec §12.2）/ parallel workers for T0
-            environment batches; results do not depend on the number of workers.
-        cache_dir: 通道萃取的磁碟快取（T1 的 fusion／量測 instrument 與 ``extract_measurement``；
-            spec §9.3 步驟 5）；``None`` = 預設 ``~/.qcsope/cache/channels/``（或 ``$QCSOPE_CACHE_DIR``），
-            ``False`` 不快取 / disk cache for channel extraction (None: the default directory, False: off).
     """
 
     def __init__(
@@ -265,16 +261,17 @@ class VirtualBackend(QuantumBackend):
         preset: str | None = DEFAULT_PRESET,
         tier: Literal["auto", "T0", "T1", "T2", "T3"] = "auto",
         seed: int = 0,
-        env_batches: int = 16,
-        keep_events: bool = True,
-        fabrication: Literal["sampled", "known"] = "sampled",
-        calibration: Overlay | Sequence[Overlay] | None = None,
-        sampling: Literal["auto", "direct", "fusions"] = "auto",
-        checkpoint_every_s: float = 600.0,
-        qec: QECOptions | None = None,
-        logical_error_model: Any = None,
         workers: int | Literal["auto"] = "auto",
         cache_dir: CacheDir = None,
+        checkpoint_every_s: float = 600.0,
+        *,
+        env_batches: int = 16,
+        keep_events: bool = True,
+        fabrication: Fabrication = "sampled",
+        calibration: Overlay | Sequence[Overlay] | None = None,
+        sampling: Sampling = "auto",
+        qec: QECOptions | None = None,
+        logical_error_model: Any = None,
     ) -> None:
         if tier not in ("auto", "T0", "T1", "T3"):
             raise BackendError(
@@ -284,6 +281,16 @@ class VirtualBackend(QuantumBackend):
                 "使用 tier='auto'、'T0'、'T1' 或 'T3'",
                 "use tier='auto', 'T0', 'T1' or 'T3'",
             )
+        for name, given, allowed in (
+            ("fabrication", fabrication, get_args(Fabrication)),
+            ("sampling", sampling, get_args(Sampling)),
+        ):
+            if given not in allowed:
+                raise BackendError(
+                    "BACK-E003",
+                    f"{name} 必須是 {'、'.join(allowed)} 之一（得到 {given!r}）",
+                    f"{name} must be one of {', '.join(allowed)} (got {given!r})",
+                )
         self.requested_tier = tier
         self.tier = tier if tier in ("T1", "T3") else "T0"
         self.qec = qec if qec is not None else (QECOptions() if tier == "T3" else None)
@@ -291,12 +298,12 @@ class VirtualBackend(QuantumBackend):
         #: model; derived ones live only in the ``_qec_models`` cache, cleared with the device or instance
         self._supplied_model = logical_error_model
         self._qec_models: dict[tuple[QECOptions, str], Any] = {}
-        self.seed = int(seed)
-        self.env_batches = int(env_batches)
+        self.seed = checked_seed(seed)
+        self.env_batches = checked_count("env_batches", env_batches)
         self.keep_events = keep_events
         self.fabrication = fabrication
         self.sampling = sampling
-        self.checkpoint_every_s = float(checkpoint_every_s)
+        self.checkpoint_every_s = checked_interval(checkpoint_every_s)
         resolve_workers(workers, 1, 0.0)  # 立即驗證 / validate now
         self.workers = workers
         self.cache_dir = cache_dir
@@ -345,7 +352,8 @@ class VirtualBackend(QuantumBackend):
 
         lab = SimulatedLab(self.realized, seed=self.seed + 1)
         cal = run_calibration(lab.drivers, self.model, routines, seed=self.seed, **options)
-        self._model_calibration = (*self._model_calibration, cal.to_overlay(self.model))
+        if cal.results:
+            self._model_calibration = (*self._model_calibration, cal.to_overlay(self.model))
         return cal
 
     @property
@@ -831,7 +839,8 @@ class VirtualBackend(QuantumBackend):
             PIRError: PIR-E002/E003/E005（PIR 與裝置不符 / PIR does not match the device）。
             BackendError: BACK-E002（光路無法組裝）、BACK-E003（shots 不合法 / invalid shots）。
         """
-        shots = _checked_shots(shots)  # 所有架構與層級共用 / shared by every architecture and tier
+        shots = checked_shots(shots)  # 所有架構與層級共用 / shared by every architecture and tier
+        seed = None if seed is None else checked_seed(seed)
         job = self._dispatch(program, shots, seed, settings)
         # 重跑類分析（Result.tomography、noise_budget）與 run bundle 需要電路、程式與後端；任何可執行的
         # 程式都設定（SPEC-ENG-012）/ re-running analyses and the run bundle need the circuit, the
@@ -953,7 +962,7 @@ class VirtualBackend(QuantumBackend):
             PIRError: PIR-E002/E003/E005（PIR 與裝置不符 / PIR does not match the device）。
             BackendError: BACK-E002（光路無法組裝）、BACK-E003（shots 不合法 / invalid shots）。
         """
-        shots = _checked_shots(shots)
+        shots = checked_shots(shots)
         if isinstance(program, LogicalProgram):
             # settings 不得靜默丟棄（T3 支援 overrides）/ settings are never dropped silently
             return self._run_t3(program.ir, int(shots), seed, program.qec, settings=settings)

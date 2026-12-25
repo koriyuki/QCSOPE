@@ -9,6 +9,7 @@ from qcsope.results.events import (
     CAUSE_DARK,
     CAUSE_MULTI,
     CAUSE_PHOTON,
+    CAUSE_UNKNOWN,
     EventBatch,
 )
 from qcsope.results.result import (
@@ -30,6 +31,7 @@ __all__ = [
     "CAUSE_DARK",
     "CAUSE_MULTI",
     "CAUSE_PHOTON",
+    "CAUSE_UNKNOWN",
     "SHOT_CLASSES",
     "DecodedShots",
     "Estimate",

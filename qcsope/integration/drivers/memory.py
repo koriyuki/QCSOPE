@@ -27,7 +27,7 @@ from qcsope.backends.drivers import (
     WaveplateDriver,
 )
 from qcsope.compiler.pir import PhysicalIR
-from qcsope.results.events import EventBatch
+from qcsope.results.events import CAUSE_UNKNOWN, EventBatch
 
 __all__ = ["MemoryLab"]
 
@@ -72,7 +72,7 @@ class MemoryLab:
             shot.astype(np.int64),
             det.astype(np.int32),
             (shot + 0.25 + 0.01 * det) * slot,
-            np.zeros(len(shot), np.int8),
+            np.full(len(shot), CAUSE_UNKNOWN, np.int8),
             self.detectors,
             self.shots,
             slot,

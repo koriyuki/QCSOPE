@@ -640,9 +640,9 @@ def check_shots(shots: int) -> None:
     """shot 數必須是正整數 / the number of shots must be a positive integer.
 
     Raises:
-        ValueError: ``shots`` < 1 / ``shots`` < 1.
+        ValueError: ``shots`` 不是正整數 / ``shots`` is no positive integer.
     """
-    if shots < 1:
+    if isinstance(shots, bool) or not isinstance(shots, int | np.integer) or shots < 1:
         raise ValueError(f"shots 必須是正整數 / shots must be a positive integer, got {shots!r}")
 
 
@@ -1076,7 +1076,7 @@ def memory_experiment(
     """
     check_shots(shots)
     dec = decoder if decoder is not None else UnionFindDecoder()
-    rng = make_generator(int(seed))
+    rng = make_generator(seed)
     for name, values in (sweep or {}).items():
         _check_sweep(device, name, values)
     mdl = model if model is not None else device_qec_model(device, fusion_kind=fusion_kind)
@@ -1381,7 +1381,7 @@ def erasure_only_threshold(
     """
     check_shots(shots)
     dec = decoder if decoder is not None else UnionFindDecoder()
-    rng = make_generator(int(seed))
+    rng = make_generator(seed)
     curves: dict[int, list[Estimate]] = {}
     for s in sizes:
         g = graph_builder(s)

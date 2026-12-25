@@ -50,7 +50,7 @@ from qcsope.compiler.pir import PhysicalIR
 from qcsope.errors import HardwareError, QCSOPEError
 from qcsope.integration.drivers.plugin import DriverPlugin, Simulator
 from qcsope.integration.drivers.transport import Transport, transport_error
-from qcsope.results.events import EventBatch
+from qcsope.results.events import CAUSE_UNKNOWN, EventBatch
 
 __all__ = [
     "ScpiDelayStage",
@@ -248,7 +248,7 @@ class _TaggerDriver(_Scpi, PhotonDetectorDriver):
         if not (shot.size == det.size == t.size) or not in_range:
             raise self.garbled("TAGS?", "column lengths")
         # 真實儀器不知道點擊的成因 / a real instrument does not know what caused a click
-        cause = np.zeros(shot.size, np.int8)
+        cause = np.full(shot.size, CAUSE_UNKNOWN, np.int8)
         return EventBatch(shot.astype(np.int64), det.astype(np.int32), t.astype(float), cause, table, n, slot)
 
     def _json(self, cmd: str) -> dict[str, Any]:

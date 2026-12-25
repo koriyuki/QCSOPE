@@ -1,7 +1,8 @@
 // Run 頁與 noise budget 的 what-if 滑桿（spec §20.2）/ the Run page and noise-budget what-if sliders.
 import { $, RUNS, getDoc, getJSON, layout, plot, empty, fmt, cards, css, esc, table, postJSON, waitJob } from "./core.js";
 
-const CAUSES = ["光子 photon", "暗計數 dark", "afterpulse", "多光子 multi"];
+// true_cause → 名稱；−1 是經由實驗室驅動讀到的點擊 / names by true_cause; −1 marks clicks read through lab drivers
+const CAUSES = new Map([[0, "光子 photon"], [1, "暗計數 dark"], [2, "afterpulse"], [3, "多光子 multi"], [-1, "未知（實驗室量測）unknown (lab data)"]]);
 
 // ---------------------------------------------------------------------------------------- Run
 export async function renderRun(run) {
@@ -66,9 +67,9 @@ export async function renderRun(run) {
   }
   const c = ev.columns;
   const tIn = c.t_click_s.map((t, i) => t - c.shot[i] * ev.slot_s);
-  const traces = [0, 1, 2, 3].map((k) => {
+  const traces = [...CAUSES].map(([k, name]) => {
     const idx = c.true_cause.map((v, i) => (v === k ? i : -1)).filter((i) => i >= 0);
-    return { type: "scattergl", mode: "markers", name: CAUSES[k], x: idx.map((i) => c.shot[i]), y: idx.map((i) => tIn[i] * 1e9),
+    return { type: "scattergl", mode: "markers", name, x: idx.map((i) => c.shot[i]), y: idx.map((i) => tIn[i] * 1e9),
       text: idx.map((i) => c.detector[i]), marker: { size: 5 }, hovertemplate: "shot %{x} · %{text}<br>%{y:.3f} ns<extra></extra>" };
   }).filter((tr) => tr.x.length);
   plot("chart-events", traces, layout(`光子事件時間軸（前 ${c.shot.length} / ${ev.total} 個）· event timeline`,

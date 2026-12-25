@@ -20,6 +20,7 @@ detection window); afterpulsing and temporal wavepackets arrive in CP5.
 from __future__ import annotations
 
 import ast
+import contextlib
 import functools
 import itertools
 import math
@@ -27,10 +28,12 @@ import multiprocessing
 import os
 import sys
 import time
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
+from concurrent.futures import ProcessPoolExecutor
+from concurrent.futures.process import BrokenProcessPool
 from dataclasses import dataclass, field, replace
 from pathlib import Path
-from typing import Any, Literal
+from typing import Any, Literal, TypeVar
 
 import numpy as np
 from numpy.typing import NDArray
@@ -61,9 +64,13 @@ __all__ = [
     "sample_events",
     "shot_period",
     "simulate_events",
+    "spawned",
     "wavelength_of",
     "with_crosstalk",
 ]
+
+_J = TypeVar("_J")
+_R = TypeVar("_R")
 
 
 @dataclass(frozen=True, slots=True)
@@ -947,6 +954,39 @@ def _main_guarded(path: str) -> bool:
     return False
 
 
+@contextlib.contextmanager
+def spawned(n: int) -> Iterator[Callable[[Callable[[_J], _R], Iterable[_J]], Iterator[_R]]]:
+    """``n`` 個 spawn worker：產生依序回傳結果的 ``map``。worker 一啟動就結束時（例如沒有 ``__main__`` 保護的腳本
+    在 worker 中重跑）只報錯一次；``multiprocessing.Pool`` 會不斷補上新的 worker，永遠不結束。
+    ``n`` spawned workers: yields a ``map`` whose results come in order. When workers die, e.g. because an
+    unguarded script re-runs in them, there is one error; a ``multiprocessing.Pool`` replaces them forever.
+
+    Raises:
+        BackendError: BACK-E003，worker 沒有完成工作就結束 / a worker ended before its work was done.
+    """
+    # Windows 的 ProcessPoolExecutor 最多 61 個 worker / the limit of ProcessPoolExecutor on Windows
+    size = min(n, 61) if sys.platform == "win32" else n
+    pool = ProcessPoolExecutor(size, mp_context=multiprocessing.get_context("spawn"))
+    try:
+        yield pool.map
+    except BaseException as exc:
+        # 中斷（Ctrl-C）或失敗時不等 worker 做完手上的工作；shutdown 會等 / leave at once when interrupted or
+        # failed: shutdown alone would wait for the jobs that the workers have already taken
+        for process in list((pool._processes or {}).values()):
+            process.terminate()
+        if not isinstance(exc, BrokenProcessPool):
+            raise
+        raise BackendError(
+            "BACK-E003",
+            "平行運算的 worker 在完成工作前就結束了（記憶體不足，或腳本在 worker 中從頭重跑）",
+            "a parallel worker ended before finishing its work (out of memory, or the script re-ran in the worker)",
+            'workers=1，或把腳本的程式放進 if __name__ == "__main__": 之內',
+            'use workers=1, or put the code of the script under if __name__ == "__main__":',
+        ) from exc
+    finally:
+        pool.shutdown(wait=True, cancel_futures=True)
+
+
 def _main_script() -> str | None:
     """主程式的腳本檔；互動環境、``python -c``、``python -m`` 與 zip 為 None。從 stdin 讀入的腳本是不存在的
     ``"<stdin>"``：spawn worker 無法載入它，一啟動就失敗並不斷被取代，永遠不會有結果。
@@ -965,13 +1005,13 @@ def _main_script() -> str | None:
 def spawn_safe() -> bool:
     """``"auto"`` 能否啟動 spawn worker：不在 worker 之內，且主程式是互動環境、模組（``python -m``、
     pytest）或有 ``if __name__ == "__main__":`` 的腳本。沒有這個保護的腳本在每個 spawn worker 中會從頭
-    重跑（明確給的 worker 數照用），從 stdin 讀入的腳本（``python - < file``）則無法在 worker 中載入，所以
-    ``"auto"`` 在這兩種情況改為循序。
+    重跑，從 stdin 讀入的腳本（``python - < file``）則無法在 worker 中載入，所以 ``"auto"`` 在這兩種情況改為循序，
+    而明確給的 worker 數（> 1）會報錯。
     Whether ``"auto"`` may start spawned workers: not inside a worker, and the main program is
     interactive, a module (``python -m``, pytest) or a script with an ``if __name__ == "__main__":``
-    guard. An unguarded script would re-run from the top in every spawned worker (an explicit worker
-    count is still honoured), and a script read from stdin (``python - < file``) cannot be loaded in one,
-    so ``"auto"`` stays serial in both cases."""
+    guard. An unguarded script would re-run from the top in every spawned worker, and a script read from
+    stdin (``python - < file``) cannot be loaded in one, so ``"auto"`` stays serial in both cases, and an
+    explicit count above 1 is an error."""
     if multiprocessing.parent_process() is not None:
         return False
     script = _main_script()
@@ -982,8 +1022,9 @@ def resolve_workers(workers: int | Literal["auto"], n_jobs: int, first_job_s: fl
     """實際使用的 worker 數 / the number of workers actually used.
 
     Raises:
-        ValueError: ``workers`` 不是正整數或 ``"auto"``，或腳本從 stdin 讀入而 ``workers`` > 1 / not a positive
-            integer or ``"auto"``, or more than one worker for a script read from stdin.
+        ValueError: ``workers`` 不是正整數或 ``"auto"``，或 ``workers`` > 1 而腳本從 stdin 讀入或沒有 ``__main__``
+            保護 / not a positive integer or ``"auto"``, or more than one worker for a script that is read from
+            stdin or has no ``__main__`` guard.
     """
     if workers == "auto":
         if first_job_s < AUTO_PARALLEL_MIN_BATCH_S or not spawn_safe():
@@ -998,6 +1039,12 @@ def resolve_workers(workers: int | Literal["auto"], n_jobs: int, first_job_s: fl
         raise ValueError(
             f"從 stdin 讀入的腳本不能使用 {workers} 個 worker；請存成檔案，或用 workers=1 / a script read from stdin "
             f"cannot use {workers} workers; save it to a file or use workers=1"
+        )
+    if workers > 1 and script is not None and not _main_guarded(script):
+        raise ValueError(
+            f'{script} 沒有 if __name__ == "__main__":，每個 worker 都會從頭重跑它；請把執行的程式放進這個條件之內，或用 '
+            f'workers=1 / {script} has no if __name__ == "__main__":, so each of the {workers} workers would run '
+            "it again from the top; put the code that runs under that condition, or use workers=1"
         )
     return max(1, min(int(workers), n_jobs))
 
@@ -1032,8 +1079,8 @@ def simulate_events(
     outs = [_simulate_batch(jobs[0])]
     n_workers = resolve_workers(workers, len(jobs) - 1, time.perf_counter() - t0)
     if n_workers > 1:
-        with multiprocessing.get_context("spawn").Pool(n_workers) as pool:
-            outs.extend(pool.map(_simulate_batch, jobs[1:]))
+        with spawned(n_workers) as run_all:
+            outs.extend(run_all(_simulate_batch, jobs[1:]))
     else:
         outs.extend(_simulate_batch(j) for j in jobs[1:])
     trunc = max(o[1] for o in outs)

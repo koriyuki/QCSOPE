@@ -733,6 +733,7 @@ Event stream, decoding and the Result object (spec §13).
 | `CAUSE_DARK` | constant | `int` |
 | `CAUSE_MULTI` | constant | `int` |
 | `CAUSE_PHOTON` | constant | `int` |
+| `CAUSE_UNKNOWN` | constant | `int` |
 | `SHOT_CLASSES` | constant | `tuple` |
 | `DecodedShots(shot_class: 'NDArray[np.int8]', bits: 'NDArray[np.int8]') -> None` | class | 每個 shot 的分類與位元串 / per-shot class and bitstring. |
 | `Estimate(…)` | class | 點估計與 95 % 區間 / point estimate with a 95 % interval. |
@@ -861,4 +862,6 @@ Random-stream management: all randomness derives from one ``SeedSequence`` (spec
 | 名稱 / name | 種類 / kind | 摘要 / summary |
 |---|---|---|
 | `RandomStreams(…)` | class | 一個可序列化、可衍生子串流的亂數節點。 A serializable random-stream node that can spawn child streams. |
+| `check_seed(seed: 'int') -> 'int'` | function | 非負整數的 seed；不強制轉型，否則 1.7 與 1 會得到相同的亂數 / a non-negative integer seed, never coerced: otherwise 1.7 and 1 would give the same random numbers. |
+| `child_seed(seed: 'int', *key: 'int') -> 'int'` | function | 由 ``seed`` 與 ``key`` 決定的獨立 seed，給一次執行中的各個子執行使用。``seed + k`` 會讓相鄰的 seed 共用子執行 （seed 2 的第 2 次就是 seed 3 的第 1 次），對多個 seed 取平均時不獨立。 An independent seed determined by ``seed`` and ``key``, for the sub-runs of one run. With ``seed + k`` neighbouring seeds share sub-runs (the 2nd of seed 2 is the 1st of seed 3), and averages over seeds are not independent. |
 | `make_generator(seed: 'int', spawn_key: 'tuple[int, ...]' = ()) -> 'np.random.Generator'` | function | 由 seed 與 spawn key 建立 PCG64 ``Generator``。 Build a PCG64 ``Generator`` from a seed and a spawn key. |

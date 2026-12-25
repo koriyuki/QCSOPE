@@ -240,7 +240,7 @@ def _simulate(
         mi = ModuleInstruments(rd, known=rd.known(), overrides=ov)
         cache[gkey] = mi
     exe, _ = executable_pattern(prog, rd, mi, sample_env="environment_drift" not in groups)
-    eng = T1Engine(rng=make_generator(int(seed)))
+    eng = T1Engine(rng=make_generator(seed))
     res = eng.run_pattern(
         exe,
         shots,

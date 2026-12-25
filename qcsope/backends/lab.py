@@ -42,6 +42,7 @@ from typing import Any
 import numpy as np
 from numpy.typing import NDArray
 
+from qcsope.backends.base import checked_count, checked_seed
 from qcsope.backends.drivers import (
     DelayStageDriver,
     DriverSet,
@@ -64,7 +65,7 @@ from qcsope.physics.base import DetectorPOVM
 from qcsope.physics.components.phase_shifter import first_order_response
 from qcsope.physics.env_model import EnvironmentModel
 from qcsope.results.decode import FUSION_CHANNEL
-from qcsope.results.events import EventBatch
+from qcsope.results.events import CAUSE_UNKNOWN, EventBatch
 from qcsope.rng import make_generator
 
 __all__ = ["SimulatedLab"]
@@ -96,10 +97,10 @@ class SimulatedLab:
         env_batches: int = 4,
     ) -> None:
         self._rd = realized
-        self._seed = int(seed)
+        self._seed = checked_seed(seed)
         self._identity = dict(identity or {"lab": "SimulatedLab", "twin_level": realized.twin_level})
         self._overrides_at = overrides_at
-        self._env_batches = int(env_batches)
+        self._env_batches = checked_count("env_batches", env_batches)
         self._clock_s = 0.0
         self._n_triggers = 0
         self._controls: dict[str, float] = {}
@@ -316,7 +317,7 @@ class SimulatedLab:
             np.asarray(shots, dtype=np.int64)[order],
             np.asarray(dets, dtype=np.int32)[order],
             np.asarray(ts, dtype=float)[order],
-            np.zeros(len(shots), dtype=np.int8),
+            np.full(len(shots), CAUSE_UNKNOWN, dtype=np.int8),
             tuple(table),
             int(n_shots),
             period,
@@ -362,7 +363,8 @@ class SimulatedLab:
                 0,
                 self._pir.slot_s if self._pir is not None else 12.5e-9,
             )
-        return EventBatch.concatenate(self._events)
+        # 驅動不得透露模擬的真值（spec §12.4、§13.1）/ the drivers must not reveal the simulation's truth
+        return EventBatch.concatenate(self._events).measured()
 
 
 # ------------------------------------------------------------------------------------- facades

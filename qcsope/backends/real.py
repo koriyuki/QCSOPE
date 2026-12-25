@@ -20,17 +20,16 @@ module from importing mocklab).
 
 from __future__ import annotations
 
+import contextlib
 import dataclasses
 import hashlib
 import json
 import time
 from collections.abc import Mapping, Sequence
 from pathlib import Path
-from typing import Any, Literal
+from typing import Any, Literal, Protocol
 
-import numpy as np
-
-from qcsope.backends.base import BackendCapabilities, Job, QuantumBackend
+from qcsope.backends.base import BackendCapabilities, Job, QuantumBackend, checked_seed, checked_shots
 from qcsope.backends.drivers import (
     DriverSet,
     FFRule,
@@ -92,12 +91,20 @@ def run_source(identity: Mapping[str, Any]) -> str:
     return _SIMULATED_LABS.get(str(identity.get("lab", "")), "hardware")
 
 
+class Lab(Protocol):
+    """以驅動操作的實驗室 / a lab operated through drivers."""
+
+    @property
+    def drivers(self) -> DriverSet: ...
+
+
 class RealBackend(QuantumBackend):
     """經由驅動操作的量子電腦 / a quantum computer operated through drivers.
 
     Args:
         device: ``Device`` 或 QHDL 路徑（設計；可含 instance 量測）/ the design (may carry instance data).
-        drivers: 實驗室驅動 / the lab drivers.
+        drivers: 實驗室驅動，或有 ``drivers`` 的實驗室，例如 :class:`~qcsope.backends.mocklab.MockLab`；後端只保留驅動 / the
+            lab drivers, or a lab that has ``drivers``, such as MockLab; the backend keeps the drivers only.
         preset: 路徑載入時使用的 preset / preset used when loading from a path.
         calibration: 既有的 calibration overlay（例如先前寫出的 ``*.cal.yaml``）/ existing overlays.
         seed: 校正流程與分身的根 seed / root seed for calibration routines and the twin.
@@ -106,13 +113,23 @@ class RealBackend(QuantumBackend):
     def __init__(
         self,
         device: Device | str | Path,
-        drivers: DriverSet,
+        drivers: DriverSet | Lab,
         preset: str | None = DEFAULT_PRESET,
         calibration: Overlay | Sequence[Overlay] | None = None,
         seed: int = 0,
     ) -> None:
-        self.drivers = drivers
-        self.seed = int(seed)
+        found: object = drivers
+        if not isinstance(drivers, DriverSet):
+            with contextlib.suppress(AttributeError):  # 沒有 drivers 的物件在下面報錯 / refused below
+                found = drivers.drivers
+        if not isinstance(found, DriverSet):
+            raise BackendError(
+                "BACK-E003",
+                f"drivers 必須是 DriverSet 或有 drivers 的實驗室（得到 {type(drivers).__name__}）",
+                f"drivers must be a DriverSet or a lab that has drivers (got {type(drivers).__name__})",
+            )
+        self.drivers: DriverSet = found
+        self.seed = checked_seed(seed)
         self._overlays: tuple[Overlay, ...] = ()
         self._last_pir: PhysicalIR | None = None
         self._touched: dict[str, float] = {}
@@ -178,8 +195,9 @@ class RealBackend(QuantumBackend):
         model = self.model
         cal = run_calibration(self.drivers, model, routines, seed=self.seed, **options)
         # 標記量測來源，決定 twin_level（spec §4.5）/ tag the origin, which sets the twin level
-        overlay = dataclasses.replace(cal.to_overlay(model), origin=run_source(self.identity))
-        self._overlays = (*self._overlays, overlay)
+        if cal.results:
+            overlay = dataclasses.replace(cal.to_overlay(model), origin=run_source(self.identity))
+            self._overlays = (*self._overlays, overlay)
         return cal
 
     def twin(self, env_batches: int = 16) -> VirtualBackend:
@@ -322,7 +340,7 @@ class RealBackend(QuantumBackend):
         self.drivers.detectors.start()
 
     def trigger(self, shots: int) -> None:
-        self.drivers.timing.trigger(int(shots))
+        self.drivers.timing.trigger(checked_shots(shots))
 
     def stop(self) -> None:
         self.drivers.detectors.stop()
@@ -366,12 +384,8 @@ class RealBackend(QuantumBackend):
             PIRError: PIR 與裝置不符 / the PIR does not match the device.
             BackendError: BACK-E003（shots 不合法）、BACK-E004（驅動不支援的控制）。
         """
-        if not isinstance(shots, int | np.integer) or shots <= 0:
-            raise BackendError(
-                "BACK-E003",
-                f"shots 必須為正整數（得到 {shots!r}）",
-                f"shots must be a positive integer (got {shots!r})",
-            )
+        shots = checked_shots(shots)
+        seed = None if seed is None else checked_seed(seed)
         t0 = time.perf_counter()
         pir, n_clbits, name, prog = self._pir(program)
         start = self.drivers.mark()
