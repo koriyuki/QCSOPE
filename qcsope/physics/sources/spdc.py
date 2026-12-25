@@ -11,6 +11,7 @@ L2：聯合頻譜振幅（JSA）與 Schmidt 分解 / joint spectral amplitude an
     α           = exp(−(Ω_s + Ω_i)² / 4σ_p²)                       （高斯泵浦包絡 / Gaussian pump）
     φ           = sinc(Δk L / 2)（或高斯 apodization exp(−0.193 (Δk L/2)²)）
     Δk          ≈ (k'_p − k'_s) Ω_s + (k'_p − k'_i) Ω_i            （一階色散；QPM 在中心頻率成立）
+                  − ½ k''_s Ω_s² − ½ k''_i Ω_i²                    （簡併 type-0/I 才需要 / degenerate type-0/I only）
     f = Σ_k √λ_k u_k(Ω_s) v_k(Ω_i)       （離散網格上的 SVD / SVD on a grid）
     P = Σ λ_k²,  K = 1/P
     每個 Schmidt 模式：sinh² r_k = μ_k，r_k = B √λ_k，Σ μ_k = μ；p_k(n) = (1 − x_k) x_k^n，x_k = tanh² r_k
@@ -125,24 +126,25 @@ def _grid_jsa(
     apodization: str,
     sigma_f: float | None,
     dk0: float = 0.0,
-) -> NDArray[np.complex128]:
+    gvd: tuple[float, float] = (0.0, 0.0),
+) -> tuple[NDArray[np.float64], NDArray[np.float64]]:
+    """格點上未正規化的 JSA：(實振幅, Δk L/2) / the unnormalized JSA on the grid: (real amplitude, Δk L/2).
+
+    sinc 相位匹配的複數 JSA 是 振幅 × e^{iΔkL/2}，該相位可分離成 Ω_s 與 Ω_i 兩部分 / with sinc phase matching
+    the complex JSA is amplitude × e^{iΔkL/2}, a phase that separates into Ω_s and Ω_i parts.
+    """
     s, i = np.meshgrid(ws, wi, indexing="ij")
-    pump = np.exp(-((s + i) ** 2) / (4.0 * sigma_p * sigma_p))
-    x = 0.5 * length * (dk0 + dk_s * s + dk_i * i)
-    pm: NDArray[np.complex128]
-    if apodization == "gaussian":
-        pm = np.exp(-_SINC_GAUSS * x * x).astype(np.complex128)
-    else:
-        pm = (np.sinc(x / math.pi) * np.exp(1j * x)).astype(np.complex128)
-    f = pump * pm
+    x = 0.5 * length * (dk0 + dk_s * s + dk_i * i - 0.5 * gvd[0] * s * s - 0.5 * gvd[1] * i * i)
+    f = np.exp(-((s + i) ** 2) / (4.0 * sigma_p * sigma_p))
+    f = f * (np.exp(-_SINC_GAUSS * x * x) if apodization == "gaussian" else np.sinc(x / math.pi))
     if sigma_f is not None:
         f = f * np.exp(-(s * s + i * i) / (4.0 * sigma_f * sigma_f))
-    return np.asarray(f, dtype=np.complex128)
+    return np.asarray(f, dtype=np.float64), np.asarray(x, dtype=np.float64)
 
 
 def _degenerate(dk_s: float, dk_i: float) -> bool:
-    """兩個群速失配相同（簡併 type-0/I）：一階色散不限制 Ω_s − Ω_i / equal group-velocity mismatches
-    (degenerate type-0/I): first-order dispersion does not bound Ω_s − Ω_i."""
+    """兩個群速失配相同（簡併 type-0/I）：一階色散不限制 Ω_s − Ω_i，由 k'' 限制 / equal group-velocity
+    mismatches (degenerate type-0/I): first-order dispersion does not bound Ω_s − Ω_i, k'' does."""
     return abs(dk_s - dk_i) < 1e-6 * max(abs(dk_s), abs(dk_i), 1e-30)
 
 
@@ -155,6 +157,7 @@ def _jsa_axes(
     filter_sigma: float | None,
     n_min: int,
     dk0: float,
+    gvd: tuple[float, float],
 ) -> tuple[NDArray[np.float64], NDArray[np.float64]]:
     """信號與閒置的頻率網格：各軸涵蓋自己的支撐範圍，間距解析最窄的特徵 / the signal and idler grids:
     each axis covers its own support and the common step resolves the narrowest feature.
@@ -165,6 +168,9 @@ def _jsa_axes(
     In the coordinates v and x the support is a rectangle; mapped back it gives each axis' range. For a
     Gaussian of width σ the sampling error (Poisson summation) is below 1e-13 at h ≤ 0.8 σ, and the
     band-limited sinc has none at h < 2π/(L|Δk'|).
+
+    簡併時 x 只含 v，Ω_s − Ω_i = u 由 ¼ k'' u² < X + |Δk₀| + |Δk'| V 限制 / in the degenerate case x depends
+    on v only, and ¼ k'' u² < X + |Δk₀| + |Δk'| V bounds u = Ω_s − Ω_i.
     """
     # 振幅 1e-4 處：高斯 e^{−v²/4σ²} → 6.07 σ；高斯 apodization → x L/2 = 6.91；sinc 取 _SINC_LOBES 個瓣
     # amplitude 1e-4: Gaussians at 6.07 σ, Gaussian apodization at x L/2 = 6.91; the sinc keeps _SINC_LOBES
@@ -172,13 +178,30 @@ def _jsa_axes(
     x_max = 2.0 * (6.91 if apodization == "gaussian" else _SINC_LOBES * math.pi) / length
     diff = dk_s - dk_i
     dks = (abs(dk_s), abs(dk_i))
-    s0 = 0.0
+    s0, slope_step = 0.0, 1.8
     if not _degenerate(dk_s, dk_i):
         spans = [(x_max + d * v_max) / abs(diff) for d in reversed(dks)]
         s0 = -dk0 / diff  # 匹配點沿 Ω_s = −Ω_i 移動 / the matched point moves along Ω_s = −Ω_i
-    else:  # 一階色散不限制 Ω_s − Ω_i：只由濾波器或固定範圍限制 / unbounded to first order
-        spans = [8.0 * max([pump_sigma, *(2.0 * math.pi / (length * d) for d in dks if d != 0.0)])] * 2
-    steps = [0.8 * pump_sigma, *(1.8 / (length * d) for d in dks if d != 0.0)]
+    else:
+        k2 = 0.5 * abs(gvd[0] + gvd[1])
+        u_max = 2.0 * math.sqrt((x_max + abs(dk0) + max(dks) * v_max) / k2) if k2 > 0.0 else math.inf
+        spans = [0.5 * (u_max + v_max)] * 2
+        if filter_sigma is not None:
+            spans = [min(sp, _GAUSS_CUT * filter_sigma) for sp in spans]
+        if not math.isfinite(spans[0]):
+            raise PhysicsError(
+                "PHYS-E004",
+                "簡併 type-0/I 的聯合頻譜沒有邊界：群速色散 k'' 為 0，且沒有濾波器",
+                "the joint spectrum of degenerate type-0/I phase matching is unbounded: the group-velocity "
+                "dispersion k'' is 0 and there is no filter",
+                "加上濾波器（filter_bandwidth），或改用 L1",
+                "add a filter (filter_bandwidth), or use fidelity L1",
+            )
+        dks = (dks[0] + abs(gvd[0]) * spans[0], dks[1] + abs(gvd[1]) * spans[1])  # 邊緣的斜率 / edge slope
+        # 範圍很寬，用較大的間距；K 與間距減半的差 ≤ 1e-4 / the range is wide, so the step is larger: K differs
+        # from that at half the step by ≤ 1e-4
+        slope_step = 3.0
+    steps = [0.8 * pump_sigma, *(slope_step / (length * d) for d in dks if d != 0.0)]
     centre = s0
     if filter_sigma is not None:
         spans = [min(sp + abs(s0), _GAUSS_CUT * filter_sigma) for sp in spans]
@@ -189,10 +212,11 @@ def _jsa_axes(
     if 2 * max(half) + 1 > MAX_JSA_GRID:
         raise PhysicsError(
             "PHYS-E004",
-            f"聯合頻譜需要每軸 {2 * max(half) + 1} 個頻率點才能解析（上限 {MAX_JSA_GRID}）：泵浦相對於相位匹配"
-            "頻寬太窄",
-            f"the joint spectrum needs {2 * max(half) + 1} frequency points per axis (limit {MAX_JSA_GRID}): "
-            "the pump is too narrow for the phase-matching bandwidth",
+            f"聯合頻譜需要每軸 {2 * max(half) + 1} 個頻率點才能解析（上限 {MAX_JSA_GRID}）：相位匹配頻寬相對於"
+            "最窄的特徵（泵浦、濾波器或群速失配）太寬",
+            f"the joint spectrum needs {2 * max(half) + 1} frequency points per axis (limit {MAX_JSA_GRID}): the "
+            "phase-matching bandwidth is too wide for its narrowest feature (pump, filter or group-velocity "
+            "mismatch)",
             "增加泵浦頻寬、加窄濾波器，或改用 L1",
             "use a wider pump bandwidth or a narrower filter, or fidelity L1",
         )
@@ -210,6 +234,7 @@ def joint_spectral_amplitude(
     filter_sigma: float | None = None,
     n_grid: int = 160,
     dk0: float = 0.0,
+    gvd: tuple[float, float] = (0.0, 0.0),
 ) -> JointSpectrum:
     """建立 JSA 並做 Schmidt 分解 / build the JSA and its Schmidt decomposition.
 
@@ -226,33 +251,30 @@ def joint_spectral_amplitude(
         n_grid: 較寬軸的最少點數 / minimum number of points on the wider axis.
         dk0: 中心頻率的相位失配 Δk₀（1/m；溫度偏離相位匹配點）/ central phase mismatch (temperature
             away from the phase-matching point).
+        gvd: (k''_s, k''_i)（s²/m），群速色散；簡併 type-0/I 沒有濾波器時必須給 / group-velocity dispersion,
+            required for degenerate type-0/I without a filter.
 
     Raises:
-        PhysicsError: PHYS-E004，解析 JSA 需要超過 ``MAX_JSA_GRID`` 個點 / the JSA would need more than
-            ``MAX_JSA_GRID`` points per axis.
+        PhysicsError: PHYS-E004，解析 JSA 需要超過 ``MAX_JSA_GRID`` 個點，或簡併時沒有任何條件限制頻寬 / the
+            JSA would need more than ``MAX_JSA_GRID`` points per axis, or nothing bounds a degenerate one.
     """
     args = (pump_sigma, crystal_length, dk_signal, dk_idler, apodization, filter_sigma)
-    ws, wi = _jsa_axes(*args, n_grid, dk0)
-    f = _grid_jsa(ws, wi, *args, dk0)
+    ws, wi = _jsa_axes(*args, n_grid, dk0, gvd)
+    g, x = _grid_jsa(ws, wi, *args, dk0, gvd)
     d = ws[1] - ws[0]
     eff = 1.0
     if dk0 != 0.0 and (filter_sigma is not None or _degenerate(dk_signal, dk_idler)):
         # 其他情況 Δk₀ 只平移 JSA，效率不變 / otherwise Δk₀ only translates the JSA: no loss of rate
-        eff = float(np.sum(np.abs(f) ** 2) / np.sum(np.abs(_grid_jsa(ws, wi, *args)) ** 2))
-    norm = 1.0 / math.sqrt(float(np.sum(np.abs(f) ** 2)) * d * d)
-    f = f * norm
-    # e^{iΔkL/2} 可分離，不影響奇異值：改對實矩陣求 F Fᵀ 的特徵值 / e^{iΔkL/2} separates and leaves the
-    # singular values unchanged: take the eigenvalues of the real F Fᵀ instead
-    phase = np.exp(-0.5j * crystal_length * dk_signal * ws)[:, None]
-    phase = phase * np.exp(-0.5j * crystal_length * (dk0 + dk_idler * wi))[None, :]
-    g = (f * phase).real if apodization != "gaussian" else f.real
+        eff = float(np.sum(g**2) / np.sum(_grid_jsa(ws, wi, *args, 0.0, gvd)[0] ** 2))
+    norm = math.sqrt(float(np.sum(g**2)) * d * d)
+    g = g / norm
+    f = np.asarray(g if apodization == "gaussian" else g * np.exp(1j * x), dtype=np.complex128)
     # f(Ω_i, Ω_s) 在同一組點上直接由解析式求值（兩軸範圍不同）/ f(Ω_i, Ω_s) at the same points, evaluated
     # from the formula because the two axes have different ranges
-    swapped = _grid_jsa(wi, ws, *args, dk0).T
-    if apodization != "gaussian":
-        swapped = swapped * np.exp(-0.5j * crystal_length * dk_signal * wi)[None, :]
-        swapped = swapped * np.exp(-0.5j * crystal_length * (dk0 + dk_idler * ws))[:, None]
-    exchange = float(np.sum(g * swapped.real)) * norm * d * d
+    swapped = _grid_jsa(wi, ws, *args, dk0, gvd)[0].T
+    exchange = float(np.sum(g * swapped)) * d * d / norm
+    # e^{iΔkL/2} 可分離，不影響奇異值：改對實矩陣求 F Fᵀ 的特徵值 / e^{iΔkL/2} separates and leaves the
+    # singular values unchanged: take the eigenvalues of the real F Fᵀ instead
     if g.shape[0] > g.shape[1]:
         g = g.T
     lam = np.clip(np.linalg.eigvalsh(g @ g.T)[::-1], 0.0, None)
@@ -326,6 +348,14 @@ def _k_prime(mat_name: str, axis: str, lam: float, temperature_k: float, theta: 
         return _k(mat_name, axis, 2.0 * math.pi * C0 / omega, temperature_k, theta)
 
     return (k_of(w + h) - k_of(w - h)) / (2.0 * h)
+
+
+def _k_second(mat_name: str, axis: str, lam: float, temperature_k: float, theta: float | None) -> float:
+    """k'' = d²k/dω²（s²/m），中心差分 / group-velocity dispersion by central differences in ω."""
+    w = 2.0 * math.pi * C0 / lam
+    h = 1e-3 * w
+    k = [_k(mat_name, axis, 2.0 * math.pi * C0 / x, temperature_k, theta) for x in (w - h, w, w + h)]
+    return (k[0] - 2.0 * k[1] + k[2]) / (h * h)
 
 
 def _mismatch(
@@ -434,11 +464,24 @@ def _spectrum(
     cut_angle: float | None,
     poling_period: float | None = None,
 ) -> JointSpectrum:
-    dk_s, dk_i, dk0, _ = phase_matching(
+    dk_s, dk_i, dk0, theta = phase_matching(
         crystal, phase_matching_type, lam_p, temperature_k, matched_temperature_k, cut_angle, poling_period
     )
+    gvd = (0.0, 0.0)
+    if _degenerate(dk_s, dk_i):
+        mat_name, table = _CRYSTALS[crystal]
+        t = temperature_k if poling_period is not None else matched_temperature_k
+        k2 = [_k_second(mat_name, axis, 2.0 * lam_p, t, theta) for axis in table[phase_matching_type][1:]]
+        gvd = (k2[0], k2[1])
     return joint_spectral_amplitude(
-        sigma_p, length, dk_s, dk_i, apodization=apod, filter_sigma=sigma_f if sigma_f > 0 else None, dk0=dk0
+        sigma_p,
+        length,
+        dk_s,
+        dk_i,
+        apodization=apod,
+        filter_sigma=sigma_f if sigma_f > 0 else None,
+        dk0=dk0,
+        gvd=gvd,
     )
 
 
@@ -478,10 +521,16 @@ class SPDCSource(PhysicalComponent):
         ),
         "L2": ValidityDomain(
             ranges={"pump_power": (0.0, 0.5)},
-            assumptions_zh=("泵浦不耗盡", "一階色散的相位匹配", "高斯泵浦與濾波器", "無時間排序效應"),
+            assumptions_zh=(
+                "泵浦不耗盡",
+                "一階色散的相位匹配（簡併 type-0/I 另含信號與閒置的二階色散）",
+                "高斯泵浦與濾波器",
+                "無時間排序效應",
+            ),
             assumptions_en=(
                 "undepleted pump",
-                "first-order dispersion in the phase matching",
+                "first-order dispersion in the phase matching (degenerate type-0/I: also the second-order "
+                "dispersion of signal and idler)",
                 "Gaussian pump and filters",
                 "no time-ordering effects",
             ),
