@@ -315,7 +315,13 @@ class ClosedLoopCalibrator:
             HardwareError: HW-E009，沒有等待確認的內容 / nothing is waiting for approval.
         """
         if self._pending is None:
-            raise HardwareError("HW-E009", "沒有等待確認的內容", "nothing is waiting for approval")
+            raise HardwareError(
+                "HW-E009",
+                "沒有等待確認的內容",
+                "nothing is waiting for approval",
+                "先呼叫 step()；pending 有內容時才呼叫 approve()，之後再呼叫一次 step()",
+                "call step() first, approve() only while pending holds something, and then step() again",
+            )
         self._granted, self._pending = self._pending.id, None
 
     def discard(self) -> None:
@@ -353,6 +359,9 @@ class ClosedLoopCalibrator:
                     "HW-E009",
                     f"{path} = {value} 不在人工確認的範圍內，拒絕寫入",
                     f"{path} = {value} is not covered by the approval; the write is refused",
+                    "對這次的內容重新執行 step() 並確認；確認之後設定改變時，要重新確認",
+                    "run step() again and approve its content; a setting changed after the approval needs "
+                    "a new one",
                 )
 
         before, self._guard.gate = self._guard.gate, gate

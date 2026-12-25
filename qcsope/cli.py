@@ -48,8 +48,8 @@ from typing import TYPE_CHECKING, Any
 import yaml
 
 from qcsope import __version__
-from qcsope.cli_hardware import add_device_options, add_parsers, open_device
-from qcsope.errors import QCSOPEError
+from qcsope.cli_hardware import add_device_options, add_parsers, open_device, seed_value
+from qcsope.errors import BackendError, QCSOPEError
 from qcsope.jsontypes import as_int
 
 if TYPE_CHECKING:
@@ -249,8 +249,14 @@ def _compile(backend: Any, circuit: Any, multiplexing: int | str | None) -> Any:
     prog = backend.compile(circuit, CompileOptions(multiplexing=multiplexing))  # type: ignore[arg-type]
     if not isinstance(prog, MBQCProgram):
         raise _UsageError(
-            "--multiplexing 只適用於 FBQC 路線（T1 的多 qubit 電路）/ --multiplexing applies only to the FBQC "
-            "route (multi-qubit circuits at T1)"
+            BackendError(
+                "BACK-E003",
+                "--multiplexing 只適用於 FBQC 路線（T1 的多 qubit 電路）",
+                "--multiplexing applies only to the FBQC route (multi-qubit circuits at T1)",
+                "拿掉 --multiplexing，或使用含 fbqc 區塊的裝置，例如 devices/photonic/p2_fbqc_small.qhdl.yaml",
+                "leave out --multiplexing, or use a device with an fbqc section, e.g. "
+                "devices/photonic/p2_fbqc_small.qhdl.yaml",
+            )
         )
     return prog
 
@@ -265,8 +271,13 @@ def _cmd_compile(args: argparse.Namespace) -> int:
     pir = program_physical_ir(prog)
     if pir is None:
         raise _UsageError(
-            f"tier {backend.tier} 不產生 Physical IR（T3 執行邏輯電路）/ tier {backend.tier} has no "
-            "Physical IR (T3 runs the logical circuit)"
+            BackendError(
+                "BACK-E003",
+                f"tier {backend.tier} 不產生 Physical IR（T3 執行邏輯電路）",
+                f"tier {backend.tier} has no Physical IR (T3 runs the logical circuit)",
+                "以 --tier T0 或 T1 編譯；邏輯電路直接以 qcsope run --tier T3 執行",
+                "compile with --tier T0 or T1; run a logical circuit directly with qcsope run --tier T3",
+            )
         )
     out = Path(args.out)
     out.parent.mkdir(parents=True, exist_ok=True)
@@ -336,7 +347,15 @@ def _cmd_qec(args: argparse.Namespace) -> int:
     except ValueError:
         count = 0.0
     if count < 1 or not count.is_integer():  # inf 與 nan 也不是整數 / neither inf nor nan is an integer
-        raise _UsageError(f"--shots 必須是正整數 / --shots must be a positive integer: {args.shots}")
+        raise _UsageError(
+            BackendError(
+                "BACK-E003",
+                "--shots 必須是正整數",
+                f"--shots must be a positive integer: {args.shots}",
+                "例如 --shots 10000 或 --shots 1e5",
+                "e.g. --shots 10000 or --shots 1e5",
+            )
+        )
     shots = int(count)
     decoder: Decoder = UnionFindDecoder() if args.decoder == "uf" else MWPMDecoder()
     rd = _device(args.device, args.preset).realize(args.seed)
@@ -387,7 +406,13 @@ def _cmd_budget(args: argparse.Namespace) -> int:
 
     if args.exact and isinstance(qc, MBQCProgram):
         raise _UsageError(
-            "FBQC 的 run 沒有精確機率，請拿掉 --exact / FBQC runs have no exact probabilities; drop --exact"
+            BackendError(
+                "BACK-E003",
+                "FBQC 的 run 沒有精確機率",
+                "FBQC runs have no exact probabilities",
+                "拿掉 --exact，並以 --shots 決定抽樣數",
+                "drop --exact and choose the number of samples with --shots",
+            )
         )
     shots = None if args.exact else int(args.shots or as_int(man.get("shots", 10_000)))
     nb = noise_budget(
@@ -513,7 +538,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         help="直接在 MockLab 上校正，不經資料包的儀器 / on MockLab, bypassing the pack's instruments",
     )
     p_cal.add_argument(
-        "--lab-seed", type=int, default=1, dest="lab_seed", help="MockLab 隱藏實體 / hidden lab"
+        "--lab-seed", type=seed_value, default=1, dest="lab_seed", help="MockLab 隱藏實體 / hidden lab"
     )
     p_cal.add_argument(
         "--dry-run",
@@ -606,7 +631,7 @@ def _multiplexing_arg(p: argparse.ArgumentParser) -> None:
 
 def _device_args(p: argparse.ArgumentParser) -> None:
     add_device_options(p)
-    p.add_argument("--seed", type=int, default=0)
+    p.add_argument("--seed", type=seed_value, default=0)
 
 
 if __name__ == "__main__":  # pragma: no cover

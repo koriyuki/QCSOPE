@@ -242,8 +242,8 @@ def run_calibration(
             "CAL-E002",
             f"未知的校正流程 {unknown}",
             f"unknown calibration routines {unknown}",
-            "",
-            ", ".join(ROUTINES),
+            f"可用：{', '.join(ROUTINES)}；或以 routines='all' 執行預設的順序",
+            f"available: {', '.join(ROUTINES)}; or run the default order with routines='all'",
         )
     results: list[RoutineResult] = []
     skipped: list[str] = []

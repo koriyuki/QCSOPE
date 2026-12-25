@@ -144,6 +144,10 @@ class Effect:
             "EXP-E003",
             f"{cid} 的 {self.name} 必須{zh}（得到 {x:g}）",
             f"{self.name} of {cid} must be {en} (got {x:g})",
+            f"使全部注入合成後的 {self.name} 落在此範圍：mode='add' 與 'scale' 由目前值算起，mode='set' 直接"
+            "給定結果",
+            f"keep {self.name} in this range after all injections: mode='add' and 'scale' start from the "
+            "present value, mode='set' gives the result itself",
         )
 
     # -- effect space ↔ parameter space --------------------------------------------------------------
@@ -199,6 +203,9 @@ class Effect:
                     "EXP-E003",
                     f"{self.name} 的頻寬必須為正（得到 {x}）",
                     f"the bandwidth of {self.name} must be positive (got {x})",
+                    "給大於 0 的頻寬，例如 value=0.5, unit='GHz'；零頻寬相當於無限長的壽命",
+                    "give a bandwidth above 0, e.g. value=0.5, unit='GHz'; zero bandwidth would mean an "
+                    "infinite lifetime",
                 )
             return 1.0 / (2.0 * math.pi * x)
         if t.encoding == "phase_to_temperature":
@@ -251,7 +258,13 @@ def _pulse_over_lifetime(rd: RealizedDevice, cid: str) -> float:
     t_p = _value(rd, f"{cid}.excitation.pulse_fwhm") or DEFAULT_PULSE_FWHM_S
     tau = _value(rd, f"{cid}.radiative_lifetime")
     if not tau:
-        raise ExperimentError("EXP-E002", f"{cid} 沒有輻射壽命", f"{cid} has no radiative lifetime")
+        raise ExperimentError(
+            "EXP-E002",
+            f"{cid} 沒有輻射壽命",
+            f"{cid} has no radiative lifetime",
+            f"在 QHDL 的 {cid}.design 加上 radiative_lifetime，例如 {{value: 200, unit: ps}}",
+            f"add radiative_lifetime to {cid}.design in the QHDL, e.g. {{value: 200, unit: ps}}",
+        )
     return t_p / tau
 
 
@@ -267,7 +280,12 @@ def _wavelength(rd: RealizedDevice) -> float:
     srcs = sorted(cid for cid, c in rd.device.components.items() if c.type in _SOURCES)
     if not srcs:
         raise ExperimentError(
-            "EXP-E002", "裝置沒有光源，無法決定波長", "the device has no source to fix the wavelength"
+            "EXP-E002",
+            "裝置沒有光源，無法決定波長",
+            "the device has no source to fix the wavelength",
+            "在 QHDL 加入 qd_single_photon_source 或 spdc_source，或改用不需要波長的效果",
+            "add a qd_single_photon_source or spdc_source to the QHDL, or inject an effect that needs no "
+            "wavelength",
         )
     return float(source_wavelength(rd, srcs[0]))
 
@@ -282,10 +300,21 @@ def _phase_per_kelvin(rd: RealizedDevice, cid: str) -> float:
             "EXP-E002",
             f"{cid} 沒有熱光相移器模型（{prefix}length、{prefix}thermal_resistance），無法把 Δφ 換成 ΔT",
             f"{cid} has no heater model ({prefix}length, {prefix}thermal_resistance); cannot map Δφ to ΔT",
+            f"在 {cid} 的相移器 template 加上缺少的參數，或改用 set_temperature(…, where='chip') 注入溫度變"
+            "化",
+            f"add the missing parameter to the shifter template of {cid}, or change the temperature with "
+            "set_temperature(…, where='chip') instead",
         )
     k = heater_from_params(params, prefix, model.settings).phase_per_kelvin(_wavelength(rd))
     if k == 0.0:
-        raise ExperimentError("EXP-E003", f"{cid} 的 dφ/dT = 0", f"dφ/dT of {cid} is zero")
+        raise ExperimentError(
+            "EXP-E003",
+            f"{cid} 的 dφ/dT = 0",
+            f"dφ/dT of {cid} is zero",
+            f"把 {cid} 相移器 template 的 dn_dT 或 length 設為非零值；此時加熱不會改變相位",
+            f"set dn_dT or length in the shifter template of {cid} to a value other than zero; heating "
+            "changes no phase now",
+        )
     return k
 
 
@@ -302,7 +331,13 @@ def _length_for_delay(rd: RealizedDevice, base: RealizedDevice, cid: str, param:
     tau, length = _group_delay(rd, cid), _value(rd, f"{cid}.{param}")
     if length is None or tau <= 0.0:
         raise ExperimentError(
-            "EXP-E002", f"{cid} 沒有群延遲或 {param}", f"{cid} has no group delay or {param}"
+            "EXP-E002",
+            f"{cid} 沒有群延遲或 {param}",
+            f"{cid} has no group delay or {param}",
+            f"在 QHDL 的 {cid}.design 加上大於 0 的 {param}，或把效果注入到有長度的 waveguide 或 "
+            "free_space_path",
+            f"add {param} above 0 to {cid}.design in the QHDL, or inject the effect into a waveguide or "
+            "free_space_path that has a length",
         )
     target = _group_delay(base, cid) + x
     if target < 0.0:
@@ -310,6 +345,9 @@ def _length_for_delay(rd: RealizedDevice, base: RealizedDevice, cid: str, param:
             "EXP-E003",
             f"{cid} 的延遲不得為負（{target:.3e} s）",
             f"the delay of {cid} cannot be negative ({target:.3e} s)",
+            f"給不小於 {-_group_delay(base, cid):.3g} s 的延遲變化；元件的群延遲只有這麼長",
+            f"give a delay change of at least {-_group_delay(base, cid):.3g} s; the part has no more group "
+            "delay than that",
         )
     return length * target / tau
 
@@ -334,6 +372,10 @@ def _pulse_width_for_g2(rd: RealizedDevice, cid: str, g2: float) -> float:
             f"（要求 {g2:.3g}）",
             f"the L2 model of {cid} reaches only g2 ∈ [{g_lo:.3g}, {g_hi:.3g}] for pulse widths "
             f"{lo * 1e12:g}–{hi * 1e12:g} ps (asked {g2:.3g})",
+            f"給 {g_lo:.3g} 與 {g_hi:.3g} 之間的 g2，或把 {cid} 的 fidelity 改為 L1（由 "
+            "reexcitation_coefficient 直接設定 g2）",
+            f"give a g2 between {g_lo:.3g} and {g_hi:.3g}, or set the fidelity of {cid} to L1, where "
+            "reexcitation_coefficient sets g2 directly",
         )
     if g2 == g_lo:
         return lo
@@ -366,6 +408,8 @@ def _clock_for_latency(rd: RealizedDevice, cid: str, x: float) -> float:
             "EXP-E003",
             f"{cid} 的解碼延遲 {x:.3e} s 不大於固定延遲 {m.t_fixed_s:.3e} s，時脈無法達成",
             f"decoder latency {x:.3e} s of {cid} does not exceed its fixed latency {m.t_fixed_s:.3e} s",
+            f"給大於 {m.t_fixed_s:.3g} s 的延遲，或先降低 {cid} 的 latency（固定延遲）",
+            f"give a latency above {m.t_fixed_s:.3g} s, or lower latency (the fixed part) of {cid} first",
         )
     return m.cycles(*REFERENCE_LAYER) / (x - m.t_fixed_s)
 

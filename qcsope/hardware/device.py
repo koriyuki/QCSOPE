@@ -34,7 +34,7 @@ from typing import Any, Literal
 
 from scipy.special import ndtr, ndtri
 
-from qcsope.errors import QHDLError
+from qcsope.errors import QHDLError, choices
 from qcsope.hardware.binding import (
     DATA_PACK_KEY,
     bind_document,
@@ -418,6 +418,10 @@ class RealizedDevice:
             "QHDL-E012",
             f"參數 '{path}' 在任何狀態層都沒有值",
             f"parameter '{path}' has no value in any state layer",
+            f"在 QHDL 的 {cid}.design 加上 {param}；{comp.type} 的欄位："
+            f"{choices(comp.spec.design_fields, param)}",
+            f"add {param} to {cid}.design in the QHDL; fields of {comp.type}: "
+            f"{choices(comp.spec.design_fields, param)}",
         )
 
     def _resolve_through_template(self, comp: ComponentDecl, param: str, path: str) -> ResolvedParam | None:
@@ -460,7 +464,13 @@ class RealizedDevice:
         dev = self.device
         if cal.layer != "calibration":
             diags.add(
-                "QHDL-E013", f"overlay 的 layer 是 {cal.layer}", f"overlay layer is {cal.layer}", cal.source
+                "QHDL-E013",
+                f"overlay 的 layer 是 {cal.layer}",
+                f"overlay layer is {cal.layer}",
+                cal.source,
+                f"校正檔要寫 layer: calibration；{cal.layer} overlay 請列在 QHDL 的 overlays.{cal.layer}",
+                f"a calibration file needs layer: calibration; list a {cal.layer} overlay under "
+                f"overlays.{cal.layer} of the QHDL",
             )
             return self
         _check_design_hash(dev, cal, diags)
@@ -470,6 +480,10 @@ class RealizedDevice:
                 f"calibration 適用於實體 '{cal.applies_to_instance}'，但目前實體為 '{self.instance_id}'",
                 f"calibration applies to instance '{cal.applies_to_instance}', not '{self.instance_id}'",
                 cal.source,
+                f"以 realize(instance=…) 使用 '{cal.applies_to_instance}' 的 instance overlay，或改用在 "
+                f"'{self.instance_id}' 上量得的校正",
+                f"realize the device with the instance overlay of '{cal.applies_to_instance}', or use a "
+                f"calibration measured on '{self.instance_id}'",
             )
         grouped = merge_overlay_entries(dev.component_stub(), cal, diags, into_raw=False)
         new_cal = {cid: dict(v) for cid, v in self._calibration.items()}
@@ -487,7 +501,14 @@ class RealizedDevice:
             try:
                 links = parse_crosstalk(cal.extra["thermal"], "calibration", dev.components)
             except QHDLError as exc:
-                diags.add(exc.code, exc.message_zh, exc.message_en, f"{cal.source}:thermal.crosstalk")
+                diags.add(
+                    exc.code,
+                    exc.message_zh,
+                    exc.message_en,
+                    f"{cal.source}:thermal.crosstalk",
+                    exc.hint_zh,
+                    exc.hint_en,
+                )
                 links = ()
             thermal.update({(ln.heater, ln.target): ln for ln in links})
         level = _calibrated_level(self.twin_level, cal.origin)
@@ -988,6 +1009,10 @@ def _realize(dev: Device, seed: int, instance: Overlay | None, diags: Diagnostic
                 f"overlay 的 layer 是 {instance.layer}",
                 f"overlay layer is {instance.layer}",
                 instance.source,
+                f"傳入 layer: instance 的 overlay；{instance.layer} overlay 請列在 QHDL 的 "
+                f"overlays.{instance.layer}",
+                f"pass an overlay with layer: instance; list a {instance.layer} overlay under "
+                f"overlays.{instance.layer} of the QHDL",
             )
         _check_design_hash(dev, instance, diags)
         instance_id = instance.instance_id or instance_id

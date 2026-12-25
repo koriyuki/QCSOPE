@@ -47,7 +47,7 @@ from qcsope.backends.drivers import (
     WaveplateDriver,
 )
 from qcsope.compiler.pir import PhysicalIR
-from qcsope.errors import HardwareError, QCSOPEError
+from qcsope.errors import HardwareError, QCSOPEError, choices
 from qcsope.integration.drivers.plugin import DriverPlugin, Simulator
 from qcsope.integration.drivers.transport import Transport, transport_error
 from qcsope.results.events import EventBatch
@@ -98,7 +98,12 @@ class _Scpi:
             with contextlib.suppress(HardwareError):
                 self._clear_errors()  # 其餘的不能算到下一個指令 / the rest must not be blamed on the next one
             raise transport_error(
-                self._t.address, f"儀器回報錯誤 {err}（{cmd[:60]}）", f"instrument error {err} ({cmd[:60]})"
+                self._t.address,
+                f"儀器回報錯誤 {err}（{cmd[:60]}）",
+                f"instrument error {err} ({cmd[:60]})",
+                "錯誤號碼的意義見儀器手冊；常見的原因是通道號碼不存在、數值超出此型號的範圍，或輸出被聯鎖",
+                "the instrument's manual explains the number; common causes are a channel that does not exist, a "
+                "value outside the range of this model, or an interlocked output",
             )
 
     def _clear_errors(self) -> None:
@@ -121,6 +126,9 @@ class _Scpi:
             self._t.address,
             f"'{cmd[:40]}' 的回應無法解讀：{ans[:60]}",
             f"cannot interpret the answer to '{cmd[:40]}': {ans[:60]}",
+            "確認實驗室檔的 driver 與儀器型號相符，且沒有其他程式使用同一條連線",
+            "check that the driver in the lab file matches the instrument model and that no other program uses "
+            "the same connection",
         )
 
     def ch(self, channel: str) -> str:
@@ -129,6 +137,10 @@ class _Scpi:
                 "HW-E010",
                 f"實驗室檔沒有 '{channel}' 的儀器通道",
                 f"the lab file maps no instrument channel to '{channel}'",
+                f"在實驗室檔這台儀器的 channels 加上 {channel}: <儀器通道>；目前有："
+                f"{choices(self._channels, channel)}",
+                f"add {channel}: <instrument channel> to the channels of this instrument in the lab file; "
+                f"now present: {choices(self._channels, channel)}",
             )
         return self._channels[channel]
 
@@ -179,6 +191,9 @@ class _Motion(_Scpi):
                     self._t.address,
                     f"通道 {channel} 在 {timeout_s:g} s 內沒有到位",
                     f"channel {channel} did not arrive within {timeout_s:g} s",
+                    "確認馬達已啟用、歸零且沒有卡住；行程較長時加大 timeout_s（實驗室檔的 move_timeout_s）",
+                    "check that the motor is enabled, homed and not blocked; allow a larger timeout_s "
+                    "(move_timeout_s in the lab file) for a long travel",
                 )
             time.sleep(0.02)
 

@@ -117,4 +117,8 @@ def rotation_of(op: LogicalOp) -> Rotation:
         "COMP-E001",
         f"'{name}' 不是單 qubit 閘",
         f"'{name}' is not a single-qubit gate",
+        f"可用：{', '.join([*table, 'rx', 'ry', 'rz', 'u'])}；多 qubit 閘先以 "
+        "qcsope.frontend.prepare_circuit 與原生閘轉換拆解",
+        f"available: {', '.join([*table, 'rx', 'ry', 'rz', 'u'])}; decompose multi-qubit gates first with "
+        "qcsope.frontend.prepare_circuit and the native-gate lowering",
     )

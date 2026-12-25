@@ -24,7 +24,7 @@ from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import replace
 from typing import Any
 
-from qcsope.errors import PhysicsError, QHDLError
+from qcsope.errors import PhysicsError, QHDLError, choices
 from qcsope.hardware import RealizedDevice, ResolvedParam, RuntimeState
 from qcsope.hardware.model import FieldValue, TemplateDecl
 from qcsope.hardware.registry import LAYERS, ComponentSpec, Layer, get_spec, load_plugins
@@ -341,7 +341,14 @@ def physics_model(name: str) -> Callable[..., Any]:
     """
     load_model_plugins()
     if name not in PHYSICS_MODELS:
-        raise PhysicsError("PHYS-E002", f"未知的物理模型 '{name}'", f"unknown physics model '{name}'")
+        raise PhysicsError(
+            "PHYS-E002",
+            f"未知的物理模型 '{name}'",
+            f"unknown physics model '{name}'",
+            f"安裝在 qcsope.physics_models 註冊它的 plugin；目前有：{choices(PHYSICS_MODELS, name)}",
+            "install the plug-in that registers it in qcsope.physics_models; now present: "
+            f"{choices(PHYSICS_MODELS, name)}",
+        )
     return PHYSICS_MODELS[name]
 
 
@@ -361,6 +368,10 @@ def build_component(rd: RealizedDevice, component_id: str) -> PhysicalComponent:
             "PHYS-E002",
             f"型別 '{comp.type}' 尚無物理模型（尚未建模）",
             f"type '{comp.type}' has no physics model yet (not modelled yet)",
+            f"把 {component_id} 改成有物理模型的型別，或安裝在 qcsope.components 註冊 '{comp.type}' 的 "
+            "plugin",
+            f"change {component_id} to a type that has a physics model, or install a plug-in that "
+            f"registers '{comp.type}' in qcsope.components",
         )
     model = cls(component_id, comp.fidelity, component_settings(rd, component_id))
     templates = {head: tmpl.type for head, _, tmpl in _walk_templates(rd, comp.layer("design"), "", 1)}

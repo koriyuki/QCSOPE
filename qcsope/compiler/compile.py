@@ -48,7 +48,7 @@ from qcsope.compiler.synthesis import (
     synthesize_waveplates,
 )
 from qcsope.engines.t0.network import NetworkBuilder, PortMode
-from qcsope.errors import CompileError
+from qcsope.errors import CompileError, coded_warning
 from qcsope.frontend import LogicalIR, QuantumCircuit, prepare_circuit
 from qcsope.frontend.ir import LogicalOp
 from qcsope.hardware import RealizedDevice
@@ -310,6 +310,10 @@ def _frontend(circuit: QuantumCircuit | LogicalIR) -> LogicalIR:
                 "COMP-E020",
                 f"{op.name} 需要多 qubit 的 MBQC 編譯器（CP8）；目前只支援單 qubit 電路",
                 f"{op.name} needs the multi-qubit MBQC compiler (CP8); only single-qubit circuits are supported now",
+                "使用含 fbqc 區塊的裝置（例如 devices/photonic/p2_fbqc_small.qhdl.yaml）與 route='mbqc'，或"
+                "含 gate_model 區塊的裝置與 entangling_route='postselected_cz'",
+                "use a device with an fbqc section (e.g. devices/photonic/p2_fbqc_small.qhdl.yaml) and "
+                "route='mbqc', or one with a gate_model section and entangling_route='postselected_cz'",
             )
         if op.name == "reset" and op.condition is None:
             if op.qubits[0] not in touched:
@@ -336,6 +340,9 @@ def _frontend(circuit: QuantumCircuit | LogicalIR) -> LogicalIR:
                 "COMP-E041",
                 "量測後的閘需要 feed-forward（CP8）",
                 "gates after a measurement need feed-forward (CP8)",
+                f"把 '{op.name}' 移到 measure 之前，或使用含 fbqc 區塊的裝置與 route='mbqc'",
+                f"move '{op.name}' before the measurement, or use a device with an fbqc section and "
+                "route='mbqc'",
             )
         if op.name != "barrier":
             touched.update(op.qubits)
@@ -346,6 +353,10 @@ def _frontend(circuit: QuantumCircuit | LogicalIR) -> LogicalIR:
             "COMP-E030",
             f"CP3 的裝置只有一個 qubit（電路有 {ir.n_qubits} 個）",
             f"CP3 devices hold one qubit (circuit has {ir.n_qubits})",
+            "把電路縮為 1 個 qubit，或使用含 fbqc 或 gate_model 區塊的裝置（例如 "
+            "devices/photonic/p2_fbqc_small.qhdl.yaml）",
+            "reduce the circuit to one qubit, or use a device with an fbqc or gate_model section (e.g. "
+            "devices/photonic/p2_fbqc_small.qhdl.yaml)",
         )
     return ir
 
@@ -458,8 +469,16 @@ class SynthesisPass(CompilerPass):
             )
         if syn.residual > TOLERANCE:
             ctx.diagnostics.append(
-                f"COMP-W050: 目標態只能近似達到（Bloch 殘差 {syn.residual:.3g}，元件物理極限）/ the target is "
-                f"only approximately reachable (Bloch residual {syn.residual:.3g}, a physical limit of the parts)"
+                coded_warning(
+                    "COMP-W050",
+                    f"目標態只能近似達到（Bloch 殘差 {syn.residual:.3g}，元件物理極限）",
+                    f"the target is only approximately reachable (Bloch residual {syn.residual:.3g}, a physical "
+                    "limit of the parts)",
+                    f"使 {'、'.join(layout.rotator)} 更接近理想（耦合器 50:50、波片延遲準確），或以 "
+                    "max_synthesis_residual 拒絕這種近似；殘差含在結果中",
+                    f"bring {', '.join(layout.rotator)} closer to ideal (couplers at 50:50, exact retardance), or "
+                    "refuse such approximations with max_synthesis_residual; the results contain the residual",
+                )
             )
         return Synthesized(ir, syn)
 

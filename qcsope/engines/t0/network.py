@@ -18,7 +18,7 @@ from dataclasses import dataclass, replace
 import numpy as np
 
 from qcsope.engines.t0.fock import LinearOpticalNetwork
-from qcsope.errors import BackendError
+from qcsope.errors import BackendError, choices
 from qcsope.hardware import RealizedDevice, ResolvedParam, RuntimeState
 from qcsope.physics import (
     NOMINAL_ENVIRONMENT,
@@ -206,12 +206,27 @@ class NetworkBuilder:
     ) -> None:
         if amp == 0 or depth > _MAX_DEPTH:
             if depth > _MAX_DEPTH:
-                raise BackendError("BACK-E002", "光路有迴圈", "the optical network has a loop")
+                raise BackendError(
+                    "BACK-E002",
+                    "光路有迴圈",
+                    "the optical network has a loop",
+                    f"檢查 connections：由 {mode.port} 出發的光經過 {_MAX_DEPTH} 個元件仍沒有到達探測器；移"
+                    "除繞回前面元件的連線",
+                    f"look at connections: light from {mode.port} passed {_MAX_DEPTH} parts without "
+                    "reaching a detector; remove the connection that leads back to an earlier part",
+                )
             return
         cid, _, pname = mode.port.partition(".")
         comp = self.rd.device.components.get(cid)
         if comp is None:
-            raise BackendError("BACK-E002", f"沒有元件 {cid}", f"no component {cid}")
+            raise BackendError(
+                "BACK-E002",
+                f"沒有元件 {cid}",
+                f"no component {cid}",
+                f"把埠寫成 <元件 id>.<埠>；此裝置的元件：{choices(self.rd.device.components, cid)}",
+                "write the port as <component id>.<port>; components of this device: "
+                f"{choices(self.rd.device.components, cid)}",
+            )
         port = comp.port(pname)
         kind = port.kind if port is not None else ("optical_out" if pname.startswith("out") else "optical_in")
         if kind == "optical_out":
@@ -229,7 +244,12 @@ class NetworkBuilder:
             return
         if not isinstance(act, ModeTransfer):
             raise BackendError(
-                "BACK-E002", f"{cid} 不是線性光學元件", f"{cid} is not a linear-optical component"
+                "BACK-E002",
+                f"{cid} 不是線性光學元件",
+                f"{cid} is not a linear-optical component",
+                f"{cid} 是 {comp.type}；把光路的連線改接到分光器、相移器、波片、光纖或探測器",
+                f"{cid} is a {comp.type}; connect the optical path to a splitter, phase shifter, wave "
+                "plate, fiber or detector instead",
             )
         resolved = any("." in m for m in act.modes_in)
         label = f"{pname}.{mode.pol}" if resolved else pname
@@ -238,6 +258,9 @@ class NetworkBuilder:
                 "BACK-E002",
                 f"{cid} 沒有輸入模式 {label}（偏振元件需要有偏振的光子）",
                 f"{cid} has no input mode {label} (polarization components need polarized photons)",
+                f"{cid} 接受的輸入模式：{', '.join(act.modes_in)}；給光源設定偏振，或把連線改到這些埠",
+                f"input modes of {cid}: {', '.join(act.modes_in)}; give the source a polarization, or "
+                "connect to one of these ports",
             )
         col = act.modes_in.index(label)
         for j, out in enumerate(act.modes_out):

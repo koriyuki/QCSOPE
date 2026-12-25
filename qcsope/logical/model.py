@@ -59,6 +59,7 @@ from qcsope.compiler.fusion import DETECTORS, FUSION_PRIMITIVE, PHOTONS, Hardwar
 from qcsope.compiler.modules import ModuleInstruments
 from qcsope.compiler.provenance import lattice_trace
 from qcsope.engines.t3.pauli import PauliChannel
+from qcsope.errors import coded_warning
 from qcsope.frontend.ir import LogicalIR, LogicalOp
 from qcsope.hardware import RealizedDevice
 from qcsope.logical.lowering import lower_ir, op_cost
@@ -116,8 +117,21 @@ _CYCLES = {"idle": 1.0, "t": 2.0}
 #: size of a 15-to-1 factory (modelling assumption of the same order as Litinski 2019's blocks).
 FACTORY_15TO1_PATCHES = 16
 FACTORY_15TO1_CYCLES = 6.0
-W001 = "QEC-W001: above threshold — 邏輯錯誤模型由高於閾值的參數得到 / the logical error model comes from above-threshold parameters"
-W002 = "QEC-W002: threshold inconclusive — 碼距 d 與 d+2 的差異不顯著 / d vs d+2 not significant"
+W001 = coded_warning(
+    "QEC-W001",
+    "above threshold — 邏輯錯誤模型由高於閾值的參數得到",
+    "the logical error model comes from above-threshold parameters",
+    "先降低損耗與 fusion 失敗率（noise budget 列出最大的來源）；高於閾值時，加大碼距只會使 p_L 變大",
+    "lower the loss and the fusion failures first (the noise budget lists the largest sources); above "
+    "threshold a larger code distance only raises p_L",
+)
+W002 = coded_warning(
+    "QEC-W002",
+    "threshold inconclusive — 碼距 d 與 d+2 的差異不顯著",
+    "d vs d+2 not significant",
+    "提高建立邏輯錯誤模型的 shot 數，直到 d 與 d+2 的信賴區間分開",
+    "use more shots for the logical error model until the confidence intervals of d and d+2 separate",
+)
 _DECODERS: dict[str, type[Decoder]] = {"union_find": UnionFindDecoder, "mwpm": MWPMDecoder}
 _DISTILLATIONS = ("none", "15to1")
 

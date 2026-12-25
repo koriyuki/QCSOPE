@@ -250,6 +250,10 @@ class RealBackend(QuantumBackend):
             f"RealBackend 不執行 {type(prog).__name__}（以 CompileOptions.qec 編譯的邏輯程式只在 T3 執行）",
             f"RealBackend does not run {type(prog).__name__} (logical programs compiled with "
             "CompileOptions.qec run at T3 only)",
+            "以 VirtualBackend(device, tier='T3') 執行邏輯程式；要在機器上執行，請不要設定 "
+            "CompileOptions.qec",
+            "run the logical program with VirtualBackend(device, tier='T3'); to run on the machine, "
+            "compile without CompileOptions.qec",
         )
 
     # -- low-level lab control (spec §12.3) ------------------------------------------------------
@@ -311,6 +315,10 @@ class RealBackend(QuantumBackend):
                     f"{s.component} 在功率範圍內達不到指令相位 {s.value:.6g} rad（殘差 {residual:.2e}）",
                     f"{s.component} cannot reach the commanded phase {s.value:.6g} rad within its power "
                     f"range (residual {residual:.2e})",
+                    f"把 QHDL 中 {s.component}.design.power 的 range 上限提高到能產生 2π 相移的功率（沒有設"
+                    "定時為 0–0.1 W）",
+                    f"raise the upper end of the range of {s.component}.design.power in the QHDL to the "
+                    "power that gives a 2π shift (0–0.1 W when no range is set)",
                 )
             out.append(StaticSetting(s.component, "power", power, "W"))
         return dataclasses.replace(pir, static_settings=tuple(out))
@@ -387,6 +395,8 @@ class RealBackend(QuantumBackend):
                 "BACK-E003",
                 f"shots 必須為正整數（得到 {shots!r}）",
                 f"shots must be a positive integer (got {shots!r})",
+                "給 shots=1000 之類的整數；浮點數先以 int() 轉換",
+                "give an integer such as shots=1000; convert a float with int()",
             )
         with restored_on_failure(self):
             return self._run(program, shots, seed, settle_s)
@@ -458,5 +468,8 @@ class RealBackend(QuantumBackend):
                 "exact_model 只用於直接路線（T0 精確機率）；其他程式請在分身上執行",
                 "exact_model serves the direct route only (T0 exact probabilities); run other programs on "
                 "the twin",
+                "以 VirtualBackend 的 exact()，或 run() 加上足夠的 shots 取得這個程式的機率",
+                "get the probabilities of this program from exact() of a VirtualBackend, or from run() "
+                "with enough shots",
             )
         return prog

@@ -58,7 +58,7 @@ from qcsope.backends.drivers import (
 from qcsope.backends.executor import ExecutionSettings, shot_period, simulate_events
 from qcsope.compiler.pir import Instruction, PhysicalIR, StaticSetting
 from qcsope.engines.t0.network import NetworkBuilder
-from qcsope.errors import BackendError
+from qcsope.errors import BackendError, choices
 from qcsope.hardware import RealizedDevice
 from qcsope.physics.base import DetectorPOVM
 from qcsope.physics.components.phase_shifter import first_order_response
@@ -74,6 +74,8 @@ Overrides = Mapping[str, Mapping[str, float]]
 #: 沒有 time_constant 參數時的 τ_th（與 HeaterModel 相同）/ τ_th when no parameter is given
 _DEFAULT_TAU_S = 10e-6
 _HEATER_SETTLE_TAUS = 5.0  # 加熱器改變後等待 5 τ_th / wait 5 τ_th after a heater change
+#: 有加熱器的元件型別 / the component types that have a heater
+_HEATED = ("mzi", "thermo_optic_phase_shifter")
 
 
 class SimulatedLab:
@@ -141,6 +143,11 @@ class SimulatedLab:
         return self._clock_s
 
     # -- internals used by the driver facades --------------------------------------------------------
+    def _ids(self, near: str, types: Sequence[str] | None = None) -> str:
+        """此裝置中這些型別的元件（修正建議用）/ the components of these types on this device, for fix hints."""
+        found = self._rd.device.components.items()
+        return choices((c for c, x in found if types is None or x.type in types), near)
+
     def _component(self, cid: str, types: Sequence[str] | None = None) -> str:
         comp = self._rd.device.components.get(cid)
         if comp is None or (types is not None and comp.type not in types):
@@ -148,6 +155,8 @@ class SimulatedLab:
                 "BACK-E004",
                 f"實驗室沒有通道 '{cid}'" + (f"（需要 {', '.join(types)}）" if types else ""),
                 f"the lab has no channel '{cid}'" + (f" (needs {', '.join(types)})" if types else ""),
+                f"改用此裝置的元件：{self._ids(cid, types)}",
+                f"use a component of this device: {self._ids(cid, types)}",
             )
         return cid
 
@@ -215,7 +224,13 @@ class SimulatedLab:
 
     def _trigger(self, n_shots: int) -> None:
         if n_shots <= 0:
-            raise BackendError("BACK-E003", "shot 數必須為正", "the shot count must be positive")
+            raise BackendError(
+                "BACK-E003",
+                "shot 數必須為正",
+                "the shot count must be positive",
+                f"以 trigger(n_shots=1000) 之類的正整數觸發（得到 {n_shots}）",
+                f"trigger with a positive integer such as trigger(n_shots=1000) (got {n_shots})",
+            )
         if self._clock_s < self._ready_at:
             self._clock_s = self._ready_at  # 序列器等待致動器穩定 / sequencer waits for actuators
         pir = self._effective_pir()
@@ -394,6 +409,10 @@ class _Timing(_Facade, TimingController):
                     "BACK-E004",
                     f"feed-forward 規則 {r.action} 的邏輯不受支援（需要 parity_angle）",
                     f"feed-forward rule {r.action} has unsupported logic (parity_angle needed)",
+                    "以 RealBackend 執行編譯好的 MBQC 程式，讓它載入 PIR 自己的規則；手寫的 condition 必須"
+                    "是 JSON 物件，且 kind 為 parity_angle",
+                    "run the compiled MBQC program with RealBackend, which loads the rules of the PIR; a "
+                    "condition written by hand must be a JSON object whose kind is parity_angle",
                 )
             loaded[r.action] = logic
         self._lab._ff_rules = loaded
@@ -442,15 +461,37 @@ class _Heater(_Facade, HeaterDriver):
         cid, _, shifter = channel.partition(".")
         comp = self._lab._rd.device.components.get(cid)
         if comp is None or (comp.type == "mzi" and shifter not in ("internal_phase", "external_phase")):
-            raise BackendError("BACK-E004", f"沒有加熱器通道 '{channel}'", f"no heater channel '{channel}'")
-        if comp.type not in ("mzi", "thermo_optic_phase_shifter"):
-            raise BackendError("BACK-E004", f"'{cid}' 沒有加熱器", f"'{cid}' has no heater")
+            raise BackendError(
+                "BACK-E004",
+                f"沒有加熱器通道 '{channel}'",
+                f"no heater channel '{channel}'",
+                "通道寫成 <相移器 id>，MZI 則寫成 <id>.internal_phase 或 <id>.external_phase；此裝置的加熱"
+                "元件："
+                f"{self._lab._ids(cid, _HEATED)}",
+                "write the channel as <shifter id>, or <id>.internal_phase or <id>.external_phase for an "
+                "MZI; heated components of this device: "
+                f"{self._lab._ids(cid, _HEATED)}",
+            )
+        if comp.type not in _HEATED:
+            raise BackendError(
+                "BACK-E004",
+                f"'{cid}' 沒有加熱器",
+                f"'{cid}' has no heater",
+                f"只有 mzi 與 thermo_optic_phase_shifter 有加熱器；此裝置有：{self._lab._ids(cid, _HEATED)}",
+                "only mzi and thermo_optic_phase_shifter have heaters; this device has: "
+                f"{self._lab._ids(cid, _HEATED)}",
+            )
         return f"{channel}.power" if shifter else f"{cid}.power"
 
     def set_power(self, channel: str, watts: float) -> None:
         if watts < 0 or not math.isfinite(watts):
             raise BackendError(
-                "BACK-E003", f"加熱功率必須 ≥ 0（{watts}）", f"heater power must be ≥ 0 ({watts})"
+                "BACK-E003",
+                f"加熱功率必須 ≥ 0（{watts}）",
+                f"heater power must be ≥ 0 ({watts})",
+                "給 0 以上的有限功率，單位 W（例如 0.01 = 10 mW）；熱光相移只能加熱，負的相位請加上 2π",
+                "give a finite power ≥ 0 in W (e.g. 0.01 = 10 mW); a heater only heats, so add 2π to a "
+                "negative phase",
             )
         path = self._path(channel)
         lab = self._lab
@@ -543,7 +584,13 @@ class _Mount(_Facade, WaveplateDriver):
         lab = self._lab
         dt = abs(self._target - self.get_angle()) / self._speed()
         if dt > timeout_s:
-            raise BackendError("BACK-E006", "旋轉台逾時", "rotation mount timed out")
+            raise BackendError(
+                "BACK-E006",
+                "旋轉台逾時",
+                "rotation mount timed out",
+                f"把 timeout_s（目前 {timeout_s:g}）提高到 {dt:.3g} 以上，或分幾次以較小的角度移動",
+                f"raise timeout_s (now {timeout_s:g}) above {dt:.3g}, or move in smaller steps",
+            )
         lab._advance(dt)
         lab._set(f"{self._plate}.fast_axis_angle", self._target)
         self._target = None

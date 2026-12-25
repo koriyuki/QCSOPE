@@ -147,6 +147,11 @@ def find_layout(rd: RealizedDevice, qubit: int = 0) -> QubitLayout:
             "COMP-E020",
             "找不到「MZI → 兩個探測器」的 dual-rail 量測模組",
             "no dual-rail measurement module (MZI → two detectors) found",
+            "在 connections 把一個 mzi 的 out0 與 out1 各接到一個探測器，並把它的 in0 接到光源（可經 "
+            "active_demux）；範例：devices/photonic/p1_single_qubit.qhdl.yaml",
+            "in connections, lead out0 and out1 of an mzi to one detector each and feed its in0 from a "
+            "source (through an active_demux if there is one); example: "
+            "devices/photonic/p1_single_qubit.qhdl.yaml",
         )
     if encoding == "polarization":
         for cid in sorted(comps):
@@ -197,7 +202,15 @@ def find_layout(rd: RealizedDevice, qubit: int = 0) -> QubitLayout:
             "COMP-E020",
             "找不到「波片 → PBS → 兩個探測器」的偏振量測模組",
             "no polarization measurement module (wave plates → PBS → two detectors) found",
+            "在 connections 把光源經 half_wave_plate／quarter_wave_plate 接到 polarizing_beam_splitter，並"
+            "把它的 out_t 與 out_r 各接到一個探測器",
+            "in connections, lead a source through half_wave_plate/quarter_wave_plate to a "
+            "polarizing_beam_splitter, and its out_t and out_r to one detector each",
         )
     raise CompileError(
-        "COMP-E010", f"裝置編碼 '{encoding}' 不受支援", f"device encoding '{encoding}' is not supported"
+        "COMP-E010",
+        f"裝置編碼 '{encoding}' 不受支援",
+        f"device encoding '{encoding}' is not supported",
+        "把 QHDL 的 device.encoding.primary 改為 dual_rail 或 polarization",
+        "set device.encoding.primary in the QHDL to dual_rail or polarization",
     )

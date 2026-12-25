@@ -205,11 +205,28 @@ def _read_document(bundle: Path, name: str, schema: str) -> dict[str, Any]:
     try:
         doc = json.loads((bundle / name).read_text("utf-8"))
     except FileNotFoundError as e:
-        raise BackendError("BACK-E003", f"{bundle} 沒有 {name}", f"{bundle} has no {name}") from e
+        raise BackendError(
+            "BACK-E003",
+            f"{bundle} 沒有 {name}",
+            f"{bundle} has no {name}",
+            "給 run_resumable 建立的資料夾（內有 job.json 與 progress.json）；一般執行的結果以 "
+            "Result.load() 讀取",
+            "give a folder made by run_resumable (it holds job.json and progress.json); read the result "
+            "of an ordinary run with Result.load()",
+        ) from e
     except (OSError, ValueError) as e:  # JSONDecodeError、UnicodeDecodeError 是 ValueError
         raise _damaged(name, str(e)) from e
     if not isinstance(doc, dict) or doc.get("schema") != schema:
-        raise BackendError("BACK-E003", f"{name} 的 schema 不符", f"{name} has the wrong schema")
+        raise BackendError(
+            "BACK-E003",
+            f"{name} 的 schema 不符",
+            f"{name} has the wrong schema",
+            f"需要 {schema}，檔案為 {doc.get('schema') if isinstance(doc, dict) else type(doc).__name__}；以"
+            "寫入它的 QCSOPE 版本續跑，或在新的資料夾重新執行",
+            f"needed {schema}, the file has "
+            f"{doc.get('schema') if isinstance(doc, dict) else type(doc).__name__}; resume with the QCSOPE "
+            "version that wrote it, or run again in a new folder",
+        )
     return doc
 
 
@@ -463,7 +480,12 @@ def run_resumable(
     """
     if int(shots) <= 0 or int(chunk_shots) <= 0:
         raise BackendError(
-            "BACK-E003", "shots 與 chunk_shots 必須為正", "shots and chunk_shots must be positive"
+            "BACK-E003",
+            "shots 與 chunk_shots 必須為正",
+            "shots and chunk_shots must be positive",
+            f"給正整數，例如 shots=10000、chunk_shots=1000（得到 {shots!r}、{chunk_shots!r}）",
+            f"give positive integers such as shots=10000, chunk_shots=1000 (got {shots!r} and "
+            f"{chunk_shots!r})",
         )
     out = Path(bundle)
     if (out / "job.json").exists():
@@ -489,6 +511,10 @@ def run_resumable(
             "BACK-E003",
             "可續跑的執行只支援 T1 / MBQC 程式",
             "resumable runs support T1 / MBQC programs only",
+            "這個程式以 VirtualBackend.run() 執行；要能續跑，請使用含 fbqc 區塊的裝置與 "
+            "CompileOptions(route='mbqc')",
+            "run this program with VirtualBackend.run(); to be able to resume, use a device with an fbqc "
+            "section and CompileOptions(route='mbqc')",
         )
     out.mkdir(parents=True, exist_ok=True)
     run_seed = backend.seed if seed is None else int(seed)
@@ -728,6 +754,9 @@ def resume(
                 "BACK-E003",
                 "重建的裝置實體與原本執行的不同，無法續跑",
                 "the rebuilt device instance differs from the one the run started on; cannot resume",
+                "以寫入 job.json 的 QCSOPE 版本續跑，或在新的資料夾以 run_resumable 重新執行",
+                "resume with the QCSOPE version that wrote job.json, or start again in a new folder with "
+                "run_resumable",
             )
     opts = CompileOptions(**job["options"])
     prog = backend.compile(LogicalIR.from_json(job["circuit"]), opts)
@@ -737,6 +766,9 @@ def resume(
             "BACK-E003",
             "重新編譯的 PIR 與原本的不同（編譯器或裝置已改變），無法續跑",
             "the recompiled PIR differs from the original (compiler or device changed); cannot resume",
+            "以寫入 job.json 的 QCSOPE 版本續跑，或在新的資料夾以 run_resumable 重新執行",
+            "resume with the QCSOPE version that wrote job.json, or start again in a new folder with "
+            "run_resumable",
         )
     progress["resumed"] = True
     return _run_chunks(
