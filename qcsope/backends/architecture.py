@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import math
 import time
+import warnings
 from collections.abc import Mapping
 from typing import Any
 
@@ -103,6 +104,12 @@ def outcome(
     return out
 
 
+def _issue(out: ProgramOutcome) -> None:
+    """把萃取器的警告發成 RuntimeWarning / issue the extractor's warnings as RuntimeWarnings."""
+    for text in out.warnings:
+        warnings.warn(text, RuntimeWarning, stacklevel=3)
+
+
 def exact_architecture(
     program: ArchitectureProgram,
     rd: RealizedDevice,
@@ -111,6 +118,7 @@ def exact_architecture(
 ) -> dict[str, float]:
     """位元串 → 機率 / bitstring → probability."""
     out = outcome(program, rd, env, overrides)
+    _issue(out)
     return {k: max(float(v), 0.0) for k, v in sorted(out.probabilities.items())}
 
 
@@ -122,8 +130,13 @@ def run_architecture(
     extra_manifest: Mapping[str, Any] | None = None,
     env: EnvironmentSample | None = None,
     overrides: Mapping[str, Mapping[str, float]] | None = None,
+    *,
+    quiet: bool = False,
 ) -> Result:
     """抽樣 shots 個結果 / sample ``shots`` outcomes (``env``: fixed environment, default nominal).
+
+    萃取器的警告寫入 manifest，並發成 RuntimeWarning（``quiet`` 時只寫入 manifest）/ the extractor's
+    warnings go into the manifest and are issued as RuntimeWarnings (``quiet``: manifest only).
 
     Raises:
         BackendError: BACK-E003，shots 不合法 / invalid shots.
@@ -136,6 +149,8 @@ def run_architecture(
         )
     t0 = time.perf_counter()
     out = outcome(program, rd, env, overrides)
+    if not quiet:
+        _issue(out)
     keys = sorted(out.probabilities)
     p = np.array([max(float(out.probabilities[k]), 0.0) for k in keys])
     p /= p.sum()
@@ -156,7 +171,7 @@ def run_architecture(
         "tier": "T0",
         "abstraction_level": "physical",
         "independence_assumptions": [STATIC_PLUGIN_ENV],
-        **literature_manifest_fields(rd.device),
+        **literature_manifest_fields(rd.device, out.warnings),
         # 非光學架構：不檢查波長 / non-optical architecture: no wavelength check
         **validity_manifest_fields(rd, None),
         "seed": int(seed),

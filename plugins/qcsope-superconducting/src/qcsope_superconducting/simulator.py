@@ -14,7 +14,7 @@ from typing import Any
 
 import numpy as np
 
-from qcsope.channels.extractors import ProgramOutcome
+from qcsope.channels.extractors import ProgramOutcome, uncalibrated_frequency_warning
 from qcsope.compiler.dialects import ArchitectureProgram
 from qcsope.hardware import RealizedDevice
 from qcsope.physics.environment import EnvironmentSample
@@ -77,10 +77,22 @@ def simulate(
         comp = rd.device.components[cid]
         if comp.type in ("transmon", "tunable_coupler", "readout_resonator"):
             effects.update(build_component(rd, cid).effects_included())
+    # 沒有脈衝的 qubit 停在能量本徵態，失諧沒有作用 / a qubit without pulses stays in an energy eigenstate,
+    # where a detuning does nothing
+    driven = {str(p.op["target"]) for p in pulses}
+    for cid, i, j, _, _ in system.couplers:
+        if cid in driven:
+            driven |= {system.qubits[i].id, system.qubits[j].id}
+    offsets = [
+        uncalibrated_frequency_warning(q.id, "max_frequency", q.idle_hz, system.frame_hz(k), t_end)
+        for k, q in enumerate(system.qubits)
+        if q.id in driven
+    ]
     details: dict[str, Any] = {"duration_s": float(doc["metadata"].get("duration_s", t_end))}
     return ProgramOutcome(
         {k: v for k, v in sorted(probs.items())},
         tuple(sorted(effects)),
         leak,
         {k: float(v) for k, v in details.items() if isinstance(v, int | float) and math.isfinite(float(v))},
+        tuple(w for w in offsets if w is not None),
     )

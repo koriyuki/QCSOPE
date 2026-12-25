@@ -918,7 +918,9 @@ class VirtualBackend(QuantumBackend):
 
         def rerun(k: int) -> Result:
             inst = self._instance(k)
-            return run_architecture(fixed, inst.realized, int(shots), run_seed, meta, env, ov)
+            # 系集的每個實體有自己的偏移；警告只留在 manifest / every ensemble member has its own offset:
+            # its warnings stay in the manifest
+            return run_architecture(fixed, inst.realized, int(shots), run_seed, meta, env, ov, quiet=True)
 
         return Job(dataclasses.replace(res, rerun=rerun))
 

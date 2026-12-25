@@ -131,6 +131,7 @@ SPECS: tuple[ComponentSpec, ...] = (
         ("Only the axial centre-of-mass mode is kept.",),
         "qcsope_trapped_ion.models:IonTrap",
         fabrication={"axial_frequency": _dev("frequency", "axial_frequency")},
+        calibration={"axial_frequency": _q("frequency", phys=_POS)},
         levels=("L0", "L1", "L2"),
         validity=ValidityDomain(
             assumptions_zh=("只保留質心模", "解析邊帶（旋轉波近似）"),

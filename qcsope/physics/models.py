@@ -226,6 +226,10 @@ def component_params(
     ``overrides``（元件 id → 參數 → SI 值）是單次執行的覆寫（noise budget 的理想化；spec §5.5、§17）：
     被覆寫的參數取覆寫值（``source_ref="override"``），不寫回裝置 / per-run overrides (component id →
     parameter → SI value): an overridden parameter takes the override value, never written back.
+
+    L0 是理想元件規格（spec §4.4）：抽樣的製程偏差屬於較高層級，所以 L0 元件的參數取設計（已知）值 / L0 is
+    the ideal spec (spec §4.4): sampled fabrication deviations belong to the higher levels, so an L0
+    component takes the design (known) value.
     """
     out = _component_params(rd, component_id, runtime)
     for name, value in ((overrides or {}).get(component_id) or {}).items():
@@ -262,6 +266,14 @@ def _component_params(
                 out[key] = ResolvedParam(
                     f"{prefix}{key}", tv.value_si, tv.uncertainty_si, "design", tv.source_ref
                 )
+    if comp.fidelity == "L0":
+        sampled = [name for name, rp in out.items() if rp.source_layer == "fabrication_sampled"]
+        known = rd.known().params(component_id) if sampled else {}
+        for name in sampled:
+            if name in known:
+                out[name] = known[name]
+            else:  # 只有偏差、沒有名義值的參數：L0 沒有偏差 / a pure deviation: none at L0
+                del out[name]
     return out
 
 
