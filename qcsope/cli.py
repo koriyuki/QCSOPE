@@ -48,7 +48,13 @@ from typing import TYPE_CHECKING, Any
 import yaml
 
 from qcsope import __version__
-from qcsope.cli_hardware import add_device_options, add_parsers, open_device
+from qcsope.cli_hardware import (
+    add_device_options,
+    add_parsers,
+    add_routines_option,
+    nothing_calibrated,
+    open_device,
+)
 from qcsope.errors import QCSOPEError
 from qcsope.jsontypes import as_int
 
@@ -492,9 +498,10 @@ def _cmd_calibrate(args: argparse.Namespace) -> int:
         return calibrate_with_lab(args, dev, root, rid)
     lab = MockLab(dev, seed=args.lab_seed)
     model = dev.realize(args.seed).known()
-    routines: Any = "all" if args.routines == "all" else [r for r in args.routines.split(",") if r]
     common = {} if args.shots is None else {"shots": args.shots}
-    cal = run_calibration(lab.drivers, model, routines, seed=args.seed, **common)
+    cal = run_calibration(lab.drivers, model, args.routines, seed=args.seed, **common)
+    if nothing_calibrated(cal):
+        return 1
     path = write_document_bundle(
         root,
         rid,
@@ -618,7 +625,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     p_cal.add_argument(
         "--shots", type=int, default=None, help="每個取樣點的 shot 數（預設依流程）/ shots per point"
     )
-    p_cal.add_argument("--routines", default="all", help="all 或逗號分隔 / all or comma-separated")
+    add_routines_option(p_cal)
     p_cal.add_argument("--out", default="runs/calibration", help="runs/<run id>")
     p_cal.set_defaults(func=_cmd_calibrate)
     p_dash = sub.add_parser("dashboard", help="啟動本機儀表板 / start the local dashboard")

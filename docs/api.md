@@ -561,6 +561,7 @@ Calibration routines (spec §12.5, CP7) and literature calibration data (spec §
 | `fit_counts(…)` | function | 以二項計數擬合 p(θ)（每列獨立）/ fit p(θ) to independent binomial counts. |
 | `multinomial_fit(…)` | function | 多項分布格子計數的擬合（含所有格子）/ fit multinomial cell counts (all cells included). |
 | `overlay_from_entries(…)` | function | 由參數建立 calibration overlay / build a calibration overlay from parameters. |
+| `routine_names(routines: "Sequence[str] \| Literal['all']") -> 'tuple[str, ...]'` | function | 要執行的流程，``"all"`` 展開為 :data:`DEFAULT_ORDER` / the routines to run, ``"all"`` expanded. |
 | `run_calibration(…)` | function | 依序執行校正流程；每個流程的結果立即進入模型，供後續流程使用。 Run routines in order; each routine's results enter the model at once for the following ones. |
 
 子模組 / submodules:

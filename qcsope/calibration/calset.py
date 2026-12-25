@@ -26,7 +26,7 @@ from qcsope.hardware import RealizedDevice
 from qcsope.hardware.overlays import Overlay
 from qcsope.hardware.thermal import CrosstalkLink
 
-__all__ = ["DEFAULT_ORDER", "CalibrationSet", "overlay_from_entries", "run_calibration"]
+__all__ = ["DEFAULT_ORDER", "CalibrationSet", "overlay_from_entries", "routine_names", "run_calibration"]
 
 DEFAULT_ORDER = (
     "mzi_fringe",
@@ -206,6 +206,27 @@ def undetermined_text(path: str, p: Parameter) -> str:
     return f"{path} = {p.value:.3g} ± {p.sigma:.2g} {p.unit or ''}".rstrip()
 
 
+def routine_names(routines: Sequence[str] | Literal["all"]) -> tuple[str, ...]:
+    """要執行的流程，``"all"`` 展開為 :data:`DEFAULT_ORDER` / the routines to run, ``"all"`` expanded.
+
+    Raises:
+        CalibrationError: CAL-E002，沒有任何流程或有未知的流程 / no routine at all, or an unknown one.
+    """
+    from qcsope.calibration.routines import CalibrationError
+
+    names = DEFAULT_ORDER if routines == "all" else tuple(routines)
+    unknown = [n for n in names if n not in ROUTINES]
+    if unknown or not names:
+        raise CalibrationError(
+            "CAL-E002",
+            f"未知的校正流程 {unknown}" if names else "沒有指定任何校正流程",
+            f"unknown calibration routines {unknown}" if names else "no calibration routine was given",
+            "",
+            ", ".join(ROUTINES),
+        )
+    return names
+
+
 def run_calibration(
     drivers: DriverSet,
     model: RealizedDevice,
@@ -231,20 +252,9 @@ def run_calibration(
     Raises:
         FitError: CAL-E001，擬合失敗，或資料決定不了控制量所需的參數 / a fit failed, or the data do not
             determine a parameter the controls depend on.
-        CalibrationError: CAL-E002。
+        CalibrationError: CAL-E002，沒有任何流程或有未知的流程 / no routine at all, or an unknown one.
     """
-    from qcsope.calibration.routines import CalibrationError
-
-    names = list(DEFAULT_ORDER) if routines == "all" else list(routines)
-    unknown = [n for n in names if n not in ROUTINES]
-    if unknown:
-        raise CalibrationError(
-            "CAL-E002",
-            f"未知的校正流程 {unknown}",
-            f"unknown calibration routines {unknown}",
-            "",
-            ", ".join(ROUTINES),
-        )
+    names = routine_names(routines)
     results: list[RoutineResult] = []
     skipped: list[str] = []
     current = model

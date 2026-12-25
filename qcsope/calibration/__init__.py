@@ -9,7 +9,13 @@ Calibration routines (spec §12.5, CP7) and literature calibration data (spec §
     model = model.with_calibration(cal.to_overlay(model))
 """
 
-from qcsope.calibration.calset import DEFAULT_ORDER, CalibrationSet, overlay_from_entries, run_calibration
+from qcsope.calibration.calset import (
+    DEFAULT_ORDER,
+    CalibrationSet,
+    overlay_from_entries,
+    routine_names,
+    run_calibration,
+)
 from qcsope.calibration.fitting import CountFit, FitError, fit_counts, multinomial_fit
 from qcsope.calibration.routines import ROUTINES, CalibrationError, Parameter, RoutineResult
 from qcsope.calibration.session import Counts, LabSession
@@ -28,5 +34,6 @@ __all__ = [
     "fit_counts",
     "multinomial_fit",
     "overlay_from_entries",
+    "routine_names",
     "run_calibration",
 ]

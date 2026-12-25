@@ -490,7 +490,9 @@ class RealizedDevice:
                 diags.add(exc.code, exc.message_zh, exc.message_en, f"{cal.source}:thermal.crosstalk")
                 links = ()
             thermal.update({(ln.heater, ln.target): ln for ln in links})
-        level = _calibrated_level(self.twin_level, cal.origin)
+        # 沒有量到任何東西的校正不是實測資料（spec §4.5）/ a calibration that measured nothing is no measurement
+        measured = bool(grouped) or bool(cal.extra.get("thermal"))
+        level = _calibrated_level(self.twin_level, cal.origin) if measured else self.twin_level
         return RealizedDevice(
             dev,
             self.seed,
@@ -1055,6 +1057,10 @@ def _realize(dev: Device, seed: int, instance: Overlay | None, diags: Diagnostic
     has_measured = bool(measured) or bool(calibration)
     concrete = has_measured or bool(dev.fabrication_overlays) or has_real_data(dev._parsed.raw)
     level: TwinLevel = "V2" if concrete else "V1"
+    if (
+        instance is not None and instance.entries
+    ):  # TwinBuilder 由量測得到的實體 / an instance TwinBuilder measured
+        level = _calibrated_level(level, instance.origin)
     return RealizedDevice(dev, seed, instance_id, realized, calibration, level, dev.diagnostics)
 
 

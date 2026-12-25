@@ -31,12 +31,20 @@ from qcsope.errors import HardwareError, QCSOPEError
 from qcsope.hardware import DEFAULT_PRESET, QHDLValidationError
 
 if TYPE_CHECKING:
+    from qcsope.calibration import CalibrationSet
     from qcsope.hardware import Device
     from qcsope.integration.closed_loop import ApprovalRequest
     from qcsope.integration.dataset import MeasurementDataset
     from qcsope.integration.drivers.guard import WriteRecord
 
-__all__ = ["add_device_options", "add_parsers", "calibrate_with_lab", "open_device"]
+__all__ = [
+    "add_device_options",
+    "add_parsers",
+    "add_routines_option",
+    "calibrate_with_lab",
+    "nothing_calibrated",
+    "open_device",
+]
 
 _STATUS = {"real": "✓ 真實 real", "stand_in": "○ 替代 stand-in", "missing": "– 缺少 missing"}
 
@@ -46,6 +54,35 @@ def _at_least_one(text: str) -> int:
     if text.isascii() and text.isdigit() and int(text) >= 1:
         return int(text)
     raise argparse.ArgumentTypeError(f"必須是 ≥ 1 的整數 / must be an integer ≥ 1: {text!r}")
+
+
+def _routines(text: str) -> str | tuple[str, ...]:
+    """``--routines`` 的值：``all`` 或流程名稱 / the value of ``--routines``: ``all`` or routine names."""
+    names = tuple(filter(None, (part.strip() for part in text.split(","))))
+    if not names:
+        raise argparse.ArgumentTypeError(
+            "至少要有一個流程名稱，或 all / at least one routine name, or all, is needed"
+        )
+    return "all" if names == ("all",) else names
+
+
+def add_routines_option(p: argparse.ArgumentParser) -> None:
+    """``--routines``：校正流程 / the calibration routines."""
+    p.add_argument(
+        "--routines", type=_routines, default="all", help="all 或逗號分隔 / all or comma-separated"
+    )
+
+
+def nothing_calibrated(cal: CalibrationSet) -> bool:
+    """沒有任何流程適用於裝置時告知並回傳 True / tell the user, and return True, when no routine applied."""
+    if cal.results:
+        return False
+    print(
+        "✗ 沒有校正任何東西，也沒有寫出檔案：裝置沒有這些流程需要的元件 / nothing was calibrated and no file was "
+        f"written: the device has no component for {', '.join(cal.skipped)}",
+        file=sys.stderr,
+    )
+    return True
 
 
 def add_device_options(p: argparse.ArgumentParser, required: bool = True) -> None:
@@ -330,7 +367,6 @@ def calibrate_with_lab(args: argparse.Namespace, dev: Device, root: Path, rid: s
     from qcsope.integration.drivers import open_lab
 
     model = dev.realize(args.seed).known()
-    routines: Any = "all" if args.routines == "all" else [r for r in args.routines.split(",") if r]
     common = {} if args.shots is None else {"shots": args.shots}
     if args.save_data:  # 量測無法重來，先確認存得下 / measurements cannot be repeated: check the target first
         MeasurementDataset.check_target(args.save_data)
@@ -338,7 +374,7 @@ def calibrate_with_lab(args: argparse.Namespace, dev: Device, root: Path, rid: s
         rec = Recorder(lab.drivers)
         try:
             cal = run_calibration(
-                lab.drivers, model, routines, seed=args.seed, session_factory=rec.session, **common
+                lab.drivers, model, args.routines, seed=args.seed, session_factory=rec.session, **common
             )
         except BaseException as exc:  # 含 Ctrl-C / including Ctrl-C
             if args.save_data and not args.dry_run and rec.scans:
@@ -351,7 +387,9 @@ def calibrate_with_lab(args: argparse.Namespace, dev: Device, root: Path, rid: s
                 _print_writes(lab.log)
         if args.dry_run:
             print("✓ 預演完成，沒有連線任何儀器 / rehearsal done; no instrument was contacted")
-            return 0
+            return int(nothing_calibrated(cal))
+        if nothing_calibrated(cal):
+            return 1
         if args.save_data:
             print(f"  {_save_data(rec.dataset(dev, lab.source, args.instance), args.save_data, root / rid)}")
     overlay = replace(cal.to_overlay(model), origin=lab.source)
@@ -447,10 +485,16 @@ def _cmd_twin(args: argparse.Namespace) -> int:
     # 沒有指定時用錄製資料時的 preset：校正與擬合要用同一個模型 / by default the preset the data were taken
     # with, so that the fit starts from the model that controlled the measurement
     dev = open_device(args.device, args.preset or data.preset)
-    routines: Any = "all" if args.routines == "all" else [r for r in args.routines.split(",") if r]
     fit = TwinBuilder(threshold=args.threshold).fit(
-        dev.realize(args.seed).known(), data, routines, args.method
+        dev.realize(args.seed).known(), data, args.routines, args.method
     )
+    if not fit[2].parameters:
+        print(
+            "✗ 這些流程沒有從資料得到任何參數，沒有寫出分身 / the routines got no parameter from the data; no twin "
+            "was written",
+            file=sys.stderr,
+        )
+        return 1
     out = write_twin(args.out, *fit)
     print(fit[2].text(), end="")
     print(f"✓ → {out}")
@@ -537,7 +581,6 @@ def _cmd_loop(args: argparse.Namespace) -> int:
         c.ry(theta, 0)
         c.measure(0, 0)
         circuits.append(c)
-    routines: Any = "all" if args.routines == "all" else [r for r in args.routines.split(",") if r]
     with open_lab(dev) as lab:
         if args.auto and lab.source == "hardware":
             raise HardwareError(
@@ -559,7 +602,7 @@ def _cmd_loop(args: argparse.Namespace) -> int:
         loop = ClosedLoopCalibrator(
             backend,
             backend.twin(),
-            routines,
+            args.routines,
             circuits,
             args.tvd,
             not args.auto,
@@ -613,7 +656,7 @@ def add_parsers(sub: argparse._SubParsersAction[argparse.ArgumentParser]) -> Non
     add_device_options(p)
     p.add_argument("--data", required=True, help="資料集資料夾 / dataset folder")
     p.add_argument("--out", required=True, help="分身資料夾，例如 datapacks/real/twins/chip1 / twin folder")
-    p.add_argument("--routines", default="all", help="all 或逗號分隔 / all or comma-separated")
+    add_routines_option(p)
     p.add_argument("--method", choices=("least_squares", "bayesian"), default="least_squares")
     p.add_argument("--threshold", type=float, default=0.03, help="模型差異門檻 / model-discrepancy threshold")
     p.add_argument("--seed", type=int, default=0)
@@ -627,7 +670,7 @@ def add_parsers(sub: argparse._SubParsersAction[argparse.ArgumentParser]) -> Non
         help="版本紀錄的資料夾（預設 runs/loops/<裝置>/<晶片>）/ version history folder (default: one per chip)",
     )
     p.add_argument("--version", type=int, default=None, help="rollback 的版本 / version to return to")
-    p.add_argument("--routines", default="all", help="all 或逗號分隔 / all or comma-separated")
+    add_routines_option(p)
     p.add_argument("--tvd", type=float, default=0.01, help="接受門檻 / acceptance threshold")
     p.add_argument("--shots", type=int, default=100_000, help="每個基準電路的 shot 數 / shots per benchmark")
     p.add_argument("--max-loops", type=_at_least_one, default=5)

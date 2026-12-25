@@ -30,9 +30,10 @@ from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
 from typing import Any, Literal
 
+from qcsope.backends.base import checked_seed, checked_shots
 from qcsope.backends.real import RealBackend, run_source
 from qcsope.backends.virtual import VirtualBackend
-from qcsope.calibration import run_calibration
+from qcsope.calibration import CalibrationError, routine_names, run_calibration
 from qcsope.compiler import CompiledProgram
 from qcsope.compiler.entry import AnyProgram
 from qcsope.errors import HardwareError, QCSOPEError, critical_first
@@ -272,15 +273,17 @@ class ClosedLoopCalibrator:
                 "connect with qcsope.integration.drivers.open_lab(device)",
             )
         self.twin = twin
-        self.routines: Sequence[str] | Literal["all"] = routines
+        self.routines: Sequence[str] | Literal["all"] = (
+            routines if routines == "all" else routine_names(routines)
+        )
         self.benchmarks = tuple(benchmarks)
         self.tvd_threshold = float(tvd_threshold)
         self.require_human_approval = bool(require_human_approval)
         self.approver = approver
         self.history = history if history is not None else CalibrationHistory()
-        self.shots = int(shots)
+        self.shots = checked_shots(shots)
         self.options = dict(options or {})
-        self.seed = int(seed)
+        self.seed = checked_seed(seed)
         self.builder = builder or TwinBuilder()
         self.clock = clock
         self.tracker = DriftTracker(backend.device.calibration_validity_s, tvd_threshold)
@@ -422,7 +425,7 @@ class ClosedLoopCalibrator:
         with self._restored_on_failure(), self._writes(lambda path, _value: path in request.ranges):
             before, _ = self._verify([self.backend.compile(c) for c in self.benchmarks])
             rec = Recorder(self.backend.drivers)
-            run_calibration(
+            cal = run_calibration(
                 self.backend.drivers,
                 model,
                 self.routines,
@@ -430,6 +433,12 @@ class ClosedLoopCalibrator:
                 options=self.options,
                 session_factory=rec.session,
             )
+            if not cal.results:
+                raise CalibrationError(
+                    "CAL-E002",
+                    f"沒有校正任何東西：裝置沒有 {'、'.join(cal.skipped)} 需要的元件",
+                    f"nothing was calibrated: the device has no component for {', '.join(cal.skipped)}",
+                )
         data = replace(
             rec.dataset(self.backend.device, self.source, self.instance_id), recorded_at=utc_text(at)
         )
