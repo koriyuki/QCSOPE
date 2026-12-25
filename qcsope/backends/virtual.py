@@ -73,7 +73,7 @@ from qcsope.compiler.logical_route import LogicalProgram, compile_logical
 from qcsope.compiler.mbqc import MBQCProgram, compile_mbqc
 from qcsope.compiler.pir import PhysicalIR
 from qcsope.compiler.provenance import IID_PRIMITIVE_ENV, op_traces
-from qcsope.errors import BackendError
+from qcsope.errors import BackendError, choices
 from qcsope.experiment.core import Experiment
 from qcsope.frontend import LogicalIR, QuantumCircuit
 from qcsope.hardware import DEFAULT_PRESET, Device, RealizedDevice, load_device
@@ -155,6 +155,8 @@ def _reject_settings(settings: ExecutionSettings | None, where: str, supported: 
             f"{where} 執行不支援 ExecutionSettings 的 {', '.join(bad)}（支援：{', '.join(supported)}）",
             f"{where} execution does not support ExecutionSettings.{', '.join(bad)} "
             f"(supported: {', '.join(supported)})",
+            f"移除 {', '.join(bad)}，或改用支援它的層級（tier）",
+            f"leave out {', '.join(bad)}, or use a tier that supports it",
         )
 
 
@@ -174,6 +176,9 @@ def _check_settings(rd: RealizedDevice, settings: ExecutionSettings | None) -> N
             "BACK-E003",
             f"ExecutionSettings.w_min 必須在 0 與 1 之間（得到 {settings.w_min}）",
             f"ExecutionSettings.w_min must be between 0 and 1 (got {settings.w_min})",
+            "使用預設值 1e-7；越小越精確也越慢，0 = 不略過任何光源組態",
+            "use the default 1e-7; a smaller value is more exact and slower, and 0 skips no source "
+            "configuration",
         )
     bad = []
     for cid, level in settings.fidelity.items():
@@ -186,7 +191,29 @@ def _check_settings(rd: RealizedDevice, settings: ExecutionSettings | None) -> N
             "BACK-E003",
             f"ExecutionSettings.fidelity 指向不存在的元件或精度層級：{'; '.join(bad)}",
             f"ExecutionSettings.fidelity names unknown components or fidelity levels: {'; '.join(bad)}",
+            f"寫成 fidelity={{'元件 id': 'L1'}}；此裝置的元件："
+            f"{choices(rd.device.components, bad[0].split(':', 1)[0])}，精度層級為 L0–L3，各型別支援的不同",
+            f"write fidelity={{'component id': 'L1'}}; components of this device: "
+            f"{choices(rd.device.components, bad[0].split(':', 1)[0])}; the levels are L0 to L3, and "
+            "not every type has all of them",
         )
+
+
+def _checked_shots(shots: Any) -> int:
+    """正整數的 shots；不強制轉型 / shots as a positive integer, never coerced.
+
+    Raises:
+        BackendError: BACK-E003。
+    """
+    if isinstance(shots, bool) or not isinstance(shots, int | np.integer) or shots <= 0:
+        raise BackendError(
+            "BACK-E003",
+            f"shots 必須為正整數（得到 {shots!r}）",
+            f"shots must be a positive integer (got {shots!r})",
+            "給 shots=1000 之類的整數；浮點數先以 int() 轉換",
+            "give an integer such as shots=1000; convert a float with int()",
+        )
+    return int(shots)
 
 
 def device_capabilities(
@@ -290,6 +317,8 @@ class VirtualBackend(QuantumBackend):
                     "BACK-E003",
                     f"{name} 必須是 {'、'.join(allowed)} 之一（得到 {given!r}）",
                     f"{name} must be one of {', '.join(allowed)} (got {given!r})",
+                    f"省略 {name} 以使用預設值，或寫成 {name}='{allowed[0]}'",
+                    f"leave out {name} for the default, or write {name}='{allowed[0]}'",
                 )
         self.requested_tier = tier
         self.tier = tier if tier in ("T1", "T3") else "T0"
@@ -707,6 +736,9 @@ class VirtualBackend(QuantumBackend):
                 "BACK-E003",
                 "這個操作只適用於光量子程式",
                 "this operation applies to photonic programs only",
+                f"對 {program.architecture} 程式使用 run() 與 exact()；這個操作需要光量子裝置的程式",
+                f"use run() and exact() for a {program.architecture} program; this operation needs a "
+                "program of a photonic device",
             )
         out = program if isinstance(program, MBQCProgram | LogicalProgram) else self.compile(program)
         if not isinstance(out, CompiledProgram | PostselectedProgram):
@@ -757,6 +789,9 @@ class VirtualBackend(QuantumBackend):
                     "BACK-E003",
                     "需要電路或 ArchitectureProgram",
                     "a circuit or ArchitectureProgram is needed",
+                    f"傳入 QuantumCircuit，或此後端 compile() 的結果（得到 {type(program).__name__}）",
+                    "pass a QuantumCircuit or the result of compile() of this backend (got "
+                    f"{type(program).__name__})",
                 )
             # settings 不得靜默丟棄：overrides 與固定環境交給 plugin（spec §5.5）/ settings are never
             # dropped: overrides and a fixed environment go to the plug-in
@@ -808,6 +843,9 @@ class VirtualBackend(QuantumBackend):
                 "BACK-E003",
                 "postselected CZ 程式沒有獨立的量測模組 instrument",
                 "post-selected CZ programs have no separate measurement-module instrument",
+                "使用 exact() 或 run() 的整體機率；單一量測模組的 instrument 請由單 qubit 的直接路線程式萃取",
+                "use the overall probabilities from exact() or run(); extract the instrument of a single "
+                "measurement module from a one-qubit direct-route program",
             )
         rd = self.realized
         pir = prog.physical_ir
@@ -889,6 +927,10 @@ class VirtualBackend(QuantumBackend):
                     "BACK-E003",
                     "T3 執行邏輯電路（QuantumCircuit 或 LogicalIR），不執行已編譯的物理程式",
                     "T3 runs logical circuits (QuantumCircuit or LogicalIR), not compiled physical programs",
+                    "傳入原本的電路；要執行已編譯的物理程式，請建立 tier='auto' 的後端（得到 "
+                    f"{type(program).__name__}）",
+                    "pass the original circuit; to run a compiled physical program, build a backend with "
+                    f"tier='auto' (got {type(program).__name__})",
                 )
             circ = program
 
@@ -916,6 +958,8 @@ class VirtualBackend(QuantumBackend):
                 f"{self.architecture} 架構只提供 T0（主方程式）模擬（要求 {self.requested_tier}）",
                 f"the {self.architecture} architecture offers T0 (master-equation) simulation only "
                 f"({self.requested_tier} requested)",
+                "建立後端時省略 tier，或使用 tier='T0'",
+                "leave out tier when building the backend, or use tier='T0'",
             )
         prog = program if isinstance(program, ArchitectureProgram) else None
         if prog is None:
@@ -924,6 +968,9 @@ class VirtualBackend(QuantumBackend):
                     "BACK-E003",
                     f"{self.architecture} 後端執行電路或 ArchitectureProgram",
                     f"the {self.architecture} backend runs circuits or ArchitectureProgram objects",
+                    f"傳入 QuantumCircuit，或此後端 compile() 的結果（得到 {type(program).__name__}）",
+                    "pass a QuantumCircuit or the result of compile() of this backend (got "
+                    f"{type(program).__name__})",
                 )
             prog = compile_architecture(program, self.model)
         run_seed = self.seed if seed is None else int(seed)

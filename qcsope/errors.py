@@ -6,6 +6,7 @@ QCSOPE exception classes: every error carries an error code, a bilingual message
 
 from __future__ import annotations
 
+import difflib
 from collections.abc import Iterable
 from typing import Any
 
@@ -24,6 +25,8 @@ __all__ = [
     "QHDLError",
     "QHDLUnitError",
     "SimulationError",
+    "choices",
+    "coded_warning",
     "critical_first",
     "is_critical",
 ]
@@ -42,6 +45,22 @@ def is_critical(warning: str) -> bool:
 def critical_first(warnings: Iterable[str]) -> tuple[str, ...]:
     """去除重複，嚴重警告排在最前面 / without repeats, the critical ones first."""
     return tuple(sorted(dict.fromkeys(warnings), key=lambda w: not is_critical(w)))
+
+
+def choices(options: Iterable[object], wanted: object = "", limit: int = 8) -> str:
+    """修正建議中的可用名稱：最接近 ``wanted`` 的在前，最多 ``limit`` 個；沒有時為 ``-``。
+    The available names, for a fix hint: the closest to ``wanted`` first, at most ``limit``; ``-`` for none."""
+    names = sorted({str(o) for o in options})
+    near = difflib.get_close_matches(str(wanted), names, n=3)
+    names = near + [n for n in names if n not in near]
+    more = f", … ({len(names)})" if len(names) > limit else ""
+    return (", ".join(names[:limit]) + more) or "-"
+
+
+def coded_warning(code: str, message_zh: str, message_en: str, hint_zh: str, hint_en: str) -> str:
+    """以純文字傳遞的警告（編譯診斷、manifest），格式為 ``代碼: 中文 / English (修正建議 Hint: …)``。
+    A warning handed on as plain text (compiler diagnostics, manifests), as ``code: zh / en (Hint: …)``."""
+    return f"{code}: {message_zh} / {message_en} (修正建議 Hint: {hint_zh} / {hint_en})"
 
 
 class QCSOPEError(Exception):

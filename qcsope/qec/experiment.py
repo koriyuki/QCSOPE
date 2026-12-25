@@ -33,6 +33,7 @@ from qcsope.compiler.modules import ModuleInstruments
 from qcsope.compiler.provenance import lattice_trace
 from qcsope.engines.t1 import ExecutablePattern, FuseStep, PrepStep, T1Engine
 from qcsope.engines.t1.engine import KrausInstrument
+from qcsope.errors import coded_warning
 from qcsope.hardware import RealizedDevice
 from qcsope.physics.electronics import FeedForwardTiming, device_feedforward
 from qcsope.physics.models import component_params, inert_overrides, override_error, override_value_error
@@ -892,9 +893,15 @@ def memory_warnings(mean_p_erase: float, resource: str) -> tuple[str, ...]:
     if mean_p_erase < limit:
         return (ASSEMBLY_ASSUMED_IDEAL,)
     return (
-        f"QEC-W001: above threshold — 平均邊 erasure {mean_p_erase:.4g} 高於 {resource} 的閾值 {limit:g}，增加碼距不會"
-        f"降低邏輯錯誤率 / the mean edge erasure {mean_p_erase:.4g} is above the {resource} threshold {limit:g}; "
-        "a larger distance does not lower the logical error rate",
+        coded_warning(
+            "QEC-W001",
+            f"above threshold — 平均邊 erasure {mean_p_erase:.4g} 高於 {resource} 的閾值 {limit:g}，增加碼距不會"
+            "降低邏輯錯誤率",
+            f"the mean edge erasure {mean_p_erase:.4g} is above the {resource} threshold {limit:g}; "
+            "a larger distance does not lower the logical error rate",
+            f"降低損耗與 fusion 失敗率，直到平均邊 erasure 低於 {limit:g}",
+            f"lower the loss and the fusion failures until the mean edge erasure is below {limit:g}",
+        ),
         ASSEMBLY_ASSUMED_IDEAL,
     )
 

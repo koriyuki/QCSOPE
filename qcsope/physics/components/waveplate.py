@@ -95,6 +95,8 @@ def plate_birefringence(
             "PHYS-E001",
             f"{c.id}：polymer 波片需要 design.birefringence",
             f"{c.id}: a polymer plate needs design.birefringence",
+            "加上 birefringence: {value: 0.01, unit: '1'} 這類量測值，或改用 alpha_quartz",
+            "add a measured value such as birefringence: 0.01, or use alpha_quartz",
         )
     mat = get_material(material)
     t = c.temperature(params, env) if c.fidelity == "L2" else None

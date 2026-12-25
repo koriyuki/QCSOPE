@@ -64,7 +64,13 @@ class HeaterModel:
         denom = 2.0 * self.dn_dT * self.thermal_resistance * self.length_m
         if denom == 0.0:
             raise PhysicsError(
-                "PHYS-E004", "dn/dT·R_th·L = 0，無法調相", "dn/dT·R_th·L = 0; cannot tune phase"
+                "PHYS-E004",
+                "dn/dT·R_th·L = 0，無法調相",
+                "dn/dT·R_th·L = 0; cannot tune phase",
+                f"三者都要不為 0：dn/dT = {self.dn_dT:g} 1/K、R_th = {self.thermal_resistance:g} K/W、L = "
+                f"{self.length_m:g} m",
+                f"make all three non-zero: dn/dT = {self.dn_dT:g} 1/K, R_th = {self.thermal_resistance:g} "
+                f"K/W, L = {self.length_m:g} m",
             )
         return abs(wavelength_m / denom)
 
@@ -87,6 +93,8 @@ def heater_from_params(params: ParamMap, prefix: str, settings: Mapping[str, str
             "PHYS-E001",
             f"熱光相移器需要 {prefix}length 與 {prefix}thermal_resistance",
             f"a thermo-optic shifter needs {prefix}length and {prefix}thermal_resistance",
+            "在相移器的 template 加上缺少的一項，例如 thermal_resistance: {value: 1.2e4, unit: K/W}",
+            "add the missing one to the shifter template, e.g. thermal_resistance: {value: 1.2e4, unit: K/W}",
         )
     dndt = get("dn_dT")
     if dndt is None:
@@ -115,10 +123,23 @@ class ThermalNetwork:
         mat = np.asarray(r_th, dtype=float)
         if mat.shape != (len(ids), len(ids)):
             raise PhysicsError(
-                "PHYS-E004", "R_th 形狀與相移器數不符", "R_th shape does not match shifter count"
+                "PHYS-E004",
+                "R_th 形狀與相移器數不符",
+                "R_th shape does not match shifter count",
+                f"{len(ids)} 個相移器需要 {len(ids)}×{len(ids)} 的矩陣，得到 {mat.shape}；列為被加熱者、欄為"
+                "加熱者",
+                f"{len(ids)} shifter(s) need a {len(ids)}×{len(ids)} matrix, got {mat.shape}; rows are the "
+                "heated shifters, columns the heaters",
             )
         if (mat < 0).any():
-            raise PhysicsError("PHYS-E004", "R_th 元素必須非負", "R_th entries must be non-negative")
+            raise PhysicsError(
+                "PHYS-E004",
+                "R_th 元素必須非負",
+                "R_th entries must be non-negative",
+                f"最小值為 {float(mat.min()):g} K/W；把雜訊造成的負串擾設為 0",
+                f"the smallest entry is {float(mat.min()):g} K/W; set crosstalk that noise made negative "
+                "to 0",
+            )
         self.ids = tuple(ids)
         self.r_th = mat
 
@@ -185,6 +206,8 @@ def heater_phase(
             "PHYS-E001",
             "相移器需要 heater 模型或校正的 P_π",
             "a shifter needs a heater model or calibrated P_π",
+            "在 design 給 length 與 thermal_resistance，或在 calibration 給 power_per_pi",
+            "give length and thermal_resistance in design, or power_per_pi in calibration",
         )
     if power_w is not None:
         power = power_w  # 直接驅動：不需要 P_π / direct drive needs no P_π

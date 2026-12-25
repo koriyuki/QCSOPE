@@ -258,6 +258,10 @@ def compile(
             "COMP-E020",
             "裝置既沒有 fbqc 也沒有 gate_model 區塊，多 qubit 電路沒有可行路線",
             "the device has neither an fbqc nor a gate_model block, so multi-qubit circuits have no route",
+            "使用有 fbqc 區塊的裝置（例如 p2_fbqc_small.qhdl.yaml）或有 gate_model 區塊的裝置（例如 "
+            "p1_postselected_cz.qhdl.yaml）",
+            "use a device with an fbqc block (e.g. p2_fbqc_small.qhdl.yaml) or a gate_model block (e.g. "
+            "p1_postselected_cz.qhdl.yaml)",
         )
 
     def rank(prog: AnyProgram) -> tuple[float, float, bool]:

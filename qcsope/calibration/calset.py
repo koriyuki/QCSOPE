@@ -221,8 +221,8 @@ def routine_names(routines: Sequence[str] | Literal["all"]) -> tuple[str, ...]:
             "CAL-E002",
             f"未知的校正流程 {unknown}" if names else "沒有指定任何校正流程",
             f"unknown calibration routines {unknown}" if names else "no calibration routine was given",
-            "",
-            ", ".join(ROUTINES),
+            f"可用：{', '.join(ROUTINES)}；或以 routines='all' 執行預設的順序",
+            f"available: {', '.join(ROUTINES)}; or run the default order with routines='all'",
         )
     return names
 
@@ -254,7 +254,18 @@ def run_calibration(
             determine a parameter the controls depend on.
         CalibrationError: CAL-E002，沒有任何流程或有未知的流程 / no routine at all, or an unknown one.
     """
-    names = routine_names(routines)
+    from qcsope.calibration.routines import CalibrationError
+
+    names = list(DEFAULT_ORDER) if routines == "all" else list(routines)
+    unknown = [n for n in names if n not in ROUTINES]
+    if unknown:
+        raise CalibrationError(
+            "CAL-E002",
+            f"未知的校正流程 {unknown}",
+            f"unknown calibration routines {unknown}",
+            f"可用：{', '.join(ROUTINES)}；或以 routines='all' 執行預設的順序",
+            f"available: {', '.join(ROUTINES)}; or run the default order with routines='all'",
+        )
     results: list[RoutineResult] = []
     skipped: list[str] = []
     current = model

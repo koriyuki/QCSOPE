@@ -139,6 +139,8 @@ class CalibrationHistory:
             raise _bad(
                 f"沒有版本 {version}（現有 {sorted(self._entries)}）",
                 f"there is no version {version} (known: {sorted(self._entries)})",
+                f"使用列出的版本；最新的是 {max(self._entries, default='-')}",
+                f"use one of the listed versions; the latest is {max(self._entries, default='-')}",
             )
         return self._entries[version]
 
@@ -281,6 +283,9 @@ class CalibrationHistory:
                 raise _bad(
                     f"{HISTORY_FILE} 第 {n} 行無法使用（{exc}）",
                     f"{HISTORY_FILE} line {n} cannot be used ({exc})",
+                    f"從備份還原 {HISTORY_FILE}；中間的紀錄不可刪除，否則無法追溯校正",
+                    f"restore {HISTORY_FILE} from a backup; a record in the middle must not be deleted, or "
+                    "the calibrations lose their history",
                 ) from exc
 
     def _event(self, root: Path, e: Any) -> None:
@@ -326,5 +331,5 @@ def _digest(text: str) -> str:
     return hashlib.sha256(text.encode("utf-8")).hexdigest()
 
 
-def _bad(zh: str, en: str) -> HardwareError:
-    return HardwareError("HW-E008", f"校正紀錄：{zh}", f"calibration history: {en}")
+def _bad(zh: str, en: str, hint_zh: str, hint_en: str) -> HardwareError:
+    return HardwareError("HW-E008", f"校正紀錄：{zh}", f"calibration history: {en}", hint_zh, hint_en)

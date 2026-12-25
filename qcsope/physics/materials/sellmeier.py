@@ -128,6 +128,8 @@ class Material:
                 "PHYS-E002",
                 f"材料 {self.name} 沒有偏振軸 '{axis}'（可用：{sorted(self.axes)}）",
                 f"material {self.name} has no axis '{axis}' (available: {sorted(self.axes)})",
+                "雙折射材料要指定列出的偏振軸之一；等向材料省略 axis",
+                "name one of the listed axes for a birefringent material, and omit axis for an isotropic one",
             )
         return self.axes[key]
 
@@ -140,6 +142,10 @@ class Material:
                 "PHYS-E004",
                 f"{self.name} 在 λ = {wavelength_m:.4g} m 的 n² ≤ 0（超出色散公式範圍）",
                 f"{self.name}: n² ≤ 0 at λ = {wavelength_m:.4g} m (outside the dispersion fit)",
+                f"擬合範圍為 {ax.range_m[0] * 1e9:.4g}–{ax.range_m[1] * 1e9:.4g} nm；使用範圍內的波長，並確"
+                "認單位是 m",
+                f"the fit covers {ax.range_m[0] * 1e9:.4g}–{ax.range_m[1] * 1e9:.4g} nm; use a wavelength "
+                "inside it, given in metres",
             )
         n0 = math.sqrt(n2)
         if temperature_k is None:

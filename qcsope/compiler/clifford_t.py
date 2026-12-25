@@ -37,9 +37,9 @@ import numpy as np
 from numpy.typing import NDArray
 
 from qcsope.compiler.angles import Rotation, rotation_of
-from qcsope.errors import CompileError
+from qcsope.errors import CompileError, choices
 from qcsope.frontend import QuantumCircuit
-from qcsope.frontend.ir import ClassicalCondition, LogicalIR, LogicalOp
+from qcsope.frontend.ir import GATE_ARITY, ClassicalCondition, LogicalIR, LogicalOp
 
 __all__ = [
     "NET_T_COUNT",
@@ -422,6 +422,9 @@ def decompose_clifford_t(circuit: QuantumCircuit | LogicalIR, epsilon: float = 1
                     "COMP-E020",
                     f"帶古典條件的 '{op.name}' 無法降為 Clifford+T（只支援單 qubit 閘）",
                     f"a conditioned '{op.name}' cannot be lowered to Clifford+T (single-qubit gates only)",
+                    f"先把 {op.name} 分解為 cx 與單 qubit 閘，只把條件放在單 qubit 閘上",
+                    f"decompose {op.name} into cx and single-qubit gates first, and condition only the "
+                    "single-qubit gates",
                 )
             w = op.qubits[0]
             flush(w)
@@ -450,7 +453,11 @@ def decompose_clifford_t(circuit: QuantumCircuit | LogicalIR, epsilon: float = 1
                     src[w] = cur
             continue
         raise CompileError(
-            "COMP-E001", f"未知或不支援的邏輯閘 '{op.name}'", f"unknown or unsupported gate '{op.name}'"
+            "COMP-E001",
+            f"未知或不支援的邏輯閘 '{op.name}'",
+            f"unknown or unsupported gate '{op.name}'",
+            f"可用的操作：{choices(GATE_ARITY, op.name, 30)}",
+            f"available operations: {choices(GATE_ARITY, op.name, 30)}",
         )
     for w in range(n):
         flush(w)

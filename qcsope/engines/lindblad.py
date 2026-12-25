@@ -179,14 +179,25 @@ def evolve_density(
 
 
 # -- spec §8.2 ----------------------------------------------------------------------------------
-def _fail(zh: str, en: str) -> SimulationError:
-    return SimulationError("SIM-E002", f"主方程式積分失敗：{zh}", f"master-equation integration failed: {en}")
+def _fail(zh: str, en: str, hint_zh: str, hint_en: str) -> SimulationError:
+    return SimulationError(
+        "SIM-E002",
+        f"主方程式積分失敗：{zh}",
+        f"master-equation integration failed: {en}",
+        hint_zh,
+        hint_en,
+    )
 
 
 def _h_at(h: HamiltonianLike, t: float) -> ComplexArray:
     m = np.asarray(h(t) if callable(h) else h, dtype=np.complex128)
     if not np.all(np.isfinite(m)):
-        raise _fail(f"H(t = {t:.6g}) 含非有限值", f"H(t = {t:.6g}) is not finite")
+        raise _fail(
+            f"H(t = {t:.6g}) 含非有限值",
+            f"H(t = {t:.6g}) is not finite",
+            "檢查 H(t) 在這個時間的除以零或溢位，並確認單位是 rad/s",
+            "look for a division by zero or an overflow in H(t) at this time, and give it in rad/s",
+        )
     return m
 
 
@@ -239,7 +250,13 @@ def _rk45_segment(
     while t < t1:
         step = min(step, t1 - t)
         if _too_small(step, t, t0, t1):
-            raise _fail(f"步長在 t = {t:.6g} 崩潰", f"step size collapsed at t = {t:.6g}")
+            raise _fail(
+                f"步長在 t = {t:.6g} 崩潰",
+                f"step size collapsed at t = {t:.6g}",
+                "H(t) 在此有跳變或極陡的脈衝邊緣；在該時間切成兩段積分，或加寬邊緣",
+                "H(t) jumps or has a very steep pulse edge here; split the integration at this time, or "
+                "widen the edge",
+            )
         k: list[ComplexArray] = []
         for i in range(7):
             yi = y
@@ -249,12 +266,23 @@ def _rk45_segment(
         y5 = y + step * sum(b * kj for b, kj in zip(_DP_B5, k, strict=True))
         y4 = y + step * sum(b * kj for b, kj in zip(_DP_B4, k, strict=True))
         if not np.all(np.isfinite(y5)):
-            raise _fail(f"ρ 在 t = {t:.6g} 出現非有限值", f"rho is not finite at t = {t:.6g}")
+            raise _fail(
+                f"ρ 在 t = {t:.6g} 出現非有限值",
+                f"rho is not finite at t = {t:.6g}",
+                "確認 H 與跳躍算符以 s⁻¹ 為單位（跳躍算符為 √γ·L），沒有溢位",
+                "give H in rad/s and the jump operators as √γ·L with γ in 1/s, small enough not to overflow",
+            )
         tol = atol + rtol * np.maximum(np.abs(y), np.abs(y5))
         err = float(np.max(np.abs(y5 - y4) / tol))
         state["steps"] += 1
         if state["steps"] > MAX_STEPS:
-            raise _fail(f"超過 {MAX_STEPS} 步", f"more than {MAX_STEPS} steps")
+            raise _fail(
+                f"超過 {MAX_STEPS} 步",
+                f"more than {MAX_STEPS} steps",
+                "縮短積分區間、放寬 rtol 與 atol，或以旋轉座標系消去快速振盪",
+                "shorten the time interval, loosen rtol and atol, or remove fast oscillations with a "
+                "rotating frame",
+            )
         if err <= 1.0:
             t = t1 if step >= t1 - t else t + step
             y = y5
@@ -316,14 +344,31 @@ def _expm_segment(
     while t < t1:
         dt = min(dt, t1 - t)
         if _too_small(dt, t, t0, t1):
-            raise _fail(f"片長在 t = {t:.6g} 崩潰", f"piece length collapsed at t = {t:.6g}")
+            raise _fail(
+                f"片長在 t = {t:.6g} 崩潰",
+                f"piece length collapsed at t = {t:.6g}",
+                "H(t) 在此有跳變或極陡的脈衝邊緣；在該時間切成兩段積分，或加寬邊緣",
+                "H(t) jumps or has a very steep pulse edge here; split the integration at this time, or "
+                "widen the edge",
+            )
         whole = _cf4_step(y, h, cs, t, dt)
         half = _cf4_step(_cf4_step(y, h, cs, t, 0.5 * dt), h, cs, t + 0.5 * dt, 0.5 * dt)
         state["steps"] += 3
         if state["steps"] > MAX_STEPS:
-            raise _fail(f"超過 {MAX_STEPS} 步", f"more than {MAX_STEPS} steps")
+            raise _fail(
+                f"超過 {MAX_STEPS} 步",
+                f"more than {MAX_STEPS} steps",
+                "縮短積分區間、放寬 rtol 與 atol，或以旋轉座標系消去快速振盪",
+                "shorten the time interval, loosen rtol and atol, or remove fast oscillations with a "
+                "rotating frame",
+            )
         if not np.all(np.isfinite(half)):
-            raise _fail(f"ρ 在 t = {t:.6g} 出現非有限值", f"rho is not finite at t = {t:.6g}")
+            raise _fail(
+                f"ρ 在 t = {t:.6g} 出現非有限值",
+                f"rho is not finite at t = {t:.6g}",
+                "確認 H 與跳躍算符以 s⁻¹ 為單位（跳躍算符為 √γ·L），沒有溢位",
+                "give H in rad/s and the jump operators as √γ·L with γ in 1/s, small enough not to overflow",
+            )
         # 每單位時間的誤差控制，使累積誤差 ≲ 容差 / error per unit time, so the total stays ≲ tol
         tol = (atol + rtol * np.maximum(np.abs(whole), np.abs(half))) * (dt / (t1 - t0))
         err = float(np.max(np.abs(whole - half) / tol))
@@ -411,6 +456,9 @@ def _check_output(out: ComplexArray, rho0: ComplexArray, rtol: float, atol: floa
             f"輸出 ρ(t) 不是密度矩陣（trace 偏差 {dev:.3g}、非 Hermitian {herm:.3g}、最小特徵值 {lam:.3g}）",
             f"output rho(t) is not a density matrix (trace deviation {dev:.3g}, non-Hermitian {herm:.3g}, "
             f"min eigenvalue {lam:.3g})",
+            "給 Hermitian、半正定的初態與 Hermitian 的 H；兩者都正確時收緊 rtol 與 atol",
+            "start from a Hermitian, positive state and use a Hermitian H; if both hold, tighten rtol and "
+            "atol",
         )
 
 

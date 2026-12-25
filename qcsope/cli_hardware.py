@@ -27,7 +27,7 @@ from dataclasses import replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from qcsope.errors import HardwareError, QCSOPEError
+from qcsope.errors import BackendError, HardwareError, QCSOPEError, choices
 from qcsope.hardware import DEFAULT_PRESET, QHDLValidationError
 
 if TYPE_CHECKING:
@@ -44,9 +44,27 @@ __all__ = [
     "calibrate_with_lab",
     "nothing_calibrated",
     "open_device",
+    "seed_value",
 ]
 
 _STATUS = {"real": "✓ 真實 real", "stand_in": "○ 替代 stand-in", "missing": "– 缺少 missing"}
+
+
+def seed_value(text: str) -> int:
+    """``--seed`` 的值：非負整數 / the value of ``--seed``: a non-negative integer."""
+    if text.isascii() and text.isdigit():
+        return int(text)
+    raise argparse.ArgumentTypeError(
+        str(
+            BackendError(
+                "BACK-E003",
+                "必須是非負整數",
+                f"must be a non-negative integer: {text!r}",
+                "例如 0；同一個 seed 得到相同的亂數",
+                "e.g. 0; the same seed gives the same random numbers",
+            )
+        )
+    )
 
 
 def _at_least_one(text: str) -> int:
@@ -202,7 +220,15 @@ def _origin(origin: str) -> str:
 
 def _required(name: str | None, what: str) -> str:
     if not name:
-        raise ValueError(f"請指定資料包名稱 / name the data pack: qcsope {what} <name>")
+        from qcsope.integration.datapack import discover
+
+        raise HardwareError(
+            "HW-E010",
+            "請指定資料包名稱",
+            f"name the data pack: qcsope {what} <name>",
+            f"目前有：{choices(discover())}；以 qcsope data init <名稱> 建立新的",
+            f"now present: {choices(discover())}; make a new one with qcsope data init <name>",
+        )
     return name
 
 
@@ -464,7 +490,13 @@ def _cmd_lab(args: argparse.Namespace) -> int:
             failed += bool(problems)
         return 1 if failed else 0
     if not args.device:
-        raise HardwareError("HW-E010", "lab check 需要 --device", "lab check needs --device")
+        raise HardwareError(
+            "HW-E010",
+            "lab check 需要 --device",
+            "lab check needs --device",
+            "加上裝置檔，例如 qcsope lab check --device devices/photonic/p1_single_qubit.qhdl.yaml",
+            "add the device file, e.g. qcsope lab check --device devices/photonic/p1_single_qubit.qhdl.yaml",
+        )
     with open_lab(_load(args)) as lab:
         for i in lab.instruments:
             kind = "模擬 simulated" if i.simulated else "真實 real"
@@ -587,6 +619,10 @@ def _cmd_loop(args: argparse.Namespace) -> int:
                 "HW-E009",
                 "--auto 只能用在模擬的實驗室；真實儀器的每次寫入都要由人確認",
                 "--auto works on simulated labs only; a person confirms every write to real instruments",
+                "移除 --auto，逐一確認每次寫入；要無人值守地試跑，先以 qcsope data use standin 換成模擬儀器"
+                "的資料包",
+                "leave out --auto and confirm every write; for an unattended trial, first switch to the "
+                "pack of simulated instruments with qcsope data use standin",
             )
         told: set[str] = set()
 
@@ -661,7 +697,7 @@ def add_parsers(sub: argparse._SubParsersAction[argparse.ArgumentParser]) -> Non
     add_routines_option(p)
     p.add_argument("--method", choices=("least_squares", "bayesian"), default="least_squares")
     p.add_argument("--threshold", type=float, default=0.03, help="模型差異門檻 / model-discrepancy threshold")
-    p.add_argument("--seed", type=int, default=0)
+    p.add_argument("--seed", type=seed_value, default=0)
     p.set_defaults(func=_cmd_twin)
     p = sub.add_parser("loop", help="閉環校正 / closed-loop calibration")
     p.add_argument("action", choices=("run", "status", "rollback"))

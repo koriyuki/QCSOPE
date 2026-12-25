@@ -838,6 +838,8 @@ QCSOPE exception classes: every error carries an error code, a bilingual message
 | `QHDLError(…)` | exception | QHDL 解析或驗證錯誤（spec §6.6）。 QHDL parse or validation error (spec §6.6). |
 | `QHDLUnitError(message_zh: 'str', message_en: 'str', hint_zh: 'str' = '', hint_en: 'str' = '') -> 'None'` | exception | 單位錯誤：維度不符或無法解析（QHDL-E010，spec §6.2）。 Unit error: dimension mismatch or unparseable unit (QHDL-E010, spec §6.2). |
 | `SimulationError(…)` | exception | 模擬引擎錯誤（SIM-E0xx，附錄 B）/ simulation-engine error. |
+| `choices(options: 'Iterable[object]', wanted: 'object' = '', limit: 'int' = 8) -> 'str'` | function | 修正建議中的可用名稱：最接近 ``wanted`` 的在前，最多 ``limit`` 個；沒有時為 ``-``。 The available names, for a fix hint: the closest to ``wanted`` first, at most ``limit``; ``-`` for none. |
+| `coded_warning(…)` | function | 以純文字傳遞的警告（編譯診斷、manifest），格式為 ``代碼: 中文 / English (修正建議 Hint: …)``。 A warning handed on as plain text (compiler diagnostics, manifests), as ``code: zh / en (Hint: …)``. |
 | `critical_first(warnings: 'Iterable[str]') -> 'tuple[str, ...]'` | function | 去除重複，嚴重警告排在最前面 / without repeats, the critical ones first. |
 | `is_critical(warning: 'str') -> 'bool'` | function | 是否為嚴重警告 / whether a warning is critical. |
 
@@ -852,6 +854,7 @@ Unit boundary: convert QHDL quantities to SI float64 and back (spec §3 P3, §6.
 | `format_quantity(value_si: 'float', unit: 'str') -> 'dict[str, Any]'` | function | 把 SI 值格式化為指定單位的 QHDL 數量。 Format an SI value as a QHDL quantity in the given unit. |
 | `parse_quantity(obj: 'Any', expected_dimension: 'str') -> 'float'` | function | 把 QHDL 數量轉為 SI float64。 Convert a QHDL quantity to an SI float64. |
 | `si_unit(expected_dimension: 'str') -> 'str'` | function | 維度（具名維度或單位運算式）的 SI 單位字串，例如 ``length`` → ``m``、``dimensionless`` → ``1``。 The SI unit string of a dimension, e.g. ``length`` → ``m``, ``dimensionless`` → ``1``. |
+| `unit_example(expected_dimension: 'str') -> 'str'` | function | 可以寫進 QHDL 的單位，例如 ``length`` → ``m``；單位運算式原樣回傳 / a unit that QHDL accepts for the dimension, e.g. ``length`` → ``m``; a unit expression is returned as it is. |
 
 ## `qcsope.rng`
 

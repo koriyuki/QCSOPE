@@ -15,7 +15,7 @@ import math
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 
-from qcsope.errors import SimulationError
+from qcsope.errors import SimulationError, choices
 from qcsope.hardware.registry.plugins import plugin_objects
 
 __all__ = [
@@ -112,5 +112,10 @@ def channel_extractor(architecture: str) -> Callable[..., ProgramOutcome]:
             "SIM-E010",
             f"架構 '{architecture}' 沒有已安裝的結果萃取 plugin",
             f"no channel-extractor plug-in is installed for architecture '{architecture}'",
+            f"安裝提供 qcsope.channel_extractors 進入點 '{architecture}' 的套件（例如 pip install -e "
+            f"plugins/qcsope-superconducting）；已安裝：{choices(CHANNEL_EXTRACTORS, architecture)}",
+            f"install the package that provides the entry point '{architecture}' in "
+            "qcsope.channel_extractors (e.g. pip install -e plugins/qcsope-superconducting); installed: "
+            f"{choices(CHANNEL_EXTRACTORS, architecture)}",
         )
     return CHANNEL_EXTRACTORS[architecture]

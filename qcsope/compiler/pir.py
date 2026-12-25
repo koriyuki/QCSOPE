@@ -22,7 +22,7 @@ from typing import TYPE_CHECKING, Any
 
 import jsonschema
 
-from qcsope.errors import BackendError, PIRError, QHDLUnitError
+from qcsope.errors import BackendError, PIRError, QHDLUnitError, choices
 from qcsope.hardware import Device
 from qcsope.hardware.registry import get_spec
 from qcsope.jsontypes import JSONObject, JSONValue
@@ -203,6 +203,9 @@ class PhysicalIR:
                 "PIR-E004",
                 f"PIR 版本不符（{doc.get('schema')!r} / {doc.get('pir_version')!r}，需要 {PIR_SCHEMA_ID} / {PIR_VERSION}）",
                 f"PIR version mismatch ({doc.get('schema')!r} / {doc.get('pir_version')!r}; need {PIR_SCHEMA_ID} / {PIR_VERSION})",
+                "此檔由另一版的 qcsope 寫出；以目前的版本重新編譯同一個電路",
+                "another version of qcsope wrote this file; compile the circuit again with the present "
+                "version",
             )
         try:
             jsonschema.validate(doc, pir_schema())
@@ -211,6 +214,10 @@ class PhysicalIR:
                 "PIR-E001",
                 f"PIR 不符合 schema：{exc.message}",
                 f"PIR does not match the schema: {exc.message}",
+                f"錯誤位於 {'/'.join(map(str, exc.absolute_path)) or '最外層'}；PIR 由編譯器產生，手改時以 "
+                "PhysicalIR.from_json 檢查",
+                f"the error is at {'/'.join(map(str, exc.absolute_path)) or 'the top level'}; the compiler "
+                "writes PIR files, so check a hand edit with PhysicalIR.from_json",
             ) from exc
         dec = doc["decoding"]
         return PhysicalIR(
@@ -351,6 +358,9 @@ class PhysicalIR:
                 f"clbit {framed} 的 Pauli frame 依賴量測 signal，需以 frame_records() 解碼（spec §13.2）",
                 f"the Pauli frame of clbits {framed} depends on measurement signals; decode with "
                 "frame_records() (spec §13.2)",
+                "以 pir.frame_records() 取得這些位元的 frame，再交給 decode_events(measurements=…)",
+                "take the frames of these bits from pir.frame_records() and pass them to "
+                "decode_events(measurements=...)",
             )
         bits = [(b.clbit, (b.rails[0], b.rails[1])) for b in self.logical_bits]
         return [*bits, *((-1, rails) for rails in self.coincidences())]
@@ -505,7 +515,14 @@ def validate_pir_against_device(pir: PhysicalIR, device: Device) -> None:
     comps = device.components
     for s in pir.static_settings:
         if s.component not in comps:
-            raise PIRError("PIR-E002", f"沒有元件 {s.component}", f"no component {s.component}")
+            raise PIRError(
+                "PIR-E002",
+                f"沒有元件 {s.component}",
+                f"no component {s.component}",
+                f"裝置中最接近的 id：{choices(comps, s.component, 4)}；裝置改過時重新編譯",
+                f"closest ids of the device: {choices(comps, s.component, 4)}; recompile if the device has "
+                "changed",
+            )
         ctrl = _SETTING_RANGES.get(s.field)
         if ctrl is not None:
             fv = comps[s.component].layer("design").get(ctrl)
@@ -516,13 +533,21 @@ def validate_pir_against_device(pir: PhysicalIR, device: Device) -> None:
                         "PIR-E003",
                         f"{s.component}.{s.field} = {s.value:.6g} 超出致動器範圍 [{lo:.6g}, {hi:.6g}]",
                         f"{s.component}.{s.field} = {s.value:.6g} is outside the actuator range [{lo:.6g}, {hi:.6g}]",
+                        f"相位可加減 2π 使功率落在範圍內，否則在 QHDL 放寬 {ctrl} 的 range",
+                        "shift the phase by 2π to bring the power into the range, or widen the range of "
+                        f"{ctrl} in the QHDL file",
                     )
         _check_setting(device, s)
     ff_ids = {str(r.get("id")) for r in pir.feedforward}
     for i in pir.instructions:
         if i.target not in comps:
             raise PIRError(
-                "PIR-E002", f"指令目標 {i.target} 不存在", f"instruction target {i.target} does not exist"
+                "PIR-E002",
+                f"指令目標 {i.target} 不存在",
+                f"instruction target {i.target} does not exist",
+                f"裝置中最接近的 id：{choices(comps, i.target, 4)}；裝置改過時重新編譯",
+                f"closest ids of the device: {choices(comps, i.target, 4)}; recompile if the device has "
+                "changed",
             )
         if not 0.0 <= i.offset_s < pir.slot_s:
             raise PIRError(
@@ -539,6 +564,9 @@ def validate_pir_against_device(pir: PhysicalIR, device: Device) -> None:
                 "PIR-E002",
                 f"{i.op} 的目標 {i.target} 是 {ctype}，不是 {' / '.join(kinds)}",
                 f"the target {i.target} of {i.op} is a {ctype}, not a {' / '.join(kinds)}",
+                f"{i.op} 可用的元件：{choices(c for c, comp in comps.items() if comp.type in kinds)}",
+                f"components {i.op} can address: "
+                f"{choices(c for c, comp in comps.items() if comp.type in kinds)}",
             )
         if i.value_expr is not None:
             ref = i.value_expr[3:] if i.value_expr.startswith("ff.") else None
@@ -547,15 +575,29 @@ def validate_pir_against_device(pir: PhysicalIR, device: Device) -> None:
                     "PIR-E002",
                     f"{i.target} 的 value_expr {i.value_expr!r} 沒有對應的 feed-forward 規則",
                     f"the value_expr {i.value_expr!r} of {i.target} names no feed-forward rule",
+                    f"寫成 ff.<規則 id>；PIR 中的規則：{choices(ff_ids)}",
+                    f"write ff.<rule id>; rules of this PIR: {choices(ff_ids)}",
                 )
         if i.value is not None and not math.isfinite(float(i.value)):
-            raise PIRError("PIR-E003", f"{i.target} 的值不是有限數", f"the value of {i.target} is not finite")
+            raise PIRError(
+                "PIR-E003",
+                f"{i.target} 的值不是有限數",
+                f"the value of {i.target} is not finite",
+                f"目前為 {i.value}；重新編譯，或在手改的指令填入有限的數字",
+                f"got {i.value}; recompile, or put a finite number into the edited instruction",
+            )
         eo_volts(i)
     for b in pir.logical_bits:
         for r in b.rails:
             if r not in comps:
                 raise PIRError(
-                    "PIR-E002", f"解碼用探測器 {r} 不存在", f"decoding detector {r} does not exist"
+                    "PIR-E002",
+                    f"解碼用探測器 {r} 不存在",
+                    f"decoding detector {r} does not exist",
+                    "裝置上的探測器："
+                    f"{choices((c for c, comp in comps.items() if comp.type in _DETECTOR_TYPES), r)}",
+                    "detectors of the device: "
+                    f"{choices((c for c, comp in comps.items() if comp.type in _DETECTOR_TYPES), r)}",
                 )
     for h in pir.heralds:
         # 預告：裝置上的探測器，或組裝預告／fusion 結果的虛擬通道 / heralds are device detectors or the
@@ -563,7 +605,17 @@ def validate_pir_against_device(pir: PhysicalIR, device: Device) -> None:
         if h == ASSEMBLY_HERALD or h.startswith(_FUSION_CHANNEL):
             continue
         if h not in comps or (_is_photonic(comps[h].type) and comps[h].type not in _DETECTOR_TYPES):
-            raise PIRError("PIR-E002", f"預告探測器 {h} 不存在", f"herald detector {h} does not exist")
+            raise PIRError(
+                "PIR-E002",
+                f"預告探測器 {h} 不存在",
+                f"herald detector {h} does not exist",
+                "裝置上的探測器："
+                f"{choices((c for c, comp in comps.items() if comp.type in _DETECTOR_TYPES), h)}；虛擬通道為"
+                f" {ASSEMBLY_HERALD} 或 {_FUSION_CHANNEL}<id>",
+                "detectors of the device: "
+                f"{choices((c for c, comp in comps.items() if comp.type in _DETECTOR_TYPES), h)}; the "
+                f"pseudo channels are {ASSEMBLY_HERALD} and {_FUSION_CHANNEL}<id>",
+            )
 
 
 #: 指令 → 允許的光量子目標型別（plugin 架構的元件不檢查）/ instruction → allowed photonic target types
@@ -590,7 +642,11 @@ def _check_setting(device: Device, s: StaticSetting) -> None:
     comp = device.components[s.component]
     if not math.isfinite(float(s.value)):
         raise PIRError(
-            "PIR-E003", f"{s.component}.{s.field} 不是有限數", f"{s.component}.{s.field} is not finite"
+            "PIR-E003",
+            f"{s.component}.{s.field} 不是有限數",
+            f"{s.component}.{s.field} is not finite",
+            f"目前為 {s.value}；以 with_setting() 填入有限的 SI 值，或重新編譯",
+            f"got {s.value}; set a finite SI value with with_setting(), or recompile",
         )
     spec = get_spec(comp.type)
     if spec is None:
@@ -606,6 +662,10 @@ def _check_setting(device: Device, s: StaticSetting) -> None:
                 "PIR-E003",
                 f"{what} = {s.value:.6g} {s.unit}：靜態設定的值必須是 SI（{si}）",
                 f"{what} = {s.value:.6g} {s.unit}: a static setting must be in SI ({si})",
+                f"以 with_setting('{s.component}', '{s.field}', "
+                f"{_si(what, s.value, s.unit, fs.dimension):.6g}, '{si}') 改寫",
+                f"rewrite it with with_setting('{s.component}', '{s.field}', "
+                f"{_si(what, s.value, s.unit, fs.dimension):.6g}, '{si}')",
             )
     if fs is not None and fs.physical is not None:
         lo, hi = fs.physical
@@ -614,12 +674,18 @@ def _check_setting(device: Device, s: StaticSetting) -> None:
                 "PIR-E003",
                 f"{s.component}.{s.field} = {s.value:.6g} 超出物理範圍 [{lo:.6g}, {hi:.6g}]",
                 f"{s.component}.{s.field} = {s.value:.6g} is outside the physical range [{lo:.6g}, {hi:.6g}]",
+                f"值以 SI 單位計（{si_unit(fs.dimension)}）；例如 20 mW 是 0.02",
+                f"the value is in SI units ({si_unit(fs.dimension)}); 20 mW, say, is 0.02",
             )
     if s.field == "fast_axis_angle" and comp.type not in _WAVEPLATES:
         raise PIRError(
             "PIR-E002",
             f"{s.component} 是 {comp.type}，沒有波片快軸角",
             f"{s.component} is a {comp.type} and has no waveplate fast-axis angle",
+            "把設定移到波片元件："
+            f"{choices(c for c, x in device.components.items() if x.type in _WAVEPLATES)}",
+            "move the setting to a waveplate: "
+            f"{choices(c for c, x in device.components.items() if x.type in _WAVEPLATES)}",
         )
     if s.field in _STARK_FIELDS:
         if comp.type != "qd_single_photon_source":
@@ -627,6 +693,10 @@ def _check_setting(device: Device, s: StaticSetting) -> None:
                 "PIR-E002",
                 f"{s.component} 是 {comp.type}，不能 Stark 調諧",
                 f"{s.component} is a {comp.type} and cannot be Stark-tuned",
+                "把設定移到量子點光源："
+                f"{choices(c for c, x in device.components.items() if x.type == 'qd_single_photon_source')}",
+                "move the setting to a quantum-dot source: "
+                f"{choices(c for c, x in device.components.items() if x.type == 'qd_single_photon_source')}",
             )
         if s.field == "stark_voltage" and not any(
             comp.layer(layer).get("stark_tuning_coefficient") is not None
@@ -636,4 +706,8 @@ def _check_setting(device: Device, s: StaticSetting) -> None:
                 "PIR-E003",
                 f"{s.component} 沒有 stark_tuning_coefficient，無法以電壓調諧",
                 f"{s.component} has no stark_tuning_coefficient, so a tuning voltage has no effect",
+                f"在 {s.component} 的 design 加上 stark_tuning_coefficient（Hz/V），或以 stark_tuning 直接設"
+                "定頻移",
+                f"add stark_tuning_coefficient (Hz/V) to the design of {s.component}, or set the shift "
+                "directly with stark_tuning",
             )

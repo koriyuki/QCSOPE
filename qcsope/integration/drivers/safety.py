@@ -31,10 +31,10 @@ from typing import Any
 
 import yaml
 
-from qcsope.errors import HardwareError, QCSOPEError
+from qcsope.errors import HardwareError, QCSOPEError, choices
 from qcsope.hardware import Device
 from qcsope.hardware.yamlio import load_file
-from qcsope.units import parse_quantity
+from qcsope.units import parse_quantity, unit_example
 
 __all__ = ["EO_V_PI_FACTOR", "WRITABLE", "Limit", "SafetyLimits", "load_safety_file", "with_unit"]
 
@@ -129,6 +129,9 @@ class SafetyLimits:
                     "HW-E001",
                     f"{path} 的安全範圍是空的（{lim.source}）",
                     f"the safety range of {path} is empty ({lim.source})",
+                    "資料包的安全檔與 QHDL 的 range 沒有交集；放寬其中之一，使兩者重疊",
+                    "the safety file of the data pack and the range in the QHDL do not overlap; correct "
+                    "one of them",
                 )
             out[path] = lim
         return SafetyLimits(out)
@@ -157,6 +160,9 @@ class SafetyLimits:
                 "HW-E001",
                 f"{path} = {value_si:.6g} 超出安全範圍 [{lim.lo:.6g}, {lim.hi:.6g}]（{lim.source}）",
                 f"{path} = {value_si:.6g} is outside the safe range [{lim.lo:.6g}, {lim.hi:.6g}] ({lim.source})",
+                f"改用範圍內的值；確認硬體能承受後，才放寬 {lim.source} 的限制",
+                f"use a value inside the range; widen the limit in {lim.source} only after confirming that "
+                "the hardware can take it",
             )
 
 
@@ -206,24 +212,44 @@ def load_safety_file(path: str | Path) -> dict[str, Limit]:
     """
     p = Path(path)
 
-    def bad(zh: str, en: str) -> HardwareError:
-        return HardwareError("HW-E010", f"{p.name}：{zh}", f"{p.name}: {en}")
+    def bad(zh: str, en: str, hint_zh: str, hint_en: str) -> HardwareError:
+        return HardwareError("HW-E010", f"{p.name}：{zh}", f"{p.name}: {en}", hint_zh, hint_en)
 
     try:
         doc: Any = load_file(p)
     except (OSError, yaml.YAMLError) as exc:
-        raise bad(f"無法讀取（{exc}）", f"cannot be read ({exc})") from exc
+        raise bad(
+            f"無法讀取（{exc}）",
+            f"cannot be read ({exc})",
+            "確認 datapack.yaml 中 safety 的路徑，以及檔案是合法的 YAML",
+            "check the safety path in datapack.yaml and that the file is valid YAML",
+        ) from exc
     if not isinstance(doc, Mapping) or str(doc.get("safety_schema")) != SAFETY_SCHEMA:
-        raise bad(f'需要 safety_schema: "{SAFETY_SCHEMA}"', f'needs safety_schema: "{SAFETY_SCHEMA}"')
+        raise bad(
+            f'需要 safety_schema: "{SAFETY_SCHEMA}"',
+            f'needs safety_schema: "{SAFETY_SCHEMA}"',
+            "在檔案最上層加上這一行；舊格式的檔案要先改寫",
+            "add this line at the top level of the file, and convert a file in an older format first",
+        )
     limits = doc.get("limits") or {}
     if not isinstance(limits, Mapping):
-        raise bad("limits 必須是對應表", "limits must be a mapping")
+        raise bad(
+            "limits 必須是對應表",
+            "limits must be a mapping",
+            "寫成 limits: 底下縮排的 <元件>.<欄位>: {min: 0, max: 60, unit: mW}",
+            "write indented <component>.<field>: {min: 0, max: 60, unit: mW} lines under limits:",
+        )
     out: dict[str, Limit] = {}
     for key, raw in limits.items():
         head, _, fld = str(key).partition(".")
         leaf = fld.rsplit(".", 1)[-1]
         if leaf not in _DIMENSION:
-            raise bad(f"'{key}' 不是可寫入的欄位", f"'{key}' is not a writable field")
+            raise bad(
+                f"'{key}' 不是可寫入的欄位",
+                f"'{key}' is not a writable field",
+                f"鍵的格式為 <元件>.<欄位>，欄位以這些結尾：{choices(_DIMENSION, leaf)}",
+                f"keys read <component>.<field>, and the field ends in one of {choices(_DIMENSION, leaf)}",
+            )
         try:
             unit = raw["unit"]
             lo, hi = (
@@ -233,9 +259,16 @@ def load_safety_file(path: str | Path) -> dict[str, Limit]:
             raise bad(
                 f"'{key}' 需要 min、max 與 {_DIMENSION[leaf]} 類的 unit（{exc}）",
                 f"'{key}' needs min, max and a unit of kind {_DIMENSION[leaf]} ({exc})",
+                f"寫成例如 '{key}': {{min: 0, max: 1, unit: {unit_example(_DIMENSION[leaf])}}}",
+                f"write e.g. '{key}': {{min: 0, max: 1, unit: {unit_example(_DIMENSION[leaf])}}}",
             ) from exc
         if not (math.isfinite(lo) and math.isfinite(hi) and lo <= hi):
-            raise bad(f"'{key}' 的範圍不合法", f"'{key}' has an invalid range")
+            raise bad(
+                f"'{key}' 的範圍不合法",
+                f"'{key}' has an invalid range",
+                f"目前 min 為 {raw['min']}、max 為 {raw['max']}；給有限且 min ≤ max 的值",
+                f"min is {raw['min']} and max is {raw['max']}; give finite values with min ≤ max",
+            )
         if head.startswith("type:"):  # 元件 id 要有裝置才能檢查 / ids can only be checked with a device
             _check_field(str(key), head[5:], fld, p.name)
         out[str(key)] = Limit(lo, hi, f"{p.name}:{key}")

@@ -239,6 +239,8 @@ class Experiment(Generic[B]):
                 "EXP-E003",
                 f"溫度必須是非負的有限值（得到 {kelvin}）",
                 f"temperature must be finite and non-negative (got {kelvin})",
+                "以 K 給 0 以上的溫度；攝氏溫度加 273.15（例如 25 °C = 298.15 K）",
+                "give a temperature ≥ 0 in K; add 273.15 to a Celsius value (e.g. 25 °C = 298.15 K)",
             )
         self._require_environment(f"{_TEMPERATURE}{where}")
         self._steps.append(Injection(ENVIRONMENT, f"{_TEMPERATURE}{where}", float(kelvin), "set"))
@@ -270,7 +272,13 @@ class Experiment(Generic[B]):
         """
         eff = self._effect(effect)
         if mode not in ("set", "add", "scale"):
-            raise ExperimentError("EXP-E001", f"未知的 mode '{mode}'", f"unknown mode '{mode}'")
+            raise ExperimentError(
+                "EXP-E001",
+                f"未知的 mode '{mode}'",
+                f"unknown mode '{mode}'",
+                "可用：set（取代）、add（相加）、scale（相乘）",
+                "use one of set (replace), add, scale (multiply)",
+            )
         v = float(value)
         if unit is not None and mode != "scale":
             v = float(parse_quantity({"value": value, "unit": unit}, eff.dimension))
@@ -401,6 +409,8 @@ class Experiment(Generic[B]):
                     "EXP-E001",
                     f"{eff.name} 是環境效果，component 必須是 'environment'",
                     f"{eff.name} is an environment effect; use component 'environment'",
+                    f"寫成 inject('environment', '{eff.name}', …)，而不是 '{component}'",
+                    f"write inject('environment', '{eff.name}', …) and not '{component}'",
                 )
             self._require_environment(eff.name)
             return []

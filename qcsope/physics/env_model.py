@@ -253,7 +253,11 @@ def _vibration(
         return None
     if not 0.0 < f_lo < f_hi:
         raise PhysicsError(
-            "PHYS-E001", f"振動頻帶無效：[{f_lo}, {f_hi}] Hz", f"invalid vibration band [{f_lo}, {f_hi}] Hz"
+            "PHYS-E001",
+            f"振動頻帶無效：[{f_lo}, {f_hi}] Hz",
+            f"invalid vibration band [{f_lo}, {f_hi}] Hz",
+            "給 0 < band.min < band.max（environment.vibration.band，Hz）",
+            "give 0 < band.min < band.max (environment.vibration.band, in Hz)",
         )
     for cid in ids:
         means[f"{cid}.vibration_displacement"] = 0.0
@@ -292,6 +296,10 @@ def _environment_action(model: PhysicalComponent, params: ParamMap) -> Environme
             "PHYS-E002",
             f"{model.type_name} '{model.id}' 沒有回傳 EnvironmentAction（spec §6.5）",
             f"{model.type_name} '{model.id}' did not return an EnvironmentAction (spec §6.5)",
+            "只影響環境的型別要由 derive_dynamics 回傳 EnvironmentAction(values, spreads, targets, …)；得到"
+            f" {type(act).__name__}",
+            "a type that acts only through the environment returns EnvironmentAction(values, spreads, "
+            f"targets, ...) from derive_dynamics; got {type(act).__name__}",
         )
     return act
 

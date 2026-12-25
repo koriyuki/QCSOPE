@@ -461,7 +461,14 @@ def compile_mbqc(
     known = device.known()
     native, pattern = _native_pattern(ir, opts)
     if not pattern_has_gflow(pattern):  # pragma: no cover — P3 只產生有 flow 的圖樣 / P3 always has flow
-        raise CompileError("COMP-E020", "圖樣沒有 gflow", "the pattern has no gflow")
+        raise CompileError(
+            "COMP-E020",
+            "圖樣沒有 gflow",
+            "the pattern has no gflow",
+            "改用 qcsope 由電路產生的圖樣；自訂圖樣要讓每個量測都有修正集合（generalized flow）",
+            "use the pattern qcsope makes from the circuit; in a pattern of your own every measurement "
+            "needs a correction set (generalized flow)",
+        )
     mods = ModuleInstruments(known)
     inv: FBQCInventory = mods.inv
     owner = orient_edges(pattern)

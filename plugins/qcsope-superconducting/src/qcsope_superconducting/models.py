@@ -135,6 +135,10 @@ class Transmon(PhysicalComponent):
                     f"{self.id}.t2 = {t2:.6g} s exceeds the physical limit 2·T1 = {2 * t1:.6g} s; the model "
                     "uses 2·T1",
                     f"{self.id}",
+                    f"把 {self.id}.t2 改為 ≤ {2 * t1:.6g} s，或更正 t1；常見的原因是兩者的單位不同（us 與 "
+                    "ms）",
+                    f"lower {self.id}.t2 to ≤ {2 * t1:.6g} s or correct its t1; a common cause is "
+                    "different units for the two (us and ms)",
                 )
             )
         return out

@@ -49,6 +49,8 @@ def checked_count(name: str, value: Any) -> int:
             "BACK-E003",
             f"{name} 必須為正整數（得到 {value!r}）",
             f"{name} must be a positive integer (got {value!r})",
+            f"給 {name}=1000 之類的整數；浮點數先以 int() 轉換",
+            f"give an integer such as {name}=1000; convert a float with int()",
         )
     return int(value)
 
@@ -64,6 +66,8 @@ def checked_interval(value: Any) -> float:
             "BACK-E003",
             f"checkpoint_every_s 必須 ≥ 0（得到 {value!r}）",
             f"checkpoint_every_s must be ≥ 0 (got {value!r})",
+            "給以秒計的間隔，例如 600；math.inf 表示從不存檔",
+            "give an interval in seconds, e.g. 600; math.inf means never",
         )
     return float(value)
 
@@ -89,6 +93,8 @@ def checked_seed(seed: Any) -> int:
             "BACK-E003",
             f"seed 必須為非負整數（得到 {seed!r}）",
             f"seed must be a non-negative integer (got {seed!r})",
+            "給 0 以上的整數，例如 seed=0；同一個 seed 得到相同的亂數",
+            "give an integer ≥ 0 such as seed=0; the same seed gives the same random numbers",
         )
     return int(seed)
 

@@ -60,6 +60,9 @@ def slab_neff(
             "PHYS-E003",
             "核心折射率必須大於包覆層才有導模",
             "the core index must exceed the cladding indices for a guided mode",
+            f"核心為 {n_core:.6g}、包覆層為 {max(n_sub, nc):.6g}；確認 core 與 cladding 的材料沒有對調",
+            f"the core has {n_core:.6g} and the cladding {max(n_sub, nc):.6g}; see that the core and "
+            "cladding materials are not swapped",
         )
     k0 = 2.0 * math.pi / wavelength_m
     lo = max(n_sub, nc) * (1.0 + 1e-15) + 1e-15
@@ -70,6 +73,9 @@ def slab_neff(
             "PHYS-E003",
             f"slab 不支援第 {mode} 個 {pol} 模式（截止）",
             f"the slab does not guide {pol} mode {mode} (below cutoff)",
+            f"厚度為 {thickness_m * 1e9:.4g} nm；加厚核心、縮短波長，或要求較低階的模式",
+            f"the thickness is {thickness_m * 1e9:.4g} nm; use a thicker core, a shorter wavelength or a "
+            "lower mode order",
         )
     root: float = brentq(
         _dispersion, lo, hi, args=(k0, n_core, n_sub, nc, thickness_m, pol, mode), xtol=1e-15, rtol=1e-15

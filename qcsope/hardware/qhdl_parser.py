@@ -20,22 +20,22 @@ from collections.abc import Mapping, MutableMapping
 from dataclasses import replace
 from importlib.resources import files
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 import jsonschema
 import yaml
 
-from qcsope.errors import QHDLError, QHDLUnitError
+from qcsope.errors import QHDLError, QHDLUnitError, choices
 from qcsope.hardware.binding import DATA_PACK_KEY, bound_field_refs, has_real_data, impose_fields
 from qcsope.hardware.diagnostics import DiagnosticList
 from qcsope.hardware.environment import check_environment
-from qcsope.hardware.fieldparse import parse_layer, parse_layer_into
+from qcsope.hardware.fieldparse import field_example, parse_layer, parse_layer_into
 from qcsope.hardware.model import ComponentDecl, Connection, FieldValue, OpticalGraph, TemplateDecl
 from qcsope.hardware.overlays import Overlay, overlay_from_mapping
 from qcsope.hardware.registry import LAYERS, REGISTRY, ComponentSpec, Layer, PortSpec, get_spec
 from qcsope.hardware.thermal import parse_crosstalk
 from qcsope.hardware.yamlio import load_file
-from qcsope.units import parse_quantity
+from qcsope.units import parse_quantity, si_unit
 
 __all__ = [
     "DEFAULT_CALIBRATION_VALIDITY_S",
@@ -73,9 +73,25 @@ def _read_yaml(path: Path, diags: DiagnosticList) -> Any:
     try:
         return load_file(path)
     except OSError as exc:
-        diags.add("QHDL-E011", f"無法讀取檔案：{exc}", f"cannot read file: {exc}", str(path))
+        diags.add(
+            "QHDL-E011",
+            f"無法讀取檔案：{exc}",
+            f"cannot read file: {exc}",
+            str(path),
+            "確認路徑與讀取權限；include 與 overlays 的路徑相對於寫下它的檔案",
+            "check the path and its read permission; include and overlay paths are relative to the file "
+            "that names them",
+        )
     except yaml.YAMLError as exc:
-        diags.add("QHDL-E011", f"YAML 語法錯誤：{exc}", f"YAML syntax error: {exc}", str(path))
+        diags.add(
+            "QHDL-E011",
+            f"YAML 語法錯誤：{exc}",
+            f"YAML syntax error: {exc}",
+            str(path),
+            "修正訊息所指的行；常見原因是用 tab 縮排，或含 ':' 的文字沒有加引號",
+            "fix the line named in the message; the usual causes are tabs in the indentation or unquoted "
+            "text with a ':'",
+        )
     return None
 
 
@@ -146,7 +162,16 @@ def _check_sections(doc: dict[str, Any], source: str, diags: DiagnosticList) -> 
         want: type = list if key in ("components", "connections") else Mapping
         if not isinstance(doc[key], want):
             zh, en = ("清單", "a list") if want is list else ("對應表", "a mapping")
-            diags.add("QHDL-E011", f"'{key}' 必須是{zh}", f"'{key}' must be {en}", f"{source}:{key}")
+            diags.add(
+                "QHDL-E011",
+                f"'{key}' 必須是{zh}",
+                f"'{key}' must be {en}",
+                f"{source}:{key}",
+                f"{'每一項以 - 開頭' if want is list else '寫成縮排的「鍵: 值」'}；目前是 "
+                f"{type(doc[key]).__name__}",
+                f"{'start every item with -' if want is list else 'write indented key: value lines'}; it "
+                f"is now a {type(doc[key]).__name__}",
+            )
             del doc[key]
 
 
@@ -177,19 +202,41 @@ def load_document(path: str | Path, diags: DiagnosticList, _stack: tuple[Path, .
     p = Path(path).resolve()
     if p in _stack:
         chain = " → ".join(s.name for s in (*_stack, p))
-        diags.add("QHDL-E008", f"include 循環：{chain}", f"include cycle: {chain}", str(p))
+        diags.add(
+            "QHDL-E008",
+            f"include 循環：{chain}",
+            f"include cycle: {chain}",
+            str(p),
+            f"移除 {p.name} 或 {_stack[-1].name} 中的一個 include，把共用的區塊移到兩者都 include 的第三個檔"
+            "案",
+            f"drop the include in {p.name} or in {_stack[-1].name}, and move shared blocks to a third file "
+            "that both include",
+        )
         return {}
     doc = _read_yaml(p, diags)
     if doc is None:
         return {}
     if not isinstance(doc, dict):
         diags.add(
-            "QHDL-E011", "QHDL 檔的頂層必須是對應表", "the top level of a QHDL file must be a mapping", str(p)
+            "QHDL-E011",
+            "QHDL 檔的頂層必須是對應表",
+            "the top level of a QHDL file must be a mapping",
+            str(p),
+            f"檔案的第一層要是 qhdl_version:、device: 這類「鍵: 值」，目前是 {type(doc).__name__}",
+            "the outermost level holds keys such as qhdl_version: and device:, but here it is a "
+            f"{type(doc).__name__}",
         )
         return {}
     includes = doc.get("include") or []
     if not isinstance(includes, list):
-        diags.add("QHDL-E011", "include 必須是清單", "include must be a list", str(p))
+        diags.add(
+            "QHDL-E011",
+            "include 必須是清單",
+            "include must be a list",
+            str(p),
+            f"即使只有一個檔案也寫成 include: [{includes}]",
+            f"write include: [{includes}] even for a single file",
+        )
         includes = []
     # include 依序合併：後者的 presets 覆蓋；其他區塊的值不同就是錯誤（spec §6.1）/ merged in order: later
     # presets win, any other block that differs is an error (spec §6.1)
@@ -248,11 +295,25 @@ def _positive(raw: Any, dimension: str, location: str, diags: DiagnosticList) ->
     try:
         value = parse_quantity(raw, dimension)
     except QHDLUnitError as exc:
-        diags.add("QHDL-E010", exc.message_zh, exc.message_en, location)
+        diags.add(
+            "QHDL-E010",
+            exc.message_zh,
+            exc.message_en,
+            location,
+            exc.hint_zh,
+            exc.hint_en,
+        )
         return None
     if not 0.0 < value < math.inf:
         name = location.rpartition(".")[2]
-        diags.add("QHDL-E006", f"{name} 必須是有限的正值", f"{name} must be finite and positive", location)
+        diags.add(
+            "QHDL-E006",
+            f"{name} 必須是有限的正值",
+            f"{name} must be finite and positive",
+            location,
+            f"目前為 {value:g} {si_unit(dimension)}；給大於 0 的有限值",
+            f"got {value:g} {si_unit(dimension)}; give a finite value above 0",
+        )
         return None
     return value
 
@@ -280,6 +341,8 @@ def apply_overrides(
                 f"override 路徑 '{path}' 缺少欄位",
                 f"override path '{path}' has no field",
                 origin,
+                f"寫成 <元件 id>.<欄位>，例如 '{path}.fidelity'",
+                f"write <component id>.<field>, e.g. '{path}.fidelity'",
             )
             continue
         hits = 0
@@ -313,6 +376,10 @@ def apply_overrides(
                 f"override 路徑 '{path}' 沒有對應的元件或 template",
                 f"override path '{path}' matches no component or template",
                 origin,
+                f"可用的 id：{choices([*(c.get('id') for c in components), *templates], head)}；也可用 * 比"
+                "對多個",
+                f"available ids: {choices([*(c.get('id') for c in components), *templates], head)}; a * "
+                "matches several",
             )
 
 
@@ -332,6 +399,8 @@ def merge_overlay_entries(
                 f"overlay 條目 '{key}' 指向不存在的元件 '{cid}'",
                 f"overlay entry '{key}' targets unknown component '{cid}'",
                 overlay.source,
+                f"可用的元件 id：{choices(by_id, cid)}",
+                f"available component ids: {choices(by_id, cid)}",
             )
             continue
         block = grouped.setdefault(cid, {})
@@ -360,13 +429,56 @@ class ParsedDocument:
         self.architecture = ""
 
 
+#: JSON Schema 型別的 YAML 寫法 / how the JSON Schema types are written in YAML
+_YAML_TYPES = {
+    "object": ("縮排的「鍵: 值」", "indented key: value lines"),
+    "array": ("每項以 - 開頭的清單", "a list whose items start with -"),
+    "string": ("文字（像數字時加引號）", "text (in quotes when it looks like a number)"),
+    "number": ("不加引號的數字", "a number without quotes"),
+    "integer": ("不加引號的整數", "an integer without quotes"),
+    "boolean": ("true 或 false", "true or false"),
+}
+
+
+def _schema_hint(err: jsonschema.ValidationError) -> tuple[str, str]:
+    """一則結構錯誤的修正建議 / the fix hint of one structure error."""
+    rule, want, given = str(err.validator), cast(Any, err.validator_value), cast(Any, err.instance)
+    if rule == "additionalProperties":
+        known = cast(Any, err.schema).get("properties", {})
+        extra = next((k for k in given if k not in known), "")
+        names = choices(known, extra, 20)
+        return (
+            f"改正拼字或移除；此處可用的鍵：{names}",
+            f"correct or remove it; the keys allowed here: {names}",
+        )
+    if rule == "required":
+        missing = ", ".join(k for k in want if k not in given)
+        return f"在此區塊加上 {missing}", f"add {missing} to this block"
+    if rule == "type":
+        kinds = [want] if isinstance(want, str) else list(want)
+        texts = [_YAML_TYPES.get(k, (k, k)) for k in kinds]
+        return f"寫成{'或'.join(z for z, _ in texts)}", f"write {' or '.join(e for _, e in texts)}"
+    if rule in ("enum", "const"):
+        values = choices(want if rule == "enum" else [want], given, 20)
+        return f"可用的值：{values}", f"allowed: {values}"
+    if rule == "pattern":
+        return f"改成符合 {want} 的文字", f"use text that matches {want}"
+    return f"此處的限制是 {rule} = {want}", f"the limit here is {rule} = {want}"
+
+
 def schema_diagnostics(doc: Mapping[str, Any], source: str, diags: DiagnosticList) -> None:
     validator = jsonschema.Draft202012Validator(_schema())
     for err in sorted(validator.iter_errors(doc), key=lambda e: list(e.absolute_path)):
         where = "/".join(str(p) for p in err.absolute_path)
         loc = f"{source}:{where}" if where else source
         code = "QHDL-E013" if err.validator == "additionalProperties" else "QHDL-E011"
-        diags.add(code, f"結構錯誤：{err.message}", f"structure error: {err.message}", loc)
+        diags.add(
+            code,
+            f"結構錯誤：{err.message}",
+            f"structure error: {err.message}",
+            loc,
+            *_schema_hint(err),
+        )
 
 
 def _unknown_type_hint(architecture: str) -> tuple[str, str]:
@@ -410,6 +522,16 @@ def _parse_component(
                 f"元件鍵 '{key}' 不在任何狀態層區塊中",
                 f"component key '{key}' is not inside a state-layer block{hint}",
                 f"{source}:{loc}",
+                (
+                    f"移到 {other}: 區塊"
+                    if other
+                    else f"元件鍵只有 {', '.join(sorted(_COMPONENT_KEYS))}；參數寫在 design: 區塊"
+                ),
+                (
+                    f"move it into the {other}: block"
+                    if other
+                    else f"a component has only the keys {', '.join(sorted(_COMPONENT_KEYS))}; parameters belong in design:"
+                ),
             )
     fidelity = str(raw.get("fidelity", "L1"))
     if fidelity not in _FIDELITY or fidelity not in spec.fidelity_levels:
@@ -418,6 +540,8 @@ def _parse_component(
             f"型別 '{spec.type_name}' 不支援精度層級 '{fidelity}'（支援 {list(spec.fidelity_levels)}）",
             f"type '{spec.type_name}' does not support fidelity '{fidelity}' (supports {list(spec.fidelity_levels)})",
             f"{source}:{loc}",
+            f"把 {cid} 的 fidelity 改成 {' 或 '.join(spec.fidelity_levels)}",
+            f"set the fidelity of {cid} to {' or '.join(spec.fidelity_levels)}",
         )
     values: dict[Layer, dict[str, FieldValue]] = {}
     for layer in LAYERS:
@@ -429,6 +553,8 @@ def _parse_component(
                 f"缺少必要的 design 欄位 '{name}'",
                 f"missing required design field '{name}'",
                 f"{source}:{loc}.design",
+                f"在 design: 加上 {name}: {field_example(fs)}",
+                f"add {name}: {field_example(fs)} under design:",
             )
     ports = list(spec.ports)
     declared = raw.get("ports") or {}
@@ -443,6 +569,10 @@ def _parse_component(
                         f"埠 '{pname}' 的種類應為 {existing.kind}，寫成 {kind}",
                         f"port '{pname}' must be {existing.kind}, declared {kind}",
                         f"{source}:{loc}.ports",
+                        f"移除這個宣告，或把 kind 改成 {existing.kind}：'{pname}' 是 {spec.type_name} 的固定"
+                        "埠",
+                        f"remove the declaration or set its kind to {existing.kind}: '{pname}' is a fixed "
+                        f"port of {spec.type_name}",
                     )
             elif kind in _PORT_KINDS and kind in spec.extra_port_kinds:
                 ports.append(PortSpec(str(pname), kind))
@@ -452,6 +582,10 @@ def _parse_component(
                     f"型別 '{spec.type_name}' 不能宣告埠 '{pname}'（{kind}）",
                     f"type '{spec.type_name}' cannot declare port '{pname}' ({kind})",
                     f"{source}:{loc}.ports",
+                    f"固定的埠：{choices((q.name for q in spec.ports), pname)}；可另外宣告的種類："
+                    f"{choices(spec.extra_port_kinds)}",
+                    f"fixed ports: {choices((q.name for q in spec.ports), pname)}; kinds that may be "
+                    f"added: {choices(spec.extra_port_kinds)}",
                 )
     else:
         diags.add(
@@ -459,6 +593,8 @@ def _parse_component(
             "ports 必須是 {埠名: {kind: ...}}",
             "ports must be {port name: {kind: ...}}",
             f"{source}:{loc}.ports",
+            "例如 ports: {out0: {kind: optical_out}}；只用固定的埠時移除 ports",
+            "e.g. ports: {out0: {kind: optical_out}}; remove ports when only the fixed ports are used",
         )
     return ComponentDecl(cid, spec.type_name, fidelity, spec, values, tuple(ports), source)
 
@@ -466,7 +602,14 @@ def _parse_component(
 def _parse_template(tid: str, raw: Any, source: str, diags: DiagnosticList) -> TemplateDecl | None:
     loc = f"{source}:templates[{tid}]"
     if not isinstance(raw, Mapping) or not isinstance(raw.get("type"), str):
-        diags.add("QHDL-E011", "template 需要 type", "a template needs a type", loc)
+        diags.add(
+            "QHDL-E011",
+            "template 需要 type",
+            "a template needs a type",
+            loc,
+            f"加上 type，例如 {tid}: {{type: thermo_optic_phase_shifter, …}}",
+            f"add a type, e.g. {tid}: {{type: thermo_optic_phase_shifter, ...}}",
+        )
         return None
     spec = get_spec(raw["type"])
     if spec is None:
@@ -475,6 +618,8 @@ def _parse_template(tid: str, raw: Any, source: str, diags: DiagnosticList) -> T
             f"未知的 template type '{raw['type']}'",
             f"unknown template type '{raw['type']}'",
             loc,
+            f"最接近的型別：{choices(REGISTRY, raw['type'], 4)}",
+            f"closest types: {choices(REGISTRY, raw['type'], 4)}",
         )
         return None
     body = {k: v for k, v in raw.items() if k != "type"}
@@ -494,6 +639,8 @@ def _check_refs(pd: ParsedDocument, diags: DiagnosticList) -> None:
                 f"'{fv.field}' 參照不存在的 template '{target}'",
                 f"'{fv.field}' references missing template '{target}'",
                 owner_loc,
+                f"可用的 template：{choices(pd.templates, target)}",
+                f"available templates: {choices(pd.templates, target)}",
             )
         elif expected_type is not None and tmpl.type != expected_type:
             diags.add(
@@ -501,6 +648,10 @@ def _check_refs(pd: ParsedDocument, diags: DiagnosticList) -> None:
                 f"'{fv.field}' 需要 {expected_type} template，'{target}' 是 {tmpl.type}",
                 f"'{fv.field}' needs a {expected_type} template; '{target}' is {tmpl.type}",
                 owner_loc,
+                f"{expected_type} 的 template："
+                f"{choices(t.id for t in pd.templates.values() if t.type == expected_type)}",
+                f"templates of type {expected_type}: "
+                f"{choices(t.id for t in pd.templates.values() if t.type == expected_type)}",
             )
 
     for comp in pd.components.values():
@@ -517,6 +668,8 @@ def _check_refs(pd: ParsedDocument, diags: DiagnosticList) -> None:
                         f"'{fv.field}' 參照不存在的元件 '{fv.text}'",
                         f"'{fv.field}' references missing component '{fv.text}'",
                         loc,
+                        f"可用的元件 id：{choices(pd.components, fv.text)}",
+                        f"available component ids: {choices(pd.components, fv.text)}",
                     )
     for tmpl in pd.templates.values():
         spec = get_spec(tmpl.type)
@@ -593,6 +746,8 @@ def _component_ref(target: Any, pd: ParsedDocument, loc: str, diags: DiagnosticL
             f"參照不存在的元件 '{target}'",
             f"references missing component '{target}'",
             loc,
+            f"可用的元件 id：{choices(pd.components, target)}",
+            f"available component ids: {choices(pd.components, target)}",
         )
 
 
@@ -618,7 +773,14 @@ def _check_fbqc(raw: Any, pd: ParsedDocument, loc: str, diags: DiagnosticList) -
         if any(k in entry for k in keys):
             return True
         names = " / ".join(f"'{k}'" for k in keys)
-        diags.add("QHDL-E011", f"缺少 {names}", f"needs {names}", at)
+        diags.add(
+            "QHDL-E011",
+            f"缺少 {names}",
+            f"needs {names}",
+            at,
+            f"此區塊目前有 {choices(entry)}；加上 {names}",
+            f"the block has {choices(entry)}; add {names}",
+        )
         return False
 
     for group, known in FBQC_PRIMITIVES.items():
@@ -682,6 +844,8 @@ def _check_gate_model(raw: Any, pd: ParsedDocument, loc: str, diags: DiagnosticL
                         f"參照不存在的 qubit {target!r}（共 {len(qubits)} 個）",
                         f"references missing qubit {target!r} (there are {len(qubits)})",
                         at,
+                        "qubits 的編號從 0 起，依 gate_model.qubits 的順序",
+                        "qubits are numbered from 0 in the order of gate_model.qubits",
                     )
 
 
@@ -692,11 +856,25 @@ def _parse_medium(
     if raw is None:
         return None, None
     if not isinstance(raw, Mapping):
-        diags.add("QHDL-E011", "medium 必須是對應表", "medium must be a mapping", loc)
+        diags.add(
+            "QHDL-E011",
+            "medium 必須是對應表",
+            "medium must be a mapping",
+            loc,
+            f"寫成例如 medium: {{type: {'fiber' if optical else 'electrical'}, length: {{value: 2, unit: m}}}}",
+            f"write e.g. medium: {{type: {'fiber' if optical else 'electrical'}, length: {{value: 2, unit: m}}}}",
+        )
         return None, None
     extra = sorted(str(k) for k in set(raw) - {"type", "length"})
     if extra:
-        diags.add("QHDL-E013", f"medium 含未知鍵 {extra}", f"medium has unknown keys {extra}", loc)
+        diags.add(
+            "QHDL-E013",
+            f"medium 含未知鍵 {extra}",
+            f"medium has unknown keys {extra}",
+            loc,
+            "medium 只有 type 與 length；損耗或折射率等參數要用獨立的元件",
+            "medium holds only type and length; loss or index parameters need a component of their own",
+        )
     allowed = ("fiber", "free_space") if optical else ("electrical",)
     mtype = raw.get("type")
     if mtype not in allowed:
@@ -715,13 +893,22 @@ def _parse_medium(
         try:
             length = parse_quantity(raw["length"], "length")
         except QHDLUnitError as exc:
-            diags.add("QHDL-E010", exc.message_zh, exc.message_en, loc)
+            diags.add(
+                "QHDL-E010",
+                exc.message_zh,
+                exc.message_en,
+                loc,
+                exc.hint_zh,
+                exc.hint_en,
+            )
         if length is not None and not 0.0 <= length < math.inf:
             diags.add(
                 "QHDL-E006",
                 "介質長度必須是有限的非負值",
                 "the medium length must be finite and not negative",
                 loc,
+                f"目前為 {length:g} m；直接相接時省略 length",
+                f"got {length:g} m; omit length for a direct connection",
             )
     return mtype, length
 
@@ -736,7 +923,14 @@ def _parse_connections(pd: ParsedDocument, raw_list: Any, source: str, diags: Di
             or not isinstance(raw.get("from"), str)
             or not isinstance(raw.get("to"), str)
         ):
-            diags.add("QHDL-E011", "連線需要 from 與 to", "a connection needs from and to", loc)
+            diags.add(
+                "QHDL-E011",
+                "連線需要 from 與 to",
+                "a connection needs from and to",
+                loc,
+                "寫成例如 {from: src0.out, to: mzi0.in_a}",
+                "write e.g. {from: src0.out, to: mzi0.in_a}",
+            )
             continue
         ends: list[PortSpec | None] = []
         for end in (raw["from"], raw["to"]):
@@ -775,6 +969,9 @@ def _parse_connections(pd: ParsedDocument, raw_list: Any, source: str, diags: Di
                 f"輸入埠 '{raw['to']}' 有多於一條連線",
                 f"input port '{raw['to']}' has more than one connection",
                 loc,
+                f"只留一條接到 '{raw['to']}' 的連線；要合併多道光時使用耦合器或開關元件",
+                f"keep one connection into '{raw['to']}'; to join several beams use a coupler or a switch "
+                "component",
             )
         # 被動連線不能複製光子模式；電訊號與雷射的古典光束可以分接 / a passive connection cannot copy a
         # photon mode; electrical signals and a laser's classical beam may fan out
@@ -802,6 +999,9 @@ def _parse_connections(pd: ParsedDocument, raw_list: Any, source: str, diags: Di
                     f"光學輸出埠 '{comp.id}.{p.name}' 未連線，視為被吸收",
                     f"optical output '{comp.id}.{p.name}' is unconnected and treated as absorbed",
                     f"{comp.source}:components[{comp.id}]",
+                    f"要用到這道光時加上 {{from: {comp.id}.{p.name}, to: …}}；本來就不用的輸出可忽略此警告",
+                    f"add {{from: {comp.id}.{p.name}, to: ...}} if this light is used; ignore the warning "
+                    "for an output meant to stay dark",
                 )
 
 
@@ -893,6 +1093,8 @@ def parse_document(
                 f"未定義的 preset '{preset}'（可用：{names}）",
                 f"undefined preset '{preset}' ({names})",
                 source,
+                "改正名稱，或在此檔的 presets: 中定義它",
+                "correct the name, or define it under presets: in this file",
             )
         elif isinstance(presets[preset], Mapping):
             apply_overrides(doc, presets[preset], f"{source}:presets[{preset}]", diags)
@@ -936,6 +1138,8 @@ def parse_document(
                     f"overlay 檔的 layer 是 '{ov.layer}'，卻列在 overlays.{layer}",
                     f"overlay file has layer '{ov.layer}' but is listed under overlays.{layer}",
                     str(p),
+                    f"把它移到 overlays.{ov.layer} 的清單",
+                    f"move it to the list overlays.{ov.layer}",
                 )
                 continue
             if ov.origin == "example" and has_real_data(doc):
@@ -952,7 +1156,12 @@ def parse_document(
             continue
         if comp.id in pd.components:
             diags.add(
-                "QHDL-E002", f"重複的元件 id '{comp.id}'", f"duplicate component id '{comp.id}'", source
+                "QHDL-E002",
+                f"重複的元件 id '{comp.id}'",
+                f"duplicate component id '{comp.id}'",
+                source,
+                "把第二個改成沒用過的 id，並更新引用它的連線",
+                "give the second one an unused id and update the connections that use it",
             )
             continue
         pd.components[comp.id] = comp
@@ -963,6 +1172,8 @@ def parse_document(
                 f"template id '{tid}' 與元件重複",
                 f"template id '{tid}' duplicates a component id",
                 source,
+                "改 template 的名稱，並更新指向它的 ref",
+                "rename the template and update the refs that point to it",
             )
             continue
         tmpl = _parse_template(str(tid), raw, source, diags)
@@ -976,7 +1187,14 @@ def parse_document(
     try:
         parse_crosstalk(doc.get("thermal"), "design", pd.components)
     except QHDLError as exc:
-        diags.add(exc.code, exc.message_zh, exc.message_en, f"{source}:thermal.crosstalk")
+        diags.add(
+            exc.code,
+            exc.message_zh,
+            exc.message_en,
+            f"{source}:thermal.crosstalk",
+            exc.hint_zh,
+            exc.hint_en,
+        )
 
     _label_bound_fields(pd, doc)
 

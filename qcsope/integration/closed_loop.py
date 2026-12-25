@@ -318,7 +318,13 @@ class ClosedLoopCalibrator:
             HardwareError: HW-E009，沒有等待確認的內容 / nothing is waiting for approval.
         """
         if self._pending is None:
-            raise HardwareError("HW-E009", "沒有等待確認的內容", "nothing is waiting for approval")
+            raise HardwareError(
+                "HW-E009",
+                "沒有等待確認的內容",
+                "nothing is waiting for approval",
+                "先呼叫 step()；pending 有內容時才呼叫 approve()，之後再呼叫一次 step()",
+                "call step() first, approve() only while pending holds something, and then step() again",
+            )
         self._granted, self._pending = self._pending.id, None
 
     def discard(self) -> None:
@@ -356,6 +362,9 @@ class ClosedLoopCalibrator:
                     "HW-E009",
                     f"{path} = {value} 不在人工確認的範圍內，拒絕寫入",
                     f"{path} = {value} is not covered by the approval; the write is refused",
+                    "對這次的內容重新執行 step() 並確認；確認之後設定改變時，要重新確認",
+                    "run step() again and approve its content; a setting changed after the approval needs "
+                    "a new one",
                 )
 
         before, self._guard.gate = self._guard.gate, gate
@@ -462,6 +471,9 @@ class ClosedLoopCalibrator:
                     "CAL-E002",
                     f"沒有校正任何東西：裝置沒有 {'、'.join(cal.skipped)} 需要的元件",
                     f"nothing was calibrated: the device has no component for {', '.join(cal.skipped)}",
+                    "以 routines 指定適用於此裝置的流程；routines='all' 也沒有結果時，此裝置沒有可校正的元件",
+                    "name routines that apply to this device; if routines='all' finds nothing either, the "
+                    "device has no part to calibrate",
                 )
         data = replace(
             rec.dataset(self.backend.device, self.source, self.instance_id), recorded_at=utc_text(at)

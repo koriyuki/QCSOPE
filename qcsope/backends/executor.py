@@ -245,13 +245,27 @@ def batch_physics(
     nb = NetworkBuilder(rd, runtime, env, lam, opts.overrides, opts.fidelity, stage)
     sources = _triggered(pir)
     if not sources:
-        raise BackendError("BACK-E002", "PIR 沒有觸發任何光源", "the PIR triggers no source")
+        raise BackendError(
+            "BACK-E002",
+            "PIR 沒有觸發任何光源",
+            "the PIR triggers no source",
+            "使用含 trigger_source 指令的 PIR；以此裝置的 VirtualBackend(...).compile(circuit) 重新產生",
+            "use a PIR with a trigger_source instruction; make it again with "
+            "VirtualBackend(...).compile(circuit) for this device",
+        )
     emissions: list[SourceEmission] = []
     starts: list[PortMode] = []
     for sid in sources:
         em = nb.action(sid)
         if not isinstance(em, SourceEmission):
-            raise BackendError("BACK-E002", f"{sid} 不是光源", f"{sid} is not a source")
+            raise BackendError(
+                "BACK-E002",
+                f"{sid} 不是光源",
+                f"{sid} is not a source",
+                "trigger_source 的 target 必須是光源元件；PIR 可能屬於別的裝置，請以目前的裝置重新編譯電路",
+                "the target of trigger_source must be a source component; the PIR may belong to another "
+                "device, so compile the circuit again for this one",
+            )
         emissions.append(em)
         starts.extend(PortMode(f"{sid}.{m}", em.polarization.get(m, "")) for m in em.modes_out)
     windows = pir.windows()
@@ -283,7 +297,16 @@ def batch_physics(
     for d in sorted({lab.split(":", 1)[0] for lab in net.modes_out} | set(windows)):
         r = nb.action(d)
         if not isinstance(r, DetectorPOVM):
-            raise BackendError("BACK-E002", f"{d} 不是探測器", f"{d} is not a detector")
+            raise BackendError(
+                "BACK-E002",
+                f"{d} 不是探測器",
+                f"{d} is not a detector",
+                "detect_window 的 target 與光路的終點必須是探測器元件；PIR 可能屬於別的裝置，請以目前的裝置"
+                "重新編譯電路",
+                "the targets of detect_window and the ends of the optical paths must be detector "
+                "components; the PIR may belong to another device, so compile the circuit again for this "
+                "one",
+            )
         responses[d] = r
     # 光源組態的笛卡兒積 / Cartesian product of source configurations
     n_in = len(starts)
@@ -376,6 +399,10 @@ def _source_spectrum(
             "BACK-E003",
             f"{em.component_id} 沒有頻譜資訊，無法使用 spectral_bins",
             f"{em.component_id} gives no spectrum; spectral_bins cannot be used",
+            f"使用 spectral_bins=0（單色）或 None（自動），或把 {em.component_id} 的 fidelity 提高到 L1；"
+            "L0 光源沒有線寬",
+            "use spectral_bins=0 (monochromatic) or None (automatic), or raise the fidelity of "
+            f"{em.component_id} to L1; an L0 source has no linewidth",
         )
     if weights is not None:
         amp = amp * np.sqrt(weights)
