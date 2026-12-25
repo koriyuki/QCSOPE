@@ -331,8 +331,8 @@ def parse_quantity(obj: Any, expected_dimension: str) -> float:
         raise _err(
             f"單位 '{unit}' 的維度 [{_dim_str(dim)}] 與預期 [{_dim_str(want)}] 不符",
             f"unit '{unit}' has dimension [{_dim_str(dim)}], expected [{_dim_str(want)}]",
-            f"請改用維度為 '{expected_dimension}' 的單位",
-            f"use a unit of dimension '{expected_dimension}'",
+            f"請改用維度為 '{expected_dimension}' 的單位，例如 {unit_example(expected_dimension)}",
+            f"use a unit of dimension '{expected_dimension}', e.g. {unit_example(expected_dimension)}",
         )
     return value * factor
 
