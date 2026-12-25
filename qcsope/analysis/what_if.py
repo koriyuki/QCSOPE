@@ -31,6 +31,7 @@ from qcsope.frontend import LogicalIR, QuantumCircuit
 from qcsope.hardware import RealizedDevice, load_device
 from qcsope.jsontypes import JSONObject, as_int
 from qcsope.results import Estimate
+from qcsope.results.bundle import SCHEMA, check_schema
 
 __all__ = [
     "KNOBS",
@@ -111,13 +112,14 @@ class BundleRun:
         return self.backend.compile(self.circuit, self.options)
 
 
-def _read(path: Path) -> dict[str, Any]:
+def _read(path: Path, schema: str) -> dict[str, Any]:
     try:
         doc = json.loads(path.read_text(encoding="utf-8-sig"))
     except ValueError as exc:  # 含 JSONDecodeError、UnicodeDecodeError / includes both
         raise ValueError(f"無法讀取 {path} / cannot read it: {exc}") from exc
     if not isinstance(doc, dict):
         raise ValueError(f"{path} 不是 JSON 物件 / is not a JSON object")
+    check_schema(doc, schema, path)
     return doc
 
 
@@ -147,8 +149,8 @@ def load_bundle_run(bundle: str | Path) -> BundleRun:
 
 
 def _rebuild(d: Path) -> BundleRun:
-    man = _read(d / "manifest.json")
-    qc = QuantumCircuit.from_ir(LogicalIR.from_json(_read(d / "circuit.json")))
+    man = _read(d / "manifest.json", SCHEMA["manifest"])
+    qc = QuantumCircuit.from_ir(LogicalIR.from_json(_read(d / "circuit.json", SCHEMA["circuit"])))
     dev = load_device(d / "device.qhdl.yaml", preset=None)
     if dev.hash() != man.get("device_hash"):
         raise ValueError(
@@ -161,7 +163,8 @@ def _rebuild(d: Path) -> BundleRun:
         seed=int(man.get("realize_seed", man.get("seed", 0))),
         env_batches=int(man.get("env_batches", 16)),
     )
-    counts = {str(k): int(v) for k, v in (_read(d / "results.json").get("counts") or {}).items()}
+    results = _read(d / "results.json", SCHEMA["results"])
+    counts = {str(k): int(v) for k, v in (results.get("counts") or {}).items()}
     opts = man.get("compile_options")
     if isinstance(opts, Mapping):
         # 用原本的編譯選項重編譯（例如 §19.1 的 min_success_probability=1e-5），否則以預設值重編譯可能

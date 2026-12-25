@@ -319,6 +319,10 @@ class Result:
     #: / extracted instruments cited by the traces (hash → instrument with ``save_npz``), written to
     #: the bundle's ``channels/``.
     instruments: Mapping[str, SavableInstrument] = field(default_factory=dict, repr=False, compare=False)
+    #: 讀自哪個 run bundle（``Result.load``）；``save`` 由它複製裝置、電路等這個物件沒有的文件 / the run
+    #: bundle it was loaded from; ``save`` copies the device, circuit and other documents this object does
+    #: not hold.
+    source: Path | None = field(default=None, repr=False, compare=False)
 
     # -- reports (spec §13.3) --------------------------------------------------------------------
     @property

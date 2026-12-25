@@ -35,14 +35,15 @@ import os
 import shutil
 import threading
 import time
-from collections.abc import Iterable, Mapping
+from collections.abc import Callable, Collection, Iterable, Mapping
+from functools import partial
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 import numpy as np
 import yaml
 
-from qcsope.errors import is_critical
+from qcsope.errors import BackendError, is_critical
 from qcsope.frontend.circuit import QuantumCircuit
 from qcsope.frontend.ir import LogicalIR
 from qcsope.hardware import Device, RealizedDevice
@@ -57,7 +58,11 @@ if TYPE_CHECKING:
 
 __all__ = [
     "BUNDLE_LAYOUT",
+    "RUN_FILES",
     "SCHEMA",
+    "check_schema",
+    "check_target",
+    "clear_other_run",
     "load_result",
     "log_entry",
     "migrate_bundle",
@@ -83,6 +88,25 @@ BUNDLE_LAYOUT = {
     "log": "log.jsonl",
 }
 
+#: 一次執行可能留在 bundle 的所有檔案（manifest 以外）：§21.1 配置、儀表板與 ``qcsope budget`` 的文件、QEC、
+#: 校正、續跑的工作 / every file a run may leave in its bundle besides the manifest: the §21.1 layout, the
+#: documents of the dashboard and ``qcsope budget``, QEC, calibration, and the resumable job
+RUN_FILES = (
+    *(f for k, f in BUNDLE_LAYOUT.items() if k != "manifest"),
+    "noise_budget.json",
+    "failure_rates.json",
+    "ir.json",
+    "qec.json",
+    "calibration.json",
+    "calibration.qhdl-cal.yaml",
+    "experiments.json",
+    "job.json",
+    "channels/*.npz",
+    "events/*.npz",
+    "overlays/*/*",
+    "qec/*.json",
+)
+
 #: 各文件的 schema / schema of each document
 SCHEMA = {
     "manifest": RUN_MANIFEST_SCHEMA,
@@ -96,57 +120,116 @@ SCHEMA = {
 }
 
 
-def _bundled_device_doc(device: Any, d: Path) -> dict[str, Any]:
-    """裝置文件，所引用的 overlay 檔（製程、實體、校正）複製進 bundle 的 ``overlays/<種類>/``，讓
-    ``device.qhdl.yaml`` 讀回時不依賴原始目錄（spec §21.1）。
-    The device document with its referenced overlay files (fabrication, instance, calibration)
-    copied into the bundle's ``overlays/<kind>/``, so ``device.qhdl.yaml`` reloads without the
-    original directory."""
+def _bundled_device_doc(device: Any) -> tuple[dict[str, Any], dict[str, bytes]]:
+    """裝置文件，所引用的 overlay 檔（製程、實體、校正）改指向 bundle 的 ``overlays/<種類>/``，讓
+    ``device.qhdl.yaml`` 讀回時不依賴原始目錄（spec §21.1）；另回傳要寫入的檔案（相對路徑 → 內容）。先全部讀進
+    記憶體：來源可能就在要覆寫的 bundle 中。不同資料夾的同名檔案各有自己的名稱（不分大小寫，Windows 相同）。
+    The device document whose overlay files (fabrication, instance, calibration) point into the bundle's
+    ``overlays/<kind>/``, so ``device.qhdl.yaml`` reloads without the original directory, and the files to
+    write (relative path → content). They are read first, because their source may be the very bundle that is
+    overwritten. Files of the same name from different folders get names of their own (ignoring case, as
+    Windows does)."""
     doc = dict(device.raw)
     refs = doc.get("overlays")
     src_dir = Path(device.path).parent if device.path is not None else None
+    files: dict[str, bytes] = {}
     if not isinstance(refs, dict) or src_dir is None:
-        return doc
+        return doc, files
     out: dict[str, Any] = {}
     for kind, paths in refs.items():
         if not isinstance(paths, list):
             out[kind] = paths
             continue
         moved = []
+        used: set[str] = set()
         for p in paths:
-            src = Path(p) if Path(p).is_absolute() else src_dir / p
-            rel = Path("overlays") / str(kind) / src.name
-            (d / rel).parent.mkdir(parents=True, exist_ok=True)
-            if not ((d / rel).exists() and src.samefile(d / rel)):  # 裝置就是從這個 bundle 載入的
-                shutil.copyfile(src, d / rel)
-            moved.append(rel.as_posix())
+            src = src_dir / p  # 絕對路徑時就是 p / p itself when absolute
+            name, k = src.name, 1
+            while name.casefold() in used:
+                k += 1
+                name = f"{k}-{src.name}"
+            used.add(name.casefold())
+            rel = f"overlays/{kind}/{name}"
+            files[rel] = src.read_bytes()
+            moved.append(rel)
         out[kind] = moved
     doc["overlays"] = out
-    return doc
+    return doc, files
+
+
+def _write_device(d: Path, doc: Mapping[str, Any], overlays: Mapping[str, bytes]) -> None:
+    for rel, data in overlays.items():
+        (d / rel).parent.mkdir(parents=True, exist_ok=True)
+        (d / rel).write_bytes(data)
+    write_text_atomic(d / BUNDLE_LAYOUT["device"], yaml.safe_dump(doc, sort_keys=False, allow_unicode=True))
 
 
 def _is_same_run(d: Path, manifest: Mapping[str, Any]) -> bool:
-    """``d`` 是空的，或已存著同一次執行（舊 manifest 含新 manifest 的全部欄位）/ ``d`` holds no run, or
-    the same one (its manifest contains every field of the new manifest)."""
+    """``d`` 是空的、已存著同一次執行（舊 manifest 含新 manifest 的全部欄位），或是這次執行自己的檢查點目錄 /
+    ``d`` holds no run, the same one (its manifest contains every field of the new manifest), or is this
+    run's own checkpoint directory."""
+    own = manifest.get("checkpoint_bundle")
+    if own is not None and Path(str(own)).resolve() == d.resolve():
+        return True
     f = d / BUNDLE_LAYOUT["manifest"]
     if not f.exists():
-        return True
+        return not (d / "job.json").exists()
     try:
         old = json.loads(f.read_text(encoding="utf-8"))
     except ValueError:
         return False
-    return isinstance(old, dict) and all(k in old and old[k] == v for k, v in _clean(manifest).items())
+    # 舊版 manifest 沒有 schema / a legacy manifest has no schema
+    new = {k: v for k, v in _clean(manifest).items() if k != "schema"}
+    return isinstance(old, dict) and all(k in old and old[k] == v for k, v in new.items())
 
 
-def _remove_stale(d: Path) -> None:
-    """移除另一次執行的選用檔案：新結果沒有寫的檔案會被當成它的一部分讀回 / remove another run's optional
-    files, which would otherwise load as part of the new result."""
-    for name in ("device", "realized_device", "circuit", "program", "events"):
-        (d / BUNDLE_LAYOUT[name]).unlink(missing_ok=True)
-    for f in (d / "channels").glob("*.npz"):
-        f.unlink()
-    if not (d / "job.json").exists():
-        (d / BUNDLE_LAYOUT["progress"]).unlink(missing_ok=True)
+def check_target(path: str | Path, manifest: Mapping[str, Any] | None = None) -> None:
+    """``path`` 存著另一個還沒跑完的可續跑工作時拒絕寫入：它的進度無法重建。已完成的工作可以覆寫。
+    Refuse to write into a folder that holds another resumable job which has not finished: its progress
+    could not be recovered. A finished job may be overwritten.
+
+    Args:
+        manifest: 要寫入的執行；None = 還不知道（執行前檢查）/ the run to write; None when it is not known
+            yet (a check before running).
+    Raises:
+        BackendError: BACK-E003。
+    """
+    d = Path(path)
+    if not (d / "job.json").exists() or (manifest is not None and _is_same_run(d, manifest)):
+        return
+    try:
+        status = json.loads((d / BUNDLE_LAYOUT["progress"]).read_text(encoding="utf-8"))["status"]
+    except (OSError, ValueError, LookupError, TypeError):
+        status = "damaged"
+    if status != "done":
+        raise BackendError(
+            "BACK-E003",
+            f"{d} 是一個還沒跑完的可續跑工作（{status}），不覆寫它的進度",
+            f"{d} holds a resumable job that has not finished ({status}); its progress is not overwritten",
+            "以 `qcsope resume` 續跑、使用另一個資料夾，或先刪除它",
+            "continue it with `qcsope resume`, use another folder, or delete it first",
+        )
+
+
+def clear_other_run(d: Path, manifest: Mapping[str, Any], keep: Collection[str] = ()) -> None:
+    """``d`` 存著另一次執行時，移除它的所有檔案（``RUN_FILES``）：留下的檔案會被當成新執行的一部分讀回與顯示。
+    When ``d`` holds another run, remove all of its files (``RUN_FILES``); anything left would load and be
+    shown as part of the new run.
+
+    Args:
+        manifest: 新執行的 manifest / the new run's manifest.
+        keep: 新執行一定會重寫的檔案，直接取代而不先刪除 / files the new run always rewrites; they are
+            replaced rather than deleted first.
+    Raises:
+        BackendError: BACK-E003，``d`` 是另一個還沒跑完的工作 / ``d`` holds another unfinished job.
+    """
+    if _is_same_run(d, manifest):
+        return
+    check_target(d, manifest)
+    for pattern in RUN_FILES:
+        for f in list(d.glob(pattern)):
+            if f.is_file() and f.relative_to(d).as_posix() not in keep:
+                _retry(partial(f.unlink, missing_ok=True))
 
 
 #: 檔案正被別的程式開著時，重試取代多久 / how long a file that another program holds open is retried
@@ -166,18 +249,24 @@ def write_text_atomic(path: Path, text: str) -> None:
     tmp = path.with_name(f"{path.name}.{os.getpid()}-{threading.get_ident()}.tmp")
     try:
         tmp.write_text(text, encoding="utf-8")
-        end, wait_s = time.monotonic() + REPLACE_TIMEOUT_S, 0.005
-        while True:
-            try:
-                os.replace(tmp, path)
-                return
-            except PermissionError:
-                if time.monotonic() >= end:
-                    raise
-                time.sleep(wait_s)
-                wait_s = min(2.0 * wait_s, 0.1)
+        _retry(lambda: os.replace(tmp, path))
     finally:
         tmp.unlink(missing_ok=True)
+
+
+def _retry(action: Callable[[], object]) -> None:
+    """重複檔案操作，直到別的程式放開檔案（Windows）/ repeat a file operation until another program lets go of
+    the file (Windows)."""
+    end, wait_s = time.monotonic() + REPLACE_TIMEOUT_S, 0.005
+    while True:
+        try:
+            action()
+            return
+        except PermissionError:
+            if time.monotonic() >= end:
+                raise
+            time.sleep(wait_s)
+            wait_s = min(2.0 * wait_s, 0.1)
 
 
 def _dump(path: Path, doc: Mapping[str, Any]) -> None:
@@ -275,6 +364,11 @@ def result_estimates(result: Result) -> dict[str, Any]:
     return {k: result.success_probability(k.__eq__).to_json() for k in sorted(result.probabilities())}
 
 
+#: :func:`save_result` 每次都重寫的檔案；progress.json 只在沒有時才寫，所以不在其中 / the files
+#: :func:`save_result` always rewrites; progress.json is written only when absent, so it is not one of them
+_ALWAYS_WRITTEN = tuple(BUNDLE_LAYOUT[k] for k in ("channels", "decoded", "results", "provenance", "log"))
+
+
 def save_result(
     result: Result,
     path: str | Path,
@@ -313,19 +407,17 @@ def save_result(
                 # model the control system uses (the digital twin) and mark its role
                 realized = origin.noise_backend.realized
                 role = "control_model"
-    # overlay 先複製（來源可能就在這個 bundle 中），再清掉另一次執行的檔案 / copy the overlays first (their
-    # source may be this very bundle), then clear another run's files
-    device_doc = _bundled_device_doc(device, d) if device is not None else None
-    if not _is_same_run(d, result.manifest):
-        _remove_stale(d)
+    device_files = _bundled_device_doc(device) if device is not None else None
+    # 讀回的結果（Result.load）本身沒有的文件，由它的 bundle 複製 / the documents a loaded result does not
+    # hold itself are copied from its bundle
+    source = result.source if result.source is not None and _is_same_run_at(result) else None
+    clear_other_run(d, result.manifest, _ALWAYS_WRITTEN)
     _dump(
         d / BUNDLE_LAYOUT["manifest"],
         {"schema": RUN_MANIFEST_SCHEMA, **result.manifest, **dict(manifest_extra or {})},
     )
-    if device_doc is not None:
-        write_text_atomic(
-            d / BUNDLE_LAYOUT["device"], yaml.safe_dump(device_doc, sort_keys=False, allow_unicode=True)
-        )
+    if device_files is not None:
+        _write_device(d, *device_files)
     if realized is not None:
         _dump(d / BUNDLE_LAYOUT["realized_device"], {**realized.to_json(), "role": role})
     if circuit is not None:
@@ -336,7 +428,8 @@ def save_result(
             d / BUNDLE_LAYOUT["program"],
             json.dumps(result.physical_ir_json, sort_keys=True, indent=1, ensure_ascii=False),
         )
-    _dump(d / BUNDLE_LAYOUT["channels"], _channels(result, d))
+    if source is None or result.instruments:
+        _dump(d / BUNDLE_LAYOUT["channels"], _channels(result, d))
     if isinstance(result.events, EventBatch):
         result.events.save(d / BUNDLE_LAYOUT["events"])
     (d / BUNDLE_LAYOUT["decoded"]).parent.mkdir(parents=True, exist_ok=True)
@@ -360,6 +453,10 @@ def save_result(
         else {k: list(v) for k, v in sorted(result.weights.items())},
         **dict(results_extra or {}),
     }
+    if source is not None:
+        _copy_missing(source, d, with_device=device_files is None)
+        # 理想分布、TVD… / the ideal distribution, TVD…
+        summary = {**json.loads((source / BUNDLE_LAYOUT["results"]).read_text(encoding="utf-8")), **summary}
     _dump(d / BUNDLE_LAYOUT["results"], summary)
     _dump_traces(d / BUNDLE_LAYOUT["provenance"], result.op_traces)
     if not (d / BUNDLE_LAYOUT["progress"]).exists():  # longrun 自己維護 / longrun maintains its own
@@ -369,6 +466,30 @@ def save_result(
         )
     _dump_lines(d / BUNDLE_LAYOUT["log"], (*_log(result), *log), sort_keys=True)
     return d
+
+
+def _is_same_run_at(result: Result) -> bool:
+    """結果讀自的 bundle 現在仍存著同一次執行 / the bundle the result was loaded from still holds that run."""
+    d = result.source
+    if d is None or not (d / BUNDLE_LAYOUT["manifest"]).is_file() or not _is_same_run(d, result.manifest):
+        return False
+    old = json.loads((d / BUNDLE_LAYOUT["results"]).read_text(encoding="utf-8"))
+    return bool(old.get("counts") == result.counts)
+
+
+def _copy_missing(source: Path, d: Path, *, with_device: bool) -> None:
+    """把 ``source`` 的執行檔案中 ``d`` 還沒有的複製過去；續跑的工作與進度只屬於原本的資料夾。
+    Copy the run files of ``source`` that ``d`` does not have yet; a resumable job and its progress belong
+    to their own folder only."""
+    skip = {"job.json", BUNDLE_LAYOUT["progress"]}
+    for pattern in RUN_FILES:
+        for f in source.glob(pattern):
+            rel = f.relative_to(source).as_posix()
+            device = rel == BUNDLE_LAYOUT["device"] or rel.startswith("overlays/")
+            if not f.is_file() or (d / rel).exists() or rel in skip or (device and not with_device):
+                continue
+            (d / rel).parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(f, d / rel)
 
 
 def save_document_run(
@@ -388,12 +509,11 @@ def save_document_run(
     path → JSON document, e.g. ``qec/memory.json``)."""
     d = Path(path)
     d.mkdir(parents=True, exist_ok=True)
+    device_files = _bundled_device_doc(realized.device) if realized is not None else None
+    clear_other_run(d, manifest, ("results.json", "provenance.jsonl", "progress.json", "log.jsonl"))
     _dump(d / BUNDLE_LAYOUT["manifest"], {"schema": RUN_MANIFEST_SCHEMA, **manifest})
-    if realized is not None:
-        write_text_atomic(
-            d / BUNDLE_LAYOUT["device"],
-            yaml.safe_dump(_bundled_device_doc(realized.device, d), sort_keys=False, allow_unicode=True),
-        )
+    if realized is not None and device_files is not None:
+        _write_device(d, *device_files)
         _dump(d / BUNDLE_LAYOUT["realized_device"], {**realized.to_json(), "role": "instance"})
     _dump(d / BUNDLE_LAYOUT["results"], {"schema": SCHEMA["results"], **results})
     _dump_traces(d / BUNDLE_LAYOUT["provenance"], traces)
@@ -410,8 +530,33 @@ def save_document_run(
     return d
 
 
+def check_schema(doc: Mapping[str, Any], known: str, path: str | Path) -> None:
+    """文件的 schema 必須正是這個版本能讀的（spec §21.1：不相容的變更會升版並附遷移函式；目前只有 0.1，沒有
+    可遷移的舊編號）/ the document's schema must be the one this release reads (spec §21.1: incompatible
+    changes bump the version and come with a migration; only 0.1 exists so far, nothing to migrate from).
+
+    Raises:
+        ValueError: 其他文件，或其他版本 / another document, or another version.
+    """
+    got = doc.get("schema")
+    if got == known:
+        return
+    if str(got).rpartition("/")[0] == known.rpartition("/")[0]:
+        raise ValueError(
+            f"{path} 的格式版本是 {got!r}，這個版本的 QCSOPE 只能讀 {known!r}；請用寫出它的版本讀取 / "
+            f"{path} has format version {got!r}, but this QCSOPE reads {known!r}; read it with the release "
+            "that wrote it"
+        )
+    raise ValueError(f"{path}: schema {got!r} ≠ {known!r}")
+
+
 def read_provenance(path: str | Path) -> tuple[ProvenanceTrace, ...]:
-    """讀取 ``provenance.jsonl`` / read ``provenance.jsonl``."""
+    """讀取 ``provenance.jsonl`` / read ``provenance.jsonl``.
+
+    Raises:
+        ValueError: 損壞的行，或這個版本不能讀的格式版本 / a damaged line, or a format version this release
+            does not read.
+    """
     p = Path(path)
     if not p.exists():
         return ()
@@ -419,7 +564,9 @@ def read_provenance(path: str | Path) -> tuple[ProvenanceTrace, ...]:
     for line in p.read_text(encoding="utf-8").splitlines():
         if line.strip():
             doc = json.loads(line)
-            doc.pop("schema", None)
+            if "schema" in doc:  # 舊版的行沒有 / legacy lines have none
+                check_schema(doc, SCHEMA["provenance"], p)
+                del doc["schema"]
             out.append(ProvenanceTrace.from_json(doc))
     return tuple(out)
 
@@ -482,7 +629,11 @@ def _load_legacy(d: Path) -> Result:
 
 
 def load_result(path: str | Path) -> Result:
-    """讀取 run bundle（舊版自動遷移，不改寫檔案）/ load a run bundle (legacy migrated on the fly)."""
+    """讀取 run bundle（舊版自動遷移，不改寫檔案）/ load a run bundle (legacy migrated on the fly).
+
+    Raises:
+        ValueError: 不是 run bundle，或格式版本不同 / not a run bundle, or another format version.
+    """
     from qcsope.results.result import Result
 
     d = Path(path)
@@ -491,8 +642,7 @@ def load_result(path: str | Path) -> Result:
     manifest = json.loads((d / BUNDLE_LAYOUT["manifest"]).read_text(encoding="utf-8"))
     summary = json.loads((d / BUNDLE_LAYOUT["results"]).read_text(encoding="utf-8"))
     for name, doc in (("manifest", manifest), ("results", summary)):
-        if not str(doc.get("schema", "")).startswith(SCHEMA[name].rsplit("/", 1)[0] + "/"):
-            raise ValueError(f"{d / BUNDLE_LAYOUT[name]}: schema {doc.get('schema')!r} ≠ {SCHEMA[name]!r}")
+        check_schema(doc, SCHEMA[name], d / BUNDLE_LAYOUT[name])
     with np.load(d / BUNDLE_LAYOUT["decoded"], allow_pickle=False) as z:
         decoded = DecodedShots(z["shot_class"].astype(np.int8), z["bits"].astype(np.int8))
     ev = d / BUNDLE_LAYOUT["events"]
@@ -509,4 +659,5 @@ def load_result(path: str | Path) -> Result:
         summary.get("exact"),
         weights,
         op_traces=read_provenance(d / BUNDLE_LAYOUT["provenance"]),
+        source=d.resolve(),
     )

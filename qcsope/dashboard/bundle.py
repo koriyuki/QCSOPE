@@ -35,7 +35,7 @@ from qcsope.analysis.noise_budget import NoiseBudget
 from qcsope.compiler.mbqc import MBQCProgram
 from qcsope.provenance.manifest import run_manifest
 from qcsope.results import Result
-from qcsope.results.bundle import write_text_atomic
+from qcsope.results.bundle import check_schema, clear_other_run, write_text_atomic
 
 __all__ = [
     "BUNDLE_FILES",
@@ -144,24 +144,32 @@ def read_object(path: Path) -> dict[str, Any]:
     return doc
 
 
-def with_schema(doc: dict[str, Any], path: Path) -> dict[str, Any]:
-    """確認有 schema 欄位並原樣傳回 / check for the schema field and return the document.
+def with_schema(doc: dict[str, Any], path: Path, known: str | None = None) -> dict[str, Any]:
+    """確認 schema 欄位並原樣傳回 / check the schema field and return the document.
 
+    Args:
+        known: 必須是這個 schema 與版本；None = 只要有欄位 / the schema and version it must have; None = any.
     Raises:
-        BundleFileError: 缺少 schema 欄位 / no schema field.
+        BundleFileError: 缺少 schema 欄位，或不是 ``known`` / no schema field, or not ``known``.
     """
     if "schema" not in doc:
         raise BundleFileError(f"{path} 缺少 schema 欄位 / has no schema field")
+    if known is not None:
+        try:
+            check_schema(doc, known, path)
+        except ValueError as e:
+            raise BundleFileError(str(e)) from e
     return doc
 
 
-def read_json(path: Path) -> dict[str, Any]:
-    """讀取 bundle 中的 JSON 檔 / read one bundle JSON file.
+def read_json(path: Path, known: str | None = None) -> dict[str, Any]:
+    """讀取 bundle 中的 JSON 檔（``known`` 見 :func:`with_schema`）/ read one bundle JSON file (``known``:
+    see :func:`with_schema`).
 
     Raises:
-        BundleFileError: 讀不到、損壞或缺少 schema 欄位 / unreadable, damaged or without a schema field.
+        BundleFileError: 讀不到、損壞或 schema 不符 / unreadable, damaged, or the wrong schema.
     """
-    return with_schema(read_object(path), path)
+    return with_schema(read_object(path), path, known)
 
 
 def _results_doc(
@@ -237,6 +245,7 @@ def write_run_bundle(
     rid = run_id or f"{result.manifest.get('circuit', 'run')}-{created.strftime('%Y%m%dT%H%M%S')}"
     if not valid_run_id(rid):
         raise ValueError(f"run id 不合法 / invalid run id: {rid!r}")
+    _check_kinds(extra or {})  # 先檢查，資料夾中另一次執行才不會白白移除 / before another run is cleared away
     out = Path(root) / rid
     result.save(
         out,
@@ -288,10 +297,15 @@ def ir_views_doc(program: Any) -> dict[str, Any] | None:
     }
 
 
-def _write_extra(out: Path, docs: Mapping[str, Mapping[str, Any]]) -> None:
-    for kind, doc in docs.items():
+def _check_kinds(docs: Iterable[str]) -> None:
+    for kind in docs:
         if kind not in SCHEMAS or kind in _DERIVED:
             raise ValueError(f"未知的文件種類 / unknown document kind: {kind!r}")
+
+
+def _write_extra(out: Path, docs: Mapping[str, Mapping[str, Any]]) -> None:
+    _check_kinds(docs)
+    for kind, doc in docs.items():
         _write(out / BUNDLE_FILES[kind], SCHEMAS[kind], doc)
 
 
@@ -330,6 +344,7 @@ def write_document_bundle(
     """
     if not valid_run_id(run_id):
         raise ValueError(f"run id 不合法 / invalid run id: {run_id!r}")
+    _check_kinds(docs)
     created = (now or (lambda: _dt.datetime.now(_dt.UTC)))()
     out = Path(root) / run_id
     out.mkdir(parents=True, exist_ok=True)
@@ -343,6 +358,7 @@ def write_document_bundle(
         "status": "done",
         "source": manifest.get("source", "simulation"),
     }
+    clear_other_run(out, jsonable(man), [BUNDLE_FILES[k] for k in docs])
     _write(out / BUNDLE_FILES["manifest"], SCHEMAS["manifest"], man)
     _write_extra(out, docs)
     return out

@@ -95,7 +95,7 @@ class RunStore:
                         continue
                     man = read_object(f)
                     if "dataset_schema" not in man:
-                        runs.append(self._summary(d, with_schema(man, f)))
+                        runs.append(self._summary(d, with_schema(man, f, SCHEMAS["manifest"])))
             except BundleFileError as e:
                 errors.append({"id": d.name, "error": str(e)})
         return sorted(runs, key=lambda r: (r["created"], r["id"]), reverse=True), errors
@@ -139,13 +139,13 @@ class RunStore:
             return self._provenance(d, run_id)
         f = d / BUNDLE_FILES[kind]
         if f.is_file():
-            return read_json(f)
+            return read_json(f, SCHEMAS[kind])
         if kind == "qec":
             from qcsope.dashboard.reports import library_qec_doc
 
             for fn in _LIBRARY_QEC:
                 if (d / fn).is_file():
-                    man = read_json(d / BUNDLE_FILES["manifest"])
+                    man = read_json(d / BUNDLE_FILES["manifest"], SCHEMAS["manifest"])
                     with _reading(d / fn):
                         return {"schema": SCHEMAS["qec"], **library_qec_doc(man, read_json(d / fn))}
         raise RunNotFoundError(f"{run_id}/{kind}")
@@ -272,12 +272,12 @@ class RunStore:
         from qcsope.dashboard.reports import qec_provenance_doc, traces_provenance_doc
         from qcsope.results.bundle import BUNDLE_LAYOUT, read_provenance
 
-        man = read_json(d / BUNDLE_FILES["manifest"])
+        man = read_json(d / BUNDLE_FILES["manifest"], SCHEMAS["manifest"])
         with _reading(d / BUNDLE_FILES["provenance"]):
             doc = traces_provenance_doc(read_provenance(d / BUNDLE_FILES["provenance"]), man.get("tier"))
         if doc is None and (d / BUNDLE_FILES["qec"]).is_file():
             with _reading(d / BUNDLE_FILES["qec"]):
-                doc = qec_provenance_doc(read_json(d / BUNDLE_FILES["qec"]))
+                doc = qec_provenance_doc(read_json(d / BUNDLE_FILES["qec"], SCHEMAS["qec"]))
         if doc is None:
             raise RunNotFoundError(f"{run_id}/provenance")
         # 有逐 shot 解碼資料時頁面提供 shot 選擇器 / the page offers a shot selector when per-shot data exists

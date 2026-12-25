@@ -213,12 +213,14 @@ def _device(path: str, preset: str | None) -> Any:
 
 def _bundle_target(out: str) -> tuple[Path, str]:
     from qcsope.dashboard.bundle import valid_run_id
+    from qcsope.results.bundle import check_target
 
     p = Path(out)
     if not valid_run_id(p.name):
         raise _UsageError(
             f"--out 的最後一段必須是合法 run id / the last part of --out must be a run id: {out}"
         )
+    check_target(p)  # 執行之前就檢查，結果才不會存不下 / before the run, so its result is not lost
     return p.parent, p.name
 
 

@@ -100,9 +100,10 @@ def runs_v2(runs_dir: Path, tmp_path_factory: pytest.TempPathFactory) -> Path:
     root = runs_dir
     dev = _p2_below()
     rd = dev.realize(1)  # type: ignore[attr-defined]
-    worse = Experiment(VirtualBackend(dev, seed=1)).inject(
-        "snspd", "detector_efficiency", 0.995, mode="scale"
-    )
+    worse = Experiment(VirtualBackend(dev, seed=1))
+    for cid in rd.device.components:  # 其餘 SNSPD 是 L0，沒有效率可注入 / the other SNSPDs are L0: no efficiency
+        if cid.startswith("bf_d"):
+            worse.inject(cid, "detector_efficiency", 0.995, mode="scale")
     q = qec_doc(
         rd, 3, 3, 200, curve_devices=[("η 0.995", rd), ("η × 0.995", worse.realized())], curve_shots=150
     )
