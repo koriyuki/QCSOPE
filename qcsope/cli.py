@@ -403,7 +403,7 @@ def _cmd_calibrate(args: argparse.Namespace) -> int:
     from qcsope.backends.mocklab import MockLab, reveal
     from qcsope.calibration import run_calibration
     from qcsope.cli_hardware import calibrate_with_lab
-    from qcsope.dashboard.bundle import write_document_bundle
+    from qcsope.dashboard.bundle import CALIBRATION_OVERLAY, write_document_bundle
     from qcsope.dashboard.reports import calibration_report
 
     if args.mocklab and (args.dry_run or args.save_data):
@@ -433,7 +433,7 @@ def _cmd_calibrate(args: argparse.Namespace) -> int:
         {"calibration": calibration_report(cal, model, reveal(lab).realized)},
         name=f"MockLab calibration {dev.id}",
     )
-    overlay = cal.to_yaml(model, path / "calibration.qhdl-cal.yaml")
+    overlay = cal.to_yaml(model, path / CALIBRATION_OVERLAY)
     print(f"✓ {path}: {len(cal.results)} routine(s), {len(cal.entries())} parameter(s) → {overlay.name}")
     for w in cal.warnings():
         print(f"  ⚠ {w}")

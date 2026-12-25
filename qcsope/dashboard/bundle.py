@@ -39,6 +39,7 @@ from qcsope.results.bundle import write_text_atomic
 
 __all__ = [
     "BUNDLE_FILES",
+    "CALIBRATION_OVERLAY",
     "EVENTS_PAGE_MAX",
     "SCHEMAS",
     "BundleFileError",
@@ -71,6 +72,8 @@ BUNDLE_FILES = {k: f"{k}.json" for k in SCHEMAS} | {
     "provenance": "provenance.jsonl",
     "program": "program.pir.json",
 }
+#: 校正 run 的 overlay，可直接用於 QHDL / the overlay of a calibration run, ready to use with the QHDL
+CALIBRATION_OVERLAY = "calibration.qhdl-cal.yaml"
 #: 由 ``Result.save`` 寫出或由其他文件組成、不能經 ``extra`` 寫入的種類 / kinds written by
 #: ``Result.save`` or assembled from other files, never written through ``extra``
 _DERIVED = frozenset({"manifest", "results", "provenance", "circuit", "program"})
