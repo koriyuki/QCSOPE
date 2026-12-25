@@ -19,7 +19,8 @@ from qcsope.cli import main
 from qcsope.errors import HardwareError
 from qcsope.experiment.presets import device_path
 from qcsope.hardware import QHDLValidationError, load_device
-from qcsope.integration import activate, active_pack, discover
+from qcsope.integration import activate, active_pack, assemble, discover, open_pack
+from qcsope.integration.datapack import device_pdk
 from qcsope.integration.readiness import check_pack, readiness
 
 BENCH = device_path("p1_lab_bench")
@@ -100,6 +101,59 @@ def test_strict_mode_lists_what_is_still_missing(packs: Path, monkeypatch: pytes
         load_device(BENCH, preset=None)
     assert "mzi_a" in str(ei.value)
     assert "det_a0" not in str(ei.value)
+
+
+def _real_pdk(pack: Path) -> None:
+    demo = open_pack("standin").path("pdk/demo_sin.pdk.yaml").read_text(encoding="utf-8")
+    (pack / "foundry.pdk.yaml").write_text(demo.replace("origin: stand_in", "origin: real"), encoding="utf-8")
+
+
+def test_r2_g_05_strict_mode_has_no_stand_in_pdk(packs: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    dev = load_device(BENCH)
+    write_pack(packs, "named", entry={"pdk": {"name": "qcsope-demo-sin"}})
+    assert device_pdk(open_pack("my_lab"), dev.id).origin == "stand_in"
+    monkeypatch.setenv("QCSOPE_DATAPACK_STRICT", "1")
+    for name in (
+        "my_lab",
+        "named",
+    ):  # 沒有指定，或指定的就是示範製程 / none, or the demonstration process itself
+        with pytest.raises(HardwareError, match="no real PDK") as ei:
+            device_pdk(open_pack(name), dev.id)
+        assert ei.value.code == "HW-E010"
+    assert device_pdk(open_pack("standin"), dev.id).origin == "stand_in"
+    _real_pdk(write_pack(packs, "fab", entry={"pdk": {"file": "foundry.pdk.yaml"}}))
+    assert device_pdk(open_pack("fab"), dev.id).origin == "real"
+
+
+def test_r2_g_05_strict_mode_has_no_stand_in_shapes(packs: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    size = {"value": [40, 20, 10], "unit": "mm"}
+    det = part_doc("snspd", "DET-1", SNSPD_SPECS, mechanical={"mount": "cold", "size": size})
+    entry = {**BIND, "pdk": {"file": "foundry.pdk.yaml"}, "assembly": "machine.yaml"}
+    # 真實零件但沒有尺寸 / a real part without dimensions
+    cryo = part_doc("cryostat_stage", "CRYO", {"epsilon": {"typ": 0.8, "unit": "K"}})
+    entry["bindings"] = {**BIND["bindings"], "type:cryostat_stage": {"part": "TestVendor:CRYO@A"}}
+    root = write_pack(packs, "fab", {"det": det, "cryo": cryo}, entry=entry)
+    _real_pdk(root)
+    rack = {"size": {"value": [600, 1000, 2000], "unit": "mm"}}
+    (root / "machine.yaml").write_text(yaml.safe_dump({"rack": rack}), encoding="utf-8")
+    monkeypatch.setenv("QCSOPE_DATAPACK", "fab")
+    dev = load_device(BENCH)
+    assert assemble(dev).to_json()["stand_in"]
+    monkeypatch.setenv("QCSOPE_DATAPACK_STRICT", "1")
+    with pytest.raises(HardwareError) as ei:
+        assemble(dev)
+    assert ei.value.code == "HW-E010"
+    said = ei.value.message_en
+    # 逐項列出缺少的；有真實資料的與由版圖決定的不列 / names what is missing, not what is real or drawn on the chip
+    for missing in (
+        "type:qd_single_photon_source",
+        "TestVendor:CRYO@A",
+        "assembly.support",
+        "assembly.chip_package",
+    ):
+        assert missing in said
+    for real in ("type:snspd", "assembly.rack", "type:mzi"):
+        assert real not in said
 
 
 def test_paths_may_not_leave_the_pack(packs: Path) -> None:

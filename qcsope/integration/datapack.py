@@ -556,8 +556,21 @@ def device_entry(pack: DataPack, device_id: str) -> DeviceEntry:
 
 def device_pdk(pack: DataPack, device_id: str) -> PDKAdapter:
     """裝置的 PDK；資料包沒有指定時為內建的示範製程 / the device's PDK, or the built-in demonstration
-    process when no pack names one."""
+    process when no pack names one.
+
+    Raises:
+        HardwareError: HW-E010，不許退回替代資料（strict）而沒有真實的 PDK / no real PDK although stand-in
+            data are not allowed (strict).
+    """
     found = _pdk(pack, device_entry(pack, device_id), device_id)
+    if pack.strict and (found is None or found[0].origin != ORIGIN_REAL):
+        raise _error(
+            f"{pack.name} → {device_id}",
+            "沒有真實的 PDK",
+            "there is no real PDK",
+            "在 datapack.yaml 的 devices[…].pdk 指定晶圓廠的 PDK，或把 fallback 設為 stand_in",
+            "name the foundry's PDK under devices[…].pdk in datapack.yaml, or set fallback: stand_in",
+        )
     return found[0] if found is not None else demo_pdk()
 
 
