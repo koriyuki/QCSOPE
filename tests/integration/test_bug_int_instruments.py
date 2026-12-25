@@ -12,7 +12,7 @@ import types
 from collections.abc import Callable, Iterator, Mapping
 from contextlib import suppress
 from pathlib import Path
-from typing import Any
+from typing import Any, ClassVar
 
 import numpy as np
 import pytest
@@ -34,23 +34,31 @@ from qcsope.integration.drivers.lab import wiring
 from qcsope.integration.drivers.memory import MemoryLab
 from qcsope.integration.drivers.reference import ScpiHeater, ScpiTimeTagger
 from qcsope.integration.drivers.safety import WRITABLE, load_safety_file
+from qcsope.integration.drivers.transport import TcpTransport
 
 BENCH = device_path("p1_lab_bench")
 SAFETY = load_safety_file(open_pack("standin").path("safety.yaml"))
 Hook = Callable[["Server", bytes], bool]
+_QUERY = TcpTransport.query
 
 
 class Server:
-    """真的 TCP 埠後面的協定模擬器；``lose`` 決定哪些回應會遺失，每條連線都接受。
+    """真的 TCP 埠後面的協定模擬器；``lose`` 決定哪些回應會遺失，每條連線都接受。由用戶端在送出查詢前決定
+    （``_query``），因此忙碌的機器上慢一點的正常回應不會被當成遺失。
     A protocol simulator behind a real TCP port; ``lose`` picks the answers that get lost; it accepts every
-    connection."""
+    connection. The client decides before it sends the query (``_query``), so a slow ordinary answer on a
+    busy machine never counts as lost."""
+
+    at: ClassVar[dict[str, Server]] = {}
 
     def __init__(self, handle: Callable[[bytes], bytes | None], lose: Hook | None = None) -> None:
         self.handle, self.lose = handle, lose
         self.connections, self.asked = 0, 0
+        self.losing, self.lost = False, threading.Semaphore(0)
         self.sent: list[bytes] = []
         self.sock = socket.create_server(("127.0.0.1", 0))
         self.address = f"tcp://127.0.0.1:{self.sock.getsockname()[1]}"
+        self.at[self.address] = self
         threading.Thread(target=self._accept, daemon=True).start()
 
     def _accept(self) -> None:
@@ -66,14 +74,17 @@ class Server:
                 cmd = line.rstrip(b"\n")
                 self.sent.append(cmd)
                 ans = self.handle(cmd)
-                if ans is not None and not (self.lose is not None and self.lose(self, cmd)):
+                if ans is not None and self.losing:
+                    self.losing = False
+                    self.lost.release()
+                elif ans is not None:
                     conn.sendall(ans + b"\r\n")
 
 
 class Bench:
     """每台儀器都是 TCP 伺服器的實驗室 / a lab whose instruments are all TCP servers."""
 
-    def __init__(self, lose: Mapping[str, Hook], timeout_s: float = 0.15) -> None:
+    def __init__(self, lose: Mapping[str, Hook]) -> None:
         self.dev = load_device(BENCH, preset="literature_2026")
         self.model = self.dev.realize(0).known()
         self.lab = MockLab(self.dev, seed=4)
@@ -87,15 +98,9 @@ class Bench:
             config = {"channels": channels, "tuning_channels": needs[SourceTuningDriver]}
             sim = plugin.simulator(self.lab.drivers, config)
             self.servers[name] = Server(sim.handle, lose.get(name))
-            address, options = self.servers[name].address, {"timeout_s": timeout_s}
+            address = self.servers[name].address
             instruments.append(
-                {
-                    "id": name,
-                    "driver": plugin.name,
-                    "address": address,
-                    "channels": channels,
-                    "options": options,
-                }
+                {"id": name, "driver": plugin.name, "address": address, "channels": channels, "options": {}}
             )
         self.limits = SafetyLimits.from_device(self.dev, SAFETY)
         self.conn = open_lab(self.dev, instruments=instruments, limits=self.limits)
@@ -111,6 +116,19 @@ class Bench:
         self.conn.close()
         for s in self.servers.values():
             s.sock.close()
+
+
+def _query(transport: TcpTransport, cmd: bytes, _timeout_s: float) -> bytes:
+    """遺失的回應很快逾時，其他的有充分時間；伺服器處理完遺失的查詢後才繼續。
+    A lost answer times out soon, the others have ample time; go on only after the server handled the lost query."""
+    server = Server.at[transport.address]
+    if server.lose is None or not server.lose(server, cmd):
+        return _QUERY(transport, cmd, 60.0)
+    server.losing = True
+    try:
+        return _QUERY(transport, cmd, 0.05)
+    finally:
+        assert server.lost.acquire(timeout=60.0)
 
 
 def _once(n: int, suffix: bytes) -> Hook:
@@ -132,8 +150,9 @@ def _dies(n: int, suffix: bytes) -> Hook:
 
 
 @pytest.fixture
-def bench() -> Iterator[Callable[..., Bench]]:
+def bench(monkeypatch: pytest.MonkeyPatch) -> Iterator[Callable[..., Bench]]:
     made: list[Bench] = []
+    monkeypatch.setattr(TcpTransport, "query", _query)
 
     def make(lose: Mapping[str, Hook] | None = None) -> Bench:
         made.append(Bench(lose or {}))
@@ -184,7 +203,7 @@ def test_bug_int_01_a_closed_connection_stays_closed() -> None:
     sim = ScpiHeater().simulator(MemoryLab().drivers, {"channels": {"h": "1"}})
     server = Server(sim.handle)
     t = open_transport(server.address)
-    assert t.query(b"SOUR1:POW?", 1.0) == b"0.0"
+    assert t.query(b"SOUR1:POW?", 60.0) == b"0.0"
     t.close()
     with pytest.raises(HardwareError, match="connection is closed"):
         t.write(b"SOUR1:POW 0.01")
@@ -514,7 +533,7 @@ def test_bug_int_32_old_instrument_errors_are_not_blamed_on_a_new_command() -> N
     earlier = open_transport(server.address)
     for _ in range(3):
         earlier.write(b"NONSENSE 1")
-    assert earlier.query(b"*IDN?", 1.0)
+    assert earlier.query(b"*IDN?", 60.0)
     heater = ScpiHeater().create(open_transport(server.address), {"channels": {"h": 1}})
     heater.set_power("h", 0.01)
     assert lab.values == {"heater:h": 0.01}
