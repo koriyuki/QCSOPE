@@ -6,6 +6,7 @@ Parse YAML fields into ``FieldValue`` objects (spec §6.2-§6.3).
 from __future__ import annotations
 
 import datetime as _dt
+import json
 import math
 from collections.abc import Mapping
 from typing import Any
@@ -37,8 +38,11 @@ _QUANTITY_KEYS = frozenset(
         "note",
     }
 )
+# 校正時的 runtime 條件（spec §6.3 規則 3）：晶片溫度，以及任意名稱的其他條件 / the runtime conditions of a
+# calibration (spec §6.3 rule 3): the chip temperature and other conditions under free names
+_CONDITION_KEYS = frozenset({"chip_temperature", "conditions"})
 # calibration 層可在群組層級宣告、由子欄位繼承的中繼資料 / group-level metadata inherited by leaves
-CALIBRATION_META_KEYS = frozenset({"calibrated_at", "routine", "chip_temperature", "conditions"})
+CALIBRATION_META_KEYS = frozenset({"calibrated_at", "routine"}) | _CONDITION_KEYS
 _DIST_KINDS = ("normal", "lognormal", "uniform", "truncated_normal", "table")
 _DIST_KEYS = frozenset(
     {"distribution", "unit", "mean", "sigma", "median", "sigma_log", "min", "max", "values", "probs"}
@@ -120,6 +124,58 @@ def _parse_range(ctx: _Ctx, raw: Any, unit: str | None, spec: FieldSpec) -> tupl
     return (lo, hi)
 
 
+def _conditions(ctx: _Ctx, raw: Mapping[str, Any]) -> dict[str, str]:
+    """檢查校正條件並轉為文字：``chip_temperature`` 為 "<K> K"，``conditions`` 為 JSON / check the calibration
+    conditions and turn them into text: ``chip_temperature`` as "<K> K", ``conditions`` as JSON."""
+    out: dict[str, str] = {}
+    if "chip_temperature" in raw:
+        t = ctx.quantity(raw["chip_temperature"], "temperature")
+        if t is not None and not (math.isfinite(t) and t > 0.0):
+            ctx.err(
+                "QHDL-E006",
+                "chip_temperature 必須是有限的正值",
+                "chip_temperature must be finite and positive",
+            )
+        elif t is not None:
+            out["chip_temperature"] = f"{t!r} K"
+    if "conditions" in raw:
+        given = raw["conditions"]
+        if not isinstance(given, Mapping) or not all(isinstance(k, str) for k in given):
+            ctx.err(
+                "QHDL-E011",
+                "conditions 必須是 {名稱: 數字、文字或 {value, unit}}",
+                "conditions must be {name: number, text or {value, unit}}",
+            )
+            return out
+        ok = True
+        for name, v in given.items():
+            if isinstance(v, Mapping):
+                unit = v.get("unit")
+                if not set(v) <= {"value", "unit"} or not isinstance(unit, str):
+                    ctx.err(
+                        "QHDL-E011",
+                        f"條件 '{name}' 必須是 {{value, unit}}",
+                        f"condition '{name}' must be {{value, unit}}",
+                    )
+                    ok = False
+                else:
+                    ok = ctx.quantity(v, unit) is not None and ok
+            elif not isinstance(v, str | bool | int | float):
+                ctx.err(
+                    "QHDL-E011",
+                    f"條件 '{name}' 必須是數字、文字或 {{value, unit}}",
+                    f"condition '{name}' must be a number, text or {{value, unit}}",
+                )
+                ok = False
+        if ok and given:
+            out["conditions"] = json.dumps(
+                {k: dict(v) if isinstance(v, Mapping) else v for k, v in given.items()},
+                sort_keys=True,
+                ensure_ascii=False,
+            )
+    return out
+
+
 def _parse_numeric(
     ctx: _Ctx, layer: Layer, name: str, param: str, spec: FieldSpec, raw: Any, meta: Mapping[str, Any]
 ) -> FieldValue | None:
@@ -127,12 +183,13 @@ def _parse_numeric(
     uncertainty: float | None = None
     rng: tuple[float, float] | None = None
     md: dict[str, str] = {}
-    for k, v in meta.items():
+    for k, v in meta.items():  # 群組的條件已由 walk 檢查並轉為文字 / group conditions are text already (walk)
         text = timestamp_text(v) if k == "calibrated_at" else (v if isinstance(v, str) else None)
         if text is not None:
             md[k] = text
     if isinstance(raw, Mapping):
-        extra = sorted(set(raw) - _QUANTITY_KEYS)
+        allowed = _QUANTITY_KEYS | _CONDITION_KEYS if layer == "calibration" else _QUANTITY_KEYS
+        extra = sorted(str(k) for k in set(raw) - allowed)
         if extra:
             ctx.err("QHDL-E013", f"數量含未知鍵 {extra}", f"quantity has unknown keys {extra}")
         core = {k: raw[k] for k in ("value", "nominal", "unit") if k in raw}
@@ -151,6 +208,7 @@ def _parse_numeric(
                     ctx.err("QHDL-E011", f"無法解析時間 {raw[k]!r}", f"cannot parse timestamp {raw[k]!r}")
                 else:
                     md[k] = text
+        md |= _conditions(ctx, {k: v for k, v in raw.items() if k in allowed})
     else:
         value = ctx.quantity(raw, dim)
     if value is None:
@@ -453,9 +511,10 @@ def parse_layer_into(
     def walk(node: Mapping[Any, Any], prefix: str, meta: Mapping[str, Any]) -> None:
         local = dict(meta)
         if layer == "calibration":
-            for k in CALIBRATION_META_KEYS:
+            for k in ("calibrated_at", "routine"):
                 if k in node:
                     local[k] = node[k]
+            local |= _conditions(_Ctx(diags, f"{location}.{layer}.{prefix}".rstrip(".")), node)
         for key, val in node.items():
             k = str(key)
             path = prefix + k
@@ -494,7 +553,8 @@ def parse_layer_into(
                     )
                 else:
                     diags.add(
-                        "QHDL-E013",
+                        # 校正指向不存在的欄位是 E012（spec §6.6）/ a calibration of an unknown field is E012
+                        "QHDL-E012" if layer == "calibration" else "QHDL-E013",
                         f"型別 '{comp.type_name}' 的 '{layer}' 層沒有欄位 '{path}'",
                         f"type '{comp.type_name}' has no '{layer}' field '{path}'",
                         loc,

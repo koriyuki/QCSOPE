@@ -28,7 +28,7 @@ import datetime as _dt
 import hashlib
 import math
 from collections.abc import Mapping
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any, Literal
 
@@ -119,6 +119,9 @@ class ResolvedParam:
     uncertainty_si: float | None
     source_layer: SourceLayer
     source_ref: str
+    # 校正值的 calibrated_at、routine 與校正時的 runtime 條件（spec §6.3 規則 3）/ a calibration value's
+    # calibrated_at, routine and runtime conditions (spec §6.3 rule 3)
+    calibration: Mapping[str, str] = field(default_factory=dict, compare=False)
 
 
 def _utcnow() -> _dt.datetime:
@@ -250,7 +253,9 @@ class Device:
 
     def with_overrides(self, overrides: Mapping[str, Any]) -> Device:
         """回傳套用額外 overrides 的新裝置 / new device with extra overrides."""
-        merged = dict(self.overrides)
+        # 依序套用，所以重複的路徑要移到最後，最後一次呼叫才會生效 / overrides apply in order, so a repeated
+        # path moves to the end: the last call wins over any glob given in between
+        merged = {k: v for k, v in self.overrides.items() if k not in overrides}
         merged.update(overrides)
         return _build(
             copy.deepcopy(self._base_doc), self.path, self.preset, merged, self.reference_time, bind="none"
@@ -308,11 +313,14 @@ class Device:
             now: 判斷校正過期的時間；預設為載入時的 ``now``，否則為現在 / time for staleness checks;
                 defaults to the ``now`` given at load time, else the current time.
         Raises:
-            QHDLValidationError: overlay 與裝置不符（E012、E013、E014）/ overlay mismatch.
+            QHDLValidationError: overlay 與裝置不符（E012、E013、E014），包含沒有指定 ``instance`` 時，列出的
+                calibration 屬於 QHDL 沒有列出的實體 / overlay mismatch, including, without ``instance``, a
+                listed calibration for an instance the QHDL file does not list.
         """
         diags = DiagnosticList()
-        if instance is None and self.instance_overlays:
-            instance = self.instance_overlays[0]
+        if instance is None:
+            instance = self.instance_overlays[0] if self.instance_overlays else None
+            _check_calibration_targets(self, diags)
         rd = _realize(self, seed, instance, diags)
         for cal in self.calibration_overlays:
             # 只套用屬於此實體（或未指定實體）的校正 / only calibrations for this instance (or unspecified)
@@ -473,9 +481,7 @@ class RealizedDevice:
             check_calibration_staleness(values, dev.calibration_validity_s, now, cal.source, diags)
             for fv in values.values():
                 if fv.value_si is not None:
-                    new_cal.setdefault(cid, {})[fv.param] = ResolvedParam(
-                        f"{cid}.{fv.param}", fv.value_si, fv.uncertainty_si, "calibration", fv.source_ref
-                    )
+                    new_cal.setdefault(cid, {})[fv.param] = _calibrated(cid, fv)
         thermal = {(ln.heater, ln.target): ln for ln in self.thermal_calibration}
         if "thermal" in cal.extra:
             try:
@@ -782,6 +788,7 @@ class RealizedDevice:
                         "uncertainty_si": r.uncertainty_si,
                         "source_layer": r.source_layer,
                         "source_ref": r.source_ref,
+                        **({"calibration": dict(sorted(r.calibration.items()))} if r.calibration else {}),
                     }
                     for name, r in self.params(cid).items()
                 }
@@ -838,8 +845,20 @@ class RealizedDevice:
 
 
 # ---------------------------------------------------------------------------- helpers
+_SAMPLED = "sampled-seed"  # 由 seed 抽樣的實體 id 前綴 / id prefix of an instance sampled from a seed
+
+
 def _design_numeric(comp: ComponentDecl) -> dict[str, FieldValue]:
     return {fv.param: fv for fv in comp.layer("design").values() if fv.value_si is not None}
+
+
+def _calibrated(cid: str, fv: FieldValue) -> ResolvedParam:
+    """calibration 層的有效值，帶著校正時間、流程與條件 / a calibration-layer value with its time, routine
+    and conditions."""
+    assert fv.value_si is not None
+    return ResolvedParam(
+        f"{cid}.{fv.param}", fv.value_si, fv.uncertainty_si, "calibration", fv.source_ref, fv.meta
+    )
 
 
 def _check_design_hash(dev: Device, ov: Overlay, diags: DiagnosticList) -> None:
@@ -852,6 +871,25 @@ def _check_design_hash(dev: Device, ov: Overlay, diags: DiagnosticList) -> None:
             f"目前的 design hash 為 {dev.design_hash()}",
             f"the current design hash is {dev.design_hash()}",
         )
+
+
+def _check_calibration_targets(dev: Device, diags: DiagnosticList) -> None:
+    """列出的 calibration 指定的實體必須也列在 QHDL，否則永遠不會套用；抽樣實體（``sampled-seed<k>``）由
+    ``realize(k)`` 產生，不必列出。
+    A listed calibration must name a listed instance, or it would never be applied; sampled instances
+    (``sampled-seed<k>``) come from ``realize(k)`` and are not listed."""
+    listed = sorted(o.instance_id for o in dev.instance_overlays if o.instance_id is not None)
+    for cal in dev.calibration_overlays:
+        target = cal.applies_to_instance
+        if target is not None and target not in listed and not target.startswith(_SAMPLED):
+            diags.add(
+                "QHDL-E014",
+                f"calibration 適用於實體 '{target}'，但 QHDL 列出的 instance overlay 是 {listed}",
+                f"calibration applies to instance '{target}', but the listed instance overlays are {listed}",
+                cal.source,
+                "列出該實體的 instance overlay，或修正 applies_to.instance_id",
+                "list that instance's overlay or correct applies_to.instance_id",
+            )
 
 
 def _sample(dist: Distribution, nominal: float, z: float) -> float:
@@ -932,7 +970,7 @@ def _realize(dev: Device, seed: int, instance: Overlay | None, diags: Diagnostic
                     "instance_measured",
                     fv.source_ref,
                 )
-    instance_id = f"sampled-seed{seed}"
+    instance_id = f"{_SAMPLED}{seed}"
     if instance is not None:
         if instance.layer != "instance":
             diags.add(
@@ -1000,9 +1038,7 @@ def _realize(dev: Device, seed: int, instance: Overlay | None, diags: Diagnostic
     for comp in dev.components.values():
         for fv in comp.layer("calibration").values():
             if fv.value_si is not None:
-                calibration.setdefault(comp.id, {})[fv.param] = ResolvedParam(
-                    f"{comp.id}.{fv.param}", fv.value_si, fv.uncertainty_si, "calibration", fv.source_ref
-                )
+                calibration.setdefault(comp.id, {})[fv.param] = _calibrated(comp.id, fv)
     # overlay 檔沒有實測證明，最多 V2（spec §4.5：V3 需要實際製造元件的量測，CP18/CP19 的匯入或
     # 真實硬體上的校正）/ overlay files carry no attestation of measurement, so at most V2 (spec §4.5:
     # V3 needs measurements of manufactured parts, imported by CP18/CP19 or calibrated on hardware)
@@ -1144,6 +1180,7 @@ def validate_qhdl(path: str | Path, *, now: _dt.datetime | None = None) -> list[
     except QHDLValidationError:
         return _dedupe(diags.items)
     inst = dev.instance_overlays[0] if dev.instance_overlays else None
+    _check_calibration_targets(dev, diags)
     rd = _realize(dev, 0, inst, diags)
     for cal in dev.calibration_overlays:
         if cal.applies_to_instance in (None, rd.instance_id):

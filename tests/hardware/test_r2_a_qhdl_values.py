@@ -123,3 +123,126 @@ def test_r2_a_02_a_deviation_without_a_nominal_is_an_error(doc: Doc, write_devic
     component(doc, "rail0")["instance"] = {"measured_width": {"value": 702, "unit": "nm"}}
     rd = load_device(write_yaml(path, doc)).realize(0)
     assert rd.resolve("rail0.width").value_si == pytest.approx(702e-9)
+
+
+# ----------------------------------------------------------------------------------------- A-03
+CAL_AT = "2027-03-01T09:00:00Z"
+
+
+def _overlays(doc: Doc, *, chips: list[str], cal_for: list[str]) -> tuple[Doc, dict[str, Doc]]:
+    """列出晶片與校正的裝置，每份校正把 det_r0 的效率設為 0.1、0.2…/ a device listing chips and
+    calibrations; calibration k sets the efficiency of det_r0 to 0.1 (k + 1)."""
+    files: dict[str, Doc] = {f"{c}.instance.yaml": {"layer": "instance", "instance_id": c} for c in chips}
+    for k, c in enumerate(cal_for):
+        value = {"value": 0.1 * (k + 1), "uncertainty": 0.01, "calibrated_at": CAL_AT, "routine": "r"}
+        files[f"{k}.cal.yaml"] = {
+            "layer": "calibration",
+            "applies_to": {"instance_id": c},
+            "entries": {"det_r0.system_efficiency": value},
+        }
+    doc["overlays"] = {
+        "instance": [f"{c}.instance.yaml" for c in chips],
+        "calibration": [f"{k}.cal.yaml" for k in range(len(cal_for))],
+    }
+    return doc, files
+
+
+@pytest.mark.parametrize("chips", [[], ["chip_A"]])
+def test_r2_a_03_calibration_of_an_unlisted_chip_is_an_error(
+    doc: Doc, write_device: Write, chips: list[str]
+) -> None:
+    """A-03：校正的 instance_id 不在列出的實體中 → E014，而不是默默略過。
+    A-03: a calibration whose instance_id matches no listed instance is E014 instead of being skipped."""
+    d, files = _overlays(doc, chips=chips, cal_for=["chip_B"])
+    path = write_device(d, files=files)
+    assert [c for c, _ in _errors(path)] == ["QHDL-E014"]
+    with pytest.raises(QHDLValidationError, match="chip_B"):
+        load_device(path, now=NOW).realize(0)
+
+
+def test_r2_a_03_calibrations_of_several_listed_chips_still_filter(doc: Doc, write_device: Write) -> None:
+    """A-03：列出多個晶片時，各自的校正只套用到自己的晶片，不是錯誤；抽樣實體的校正也不是。
+    A-03: with several listed chips each calibration applies to its own chip, without an error; neither is
+    a calibration of a sampled instance one."""
+    d, files = _overlays(doc, chips=["chip_A", "chip_B"], cal_for=["chip_A", "chip_B", "sampled-seed7"])
+    path = write_device(d, files=files)
+    assert _errors(path) == []
+    dev = load_device(path, now=NOW)
+    a, b = (dev.realize(0, instance=o) for o in dev.instance_overlays)
+    assert a.resolve("det_r0.system_efficiency").value_si == pytest.approx(0.1)
+    assert b.resolve("det_r0.system_efficiency").value_si == pytest.approx(0.2)
+
+
+# ----------------------------------------------------------------------------------------- A-07
+def test_r2_a_07_the_last_override_wins(doc: Doc, write_device: Write) -> None:
+    """A-07：再次覆寫同一路徑時，最後一次呼叫生效，即使中間有萬用字元覆寫。
+    A-07: when a path is overridden again the last call wins, even over a glob given in between."""
+    dev = load_device(write_device(doc))
+    for path, value in (
+        ("det_r0.system_efficiency", 0.1),
+        ("det_*.system_efficiency", 0.2),
+        ("det_r0.system_efficiency", 0.3),
+    ):
+        dev = dev.with_overrides({path: value})
+    rd = dev.realize(0)
+    assert rd.resolve("det_r0.system_efficiency").value_si == 0.3
+    assert rd.resolve("det_r1.system_efficiency").value_si == 0.2
+
+
+# ----------------------------------------------------------------------------------- A-08, A-09
+def _calibrated(doc: Doc, write_device: Write, entries: Doc) -> Path:
+    doc["overlays"] = {"calibration": ["c.cal.yaml"]}
+    return write_device(doc, files={"c.cal.yaml": {"layer": "calibration", "entries": entries}})
+
+
+def _offset(**extra: Any) -> Doc:
+    offset = {"value": 0.1, "unit": "rad", "uncertainty": 0.01}
+    return {"mzi_q0.internal_phase": {"offset": offset, "calibrated_at": CAL_AT, "routine": "fringe"} | extra}
+
+
+def test_r2_a_08_calibration_of_an_unknown_field_is_e012(doc: Doc, write_device: Write) -> None:
+    """A-08：校正未知欄位是 E012（spec §6.6）；欄位屬於其他層仍是 E013。
+    A-08: calibrating an unknown field is E012 (spec §6.6); a field of another layer stays E013."""
+    value = {"value": 0.5, "unit": "dB/cm", "uncertainty": 0.1, "calibrated_at": CAL_AT, "routine": "r"}
+    assert [c for c, _ in _errors(_calibrated(doc, write_device, {"rail0.lss": value}))] == ["QHDL-E012"]
+    length = {**value, "unit": "mm"}
+    assert [c for c, _ in _errors(_calibrated(doc, write_device, {"rail0.length": length}))] == ["QHDL-E013"]
+
+
+def test_r2_a_09_calibration_conditions_are_kept(doc: Doc, write_device: Write) -> None:
+    """A-09：校正時的 runtime 條件隨值保留，寫入 ``realized_device.json``。
+    A-09: the runtime conditions of a calibration stay with the value and reach ``realized_device.json``."""
+    laser = {"value": 3, "unit": "mW"}
+    chip = {"value": 298.15, "unit": "K"}
+    entries = _offset(chip_temperature=chip, conditions={"laser": laser, "stage": "in"})
+    path = _calibrated(doc, write_device, entries)
+    assert _errors(path) == []
+    rd = load_device(path, now=NOW).realize(0)
+    got = rd.to_json()["components"]["mzi_q0"]["internal_phase.offset"]["calibration"]
+    assert got == {
+        "calibrated_at": CAL_AT,
+        "routine": "fringe",
+        "chip_temperature": "298.15 K",
+        "conditions": '{"laser": {"unit": "mW", "value": 3}, "stage": "in"}',
+    }
+    assert "calibration" not in rd.to_json()["components"]["det_r0"]["system_efficiency"]
+    # 寫在值上而不是群組上也可以 / they may also sit on the value instead of the group
+    leaf = _offset()
+    leaf["mzi_q0.internal_phase"]["offset"]["chip_temperature"] = {"value": 298.15, "unit": "K"}
+    rd = load_device(_calibrated(doc, write_device, leaf), now=NOW).realize(0)
+    assert rd.resolve("mzi_q0.internal_phase.offset").calibration["chip_temperature"] == "298.15 K"
+
+
+@pytest.mark.parametrize(
+    ("extra", "code"),
+    [
+        ({"chip_temperature": {"value": 3, "unit": "mm"}}, "QHDL-E010"),
+        ({"chip_temperature": {"value": -3, "unit": "K"}}, "QHDL-E006"),
+        ({"conditions": [1, 2]}, "QHDL-E011"),
+        ({"conditions": {"laser": [1]}}, "QHDL-E011"),
+        ({"conditions": {"laser": {"value": 1, "unit": "furlong"}}}, "QHDL-E010"),
+    ],
+)
+def test_r2_a_09_bad_calibration_conditions(doc: Doc, write_device: Write, extra: Doc, code: str) -> None:
+    """A-09：不合法的條件要報錯 / malformed conditions are reported."""
+    assert [c for c, _ in _errors(_calibrated(doc, write_device, _offset(**extra)))] == [code]
