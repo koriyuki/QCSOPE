@@ -22,6 +22,7 @@ __all__ = [
     "ArchitectureChoice",
     "CandidatePath",
     "CostVector",
+    "OpPath",
     "PathGenerator",
     "combine_costs",
     "constraint_violations",
@@ -175,6 +176,20 @@ class CandidatePath:
     feedforward: tuple[str, ...]
     cost: CostVector
     choice: ArchitectureChoice | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class OpPath:
+    """實作一個邏輯操作的已選路徑（§9.5 的元件歸屬）/ the chosen path that implements one logical op (the
+    component attribution of §9.5).
+
+    Attributes:
+        path_id: 選中的候選路徑（以 ``+`` 相連）/ the chosen candidate paths, joined by ``+``.
+        components: 這些路徑動用的裝置元件 / the device components those paths use.
+    """
+
+    path_id: str
+    components: tuple[str, ...]
 
 
 class PathGenerator(ABC):

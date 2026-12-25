@@ -12,7 +12,15 @@ import math
 from qcsope.hardware.registry import ComponentSpec, FieldSpec, PortSpec, ValidityDomain
 from qcsope.hardware.registry.plugins import ComponentPlugin
 
-__all__ = ["EFFECTS", "NAMESPACE", "REFERENCES", "SPECS", "component_plugin"]
+__all__ = [
+    "EFFECTS",
+    "NAMESPACE",
+    "NOISE_EXCLUSIONS",
+    "NOISE_GROUPS",
+    "REFERENCES",
+    "SPECS",
+    "component_plugin",
+]
 
 INF = math.inf
 
@@ -131,6 +139,7 @@ SPECS: tuple[ComponentSpec, ...] = (
         ("Only the axial centre-of-mass mode is kept.",),
         "qcsope_trapped_ion.models:IonTrap",
         fabrication={"axial_frequency": _dev("frequency", "axial_frequency")},
+        calibration={"axial_frequency": _q("frequency", phys=_POS)},
         levels=("L0", "L1", "L2"),
         validity=ValidityDomain(
             assumptions_zh=("只保留質心模", "解析邊帶（旋轉波近似）"),
@@ -191,16 +200,31 @@ REFERENCES: dict[str, str] = {
 }
 
 
-#: noise budget 誤差群組（spec §5.5、§17）：群組 → (元件型別, 參數, 理想值) / noise-budget error groups
-#: 光移（編譯器以已知模型補償）沒有可單獨理想化的參數，不列群組 / the light shift is compensated by
-#: the compiler's known model, so idealizing it alone would mis-compensate; no group
-NOISE_GROUPS: dict[str, tuple[tuple[str, str, float], ...]] = {
+#: noise budget 誤差群組（spec §5.5、§17）：群組 → (元件型別, 參數, 理想值)；None = 控制系統所知的值 /
+#: noise-budget error groups; None is the value the control system knows
+#:
+#: * ``motional_heating`` 含冷卻後的熱運動 / includes the thermal motion left after cooling
+#: * ``photon_collection``：收集所有螢光光子 / every fluorescence photon is collected
+#: * ``uncalibrated_mode_frequency``：抽樣的模頻率偏差 / the sampled offset of the mode frequency
+NOISE_GROUPS: dict[str, tuple[tuple[str, str, float | None], ...]] = {
     "trapped_ion:dephasing": (("trapped_ion", "t2", INF),),
     "trapped_ion:raman_scattering": (("raman_laser", "scattering_per_rabi_cycle", 0.0),),
     "trapped_ion:motional_heating": (("ion_trap", "heating_rate", 0.0), ("ion_trap", "mean_phonons", 0.0)),
     "trapped_ion:detection_background": (
         ("fluorescence_detector", "dark_count_rate", 0.0),
         ("fluorescence_detector", "depumping_rate", 0.0),
+    ),
+    "trapped_ion:photon_collection": (("fluorescence_detector", "collection_efficiency", 1.0),),
+    "trapped_ion:uncalibrated_mode_frequency": (("ion_trap", "axial_frequency", None),),
+}
+
+#: 無法單獨理想化的誤差來源（列在 ``excluded``）/ error sources that cannot be idealized alone
+NOISE_EXCLUSIONS: dict[str, tuple[str, str, str]] = {
+    "trapped_ion:light_shift": (
+        "raman_laser",
+        "light_shift_per_rabi",
+        "脈衝已抵銷已知的光頻移，只在模擬中關掉它會補償錯誤 / the pulses cancel the known light shift, so turning "
+        "it off in the simulation only would mis-compensate it",
     ),
 }
 
@@ -209,4 +233,4 @@ def component_plugin() -> ComponentPlugin:
     """``qcsope.components`` entry point."""
     from qcsope_trapped_ion.models import MODELS
 
-    return ComponentPlugin(SPECS, MODELS, EFFECTS, NAMESPACE, NOISE_GROUPS)
+    return ComponentPlugin(SPECS, MODELS, EFFECTS, NAMESPACE, NOISE_GROUPS, NOISE_EXCLUSIONS)

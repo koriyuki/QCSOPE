@@ -247,7 +247,9 @@ def _report(preset: str, variant: str, shots: int, budget_shots: int | None) -> 
     nb = fbqc_noise_budget(
         vb, prog.logical_ir, budget_shots, success_keys=keys, options=OPTS, seed=9, program=prog
     )
-    assert nb.ideal.value == pytest.approx(0.5, abs=0.3)  # 理想值 0.5 / ideal value 0.5
+    # 全部群組理想時回到理想分布的值（5σ）/ with every group ideal the metric is that of the ideal distribution (5σ)
+    exact = sum(p for k, p in ideal_distribution(prog.logical_ir).items() if k in keys)
+    assert abs(nb.ideal.value - exact) <= 5 * math.sqrt(exact * (1 - exact) / nb.ideal.n)
     doc = nb.to_json()
     assert doc["contributions"]
 

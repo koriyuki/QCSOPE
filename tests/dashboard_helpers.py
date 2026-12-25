@@ -2,13 +2,14 @@
 
 from __future__ import annotations
 
+import os
 import socket
 import threading
 import time
 from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
-from typing import Any
+from typing import Any, NoReturn
 
 import pytest
 
@@ -41,17 +42,28 @@ def serving(runs: Path, devices: Path | None = None) -> Iterator[str]:
         th.join(timeout=10)
 
 
+def unavailable(reason: str) -> NoReturn:
+    """略過瀏覽器測試；``QCSOPE_REQUIRE_CHROMIUM=1`` 時改為失敗，CI 才不會在沒有瀏覽器時仍然通過。
+
+    Skip a browser test; with ``QCSOPE_REQUIRE_CHROMIUM=1`` it fails, so that a CI job without a browser is
+    not green."""
+    if os.environ.get("QCSOPE_REQUIRE_CHROMIUM") == "1":
+        pytest.fail(f"QCSOPE_REQUIRE_CHROMIUM=1：{reason}", pytrace=False)
+    pytest.skip(reason)
+
+
 @contextmanager
 def chromium() -> Iterator[Any]:
-    """headless Chromium；無法啟動時略過測試 / headless Chromium; the test is skipped when it cannot start."""
-    sync_api = pytest.importorskip("playwright.sync_api")
+    """headless Chromium；無法啟動時見 `unavailable` / headless Chromium; see `unavailable` when it cannot start."""
+    from playwright import sync_api
+
     with sync_api.sync_playwright() as p:
         try:
             b = p.chromium.launch(
                 args=["--use-gl=angle", "--use-angle=swiftshader", "--enable-unsafe-swiftshader"]
             )
         except Exception as e:  # pragma: no cover - 依環境而定 / environment dependent
-            pytest.skip(f"chromium 無法啟動 / cannot launch chromium: {e}")
+            unavailable(f"chromium 無法啟動 / cannot launch chromium: {e}")
         yield b
         b.close()
 

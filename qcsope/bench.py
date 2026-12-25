@@ -17,7 +17,6 @@ extrapolates linearly; the extrapolation is an estimate only and its ``within_bu
 from __future__ import annotations
 
 import json
-import math
 import os
 import platform
 import time
@@ -26,11 +25,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Literal
 
-import numpy as np
-
 from qcsope.jsontypes import as_list, as_str
 from qcsope.resources import data_dir
-from qcsope.rng import make_generator
 
 __all__ = ["WORKLOADS", "BenchResult", "Workload", "run_bench", "write_report"]
 
@@ -146,25 +142,24 @@ def _h_mvp(units: int) -> tuple[float, float, str]:
 
 
 def _hom_scan(units: int) -> tuple[float, float, str]:
-    from qcsope.engines.t0.fock import FockEngine, LinearOpticalNetwork
-    from qcsope.engines.t0.wavepacket import ExponentialWavepacket, gram_matrix
+    """校正台上的 HOM 延遲掃描（每點 10⁴ shots）：光源、光路損耗、探測器與擬合都在內 / the HOM delay scan on the
+    calibration bench (10⁴ shots per point): sources, optical loss, detectors and the fit included."""
+    from qcsope.backends.lab import SimulatedLab
+    from qcsope.calibration.routines import hom_dip
+    from qcsope.calibration.session import LabSession
+    from qcsope.hardware import load_device
 
-    s2 = 1 / math.sqrt(2)
-    bs = np.array([[s2, 1j * s2], [1j * s2, s2]], dtype=np.complex128)
-    net = LinearOpticalNetwork(bs, ("i0", "i1"), ("o0", "o1"))
-    ports = [np.eye(2, dtype=np.complex128)[k] for k in range(2)]
-    rng = make_generator(0)
     t0 = time.perf_counter()
-    eng = FockEngine()
+    rd = load_device(DEVICES / "p1_calibration_bench.qhdl.yaml", preset=PRESET).realize(0)
+    session = LabSession(SimulatedLab(rd, seed=0).drivers, rd, 4e-9)
     t1 = time.perf_counter()
-    gamma = 1 / 150e-12
-    for delay in np.linspace(-1e-9, 1e-9, units):
-        g = gram_matrix([ExponentialWavepacket(gamma, 0.0), ExponentialWavepacket(gamma, float(delay))])
-        dist = eng.output_distribution(net, ports, g)
-        keys = list(dist)
-        p = np.array([dist[k] for k in keys])
-        rng.multinomial(10_000, p / p.sum())
-    return t1 - t0, time.perf_counter() - t1, "FockEngine, Lorentzian photons"
+    (fit,) = hom_dip(session, points=units, shots=10_000)
+    v = fit.params["visibility"]
+    return (
+        t1 - t0,
+        time.perf_counter() - t1,
+        f"p1_calibration_bench {PRESET}, SimulatedLab, V = {v.value:.3f} ± {v.sigma:.3f}",
+    )
 
 
 def _ghz3(units: int) -> tuple[float, float, str]:

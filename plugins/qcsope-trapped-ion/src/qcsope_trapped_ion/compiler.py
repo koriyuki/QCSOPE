@@ -30,7 +30,7 @@ from scipy.optimize import least_squares
 from qcsope.compiler.angles import Rotation
 from qcsope.compiler.dialects import ArchitecturePathGenerator, ArchitectureProgram, DialectPIR
 from qcsope.compiler.gate_model import lower_rotation_cz
-from qcsope.compiler.paths import ArchitectureChoice, CandidatePath, CostVector, select_path
+from qcsope.compiler.paths import ArchitectureChoice, CandidatePath, CostVector, OpPath, select_path
 from qcsope.errors import CompileError
 from qcsope.frontend import LogicalIR
 from qcsope.hardware import RealizedDevice
@@ -284,7 +284,13 @@ class TrappedIonPathGenerator(ArchitecturePathGenerator):
             cost = CostVector.of(infidelity, 0.0, 0.0, 0.0, cal.duration_s, {"ms_gates": 1}, False)
             side = "blue" if sign > 0 else "red"
             yield CandidatePath(
-                f"ms_{side}:{pair[0]}-{pair[1]}", op.index, ("ms_gate",), (*pair, system.laser), (), cost, cal
+                f"ms_{side}:{pair[0]}-{pair[1]}",
+                op.index,
+                ("ms_gate",),
+                (*pair, system.laser, system.trap),
+                (),
+                cost,
+                cal,
             )
 
     def compile(self, ir: LogicalIR, known: RealizedDevice, options: Any = None) -> ArchitectureProgram:
@@ -323,12 +329,16 @@ def _compile(
         )
         return chosen
 
+    chosen_1q: dict[tuple[int, int], CandidatePath] = {}
+    chosen_cz: dict[int, CandidatePath] = {}
     cals: list[MSCalibration] = []
     for s, (i, j) in enumerate(czs):
-        ms = choose(NativeOp(s, "cz", (i, j))).choice
+        chosen_cz[s] = choose(NativeOp(s, "cz", (i, j)))
+        ms = chosen_cz[s].choice
         assert isinstance(ms, MSCalibration)
         cals.append(ms)
-    # 把 MS 前後的基底變換併入旋轉段 / fold the basis changes into the rotation segments
+    # 把 MS 前後的基底變換併入旋轉段（op_paths 只把它們記在旋轉的路徑上；元件相同）/ fold the basis changes
+    # into the rotation segments (op_paths names them with the rotations only; the components are the same)
     segs = [list(seg) for seg in g.segments]
     for s, ((i, j), cal) in enumerate(zip(czs, cals, strict=True)):
         (pre_i, pre_j), (post_i, post_j) = cz_basis_change(cal.sign)
@@ -342,11 +352,11 @@ def _compile(
     t = 0.0
     instr: list[dict[str, Any]] = []
 
-    def emit_segment(seg: list[Rotation]) -> None:
+    def emit_segment(s: int, seg: list[Rotation]) -> None:
         nonlocal t, n_op
         longest = 0.0
         for k, w in enumerate(seg):
-            path = choose(NativeOp(n_op, "rotation", (k,), w))
+            path = chosen_1q[s, k] = choose(NativeOp(n_op, "rotation", (k,), w))
             n_op += 1
             al, _be, ga = w.normalized().euler_zyz()
             if path.primitives == ("virtual_z",):
@@ -372,7 +382,7 @@ def _compile(
 
     worst = 0.0
     for s, seg in enumerate(segs):
-        emit_segment(seg)
+        emit_segment(s, seg)
         if s < len(czs):
             i, j = czs[s]
             cal = cals[s]
@@ -435,6 +445,10 @@ def _compile(
             "known_model_worst_ms_infidelity": worst,
         },
     }
+
+    def readout_path(qk: int) -> OpPath:
+        return OpPath(f"detect:{qids[qk]}", (qids[qk], str(system.detectors[system.index(qids[qk])])))
+
     return ArchitectureProgram(
         "trapped_ion",
         lir,
@@ -442,4 +456,5 @@ def _compile(
         tuple(diags),
         {"n_ms": len(czs), "frames": ",".join(f"{f:.6f}" for f in frames)},
         {"paths": paths},
+        g.op_paths(chosen_1q, chosen_cz, readout_path),
     )

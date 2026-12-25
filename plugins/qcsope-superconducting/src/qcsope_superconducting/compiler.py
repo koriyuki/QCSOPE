@@ -11,13 +11,18 @@ Superconducting path generator (spec §5.5 ``qcsope.path_generators``, §10.6).
   phases go into the frames.
 * 校正（脈衝振幅、DRAG 係數、失諧、磁通偏移、耦合器振幅）只用控制系統的已知模型（封閉系統）。
   Calibration uses the control system's known model only (closed system).
+* 殘餘耦合：控制線取綴飾頻率、CZ 在綴飾基底校正，所以已知的殘餘耦合在 CZ 內已補償；閘外的 ZZ 相位與對鄰居的
+  非共振驅動沒有補償，含在 ``known_model_circuit_infidelity`` 與 COMP-W070 中。
+  Residual coupling: the control lines use the dressed frequencies and the CZ is calibrated in the dressed
+  basis, so a known residual coupling is compensated inside the CZ. The ZZ phase outside it and the
+  off-resonant drive of the neighbour are not; ``known_model_circuit_infidelity`` and COMP-W070 include them.
 """
 
 from __future__ import annotations
 
 import math
-from collections.abc import Iterator
-from dataclasses import dataclass
+from collections.abc import Iterable, Iterator, Mapping
+from dataclasses import dataclass, field
 from typing import Any
 
 import numpy as np
@@ -27,14 +32,21 @@ from scipy.optimize import least_squares
 from qcsope.compiler.angles import Rotation
 from qcsope.compiler.dialects import ArchitecturePathGenerator, ArchitectureProgram, DialectPIR
 from qcsope.compiler.gate_model import lower_rotation_cz
-from qcsope.compiler.paths import ZERO_COST, ArchitectureChoice, CandidatePath, CostVector, select_path
+from qcsope.compiler.paths import (
+    ZERO_COST,
+    ArchitectureChoice,
+    CandidatePath,
+    CostVector,
+    OpPath,
+    select_path,
+)
 from qcsope.errors import CompileError
 from qcsope.frontend import LogicalIR
 from qcsope.hardware import RealizedDevice
 from qcsope.jsontypes import JSONValue
 from qcsope.physics.env_model import EnvironmentModel
 from qcsope.physics.models import physics_model
-from qcsope_superconducting.physics import Pulse, TransmonSystem, gaussian, propagator
+from qcsope_superconducting.physics import Pulse, TransmonSystem, _ports_to, gaussian, propagator
 
 __all__ = [
     "CZCalibration",
@@ -110,15 +122,43 @@ def _subsystem(system: TransmonSystem, qids: tuple[str, ...]) -> TransmonSystem:
         for c in system.couplers
         if system.qubits[c[1]].id in idx and system.qubits[c[2]].id in idx
     )
-    return TransmonSystem(qs, couplers)
+    sub = TransmonSystem(qs, couplers)
+    # 控制線以 qubit 的（綴飾）頻率為參考 / the control lines run at the (dressed) qubit frequencies
+    return sub.in_frames({q.id: f for q, f in zip(qs, sub.qubit_hz, strict=True)})
 
 
-def _rx_target(theta: float) -> ComplexArray:
-    """R_x(θ) = exp(−iθX/2)，以四元數寫成矩陣（只用於校正比較）/ from the quaternion (calibration only)."""
-    r = Rotation.axis_angle(1.0, 0.0, 0.0, theta)
+def _in_qubit_basis(system: TransmonSystem, u: ComplexArray, t: float) -> ComplexArray:
+    """[0, t] 的傳播子在 qubit 態（殘餘耦合下的綴飾態）上的矩陣元素 / the propagator over [0, t] in the qubit
+    states (dressed by the residual coupling)."""
+    b0, b1 = system.qubit_basis(0.0), system.qubit_basis(t)
+    return u if b0 is None or b1 is None else np.asarray(b1.conj().T @ u @ b0, dtype=np.complex128)
+
+
+def _su2(r: Rotation) -> ComplexArray:
+    """旋轉的 SU(2) 矩陣，由四元數寫出（只用於校正與殘餘誤差的比較目標）/ the SU(2) matrix of a rotation, from
+    the quaternion (a comparison target for calibration and residual errors only)."""
     return np.array(
         [[r.w - 1j * r.z, -r.y - 1j * r.x], [r.y - 1j * r.x, r.w + 1j * r.z]], dtype=np.complex128
     )
+
+
+def _on_all(ops: Iterable[ComplexArray]) -> ComplexArray:
+    out: ComplexArray = np.ones((1, 1), dtype=np.complex128)
+    for op in ops:
+        out = np.asarray(np.kron(out, op), dtype=np.complex128)
+    return out
+
+
+def _circuit_infidelity(system: TransmonSystem, pulses: list[Pulse], target: ComplexArray) -> float:
+    """已知模型（封閉系統，含殘餘耦合與閒置時間）跑完整個脈衝序列後，與 ``target``（計算子空間）的平均閘不保真度
+    / average gate infidelity between the whole pulse sequence in the closed known model (residual coupling
+    and idle times included) and ``target`` on the computational subspace."""
+    end = max((p.end for p in pulses), default=0.0)
+    comp = system.computational_indices()
+    m = _in_qubit_basis(system, propagator(system, pulses, 0.0, end), end)[np.ix_(comp, comp)]
+    d = len(comp)
+    overlap = abs(np.trace(target.conj().T @ m)) ** 2 + float(np.trace(m.conj().T @ m).real)
+    return max(1.0 - float(overlap) / (d * (d + 1)), 0.0)
 
 
 def calibrate_pulse(
@@ -130,7 +170,7 @@ def calibrate_pulse(
     dur = settings.drag_sigmas * sigma
     area = sum(gaussian((k + 0.5) * dur / 2000, dur, sigma)[0] for k in range(2000)) * dur / 2000
     amp0 = theta / (TWO_PI * area)
-    target = _rx_target(theta)
+    target = _su2(Rotation.axis_angle(1.0, 0.0, 0.0, theta))
 
     def unitary(x: NDArray[np.float64]) -> ComplexArray:
         op = {
@@ -238,7 +278,7 @@ def calibrate_cz(
             Pulse(0.0, cdur + 2 * rise, {"op": "flux_pulse", "target": tun, "flux": fx, "rise_s": rise}),
             Pulse(rise, cdur, {"op": "coupler_pulse", "target": cid, "amplitude": amp, "sigma_s": sigma}),
         ]
-        u = propagator(sub, pulses, 0.0, cdur + 2 * rise)
+        u = _in_qubit_basis(sub, propagator(sub, pulses, 0.0, cdur + 2 * rise), cdur + 2 * rise)
         return u[np.ix_(comp, comp)], u
 
     def corrected(blk: ComplexArray) -> tuple[ComplexArray, float, float]:
@@ -311,6 +351,8 @@ class SCCompileContext:
     qids: tuple[str, ...]
     settings: CompileSettings
     device_hash: str
+    #: 可調耦合器 → 它的磁通線 / tunable coupler → its flux line
+    coupler_lines: Mapping[str, tuple[str, ...]] = field(default_factory=dict)
 
 
 class SuperconductingPathGenerator(ArchitecturePathGenerator):
@@ -342,6 +384,7 @@ class SuperconductingPathGenerator(ArchitecturePathGenerator):
                 ("1q", h, qid, round(be, 12)), lambda: calibrate_pulse(system, qid, be, ctx.settings)
             )
             q = system.qubits[k]
+            used = (qid, q.control_line) if q.control_line else (qid,)
             if cal.amplitude_hz > q.max_rabi_hz + 1e-6:
                 raise CompileError(
                     "COMP-E020",
@@ -349,7 +392,7 @@ class SuperconductingPathGenerator(ArchitecturePathGenerator):
                     f"{q.id} needs a {cal.amplitude_hz:.4g} Hz Rabi frequency, above the control-line limit",
                 )
             cost = CostVector.of(cal.infidelity, 0.0, 0.0, 0.0, cal.duration_s, {"drag_pulses": 1}, False)
-            yield CandidatePath(f"drag:{qid}", op.index, ("drag_pulse",), (qid,), (), cost, cal)
+            yield CandidatePath(f"drag:{qid}", op.index, ("drag_pulse",), used, (), cost, cal)
             return
         i, j = op.qubits
         pair = (ctx.qids[i], ctx.qids[j])
@@ -368,11 +411,13 @@ class SuperconductingPathGenerator(ArchitecturePathGenerator):
                     continue
                 found = True
                 cost = CostVector.of(cz.infidelity, 0.0, 0.0, 0.0, cz.duration_s, {"cz_gates": 1}, False)
+                line = system.qubits[system.index(tun)].flux_line
+                assert line is not None
                 yield CandidatePath(
                     f"cz_{res}:{tun}",
                     op.index,
                     ("flux_pulse", "coupler_pulse"),
-                    (tun, cz.coupler),
+                    (*pair, line, cz.coupler, *ctx.coupler_lines.get(cz.coupler, ())),
                     (),
                     cost,
                     cz,
@@ -399,6 +444,7 @@ def _compile(
     settings = CompileSettings()
     env = EnvironmentModel.from_device(known).nominal()
     system = physics_model("superconducting")(known, env)
+    system = system.in_frames({q.id: f for q, f in zip(system.qubits, system.qubit_hz, strict=True)})
     nq = len(system.qubits)
     if ir.n_qubits > nq:
         raise CompileError(
@@ -409,7 +455,10 @@ def _compile(
     g = lower_rotation_cz(ir, route="superconducting gate-model")
     lir, segments, czs, measured = g.ir, g.segments, g.czs, g.measured
     qids = tuple(system.qubits[k].id for k in range(ir.n_qubits))
-    ctx = SCCompileContext(system, qids, settings, known.simulation_hash())
+    lines = {cid: tuple(_ports_to(known, f"{cid}.flux")) for cid, *_ in system.couplers}
+    ctx = SCCompileContext(system, qids, settings, known.simulation_hash(), lines)
+    chosen_1q: dict[tuple[int, int], CandidatePath] = {}
+    chosen_cz: dict[int, CandidatePath] = {}
     frames = [0.0] * ir.n_qubits
     t = 0.0
     instr: list[dict[str, Any]] = []
@@ -417,6 +466,10 @@ def _compile(
     paths: list[dict[str, Any]] = []
     worst_1q, worst_cz = 0.0, 0.0
     n_rot = 0
+    # 理想目標，用來計算整個電路的殘餘誤差 / the target the whole circuit is compared with
+    n_all = len(system.qubits)
+    spare = [np.eye(2, dtype=np.complex128)] * (n_all - ir.n_qubits)
+    target = np.eye(2**n_all, dtype=np.complex128)
 
     def choose(op: NativeOp) -> CandidatePath:
         chosen, rejected = select_path(list(gen.candidates(op, ctx)), options)
@@ -425,11 +478,11 @@ def _compile(
         )
         return chosen
 
-    def emit_segment(seg: tuple[Rotation, ...]) -> None:
+    def emit_segment(s: int, seg: tuple[Rotation, ...]) -> None:
         nonlocal t, worst_1q, n_rot
         longest = 0.0
         for k, w in enumerate(seg):
-            path = choose(NativeOp(n_rot, "rotation", (k,), w))
+            path = chosen_1q[s, k] = choose(NativeOp(n_rot, "rotation", (k,), w))
             n_rot += 1
             al, _, ga = w.normalized().euler_zyz()
             if path.choice is None:
@@ -458,10 +511,14 @@ def _compile(
             t += longest + settings.gap_s
 
     for s, seg in enumerate(segments):
-        emit_segment(seg)
+        emit_segment(s, seg)
+        target = _on_all([*(_su2(w.normalized()) for w in seg), *spare]) @ target
         if s < len(czs):
             i, j = czs[s]
-            cal_cz = choose(NativeOp(s, "cz", (i, j))).choice
+            both = np.array([(b >> (n_all - 1 - i)) & (b >> (n_all - 1 - j)) & 1 for b in range(2**n_all)])
+            target = (1.0 - 2.0 * both)[:, None] * target
+            chosen_cz[s] = choose(NativeOp(s, "cz", (i, j)))
+            cal_cz = chosen_cz[s].choice
             assert isinstance(cal_cz, CZCalibration)
             cal = cal_cz
             ti, tj = (i, j) if cal.tunable == qids[i] else (j, i)
@@ -505,15 +562,20 @@ def _compile(
             }
         )
         readout.append({"clbit": int(cb), "qubit": q.id})
-    if worst_cz > 1e-4:
+    # 物理態 = Rz(−F) · 理想態 / physical state = Rz(−F) · ideal state
+    undo = _on_all([*(_su2(Rotation.axis_angle(0.0, 0.0, 1.0, -f)) for f in frames), *spare])
+    pulses = [Pulse(float(i["t_s"]), float(i["duration_s"]), i) for i in instr if i["op"] != "measure"]
+    whole = _circuit_infidelity(system, pulses, undo @ target)
+    if max(worst_cz, whole) > 1e-4:
         diags.append(
-            f"COMP-W070: 已知模型的 CZ 殘餘不保真度 {worst_cz:.2e} / known-model CZ residual infidelity {worst_cz:.2e}"
+            f"COMP-W070: 已知模型的殘餘不保真度：整個電路 {whole:.2e}，最差的 CZ {worst_cz:.2e} / known-model "
+            f"residual infidelity: whole circuit {whole:.2e}, worst CZ {worst_cz:.2e}"
         )
     doc: dict[str, JSONValue] = {
         "schema": "qcsope.pir.superconducting/0.2",
         "dialect": "superconducting",
         "device_hash": known.device.hash(),
-        "frame_frequencies_hz": {q.id: q.idle_hz for q in system.qubits},
+        "frame_frequencies_hz": {q.id: system.frame_hz(k) for k, q in enumerate(system.qubits)},
         "instructions": instr,
         "readout": readout,
         "metadata": {
@@ -522,8 +584,14 @@ def _compile(
             "duration_s": t + (settings.measure_s if readout else 0.0),
             "known_model_worst_1q_infidelity": worst_1q,
             "known_model_worst_cz_infidelity": worst_cz,
+            "known_model_circuit_infidelity": whole,
         },
     }
+
+    def readout_path(qk: int) -> OpPath:
+        q = system.qubits[qk]
+        return OpPath(f"measure:{q.id}", (q.id, str(q.resonator)))
+
     return ArchitectureProgram(
         "superconducting",
         lir,
@@ -531,4 +599,5 @@ def _compile(
         tuple(diags),
         {"n_cz": len(czs), "frames": ",".join(f"{f:.6f}" for f in frames)},
         {"paths": paths},
+        g.op_paths(chosen_1q, chosen_cz, readout_path),
     )

@@ -28,7 +28,7 @@ from qcsope.engines.t0.detection import click_pattern_distribution, detector_occ
 from qcsope.engines.t0.fock import FockEngine, MixedInput
 from qcsope.engines.t0.network import NetworkBuilder, PortMode
 from qcsope.hardware import RealizedDevice, load_device
-from qcsope.physics.base import DetectorPOVM
+from qcsope.physics.base import DetectorPOVM, SourceEmission
 from qcsope.physics.environment import EnvironmentSample
 from qcsope.provenance.vocabulary import DISCARDED_INFORMATION, PHYSICAL_EFFECTS
 from qcsope.validation.ideal import (
@@ -195,9 +195,57 @@ def test_ac_06_5_cp_tni_tp_and_born_probabilities_match_t0() -> None:
         for m in fus.outcomes:
             assert _p(fus, m, rho) == pytest.approx(direct.get(m, 0.0), abs=1e-9), (na, nb_, m)
         assert sum(direct.values()) == pytest.approx(1.0, abs=1e-12)
-    for name in ("cz_postselected",):
+    for name in ("cz_postselected", "fusion_II_boosted"):
         _check_cp_tni_tp(extract_instrument(rd, name))
     _check_cp_tni_tp(extract_instrument(_rd("ideal"), "fusion_II_boosted"))
+
+
+def _direct_herald_probability(rd: RealizedDevice, generator: str) -> float:
+    """以 FockEngine 直接計算預告機率：每個光子不存在、在光源波包中，或可區分，列舉全部組合；每對探測器恰好一個光子
+    即為預告。/ the herald probability computed directly with the FockEngine: every photon is missing, in the
+    source's wavepacket or distinguishable (all combinations); one photon in each detector pair heralds."""
+    prim = P1_PRIMITIVES[generator]
+    nb = NetworkBuilder(rd)
+    net = nb.network([PortMode(p) for p in prim.ancillas], [(d, "") for d in prim.detectors])
+    source = nb.action(prim.source or "")
+    assert isinstance(source, SourceEmission)
+    n = len(prim.ancillas)
+    lit, pure = 1.0 - source.distribution.get((0,), 0.0), source.lone_photon_purity()
+    weights = (1.0 - lit, lit * pure, lit * (1.0 - pure))
+    modes = np.eye(n, dtype=np.complex128)
+    inputs = []
+    for kinds in itertools.product(range(3), repeat=n):
+        on = [i for i, k in enumerate(kinds) if k]
+        same = [[float(i == j or kinds[i] == kinds[j] == 1) for j in on] for i in on]
+        gram = np.array(same, dtype=np.complex128).reshape(len(on), len(on))
+        if (w := math.prod(weights[k] for k in kinds)) > 0:
+            inputs.append(MixedInput(w, tuple(modes[i] for i in on), gram))
+    occ = detector_occupations(net, inputs, FockEngine(n, w_min=0.0), prim.detectors)
+    responses = [nb.action(d) for d in occ.detectors]
+    povm = {d: r.pnr_povm(n, 1e-9) for d, r in zip(occ.detectors, responses, strict=True) if r.pnr}  # type: ignore[union-attr]
+    assert len(povm) == len(prim.detectors)
+    at = {d: k for k, d in enumerate(occ.detectors)}
+    total = 0.0
+    for row, p in zip(occ.occupations, occ.probabilities, strict=True):
+        for a, b in zip(prim.detectors[::2], prim.detectors[1::2], strict=True):
+            na, nb_ = row[at[a]], row[at[b]]
+            p *= povm[a][1, na] * povm[b][0, nb_] + povm[a][0, na] * povm[b][1, nb_]
+        total += float(p)
+    return total
+
+
+@pytest.mark.parametrize("preset", ["ideal", "literature_2026"])
+def test_ac_06_5_herald_probabilities_match_t0(preset: str) -> None:
+    """Bell 與 GHZ 產生器的預告機率與 T0 直接計算一致；被截斷的雜質分支只差到回報的截斷權重。
+    The herald probabilities of the Bell and GHZ generators match T0; the truncated impurity branches differ by
+    no more than the reported truncated weight."""
+    rd = _rd(preset)
+    bell = extract_preparation(rd, "bell_pair_heralded", branch_min_weight=0.0)
+    assert bell.truncated_weight == 0.0
+    assert bell.herald_prob == pytest.approx(_direct_herald_probability(rd, "bell_pair_heralded"), abs=1e-9)
+    ghz = extract_preparation(rd, "ghz3_heralded")
+    missing = _direct_herald_probability(rd, "ghz3_heralded") - ghz.herald_prob
+    assert -1e-9 <= missing <= ghz.truncated_weight + 1e-9
 
 
 def test_ac_06_5_cache_is_bit_identical(tmp_path: Path) -> None:

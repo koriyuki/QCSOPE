@@ -215,3 +215,29 @@ def test_spec_api_016_ghz3_bench_bypasses_disk_cache(monkeypatch: pytest.MonkeyP
     *_t, note = bench._ghz3(2)
     assert calls == [False, False]
     assert "not disk-cached" in note
+
+
+def test_r2_i_09_hom_scan_measures_the_bench_device(monkeypatch: pytest.MonkeyPatch) -> None:
+    """R2-I-09：HOM 掃描走使用者的路線（校正台、literature_2026、模擬實驗室），不是固定的理想 50:50 矩陣。
+    光源與光路的損耗使遠離零延遲的符合率遠低於無損耗的 1/2，dip 也不完美。
+    R2-I-09: the HOM scan takes the user's route (calibration bench, literature_2026, simulated lab), not a
+    fixed ideal 50:50 matrix. Source and optical loss keep the coincidence rate far from zero delay well
+    below the lossless 1/2, and the dip is not perfect."""
+    from qcsope.calibration import routines
+
+    seen: list[routines.RoutineResult] = []
+    real = routines.hom_dip
+
+    def spy(*a: object, **k: object) -> list[routines.RoutineResult]:
+        seen.extend(real(*a, **k))  # type: ignore[arg-type]
+        return seen
+
+    monkeypatch.setattr(routines, "hom_dip", spy)
+    _setup, _run, note = bench._hom_scan(20)
+    (fit,) = seen
+    k, n = fit.data["coincidences"], fit.data["shots"]
+    assert list(n) == [10_000] * 20
+    assert 0.0 < max(k / n) < 0.25
+    assert 0.5 < fit.params["visibility"].value < 1.0
+    assert "literature_2026" in note
+    assert "p1_calibration_bench" in note

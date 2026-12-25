@@ -14,9 +14,17 @@ vb = VirtualBackend("devices/superconducting/sc_minimal.qhdl.yaml", preset="idea
 print(vb.compile(bell).physical_ir.dumps())   # superconducting PIR dialect
 ```
 
-**[中]** 編譯器以控制系統已知的頻率（設計值或校正值）產生脈衝；模擬使用實體的真實頻率。`fabrication="sampled"`（預設）時兩者相差約 20 MHz，未校正的閘會失諧。先量測 `max_frequency` 並寫入 calibration overlay，或以 `fabrication="known"` 執行。
+**[中]** 編譯器以控制系統已知的頻率（設計值或校正值）產生脈衝；L1、L2 的模擬使用實體的真實頻率。`fabrication="sampled"`（預設）時兩者相差約 20 MHz，未校正的閘會失諧，結果的 `manifest["warnings"]` 與一則 RuntimeWarning 會說明。L0 是理想元件，不受製程偏差影響。`calibrate()` 沒有量測 qubit 頻率的流程：把你量到的 `max_frequency` 寫進 calibration overlay（`VirtualBackend(..., calibration=["my.cal.yaml"])`），或以 `fabrication="known"` 執行。
 
-**[EN]** The compiler makes pulses at the frequencies the control system knows (design or calibrated); the simulation uses the instance's true ones. With `fabrication="sampled"` (the default) they differ by about 20 MHz, so uncalibrated gates are off resonance. Put a measured `max_frequency` into a calibration overlay, or run with `fabrication="known"`.
+**[EN]** The compiler makes pulses at the frequencies the control system knows (design or calibrated); at L1 and L2 the simulation uses the instance's true ones. With `fabrication="sampled"` (the default) they differ by about 20 MHz, so uncalibrated gates are off resonance; `manifest["warnings"]` and a RuntimeWarning say so. L0 parts are ideal and have no fabrication deviation. `calibrate()` has no routine that measures a qubit frequency: put the `max_frequency` you measured into a calibration overlay (`VirtualBackend(..., calibration=["my.cal.yaml"])`), or run with `fabrication="known"`.
+
+```yaml
+# my.cal.yaml
+layer: calibration
+applies_to: {design_hash: "sha256:…"}       # vb.device.design_hash()
+entries:
+  q0.max_frequency: {value: 5.5862, unit: GHz, uncertainty: 0.0001, calibrated_at: "2026-12-25T09:00:00Z", routine: ramsey}
+```
 
 ## 效應詞彙 · Effect vocabulary (spec §5.5)
 

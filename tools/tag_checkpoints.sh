@@ -21,3 +21,6 @@ git tag -f cp13 b8442bf99fbaad3f70524e447b219009e63f4188  # PR #15
 git tag -f cp14 d4d11ba2a6f59e8059ec5c798a709ead1c49c1e3  # PR #16
 git tag -f cp15 bcb39c94c01266a92d7fcb27ba1058b0dcf7eb22  # PR #17
 git tag -f cp16 d5ce68b4b46dd561f84bc30f2784bf3c98caa5c8  # PR #18
+git tag -f cp17 ca3e68a10ea00221f4c12a620f778dfeae939c2c  # PR #72（part 2；part 1 是 PR #71 / part 1 is PR #71）
+git tag -f cp18 c27569560d9a3e304beac308fca33f22bcdcff58  # PR #73
+git tag -f cp19 5dc2361ba5af81558592ffd04e00e20914034d55  # PR #74

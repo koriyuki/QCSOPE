@@ -8,6 +8,10 @@
 pip install -e plugins/qcsope-trapped-ion
 ```
 
+**[中]** Mølmer–Sørensen 閘以控制系統已知的模頻率校正。`fabrication="sampled"`（預設）時，L1、L2 的真實頻率與它相差約 2 kHz；差異大到有影響時，`manifest["warnings"]` 與一則 RuntimeWarning 會說明。`calibrate()` 沒有量測它的流程：把量到的 `axial_frequency` 寫進 calibration overlay，或以 `fabrication="known"` 執行。L0 不受製程偏差影響。
+
+**[EN]** The Mølmer–Sørensen gate is calibrated at the mode frequency the control system knows. With `fabrication="sampled"` (the default) the true one differs by about 2 kHz at L1 and L2; when that matters, `manifest["warnings"]` and a RuntimeWarning say so. `calibrate()` has no routine that measures it: put the measured `axial_frequency` into a calibration overlay, or run with `fabrication="known"`. L0 parts have no fabrication deviation.
+
 ## 效應詞彙 · Effect vocabulary (spec §5.5)
 
 | 詞彙 Term | 定義 Definition |
