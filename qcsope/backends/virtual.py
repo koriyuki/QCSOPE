@@ -623,6 +623,9 @@ class VirtualBackend(QuantumBackend):
             "compiled_with_known_answer": bool(
                 prog.logical_ir.metadata.get("compiled_with_known_answer", False)
             ),
+            # 在這裡就寫入，續跑與檢查點的 bundle 也有（SPEC-API-009）/ set here, so that resumed runs and
+            # checkpoint bundles have them too
+            "compile_options": prog.options.to_json() if isinstance(prog.options, CompileOptions) else {},
             "program_cost": prog.plan.program_cost.as_dict(),
             "resources": dict(prog.cost.resources),
             "circuit": prog.logical_ir.name,
