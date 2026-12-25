@@ -119,6 +119,8 @@ class _Port:
     def reset_input_buffer(self) -> None:
         self.out = b""
 
+    clear = reset_input_buffer
+
     def close(self) -> None:
         return None
 
