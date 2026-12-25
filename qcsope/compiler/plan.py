@@ -750,6 +750,9 @@ class PathSelector:
                     "COMP-E060",
                     "共享資源（模組、延遲線）不足以容納所有操作的路徑",
                     "shared resources (modules, delay lines) cannot hold the paths of every op",
+                    "降低多工度或 min_success_probability，或使用模組與延遲線較多的裝置",
+                    "lower the multiplexing or min_success_probability, or use a device with more modules "
+                    "and delay lines",
                 )
             nxt.sort(key=lambda t: _score(t[1], options.optimization_objective, options.weights))
             beam = nxt[:width] if width > 1 else nxt[:1]

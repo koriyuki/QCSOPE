@@ -191,6 +191,9 @@ def inventory(rd: RealizedDevice) -> FBQCInventory:
             "COMP-E010",
             f"FBQC 路線只支援 dual-rail 編碼，裝置為 '{encoding}'",
             f"the FBQC route supports dual-rail encoding only; the device uses '{encoding}'",
+            "把 device.encoding.primary 改成 dual_rail；偏振編碼的裝置只能執行單 qubit 電路",
+            "set device.encoding.primary to dual_rail; a device with another encoding runs single-qubit "
+            "circuits only",
         )
     if not isinstance(raw, Mapping):
         raise CompileError(
@@ -398,6 +401,9 @@ class ModuleInstruments:
                 "COMP-E020",
                 f"FBQC 模組參照不存在的光源：{', '.join(missing)}",
                 f"the FBQC modules refer to missing photon sources: {', '.join(missing)}",
+                f"在 components: 加入名為 {', '.join(missing)} 的光源，或改正 fbqc 區塊中 source 的名稱",
+                f"add sources named {', '.join(missing)} under components:, or correct the source names in "
+                "the fbqc block",
             )
         return tuple(sorted(found))
 
@@ -804,6 +810,10 @@ class ModuleInstruments:
                     "COMP-E050",
                     f"{mzi} 無法合成 X 基底量測：{e.message_zh}",
                     f"cannot synthesize the X-basis measurement on {mzi}: {e.message_en}",
+                    f"需要 θ = π/2 的驅動；放寬 {mzi} 的 control.internal_phase range，或提高其加熱器的 "
+                    "thermal_resistance",
+                    f"it needs a drive for θ = π/2: widen the control.internal_phase range of {mzi}, or "
+                    "raise the thermal_resistance of its heater",
                 ) from e
         return self._xsyn[mzi]
 

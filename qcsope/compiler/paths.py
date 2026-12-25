@@ -279,6 +279,10 @@ def select_path(
             "COMP-E060",
             f"沒有滿足限制的物理路徑（{detail}）",
             f"no physical path satisfies the constraints ({detail})",
+            "放寬括號中列出的限制（CompileOptions 的 max_photon_loss、max_latency、min_fidelity），或使用較"
+            "大的裝置",
+            "relax the constraints named in the parentheses (max_photon_loss, max_latency, min_fidelity "
+            "of CompileOptions), or use a larger device",
         )
     ranked = sorted(feasible, key=lambda c: objective_score(c.cost, objective, weights))
     rejected += [(c, f"not optimal for {objective}") for c in ranked[1:]]

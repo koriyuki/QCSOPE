@@ -25,7 +25,7 @@ import jsonschema
 
 from qcsope.compiler.paths import OpPath, PathGenerator
 from qcsope.compiler.pir import pir_schema
-from qcsope.errors import BackendError, CompileError, PIRError
+from qcsope.errors import BackendError, CompileError, PIRError, choices
 from qcsope.frontend import LogicalIR, QuantumCircuit, lower_conditions, prepare_circuit
 from qcsope.hardware import RealizedDevice
 from qcsope.hardware.registry.plugins import add_unique, plugin_objects
@@ -85,6 +85,10 @@ class PIRDialect:
                 "PIR-E001",
                 f"PIR 不符合 {self.name} 方言的 schema：{exc.message}",
                 f"the PIR does not match the {self.name} dialect schema: {exc.message}",
+                f"錯誤位於 {'/'.join(map(str, exc.absolute_path)) or '最外層'}；修正產生此 PIR 的 plugin，或"
+                "更新該 plugin 套件",
+                f"the error is at {'/'.join(map(str, exc.absolute_path)) or 'the top level'}; fix the "
+                "plug-in that wrote this PIR, or update its package",
             ) from exc
 
 
@@ -217,7 +221,14 @@ def pir_dialect(name: str) -> PIRDialect:
     if name not in PIR_DIALECTS:
         load_dialect_plugins()
     if name not in PIR_DIALECTS:
-        raise CompileError("COMP-E071", f"未知的 PIR 方言 '{name}'", f"unknown PIR dialect '{name}'")
+        raise CompileError(
+            "COMP-E071",
+            f"未知的 PIR 方言 '{name}'",
+            f"unknown PIR dialect '{name}'",
+            f"已安裝的方言：{choices(PIR_DIALECTS, name)}；其他架構要先安裝其 plugin 套件",
+            f"installed dialects: {choices(PIR_DIALECTS, name)}; another architecture needs its plug-in "
+            "package first",
+        )
     return PIR_DIALECTS[name]
 
 
@@ -259,12 +270,16 @@ def compile_architecture(
             "BACK-E003",
             f"{arch} 的路徑產生器沒有回傳 ArchitectureProgram",
             f"the {arch} path generator did not return an ArchitectureProgram",
+            f"得到 {type(prog).__name__}；讓 plugin 的產生器回傳 ArchitectureProgram",
+            f"got {type(prog).__name__}; make the plug-in's generator return an ArchitectureProgram",
         )
     if prog.op_paths and len(prog.op_paths) != len(prog.logical_ir.ops):
         raise BackendError(
             "BACK-E003",
             f"{arch} 的路徑產生器為 {len(prog.logical_ir.ops)} 個操作給了 {len(prog.op_paths)} 個 op_paths",
             f"the {arch} path generator gave {len(prog.op_paths)} op_paths for {len(prog.logical_ir.ops)} ops",
+            "在 plugin 中為每個邏輯操作（barrier 也算）給一項 op_paths，或整個留空",
+            "in the plug-in, give one op_paths entry per logical op (barriers included), or leave it empty",
         )
     pir_dialect(prog.physical_ir.dialect).validate(prog.physical_ir.doc)
     return prog if prog.model is not None else replace(prog, model=known)

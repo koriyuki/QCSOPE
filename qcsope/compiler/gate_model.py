@@ -119,6 +119,8 @@ def lower_rotation_cz(circuit: QuantumCircuit | LogicalIR, route: str = "gate-mo
                 "COMP-E020",
                 f"{route} 路線不支援 '{lop.name}'（沒有 feed-forward）",
                 f"the {route} route does not support '{lop.name}' (no feed-forward)",
+                f"移除 '{lop.name}'，或改用有 fbqc 區塊的裝置與 MBQC 路線（route='mbqc'）",
+                f"remove '{lop.name}', or use a device with an fbqc block and the MBQC route (route='mbqc')",
             )
         for op in expand_macros(lop):
             if op.name == "barrier":
@@ -129,6 +131,9 @@ def lower_rotation_cz(circuit: QuantumCircuit | LogicalIR, route: str = "gate-mo
                     "COMP-E020",
                     f"'{op.name}' 在量測之後；{route} 路線只支援末端量測",
                     f"'{op.name}' follows a measurement; the {route} route supports terminal measurements only",
+                    "把所有量測移到電路最後；中途量測需要 MBQC 路線的 feed-forward（route='mbqc'）",
+                    "move every measurement to the end; mid-circuit measurements need the feed-forward of "
+                    "the MBQC route (route='mbqc')",
                 )
             if op.name == "cz":
                 mine.append(NativePart("cz", op.qubits, len(czs)))

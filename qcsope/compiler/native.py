@@ -33,9 +33,9 @@ from typing import Any, Literal
 import yaml
 
 from qcsope.compiler.angles import Rotation, rotation_of
-from qcsope.errors import CompileError
+from qcsope.errors import CompileError, choices
 from qcsope.frontend import LogicalIR, QuantumCircuit, lower_conditions_with_origin
-from qcsope.frontend.ir import LogicalOp
+from qcsope.frontend.ir import GATE_ARITY, LogicalOp
 
 __all__ = [
     "MAX_NODE_DEGREE",
@@ -269,7 +269,13 @@ def expand_macros(op: LogicalOp) -> list[LogicalOp]:
             *expand_macros(_op("ccx", c, a, b)),
             *expand_macros(_op("cx", b, a)),
         ]
-    raise CompileError("COMP-E001", f"未知或不支援的邏輯閘 '{n}'", f"unknown or unsupported gate '{n}'")
+    raise CompileError(
+        "COMP-E001",
+        f"未知或不支援的邏輯閘 '{n}'",
+        f"unknown or unsupported gate '{n}'",
+        f"可用的操作：{choices(GATE_ARITY, n, 30)}",
+        f"available operations: {choices(GATE_ARITY, n, 30)}",
+    )
 
 
 # ------------------------------------------------------------------------------------- rotations
@@ -439,6 +445,9 @@ def decompose(
                         f"qubit {w} 量測後仍有操作 '{op.name}'；MBQC 路線只支援電路末端的量測",
                         f"qubit {w} has '{op.name}' after its measurement; the MBQC route supports "
                         "terminal measurements only",
+                        f"把量測移到 '{op.name}' 之後，或在兩者之間加入 reset 重用此 qubit",
+                        f"move the measurement behind '{op.name}', or put a reset between them to reuse "
+                        "the qubit",
                     )
             if op.name in _SINGLE:
                 w = op.qubits[0]
