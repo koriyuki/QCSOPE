@@ -23,6 +23,8 @@ import json
 import os
 import time
 import uuid
+import zipfile
+import zlib
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -143,6 +145,25 @@ def retry_sharing(fn: Callable[[], _T], attempts: int = 20, wait_s: float = 0.05
                 raise
             time.sleep(wait_s * (k + 1))
     raise AssertionError("unreachable")
+
+
+#: 截斷、空白或內容損壞的 .npz 會引發的例外 / what a truncated, empty or damaged .npz can raise
+_CORRUPT = (
+    OSError, EOFError, ValueError, LookupError, TypeError, NotImplementedError, RuntimeError,
+    zipfile.BadZipFile, zlib.error,
+)  # fmt: skip
+
+
+def read_cache(path: Path | None, load: Callable[[Path], _T]) -> _T | None:
+    """讀取快取檔；沒有快取、檔案不存在或損壞（例如寫入中斷、磁碟滿）時回傳 None，由呼叫者重算並覆寫。
+    Read a cache file; None without a cache, without the file or when it is damaged (an interrupted write,
+    a full disk), so that the caller recomputes and overwrites it."""
+    if path is None or not path.exists():
+        return None
+    try:
+        return retry_sharing(lambda: load(path))
+    except _CORRUPT:
+        return None
 
 
 @dataclass(frozen=True, slots=True)
@@ -339,11 +360,9 @@ def extract_measurement(
         }
     )
     cache_file = cache_file_for(key, cache_dir)
-    if cache_file is not None and cache_file.exists():
-        try:
-            return retry_sharing(lambda: _load_cached(cache_file))
-        except (OSError, ValueError, KeyError):
-            pass  # 損壞的快取檔：重算 / corrupt cache file: recompute
+    cached = read_cache(cache_file, _load_cached)
+    if cached is not None:
+        return cached
     eng = engine or FockEngine(2)
     nb = NetworkBuilder(rd, runtime, env, wavelength_m, overrides)
     starts = [PortMode(p, pol) for p, pol in rail_ports]
@@ -450,11 +469,9 @@ def extract_rotation(
         }
     )
     cache_file = cache_file_for(key, cache_dir)
-    if cache_file is not None and cache_file.exists():
-        try:
-            return retry_sharing(lambda: _load_rotation(cache_file))
-        except (OSError, ValueError, KeyError):
-            pass
+    cached = read_cache(cache_file, _load_rotation)
+    if cached is not None:
+        return cached
     nb = NetworkBuilder(rd, runtime, env, wavelength_m, overrides)
     net = nb.network([PortMode(p, pol) for p, pol in rail_ports], None, open_outputs=out_ports)
     rows: list[int] = []

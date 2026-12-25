@@ -59,6 +59,7 @@ from qcsope.channels.extraction import (
     atomic_savez,
     cache_file_for,
     code_fingerprint,
+    read_cache,
     retry_sharing,
 )
 from qcsope.engines.t0.amplitudes import AmplitudeTerms, amplitude_terms, isometry_extension
@@ -1127,11 +1128,9 @@ def extract_instrument(
         engine=None if engine is None else [engine.max_photons, engine.max_modes, engine.w_min],
     )  # fmt: skip
     cache_file = cache_file_for(key, cache_dir)
-    if cache_file is not None and cache_file.exists():
-        try:
-            return retry_sharing(lambda: _load_instrument(cache_file))
-        except (OSError, ValueError, KeyError):
-            pass  # 損壞的快取檔：重算 / corrupt cache file: recompute
+    cached = read_cache(cache_file, _load_instrument)
+    if cached is not None:
+        return cached
     table = _l0_table(rd, prim, control, wavelength_m)
     sim = _simulate(
         rd, prim, _runtime(rd, control), env, wavelength_m, overrides, None,
@@ -1350,11 +1349,9 @@ def extract_preparation(
         engine=None if engine is None else [engine.max_photons, engine.max_modes, engine.w_min],
     )  # fmt: skip
     cache_file = cache_file_for(key, cache_dir)
-    if cache_file is not None and cache_file.exists():
-        try:
-            return retry_sharing(lambda: _load_preparation(cache_file))
-        except (OSError, ValueError, KeyError):
-            pass  # 損壞的快取檔：重算 / corrupt cache file: recompute
+    cached = read_cache(cache_file, _load_preparation)
+    if cached is not None:
+        return cached
     table = _l0_table(rd, prim, control, wavelength_m)
     purity = [photon_purity] * prim.n_photons if photon_purity is not None else None
     sim = _simulate(
