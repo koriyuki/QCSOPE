@@ -46,6 +46,7 @@ from qcsope.errors import is_critical
 from qcsope.frontend.circuit import QuantumCircuit
 from qcsope.frontend.ir import LogicalIR
 from qcsope.hardware import Device, RealizedDevice
+from qcsope.hardware.binding import DATA_PACK_KEY, NOTHING_BOUND
 from qcsope.jsontypes import as_list
 from qcsope.provenance.manifest import RUN_MANIFEST_SCHEMA
 from qcsope.provenance.trace import ProvenanceTrace
@@ -101,8 +102,12 @@ def _bundled_device_doc(device: Any, d: Path) -> dict[str, Any]:
     ``device.qhdl.yaml`` 讀回時不依賴原始目錄（spec §21.1）。
     The device document with its referenced overlay files (fabrication, instance, calibration)
     copied into the bundle's ``overlays/<kind>/``, so ``device.qhdl.yaml`` reloads without the
-    original directory."""
-    doc = dict(device.raw)
+    original directory.
+
+    一定有 ``data_pack`` 區塊，所以之後不論選用哪個資料包，讀回的都是同一個裝置（spec §12.6.7 規則 5）/ there
+    always is a ``data_pack`` block, so it reloads as the same device whatever pack is active later (spec
+    §12.6.7 rule 5)."""
+    doc = {**device.raw, DATA_PACK_KEY: device.raw.get(DATA_PACK_KEY) or dict(NOTHING_BOUND)}
     refs = doc.get("overlays")
     src_dir = Path(device.path).parent if device.path is not None else None
     if not isinstance(refs, dict) or src_dir is None:

@@ -324,7 +324,7 @@ def _cmd_assemble(args: argparse.Namespace) -> int:
 def calibrate_with_lab(args: argparse.Namespace, dev: Device, root: Path, rid: str) -> int:
     """在資料包的儀器上校正 / calibrate on the data pack's instruments."""
     from qcsope.calibration import run_calibration
-    from qcsope.dashboard.bundle import write_document_bundle
+    from qcsope.dashboard.bundle import CALIBRATION_OVERLAY, write_document_bundle
     from qcsope.dashboard.reports import calibration_report
     from qcsope.integration.dataset import MeasurementDataset, Recorder
     from qcsope.integration.drivers import open_lab
@@ -370,7 +370,7 @@ def calibrate_with_lab(args: argparse.Namespace, dev: Device, root: Path, rid: s
         {"calibration": calibration_report(cal, model, None, lab.source)},
         name=f"Calibration {dev.id} ({lab.source})",
     )
-    cal.to_yaml(model, path / "calibration.qhdl-cal.yaml")
+    cal.to_yaml(model, path / CALIBRATION_OVERLAY)
     n = len(cal.results)
     print(f"✓ {path}: {n} routine(s), {len(cal.entries())} parameter(s), {lab.source}, {after.twin_level}")
     if lab.missing:
@@ -572,6 +572,8 @@ def _cmd_loop(args: argparse.Namespace) -> int:
     for r in reports:
         # 詢問的內容已印出 / the request was printed when asking
         print(replace(r, request=None, warnings=once(r.warnings)).text())
+    if not backend.touched:
+        print("  儀器輸出已回到初始值 / the outputs of the instruments are back at their initial values")
     print(f"  紀錄 / history → {folder} ({lab.source})")
     return 0 if reports[-1].accepted else 1
 

@@ -1,6 +1,6 @@
 // 儀表板 v2 的頁面（CP13）：Device 3D、QEC、Experiments、Calibration、Provenance、Twin。
 // Dashboard v2 pages (CP13).
-import { $, platformBanner, getDoc, getJSON, postJSON, waitJob, layout, plot, empty, estimate, fmt, fmtTime, cards, css, esc, table } from "./core.js";
+import { $, CAUSES, pageError, platformBanner, getDoc, getJSON, postJSON, waitJob, layout, plot, empty, estimate, fmt, fmtTime, cards, css, esc, table } from "./core.js";
 import { Scene3D, webglAvailable } from "./scene.js";
 
 export const DEVICES = new Map(); // hash → {id, file, preset, …}
@@ -8,6 +8,7 @@ export const SETUP = {}; // /api/status（搜尋的資料夾 / searched folders�
 const ZONE_COLOR = { cryo: "#6ea8ec", chip: "#5dbb87", room: "#d9a441" };
 let deviceScene = null;
 let qecScene = null;
+let qecTurn = 0; // 換場景或按下另一個按鈕時加一：較早的動畫就此停止 / bumped by a new scene or button; older animations stop
 const knobHistory = { eps: [], temp: [] };
 let knobRound = 0; // 換資料包後加一：之前送出的旋鈕工作不再畫出 / bumped by a pack switch; older jobs draw nothing
 
@@ -27,6 +28,14 @@ function no3d(el, msg) {
   el.innerHTML = `<div class="empty">${esc(msg)}</div>`;
 }
 
+/** 改選裝置後重畫；失敗時以說明取代前一個裝置 / draw the chosen device; on failure the reason replaces the previous one. */
+export function redraw(draw) {
+  const page = $("section.page:not([hidden])");
+  $("#status").textContent = "";
+  pageError(null);
+  draw().catch((e) => { if (!page.hidden) pageError(e); report(e); });
+}
+
 export function report(e) {
   $("#status").textContent = `錯誤 / error: ${e.message}`;
   console.error(e);
@@ -41,7 +50,6 @@ export function fillDevices(sel) {
   const opts = [...sel.options];
   const same = opts.find((o) => o.value === prev) || opts.find((o) => o.textContent === name);
   if (same) sel.value = same.value;
-  return Boolean(same);
 }
 
 async function manifestOf(run) {
@@ -52,7 +60,7 @@ async function manifestOf(run) {
 export async function renderDevice(run) {
   const sel = $("#device-select");
   fillDevices(sel);
-  sel.onchange = () => { $("#status").textContent = ""; showDevice(sel.value).catch(report); };
+  sel.onchange = () => redraw(() => showDevice(sel.value));
   const man = await manifestOf(run);
   if (man && DEVICES.has(man.device_hash) && sel.dataset.fromRun !== run) {
     sel.value = man.device_hash;
@@ -68,6 +76,9 @@ export async function renderDevice(run) {
 
 async function showDevice(hash) {
   platformBanner((DEVICES.get(hash) || {}).platform_label);
+  const panel = $("#device-params"); // 前一個裝置的元件 / a component of the previous device
+  panel.innerHTML = '<p class="muted">點選元件以顯示參數 / click a component to see its parameters</p>';
+  delete panel.dataset.selected;
   const lay = await getJSON(`/api/devices/${hash}/layout`);
   if ($("#device-select").value !== hash) return; // 已改選別的裝置 / another device has been chosen meanwhile
   if (!lay) throw new Error("裝置檔已改變，請重新載入頁面 / the device files have changed; reload the page");
@@ -209,6 +220,7 @@ function drawLatency(latency) {
 }
 
 function noSyndrome(msg) {
+  qecTurn += 1;
   if (qecScene) { qecScene.dispose(); qecScene = null; }
   $("#qec-stages").onclick = null;
   document.querySelectorAll("#qec-stages button").forEach((b) => { b.disabled = true; });
@@ -217,6 +229,7 @@ function noSyndrome(msg) {
 
 function drawSyndrome(q) {
   const el = $("#qec-3d");
+  qecTurn += 1;
   if (qecScene) { qecScene.dispose(); qecScene = null; }
   document.querySelectorAll("#qec-stages button").forEach((b) => { b.disabled = false; });
   if (!webglAvailable()) { no3d(el, "此瀏覽器沒有 WebGL / WebGL unavailable"); return; }
@@ -261,20 +274,24 @@ function drawSyndrome(q) {
     el.dataset.stage = "growth";
     el.dataset.growthFrame = `${f + 1}/${frames.length}`;
   };
-  const grow = async () => {
-    for (let f = 0; f < frames.length; f += 1) { growFrame(f); await new Promise((r) => setTimeout(r, 500)); }
+  // 依序畫出每一步；畫面換了或按了別的按鈕就停 / draws the steps one by one; stops once the scene or the button changed
+  const play = async (steps) => {
+    const mine = qecTurn;
+    for (const [draw, ms] of steps) {
+      if (mine !== qecTurn) return;
+      draw();
+      await new Promise((r) => setTimeout(r, ms));
+    }
   };
+  const growth = frames.map((_, f) => [() => growFrame(f), 500]);
   stage(0);
-  $("#qec-stages").onclick = async (ev) => {
+  $("#qec-stages").onclick = (ev) => {
     const b = ev.target.closest("button");
     if (!b) return;
-    if (b.id === "qec-play") {
-      for (let k = 0; k <= 2; k += 1) { stage(k); await new Promise((r) => setTimeout(r, 600)); }
-      await grow();
-      stage(3);
-    } else if (b.id === "qec-grow") {
-      if (frames.length) await grow();
-    } else stage(Number(b.dataset.stage));
+    qecTurn += 1;
+    if (b.id === "qec-play") play([...[0, 1, 2].map((k) => [() => stage(k), 600]), ...growth, [() => stage(3), 0]]);
+    else if (b.id === "qec-grow") play(growth);
+    else stage(Number(b.dataset.stage));
   };
 }
 
@@ -315,13 +332,16 @@ export function resetKnobs() {
 
 function drawKnobChart() {
   const e = knobHistory.eps; const t = knobHistory.temp;
+  // 還沒有點時，座標軸也是旋鈕與指標的真實範圍 / before the first point the axes already span what knobs and metrics can take
+  const span = (sel) => [Number($(sel).min), Number($(sel).max)];
+  const yaxis = e.length || t.length ? {} : { range: [0, 1.05] };
   plot("chart-knob", [
     { type: "scatter", mode: "markers", name: "M (ε)", x: e.map((p) => p.value), y: e.map((p) => p.metrics.indistinguishability_M) },
     { type: "scatter", mode: "markers", name: "HOM V (ε)", x: e.map((p) => p.value), y: e.map((p) => p.metrics.hom_visibility) },
     { type: "scatter", mode: "markers", name: "F_pro (ΔT)", x: t.map((p) => p.value), y: t.map((p) => p.metrics.process_fidelity), xaxis: "x2" },
   ], layout("旋鈕重算 · knob recomputations", {
-    xaxis: { type: "linear", title: { text: "ε (K)" }, domain: [0, 0.48] },
-    xaxis2: { type: "linear", title: { text: "ΔT (K)" }, domain: [0.52, 1], anchor: "y" } }));
+    xaxis: { type: "linear", title: { text: "ε (K)" }, domain: [0, 0.48], range: span("#knob-eps") },
+    xaxis2: { type: "linear", title: { text: "ΔT (K)" }, domain: [0.52, 1], anchor: "y", range: span("#knob-temp") }, yaxis }), null);
 }
 
 function bindKnob(inputSel, outSel, knob, key, digits) {
@@ -377,14 +397,16 @@ export async function renderCalibration(run) {
     ["參數 parameters", String(rows.length)],
     ["max |z|（校正後 after）", zs.length ? fmt(Math.max(...zs), 2) : "—"],
   ]);
+  const none = rows.length ? "真實儀器沒有隱藏真值可以比較 / real instruments have no hidden truth to compare with"
+    : "這次校正沒有擬合任何參數 / this calibration fitted no parameter";
   const withTruth = rows.filter((r) => r.truth != null);
   const rel = (e, r) => (e == null ? null : e / Math.max(Math.abs(r.truth), 1e-300));
   plot("chart-cal-error", [
     { type: "bar", name: "校正前 before", x: withTruth.map((r) => r.path), y: withTruth.map((r) => rel(r.error_before, r)), marker: { color: css("--bad") } },
     { type: "bar", name: "校正後 after", x: withTruth.map((r) => r.path), y: withTruth.map((r) => rel(r.error_after, r)), marker: { color: css("--good") } },
-  ], layout("相對誤差 |x − 真值| / |真值| · relative error vs hidden truth", { barmode: "group", yaxis: { type: "log" }, xaxis: { tickangle: -40 } }));
+  ], layout("相對誤差 |x − 真值| / |真值| · relative error vs hidden truth", { barmode: "group", yaxis: { type: "log" }, xaxis: { tickangle: -40 } }), none);
   plot("chart-cal-z", [{ type: "bar", x: withTruth.map((r) => r.path), y: withTruth.map((r) => r.z_after), marker: { color: css("--accent") } }],
-    layout("校正後 z = (擬合 − 真值)/σ · after-calibration z-score", { showlegend: false, xaxis: { tickangle: -40 } }));
+    layout("校正後 z = (擬合 − 真值)/σ · after-calibration z-score", { showlegend: false, xaxis: { tickangle: -40 } }), none);
   table("cal-table", ["參數 path", "流程 routine", "單位 unit (SI)", "校正前 before", "校正後 after", "σ", "真值 truth (MockLab)", "z"],
     rows.map((r) => [r.path, r.routine, r.unit || "1", fmt(r.before), fmt(r.after), fmt(r.sigma), r.effective ? "有效參數 effective" : fmt(r.truth), fmt(r.z_after, 2)]));
 }
@@ -427,7 +449,8 @@ export async function renderProvenance(run) {
     for (const q of t ? t.params : []) counts[q.source_layer] = (counts[q.source_layer] || 0) + 1;
     const keys = Object.keys(counts);
     plot("chart-prov-layers", [{ type: "bar", x: keys, y: keys.map((k) => counts[k]), marker: { color: css("--accent") } }],
-      layout("參數來源層 · parameter source layers", { showlegend: false }));
+      layout("參數來源層 · parameter source layers", { showlegend: false }),
+      "沒有逐一記錄參數的來源層 / the source layers of single parameters are not recorded here");
   };
   sel.onchange = draw;
   draw();
@@ -450,7 +473,7 @@ async function bindShot(run, nShots) {
     input.disabled = false;
     input.max = String(s.n_shots - 1);
     box.hidden = false;
-    const ev = s.events.map((e) => `<tr><td>${esc(e.detector)}</td><td>${fmt(e.t_in_slot_s * 1e9, 3)}</td><td>${esc(e.true_cause)}</td></tr>`).join("");
+    const ev = s.events.map((e) => `<tr><td>${esc(e.detector)}</td><td>${fmt(e.t_in_slot_s * 1e9, 3)}</td><td>${esc(CAUSES[e.true_cause] ?? e.true_cause)}</td></tr>`).join("");
     const ops = s.ops.map((o) => `<tr><td>#${esc(o.index ?? "—")} ${esc(o.op)}</td><td>${esc(o.tier)}</td><td>${o.discarded.map(esc).join(", ")}</td></tr>`).join("");
     box.innerHTML = `<h2>Shot ${esc(s.shot)} / ${esc(s.n_shots)}</h2>
       <p><strong>分類 class</strong>：${esc(s.shot_class)}${s.bits !== null ? ` · <strong>位元 bits</strong>：<code>${esc(s.bits)}</code>` : ""}</p>
@@ -472,7 +495,7 @@ export async function renderTwin(run) {
   // show the same device under the current pack, and say so
   const same = [...DEVICES.values()].find((d) => man && d.id === man.device_id);
   const use = hash && DEVICES.has(hash) ? hash : same && same.hash;
-  const tw = use ? await getJSON(`/api/devices/${use}/twin`) : null;
+  const tw = use ? await getJSON(`/api/devices/${use}/twin?run=${run}`) : null;
   const level = (man && man.twin_level) || (tw && tw.twin_level) || "—";
   cards("#twin-summary", [
     ["twin_level", level],

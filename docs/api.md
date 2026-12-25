@@ -122,7 +122,7 @@ Backends (spec §12): the T0 virtual backend, the real (abstract) backend operat
 | `SimulatedLab(…)` | class | 模擬的實驗室 / a simulated lab. |
 | `VirtualBackend(…)` | class | 虛擬（模擬）量子電腦 / the virtual (simulated) quantum computer. |
 | `apply_control(drivers: 'DriverSet', path: 'str', value: 'float') -> 'None'` | function | 把一個靜態控制量（``元件.欄位``，SI 值）交給對應的驅動 / route one static control to its driver. |
-| `apply_pir(drivers: 'DriverSet', pir: 'PhysicalIR') -> 'None'` | function | 把 PIR 交給實驗室：靜態設定 → 慢速驅動；開關時序 → SwitchDriver；整份 → 序列器。 Hand a PIR to the lab: static settings → slow drivers; switch timing → SwitchDriver; the whole program → the sequencer. |
+| `apply_pir(drivers: 'DriverSet', pir: 'PhysicalIR') -> 'None'` | function | 把 PIR 交給實驗室：靜態設定 → 慢速驅動；開關時序 → SwitchDriver；整份 → 序列器。整份檢查過 （:func:`check_pir`）才開始寫入，所以被拒絕的 PIR 什麼都不會送出。 Hand a PIR to the lab: static settings → slow drivers; switch timing → SwitchDriver; the whole program → the sequencer. All of it is checked (:func:`check_pir`) before the first write, so nothing of a refused PIR is sent. |
 | `batch_physics(…)` | function | 在一個環境樣本下計算探測器光子數分布 / detector photon-number distribution for one sample. |
 | `exact_outcomes(…)` | function | 精確的結果機率（點擊樣式 → 解碼）/ exact outcome probabilities. |
 | `resume(…)` | function | 從 ``bundle`` 的 job.json 與 progress.json 續跑（``qcsope resume``）/ resume a run. |

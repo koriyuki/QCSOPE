@@ -149,7 +149,9 @@ def load_bundle_run(bundle: str | Path) -> BundleRun:
 def _rebuild(d: Path) -> BundleRun:
     man = _read(d / "manifest.json")
     qc = QuantumCircuit.from_ir(LogicalIR.from_json(_read(d / "circuit.json")))
-    dev = load_device(d / "device.qhdl.yaml", preset=None)
+    # bundle 的值在當時已經決定；較早的 bundle 沒有記下「沒有套用資料包」/ the values of a bundle are settled; older
+    # ones do not say that no data pack applied
+    dev = load_device(d / "device.qhdl.yaml", preset=None, bind="none")
     if dev.hash() != man.get("device_hash"):
         raise ValueError(
             "device.qhdl.yaml 的雜湊與 manifest 不符 / device.qhdl.yaml does not match device_hash"

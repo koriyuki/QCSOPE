@@ -1,5 +1,5 @@
 // QCSOPE 儀表板 v2（原生 ES modules，無建置步驟）/ dashboard v2 (native ES modules, no build step).
-import { $, RUNS, platformBanner, criticalBanner, getDoc, getJSON, layout, plot, empty, estimate, fmt, cards, css, esc } from "./core.js";
+import { $, RUNS, platformBanner, criticalBanner, pageError, getDoc, getJSON, layout, plot, empty, estimate, fmt, cards, css, esc } from "./core.js";
 import { renderRun, renderWhatIf } from "./run.js";
 import { renderDevice, renderQEC, renderExperiments, renderCalibration, renderProvenance, renderTwin, resetKnobs, DEVICES, SETUP } from "./pages2.js";
 import { renderMachine } from "./machine.js";
@@ -43,10 +43,12 @@ async function renderResults(run) {
   const traces = [{ type: "bar", name: "模擬 simulated (95% CI)", x: keys, y: p, marker: { color: css("--accent") },
     error_y: { type: "data", array: err, arrayminus: errm, visible: true } }];
   if (res.ideal) traces.push({ type: "bar", name: "理想 ideal", x: keys, y: keys.map((k) => res.ideal[k] || 0), marker: { color: css("--muted") } });
-  plot("chart-counts", traces, layout(res.ideal ? "P(位元串 | accepted) vs 理想 · vs ideal" : "P(位元串 | accepted)（這個 run 沒有存理想分布 · no ideal distribution stored）", { barmode: "group", yaxis: { range: [0, 1.05] } }));
+  plot("chart-counts", traces, layout(res.ideal ? "P(位元串 | accepted) vs 理想 · vs ideal" : "P(位元串 | accepted)（這個 run 沒有存理想分布 · no ideal distribution stored）", { barmode: "group", yaxis: { range: [0, 1.05] } }),
+    "沒有被接受的 shot / no shot was accepted");
   const cls = res.shot_classes || {};
   plot("chart-classes", [{ type: "bar", x: Object.keys(cls), y: Object.values(cls), marker: { color: css("--good") } }],
-    layout(res.weighted ? "Shot 分類（重要性抽樣的條件化樣本）· shot classes (conditioned samples)" : "Shot 分類 · shot classes"));
+    layout(res.weighted ? "Shot 分類（重要性抽樣的條件化樣本）· shot classes (conditioned samples)" : "Shot 分類 · shot classes"),
+    "這個 bundle 沒有存 shot 分類 / this bundle holds no shot classes");
   const items = [
     ["accepted_fraction", fmt(res.accepted_fraction)],
     ["shots", shots == null ? "—" : String(shots)],
@@ -104,7 +106,8 @@ async function renderNoise(run) {
   } else {
     const wi = nb.what_if || {}; const wk = Object.keys(wi);
     plot("chart-accepted", [{ type: "bar", x: wk, y: wk.map((k) => wi[k].value), marker: { color: css("--accent") } }],
-      layout("What-if 情境 · scenarios"));
+      layout("What-if 情境 · scenarios"),
+      "這個 noise budget 沒有各情境的 accepted_fraction 或 what-if 結果 / this noise budget holds no accepted_fraction per scenario and no what-if results");
   }
 }
 
@@ -122,7 +125,8 @@ async function renderFailures(run) {
     layout("各基元成功率 · per-primitive success", { yaxis: { range: [0, 1.05] }, xaxis: { tickangle: -40 } }));
   const ab = fr.abort_budget || {}; const ak = Object.keys(ab);
   plot("chart-aborts", [{ type: "bar", x: ak, y: ak.map((k) => ab[k]), marker: { color: css("--bad") } }],
-    layout("中止原因比例 · abort budget", { xaxis: { tickangle: -40 } }));
+    layout("中止原因比例 · abort budget", { xaxis: { tickangle: -40 } }),
+    "沒有記錄中止原因 / no abort reasons were recorded");
   cards("#failures-summary", [
     ["預測接受率 predicted success", fmt(fr.predicted_shot_success)],
     ["log10", fmt(fr.predicted_log10_success, 2)],
@@ -144,11 +148,13 @@ async function show() {
   const run = $("#run-select").value;
   const status = $("#status");
   delete document.body.dataset.ready;
+  pageError(null);
   const needsRun = !["machine", "device", "experiments"].includes(page);
   if (!run && needsRun) { status.textContent = "runs/ 中沒有 run bundle / no run bundles in runs/"; return; }
   // B1 驗證平台的結果在每一頁都標示（spec §5.3.1）；裝置頁依所選裝置在 renderDevice 中設定
   // B1 results are labelled on every page; the device page sets it from the selected device
   platformBanner(run ? (RUNS.get(run) || {}).platform_label : null);
+  criticalBanner(null);
   criticalBanner(run ? await getDoc(encodeURIComponent(run), "manifest") : null);
   status.textContent = "載入中 / loading…";
   await PAGES[page](encodeURIComponent(run || ""));
@@ -156,8 +162,15 @@ async function show() {
   document.body.dataset.ready = page;
 }
 
+function failed(e) {
+  $("#status").textContent = `錯誤 / error: ${e.message}`;
+  console.error(e);
+}
+
+const showPage = () => show().catch((e) => { pageError(e); failed(e); });
+
 function queueShow() {
-  showing = showing.then(show).catch((e) => { $("#status").textContent = `錯誤 / error: ${e.message}`; console.error(e); });
+  showing = showing.then(showPage);
   return showing;
 }
 
@@ -225,8 +238,7 @@ async function init() {
   ]);
   showPacks(packs);
   // 切換後重畫目前頁面 / redraw the current page after a switch
-  $("#pack-select").addEventListener("change", () => { showing = showing.then(switchPack).then(show)
-    .catch((e) => { $("#status").textContent = `錯誤 / error: ${e.message}`; console.error(e); }); });
+  $("#pack-select").addEventListener("change", () => { showing = showing.then(switchPack).then(showPage, failed); });
   setupBanner(st);
   (runs || []).forEach((r) => RUNS.set(r.id, r));
   (devices || []).forEach((d) => DEVICES.set(d.hash, d));
@@ -239,4 +251,4 @@ async function init() {
   await queueShow();
 }
 
-init().catch((e) => { $("#status").textContent = `錯誤 / error: ${e.message}`; console.error(e); });
+init().catch(failed);

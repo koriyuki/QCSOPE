@@ -12,6 +12,7 @@ x = depth along the optical path, y = index within a depth, z = thermal zone (cr
 
 from __future__ import annotations
 
+import contextlib
 import datetime as _dt
 import threading
 from collections import Counter, deque
@@ -20,9 +21,10 @@ from dataclasses import asdict
 from pathlib import Path
 from typing import Any
 
-from qcsope.errors import HardwareError
+from qcsope.errors import HardwareError, QHDLError
 from qcsope.hardware import DEFAULT_PRESET, Device, RealizedDevice, load_device
 from qcsope.hardware.binding import bound_parts, data_pack_summary
+from qcsope.hardware.overlays import Overlay
 from qcsope.integration import PartCatalog, active_pack, bom_lines, bom_warnings, open_pack
 from qcsope.integration.assembly import assemble
 from qcsope.integration.datapack import active_name, discover
@@ -155,10 +157,26 @@ def component_info(rd: RealizedDevice, cid: str) -> dict[str, Any]:
     }
 
 
-def device_twin(rd: RealizedDevice, now: _dt.datetime | None = None) -> dict[str, Any]:
+def device_twin(
+    rd: RealizedDevice, now: _dt.datetime | None = None, calibration: Overlay | None = None
+) -> dict[str, Any]:
     """Twin 頁：等級、零件綁定、BOM、校正歷史與過期警告（spec §4.5、§20.2）。
-    The Twin page: level, part bindings, BOM, calibration history and staleness warnings."""
+    The Twin page: level, part bindings, BOM, calibration history and staleness warnings.
+
+    Args:
+        calibration: 所選 run 自己量到的校正，不在裝置檔裡 / the calibration the selected run made itself, which
+            is not part of the device file.
+    """
     dev = rd.device
+    checked = now or dev.reference_time or _dt.datetime.now(_dt.UTC)
+    overlays = [(ov, Path(ov.source).name in {Path(s).name for s in rd.calibration_sources})
+                for ov in dev.calibration_overlays]  # fmt: skip
+    found = [*dev.diagnostics, *rd.diagnostics]
+    if calibration is not None:
+        overlays.append((calibration, True))
+        # 裝置檔改過之後就對不上，無法檢查期限 / a device file changed since no longer matches: nothing to check
+        with contextlib.suppress(QHDLError):
+            found += rd.with_calibration(calibration, checked).diagnostics
     records = bound_parts(dev.raw)
     bindings = []
     for cid in sorted(dev.components):
@@ -175,7 +193,7 @@ def device_twin(rd: RealizedDevice, now: _dt.datetime | None = None) -> dict[str
         )
     lines = bom_lines(dev, active_pack().catalog if records else PartCatalog())
     history = []
-    for ov in dev.calibration_overlays:
+    for ov, applied in overlays:
         stamps = sorted(
             {
                 str(v.get("calibrated_at"))
@@ -189,12 +207,12 @@ def device_twin(rd: RealizedDevice, now: _dt.datetime | None = None) -> dict[str
                 "instance": ov.applies_to_instance,
                 "entries": len(ov.entries),
                 "calibrated_at": stamps,
-                "applied": Path(ov.source).name in {Path(s).name for s in rd.calibration_sources},
+                "applied": applied,
             }
         )
     stale = [
         {"code": d.code, "message_zh": d.message_zh, "message_en": d.message_en, "location": d.location}
-        for d in (*dev.diagnostics, *rd.diagnostics)
+        for d in found
         if d.code == "QHDL-W003"
     ]
     uniq = {(s["code"], s["location"]): s for s in stale}
@@ -212,7 +230,7 @@ def device_twin(rd: RealizedDevice, now: _dt.datetime | None = None) -> dict[str
         "calibration_history": history,
         "calibration_validity_s": dev.calibration_validity_s,
         "staleness_warnings": list(uniq.values()),
-        "checked_at": (now or dev.reference_time or _dt.datetime.now(_dt.UTC)).isoformat(),
+        "checked_at": checked.isoformat(),
     }
 
 

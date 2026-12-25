@@ -20,6 +20,7 @@ from qcsope.experiment.presets import device_path
 from qcsope.hardware import load_device
 from qcsope.integration import Assembly, assemble, open_pack
 from qcsope.integration.assembly import CONTACT_M, _overlap
+from qcsope.integration.mechanical import parse_mechanical
 from qcsope.integration.readiness import check_pack
 
 BENCH = device_path("p1_lab_bench")
@@ -255,3 +256,59 @@ def test_bug_int_23_assemble_makes_the_output_folder(
     capsys.readouterr()
     assert main(["assemble", "--device", str(BENCH), "--out", str(tmp_path / "file/x.json")]) == 1
     assert "file" in capsys.readouterr().err
+
+
+# ----------------------------------------------------------- bug-2.md G-06: a cavity lies inside its housing
+@pytest.mark.parametrize(
+    ("settings", "text"),
+    [
+        # 只改了外殼，可用空間仍是預設的 410 × 440 × 100 mm / only the housing changed, not the default cavity
+        ({"chip_package": {"size": mm(60, 60, 20)}}, "larger than the part"),
+        ({"shelf": {"size": mm(440, 500, 40)}}, "larger than the part"),
+        ({"chip_package": {"cavity": {**mm(410, 440, 100), "base": 40}}}, "ends at 140 mm"),
+        ({"shelf": {"cavity": {**mm(420, 460, 60), "base": 100_000}}}, "above the 88 mm high part"),
+        ({"chip_package": {"cavity": {**mm(410, 440, 100), "base": -20}}}, "base of at least 0"),
+        ({"shelf": {"cavity": mm(420, 0, 60)}}, "positive sizes"),
+    ],
+)
+def test_r2_g_06_a_cavity_lies_inside_its_housing(
+    settings: dict[str, Any], text: str, tmp_path: Path
+) -> None:
+    msg = refused(tmp_path, settings)
+    assert "HW-E007" in msg
+    assert f"a.yaml: {next(iter(settings))}" in msg
+    assert text in msg
+
+
+def test_r2_g_06_the_cavity_of_a_part_file_too() -> None:
+    raw = {"mount": "floor", "size": mm(500, 500, 1000), "cavity": {**mm(300, 300, 900), "base": 100}}
+    assert parse_mechanical(raw, "x").cavity is not None  # 剛好到頂 / it just reaches the top
+    raw["cavity"]["base"] = 101
+    with pytest.raises(HardwareError, match="ends at 1001 mm"):
+        parse_mechanical(raw, "x")
+
+
+# ----------------------------------------------- bug-2.md G-07: units that no rack can hold beside its UPS
+@pytest.mark.parametrize("units", [3, 4])  # 每架有 3U 的不斷電系統 / every rack holds a 3U UPS
+def test_r2_g_07_a_rack_without_room_beside_its_ups_is_reported(units: int, tmp_path: Path) -> None:
+    asm = build(tmp_path, {"rack": {"units": units}})  # 以前不會結束 / this never ended
+    assert not asm.valid
+    full = [c for c in asm.conflicts if f"a rack has {units - 3}U left" in c.message_en]
+    placed = [b for b in asm.bodies if b.parent and b.parent.startswith("rack:") and ":ups:" not in b.id]
+    # 放得下的照常放入，放不下的逐一列名 / what fits is placed, the rest is named one by one
+    assert full
+    assert not {c.bodies[1] for c in full} & {b.id for b in placed}
+    assert bool(placed) is (units > 3)
+    with pytest.raises(HardwareError, match="HW-E007"):
+        asm.raise_if_invalid()
+
+
+def test_r2_g_07_a_unit_as_high_as_the_free_space_still_fits(tmp_path: Path) -> None:
+    tall = {"id": "tall", "label": "x", "mount": "rack", "size": mm(440, 400, 39 * 44.45)}
+    ups = {"id": "ups", "label": "UPS", "mount": "rack", "size": mm(440, 650, 133), "per": "rack"}
+    asm = build(tmp_path, {"support": [ups, tall]})
+    assert asm.valid, messages(asm)
+    assert asm.body("support:tall:1").parent is not None
+    tall["size"] = mm(440, 400, 39 * 44.45 + 1)
+    asm = build(tmp_path, {"support": [ups, tall]})
+    assert ["support:tall:1" in c.bodies and "40U high" in c.message_en for c in asm.conflicts] == [True]

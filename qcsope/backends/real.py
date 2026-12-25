@@ -36,8 +36,10 @@ from qcsope.backends.drivers import (
     FFRule,
     TimeTagStream,
     apply_pir,
+    check_pir,
     recording,
     restore_controls,
+    restored_on_failure,
 )
 from qcsope.backends.executor import pir_runtime, shot_period, wavelength_of
 from qcsope.backends.virtual import (
@@ -58,7 +60,7 @@ from qcsope.compiler import compile as compile_program
 from qcsope.compiler.compile import COMPILER_VERSION
 from qcsope.compiler.entry import AnyProgram, program_options
 from qcsope.compiler.linear_optics import actuator_power
-from qcsope.compiler.pir import PhysicalIR, StaticSetting
+from qcsope.compiler.pir import PhysicalIR, StaticSetting, eo_in_volts, eo_volts
 from qcsope.compiler.provenance import op_traces
 from qcsope.errors import BackendError
 from qcsope.experiment.core import Experiment
@@ -255,6 +257,7 @@ class RealBackend(QuantumBackend):
         """驗證並把 PIR 交給實驗室 / validate and hand a PIR to the lab."""
         validate_pir_against_device(pir, self.device)
         act = self._actuated(pir)
+        check_pir(self.drivers, act)
         rt0 = self.device.runtime_state()
         for st in act.static_settings:
             path = f"{st.component}.{st.field}"
@@ -266,6 +269,11 @@ class RealBackend(QuantumBackend):
         )
         self._last_pir = pir
 
+    @property
+    def touched(self) -> tuple[str, ...]:
+        """:meth:`load` 設定過、還沒還原的控制量 / controls :meth:`load` set and that are not restored yet."""
+        return tuple(self._touched)
+
     def restore(self) -> None:
         """把 :meth:`load` 設定過的控制量寫回裝置的初始 runtime 值；每一個都會嘗試。
         Write every control set by :meth:`load` back to the device's initial runtime value; all are tried.
@@ -276,14 +284,17 @@ class RealBackend(QuantumBackend):
         restore_controls(self.drivers, self._touched)
 
     def _actuated(self, pir: PhysicalIR) -> PhysicalIR:
-        """相位指令（``target_phase``）→ 加熱器功率（控制系統依已知模型換算；驅動只接受致動器量）。
+        """相位指令（``target_phase``）→ 加熱器功率（控制系統依已知模型換算；驅動只接受致動器量），時序裡的 EO
+        電壓一律寫成 V。
         Phase commands (``target_phase``) → heater powers, converted by the control system with the
-        known model (drivers take actuator quantities only).
+        known model (drivers take actuator quantities only); timed EO voltages are written in V.
 
         Raises:
+            PIRError: PIR-E003，EO 指令的單位不是電壓 / the unit of an EO instruction is not a voltage.
             BackendError: BACK-E004，已知模型在功率範圍內達不到指令相位 / the known model cannot reach
                 the commanded phase within its power range.
         """
+        pir = eo_in_volts(pir)
         if not any(s.field == "target_phase" for s in pir.static_settings):
             return pir
         env = EnvironmentModel.from_device(self.model).nominal()
@@ -308,14 +319,15 @@ class RealBackend(QuantumBackend):
         """執行這個程式會設定的控制量（SI），不接觸實驗室 / the controls (SI) running this program would set;
         the lab is not touched.
 
-        鍵是 ``元件.欄位``；時序中的 EO 電壓另加時槽 ``@slot`` / keys are ``component.field``; EO voltages in
-        the timed sequence carry their slot as ``@slot``.
+        鍵是 ``元件.欄位``；時序中的 EO 電壓另加時槽與時槽內偏移 ``@slot+offset`` / keys are ``component.field``; EO
+        voltages in the timed sequence carry their slot and in-slot offset as ``@slot+offset``.
         """
         pir = self._actuated(self._pir(program)[0])
         out = {f"{s.component}.{s.field}": float(s.value) for s in pir.static_settings}
         for ins in pir.instructions:
-            if ins.op == "set_eo_phase" and ins.value is not None and ins.unit == "V":
-                out[f"{ins.target}.voltage@{ins.slot}"] = float(ins.value)
+            if (volts := eo_volts(ins)) is not None:
+                at = f"@{ins.slot}+{ins.offset_s:g}s" if ins.offset_s else f"@{ins.slot}"
+                out[f"{ins.target}.voltage{at}"] = volts
         return out
 
     def start(self) -> None:
@@ -362,6 +374,10 @@ class RealBackend(QuantumBackend):
         ``seed`` 只記錄在 manifest；真實機器的雜訊不受控制 / recorded only — a real lab's noise is not
         seeded.
 
+        成功後控制量留在這次的設定；失敗或中斷時全部寫回初始值，沒有還原的列在錯誤的附註 / after a success the
+        controls keep their settings; after a failure or an interrupt all of them go back to their initial
+        values, and the notes of the error name any that did not.
+
         Raises:
             PIRError: PIR 與裝置不符 / the PIR does not match the device.
             BackendError: BACK-E003（shots 不合法）、BACK-E004（驅動不支援的控制）。
@@ -372,6 +388,10 @@ class RealBackend(QuantumBackend):
                 f"shots 必須為正整數（得到 {shots!r}）",
                 f"shots must be a positive integer (got {shots!r})",
             )
+        with restored_on_failure(self):
+            return self._run(program, shots, seed, settle_s)
+
+    def _run(self, program: Runnable, shots: int, seed: int | None, settle_s: float) -> Job:
         t0 = time.perf_counter()
         pir, n_clbits, name, prog = self._pir(program)
         start = self.drivers.mark()

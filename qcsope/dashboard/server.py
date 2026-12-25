@@ -117,7 +117,8 @@ def create_app(runs: str | Path, devices: str | Path | None = DEFAULT_DEVICES) -
     * ``GET /api/runs/{id}/events?offset&limit``（分頁 EventBatch / paged EventBatch）、
       ``GET /api/runs/{id}/what_if``（noise budget 滑桿 / noise-budget sliders）、
       ``GET /api/runs/{id}/shots/{k}``（單一 shot 的溯源 / one shot's provenance）
-    * ``GET /api/devices``、``GET /api/devices/{hash}/layout``、``…/twin``、``…/components/{id}``
+    * ``GET /api/devices``、``GET /api/devices/{hash}/layout``、``…/twin``（``?run=id``：含該 run 自己的校正 / with
+      the calibration of that run）、``…/components/{id}``
     * ``GET /api/devices/{hash}/assembly``（整機 3D 組裝 / the 3D machine）、``…/models/{sha}``（CAD glTF）
     * ``GET /api/datapacks``、``POST /api/datapacks`` ``{"use": 名稱}``：切換替代／真實資料包 / switch
       between the stand-in and real data packs
@@ -227,10 +228,12 @@ def create_app(runs: str | Path, devices: str | Path | None = DEFAULT_DEVICES) -
             raise not_found(e) from e
         return responses.Response(content=glb, media_type="model/gltf-binary")
 
-    def twin(device_hash: str) -> dict[str, Any]:
+    def twin(device_hash: str, run: str = "") -> dict[str, Any]:
         try:
-            return device_twin(dstore.realized(device_hash))
-        except DeviceNotFoundError as e:
+            return device_twin(
+                dstore.realized(device_hash), calibration=store.calibration(run) if run else None
+            )
+        except (DeviceNotFoundError, RunNotFoundError) as e:
             raise not_found(e) from e
 
     def component(device_hash: str, cid: str) -> dict[str, Any]:

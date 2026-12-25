@@ -16,6 +16,22 @@ export function criticalBanner(man) {
   el.innerHTML = lines.map((w) => `<p>⚠ ${esc(w)}</p>`).join("");
   el.hidden = lines.length === 0;
 }
+// 目前的頁面畫不出來時，說明取代內容，前一個 run 的圖表不留在畫面上；沒有參數時恢復 / when the current page cannot be
+// drawn, the reason takes the place of its contents, so nothing of the previous run stays; no argument: undo
+export function pageError(e) {
+  document.querySelectorAll(".page-error").forEach((p) => p.remove());
+  document.querySelectorAll("section.failed").forEach((s) => s.classList.remove("failed"));
+  if (!e) return;
+  const page = $("section.page:not([hidden])");
+  const box = document.createElement("p");
+  box.className = "warning page-error";
+  box.setAttribute("role", "alert");
+  box.textContent = `✗ 這一頁無法顯示 / this page cannot be shown: ${e.message}`;
+  page.classList.add("failed");
+  page.querySelector("h1").after(box);
+}
+/** true_cause 的代碼（qcsope.results.events）/ the codes of true_cause. */
+export const CAUSES = ["光子 photon", "暗計數 dark", "afterpulse", "多光子 multi"];
 export const RUNS = new Map(); // id → {has: [...]}：只請求存在的文件，避免 404 / only fetch documents that exist
 
 export async function getDoc(run, kind) {
@@ -52,8 +68,12 @@ export function layout(title, extra = {}) {
   };
 }
 
-export function plot(id, traces, lay) {
+/** 畫圖；沒有任何資料點時改為說明 ``none``，不畫空的座標軸（null：照畫）/ draw a chart; without a single point, say so
+    (``none``) instead of drawing axes around nothing (null: draw it anyway). */
+export function plot(id, traces, lay, none = "沒有資料 / no data") {
+  if (none !== null && !traces.some((t) => t.x.length)) { empty(id, none); return; }
   const el = document.getElementById(id);
+  el.querySelector(":scope > .empty")?.remove(); // 上一個 run 的說明 / the note of the previous run
   Plotly.react(el, traces, lay, { displaylogo: false, responsive: true });
 }
 

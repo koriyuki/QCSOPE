@@ -366,6 +366,8 @@ class ProfileRegistry:
                 "HW-E005",
                 f"型別 '{component_type}' 沒有 capability profile",
                 f"no capability profile for type '{component_type}'",
+                f"可用：{', '.join(self.types())}",
+                f"available: {', '.join(self.types())}",
             )
         return max(found, key=lambda p: (p.major, p.minor))
 

@@ -18,7 +18,7 @@ from typing import Any, Literal
 
 import yaml
 
-from qcsope.backends.drivers import DriverSet, add_warnings
+from qcsope.backends.drivers import DriverSet, add_warnings, restored_on_failure
 from qcsope.calibration.fitting import FitError
 from qcsope.calibration.routines import ROUTINES, Parameter, RoutineResult
 from qcsope.calibration.session import LabSession
@@ -253,18 +253,9 @@ def run_calibration(
         session = LabSession(drivers, current) if session_factory is None else session_factory(name, current)
         kw = {**common, **dict((options or {}).get(name, {}))}
         try:
-            res = [_determined(r) for r in ROUTINES[name](session, seed=seed, **kw)]
+            with restored_on_failure(session):
+                res = [_determined(r) for r in ROUTINES[name](session, seed=seed, **kw)]
         except BaseException as exc:
-            # 中斷時也把儀器還原；結果附在原本的錯誤上 / put the instruments back on failure too, and attach the
-            # outcome to the original error
-            moved = ", ".join(session.touched)
-            try:
-                session.restore()
-            except Exception as err:
-                exc.add_note(f"⚠ {err}")
-            else:
-                if moved:
-                    exc.add_note(f"✓ 動過的控制量都已還原 / every touched control was restored: {moved}")
             # 儀器沒有照要求設定，可能就是失敗的原因 / an instrument that did not do as told may be the cause
             add_warnings(exc, drivers.warnings(start))
             raise

@@ -6,7 +6,7 @@ import { RoomEnvironment } from "three/addons/RoomEnvironment.js";
 import { GLTFLoader } from "three/addons/GLTFLoader.js";
 import { $, platformBanner, getDoc, getJSON, fmt, esc } from "./core.js";
 import { webglAvailable } from "./scene.js";
-import { DEVICES, SETUP, fillDevices, report } from "./pages2.js";
+import { DEVICES, SETUP, fillDevices, redraw, report } from "./pages2.js";
 import { MAT, box, buildBody } from "./machine_parts.js";
 
 const RADIUS = { fiber: 0.0016, cable: 0.0024, hose: 0.013, beam: 0.0014 };
@@ -336,10 +336,13 @@ async function showMachine(hash) {
 
 export async function renderMachine(run) {
   const sel = $("#machine-select");
-  const kept = fillDevices(sel);
-  sel.onchange = () => { $("#status").textContent = ""; showMachine(sel.value).catch(report); };
+  fillDevices(sel);
+  sel.onchange = () => redraw(() => showMachine(sel.value));
   const man = run ? await getDoc(run, "manifest") : null;
-  if (!kept && man && DEVICES.has(man.device_hash)) sel.value = man.device_hash;
+  if (man && DEVICES.has(man.device_hash) && sel.dataset.fromRun !== run) {
+    sel.value = man.device_hash;
+    sel.dataset.fromRun = run;
+  }
   if (!sel.value) { $("#machine-3d").innerHTML = `<div class="empty">沒有裝置 / no devices — ${esc(SETUP.hints?.devices ?? "")}</div>`; return; }
   await showMachine(sel.value);
 }

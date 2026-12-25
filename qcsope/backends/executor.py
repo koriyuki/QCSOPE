@@ -35,7 +35,7 @@ from typing import Any, Literal
 import numpy as np
 from numpy.typing import NDArray
 
-from qcsope.compiler.pir import PhysicalIR
+from qcsope.compiler.pir import PhysicalIR, eo_volts
 from qcsope.engines.t0.detection import capture_probability, click_pattern_distribution, detector_occupations
 from qcsope.engines.t0.fock import FockEngine, LinearOpticalNetwork, MixedInput
 from qcsope.engines.t0.network import NetworkBuilder, PortMode
@@ -143,15 +143,15 @@ def pir_runtime(rd: RealizedDevice, pir: PhysicalIR) -> RuntimeState:
     for ins in pir.instructions:
         if ins.op == "set_switch" and ins.value is not None:
             rt.set(f"{ins.target}.route", float(ins.value), ins.slot * pir.slot_s + ins.offset_s)
-        elif ins.op == "set_eo_phase" and ins.value is not None:
+        elif (volts := eo_volts(ins)) is not None:
             t = ins.slot * pir.slot_s + ins.offset_s
             path = f"{ins.target}.voltage"
             # 切換：記下步階前的電壓（L2 erf 邊緣用，SPEC-ENV-005）/ a transition: keep the voltage
             # before the step for the L2 erf edge
             before = rt.get(path) if rt.has(path) else 0.0
-            if before != float(ins.value):
+            if before != volts:
                 rt.set(f"{ins.target}.voltage_previous", before, t)
-            rt.set(path, float(ins.value), t)
+            rt.set(path, volts, t)
     return rt
 
 

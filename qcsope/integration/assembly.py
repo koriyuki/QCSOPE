@@ -52,6 +52,7 @@ from qcsope.integration.mechanical import (
     Cavity,
     MechanicalSpec,
     Vec3,
+    cavity_flaw,
     load_cad,
     parse_mechanical,
     parse_vector,
@@ -365,7 +366,10 @@ def _check_settings(cfg: Mapping[str, Any], where: str) -> None:
         raise _bad(f"{where}rack.usable", "必須大於 0 且不大於 size", "must be positive and fit inside size")
     _whole(cfg["rack"]["units"], f"{where}rack.units")
     for key in ("chip_package", "shelf"):
-        _cavity(cfg[key]["cavity"], f"{where}{key}.cavity")
+        room = _cavity(cfg[key]["cavity"], f"{where}{key}.cavity")
+        flaw = cavity_flaw(room, parse_vector(cfg[key]["size"], f"{where}{key}.size"))
+        if flaw is not None:
+            raise _bad(f"{where}{key}", *flaw)
     for name, raw in (
         ("table.margin", cfg["table"]["margin"]),
         ("chip_package.carrier_margin", cfg["chip_package"]["carrier_margin"]),
@@ -536,6 +540,7 @@ class _Builder:
         self.gap = _len(self.cfg["gap"])
         self.fixed: Mapping[str, Mapping[str, Any]] = self.cfg.get("fixed") or {}
         self._shape_cache: dict[tuple[str, str], _Shape] = {}
+        self._not_real: dict[str, None] = {}  # 用到的替代外型 / the stand-in shapes in use
         self._cryo_ids: list[str] = []
         self._n_racks = 0
 
@@ -563,10 +568,35 @@ class _Builder:
                     f"taken from {part.ref}"
                 )
             spec = parse_mechanical(part.mechanical, f"{Path(part.source).name}: mechanical")
+            if part.origin != ORIGIN_REAL and spec.mounts != (
+                "chip",
+            ):  # 晶片上的由版圖決定 / from the layout
+                real = bound is not None and bound.origin == ORIGIN_REAL
+                self._not_real[bound.ref if bound is not None and real else f"type:{ctype}"] = None
             return _Shape(spec, bound or part, part.origin, self._model(part, spec))
         raise HardwareError(
             "HW-E007", f"型別 {ctype} 沒有外型資料", f"no mechanical shape for component type {ctype}"
         )
+
+    def _block(self, key: str) -> str:
+        """組裝檔某個區塊的來源 / the origin of a block of the assembly file."""
+        origin = str(self.cfg["_origin"][key])
+        if origin != ORIGIN_REAL:
+            self._not_real[f"assembly.{key}"] = None
+        return origin
+
+    def _need_real(self) -> None:
+        """不許退回替代資料時，列出所有沒有真實外型的項目（spec §12.6.7）/ when stand-in data are not allowed,
+        list everything whose shape is not real (spec §12.6.7). Raises: HardwareError (HW-E010)."""
+        if self.pack.strict and self._not_real:
+            names = ", ".join(self._not_real)
+            raise HardwareError(
+                "HW-E010",
+                f"{self.pack.name} → {self.dev.id}：{len(self._not_real)} 項沒有真實外型：{names}",
+                f"{self.pack.name} → {self.dev.id}: {len(self._not_real)} items have no real shape: {names}",
+                "在零件檔填 mechanical、在 assembly 檔填對應的區塊，或把 fallback 設為 stand_in",
+                "add mechanical to the part files and the blocks to the assembly file, or set fallback: stand_in",
+            )
 
     def _model(self, part: PartDefinition, spec: MechanicalSpec) -> str | None:
         if spec.model is None:
@@ -685,6 +715,7 @@ class _Builder:
                 )
             )  # fmt: skip
         self._unused_places()
+        self._need_real()
         return Assembly(
             dev.id, tuple(self.bodies.values()), tuple(self.links), tuple(self.conflicts), tuple(self.log),
             chip, self.models,
@@ -883,8 +914,9 @@ class _Builder:
             slots = _slots(s.spec.size, cav)
             bid = f"shelf:{len(out) + 1}"
             shelf = Body(
-                bid, "unit", "光纖延遲線層架 / fibre delay shelf", size, (0.0, 0.0, 0.0), "shelf", cavity=cav
-            )
+                bid, "unit", "光纖延遲線層架 / fibre delay shelf", size, (0.0, 0.0, 0.0), "shelf", cavity=cav,
+                shape_origin=self._block("shelf"),
+            )  # fmt: skip
             if not slots:
                 self._no_space([left[0]], shelf, "線圈放不進層架", "the spool does not fit the shelf")
                 left = left[1:]
@@ -906,7 +938,7 @@ class _Builder:
         drawer = Body(
             "chip_drawer", "unit", "光子晶片模組 / photonic chip module",
             parse_vector(cfg["size"], "chip_package.size"), (0.0, 0.0, 0.0), "chip_drawer",
-            components=tuple(ids), cavity=cav, shape_origin=self.cfg["_origin"]["chip_package"],
+            components=tuple(ids), cavity=cav, shape_origin=self._block("chip_package"),
         )  # fmt: skip
         carrier = Body(
             "chip_carrier", "element", "溫控載板 / temperature-controlled carrier",
@@ -934,7 +966,7 @@ class _Builder:
         return Body(
             f"support:{s['id']}:{k}", "support", str(s.get("label", s["id"])),
             parse_vector(s["size"], f"support.{s['id']}.size"), (0.0, 0.0, 0.0), str(s.get("shape", "instrument")),
-            shape_origin=self.cfg["_origin"]["support"],
+            shape_origin=self._block("support"),
         )  # fmt: skip
 
     def _support_units(self, cryo: Mapping[str, Body], chip: bool) -> list[tuple[Body, int]]:
@@ -997,12 +1029,30 @@ class _Builder:
         def free(r: int, u: int, k: int) -> bool:
             return u + k <= n_u and not any(taken[r][u : u + k])
 
-        auto = [(b, inner) for b, inner in units if place(b) is None]
+        room = n_u  # 空機架扣掉每架一台的設備 / an empty rack less the units every rack has
+        for b in per_rack:
+            room -= height(b) if height(b) <= room else 0
+        new_rack()
+        auto = []
+        for b, inner in units:
+            if place(b) is not None:
+                continue
+            if height(b) <= room:
+                auto.append((b, inner))
+                continue
+            host = Body("rack:1", "rack", "", size, (0, 0, 0))
+            if height(b) > n_u:
+                self._no_space([b.id], host, "設備比機架高", "taller than a rack")
+            else:
+                self._no_space(
+                    [b.id],
+                    host,
+                    f"設備高 {height(b)}U，機架扣掉每架必備的設備後只剩 {room}U",
+                    f"the unit is {height(b)}U high; a rack has {room}U left beside the units every rack holds",
+                )
         while len(taken) <= max((r for r, *_ in fixed), default=-1):
             new_rack()
         for b, inner in [a for a in auto if a[0].id in self.prefer]:
-            if not taken:
-                new_rack()
             k = height(b)
             aim = (self.prefer[b.id] - cav.base_m - b.size[2] / 2) / _U
             open_u = [u for u in range(n_u) if free(0, u, k)]
@@ -1018,11 +1068,6 @@ class _Builder:
         cursor = 0
         for b, inner in auto:
             k = height(b)
-            if k > n_u:
-                self._no_space(
-                    [b.id], Body("rack:1", "rack", "", size, (0, 0, 0)), "設備比機架高", "taller than a rack"
-                )
-                continue
             spot: int | None = None
             while spot is None:
                 # 留 1U 走線與散熱空間；放不下時才緊貼 / keep 1U for cables and air, else pack tightly
@@ -1041,7 +1086,7 @@ class _Builder:
         row = [
             Body(f"rack:{i + 1}", "rack", "19 吋機架 / 19-inch rack", size,
                  ((i + 0.5) * size[0] - width / 2, 0.0, 0.0), "rack", cavity=cav,
-                 shape_origin=self.cfg["_origin"]["rack"])
+                 shape_origin=self._block("rack"))
             for i in range(len(taken))
         ]  # fmt: skip
         for rack in row:
@@ -1090,7 +1135,7 @@ class _Builder:
         size = parse_vector(self.cfg["table"]["size"], "table.size")
         return Body("table", "table", "光學桌 / optical table", size, (0.0, 0.0, 0.0), "table",
                     cavity=Cavity((size[0], size[1], 1.0), size[2]),
-                    shape_origin=self.cfg["_origin"]["table"])  # fmt: skip
+                    shape_origin=self._block("table"))  # fmt: skip
 
     def _raw(self, cid: str) -> Mapping[str, Any]:
         """元件在 QHDL 中的原始內容 / the component as written in the QHDL."""
@@ -1454,7 +1499,9 @@ def assemble(device: Device, pack: DataPack | None = None) -> Assembly:
     Args:
         pack: 預設為作用中的資料包 / default: the active data pack.
     Raises:
-        HardwareError: HW-E005／E006／E007，零件檔或組裝檔格式錯誤 / a malformed part or assembly file.
+        HardwareError: HW-E005／E006／E007，零件檔或組裝檔格式錯誤；HW-E010，資料包不許退回替代資料而缺少真實的
+            外型或 PDK / a malformed part or assembly file; a missing real shape or PDK when the pack does not
+            allow stand-in data.
     """
     pack = pack if pack is not None else active_pack()
     first = _Builder(device, pack).run()
