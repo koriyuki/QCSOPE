@@ -1,5 +1,5 @@
 // QCSOPE 儀表板 v2（原生 ES modules，無建置步驟）/ dashboard v2 (native ES modules, no build step).
-import { $, RUNS, platformBanner, criticalBanner, getDoc, getJSON, layout, plot, empty, estimate, fmt, cards, css, esc } from "./core.js";
+import { $, RUNS, platformBanner, criticalBanner, showWarnings, getDoc, getJSON, layout, plot, empty, estimate, fmt, cards, css, esc } from "./core.js";
 import { renderRun, renderWhatIf } from "./run.js";
 import { renderDevice, renderQEC, renderExperiments, renderCalibration, renderProvenance, renderTwin, resetKnobs, DEVICES, SETUP } from "./pages2.js";
 import { renderMachine } from "./machine.js";
@@ -22,6 +22,7 @@ function estimatesFrom(res) {
 async function renderResults(run) {
   const [res, man] = await Promise.all([getDoc(run, "results"), getDoc(run, "manifest")]);
   $("#known-answer").hidden = !(man && man.compiled_with_known_answer);
+  showWarnings("#results-warnings", man);
   if (!res) { cards("#results-summary", []); empty("chart-counts", "沒有結果 / no results"); empty("chart-classes", ""); return; }
   const shots = res.n_shots ?? (man && man.shots_completed);
   if (!res.estimates && !res.probabilities && !res.counts) {

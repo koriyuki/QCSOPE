@@ -83,6 +83,34 @@ class FBQCLattice:
     def n_edges(self) -> int:
         return self.primal.n_edges + self.dual.n_edges
 
+    @property
+    def n_photons(self) -> int:
+        """晶格本身量測的光子數（編碼時含碼內的光子）/ photons the lattice itself measures (all photons of the
+        code when encoded)."""
+        return self.n_fusions * self.photons_per_fusion
+
+    @property
+    def n_ghz3(self) -> int:
+        """組裝資源態需要的 GHZ-3 數 / GHZ-3 states needed to assemble the resource states.
+
+        與編譯器的建構規則相同（:mod:`qcsope.compiler.fusion`）：度數 d 的節點用 max(1, d − 1) 個 GHZ-3。k 個 GHZ-3
+        以 f 個 type-II fusion（各消耗 2 個光子）連成 n 個光子的資源態：3k − 2f = n，且 f = k − 1 + c（c = 閉合的環數），
+        所以 k = n − 2 + 2c。環形資源態 c = 1，編碼的碼樹不增加環，因此 k = f = n：每個光子 1 個 GHZ-3、1 個組裝
+        fusion。RHG 叢集的節點度數為 4：每個光子 3 個 GHZ-3、4 個 fusion。
+        The compiler's construction rule (:mod:`qcsope.compiler.fusion`): a node of degree d takes
+        max(1, d − 1) GHZ-3 states. Joining k of them by f type-II fusions (two photons each) into a resource
+        state of n photons needs 3k − 2f = n with f = k − 1 + c (c = closed loops), so k = n − 2 + 2c. A ring
+        has c = 1 and the code trees of the encoded ring add no loop, hence k = f = n: one GHZ-3 and one
+        assembly fusion per photon. Nodes of the RHG cluster have degree 4: three GHZ-3 and four fusions each.
+        """
+        return self.n_photons * (3 if self.resource == "rhg" else 1)
+
+    @property
+    def n_assembly_fusions(self) -> int:
+        """組裝資源態的 type-II fusion 數（每個都成功時；見 :attr:`n_ghz3`）/ type-II fusions that assemble the
+        resource states, if every one succeeds (see :attr:`n_ghz3`)."""
+        return self.n_photons * (4 if self.resource == "rhg" else 1)
+
     def fusion_layer(self) -> NDArray[np.int64]:
         """每個 fusion 所在的時間層（由 syndrome 圖節點的時間座標）/ the time layer of each fusion
         (from the time coordinate of its syndrome-graph node).

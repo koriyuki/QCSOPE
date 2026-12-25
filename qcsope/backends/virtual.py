@@ -76,7 +76,7 @@ from qcsope.hardware.registry import get_spec
 from qcsope.physics.env_model import EnvironmentModel
 from qcsope.physics.environment import EnvironmentSample
 from qcsope.physics.literature import literature_manifest_fields
-from qcsope.physics.models import validity_manifest_fields
+from qcsope.physics.models import inert_overrides, validity_manifest_fields
 from qcsope.provenance.manifest import run_manifest
 from qcsope.provenance.version import qcsope_version
 from qcsope.results import B1_LABEL_EN, B1_LABEL_ZH, Result, platform_label_for
@@ -597,7 +597,7 @@ class VirtualBackend(QuantumBackend):
         ind = (IID_PRIMITIVE_ENV,) if res.independence_assumption else ()
         manifest = {
             **rd.manifest_fields(),
-            **_validity_fields(rd, pir),
+            **_validity_fields(rd, pir, mods.overrides if mods is not None else {}),
             "qcsope_version": qcsope_version(),
             "compiler_version": COMPILER_VERSION,
             "tier": "T1",
@@ -1004,7 +1004,7 @@ class VirtualBackend(QuantumBackend):
         decoded = decode_events(events, lbits, pir.heralds, pir.windows(), n_clbits, measurements=recs)
         manifest = {
             **rd.manifest_fields(),
-            **_validity_fields(rd, pir),
+            **_validity_fields(rd, pir, opts.overrides, opts.fidelity),
             "qcsope_version": qcsope_version(),
             "compiler_version": COMPILER_VERSION,
             "tier": self.tier,
@@ -1045,12 +1045,23 @@ class VirtualBackend(QuantumBackend):
         return ExecutionSettings(overrides=overrides, env_batches=self.env_batches)
 
 
-def _validity_fields(rd: RealizedDevice, pir: PhysicalIR) -> dict[str, Any]:
-    """manifest 的模型適用範圍欄位：QHDL 解析期 + 執行期（實際參數、runtime、注入、波長）的 QHDL-W004。
-    Manifest validity fields: parse-time plus run-time QHDL-W004 (effective parameters, runtime,
-    injections, wavelength) — spec §7.17 rule 2."""
+def _validity_fields(
+    rd: RealizedDevice,
+    pir: PhysicalIR,
+    overrides: Mapping[str, Mapping[str, float]],
+    fidelity: Mapping[str, str] | None = None,
+) -> dict[str, Any]:
+    """manifest 的模型適用範圍欄位：QHDL 解析期 + 執行期（實際參數、runtime、注入、波長）的 QHDL-W004，以及 L0 元件
+    忽略的覆寫。Manifest validity fields: parse-time plus run-time QHDL-W004 (effective parameters, runtime,
+    injections, wavelength) — spec §7.17 rule 2 — and the overrides that parts at L0 ignore."""
+    lam = wavelength_of(pir)
+    ignored = (
+        inert_overrides(rd, overrides, EnvironmentModel.from_device(rd).nominal(), lam, fidelity)
+        if overrides
+        else ()
+    )
     return {
-        **validity_manifest_fields(rd, wavelength_of(pir), pir_runtime(rd, pir)),
+        **validity_manifest_fields(rd, lam, pir_runtime(rd, pir)),
         # spec §0 [verify]：裝置用到的未查證常數（SPEC-ENV-010）/ unverified constants the device uses
-        **literature_manifest_fields(rd.device),
+        **literature_manifest_fields(rd.device, ignored),
     }

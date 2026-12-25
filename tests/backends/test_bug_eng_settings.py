@@ -31,7 +31,9 @@ def _refused(fn: Any) -> str:
 
 
 def test_bug_eng_02_configure_drops_the_derived_logical_model(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr("qcsope.backends.t3.logical_model_for", lambda rd, qec, ov=None: rd.device.preset)
+    monkeypatch.setattr(
+        "qcsope.backends.t3.logical_model_for", lambda rd, qec, ov=None, *, known: rd.device.preset
+    )
     b = VirtualBackend(_p2("ideal"), tier="T3", qec=QECOptions(shots=200))
     assert b.logical_error_model() == "ideal"
     assert b.logical_error_model(QECOptions(d=5)) == "ideal"

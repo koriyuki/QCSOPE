@@ -16,6 +16,17 @@ export function criticalBanner(man) {
   el.innerHTML = lines.map((w) => `<p>⚠ ${esc(w)}</p>`).join("");
   el.hidden = lines.length === 0;
 }
+// run 的警告（例如 QEC-W001）；文獻常數等逐項記錄數量多，只留在 manifest，[CRITICAL] 已由 criticalBanner 顯示（與
+// qcsope.provenance.manifest.notable_warnings 相同的規則）/ a run's warnings, such as QEC-W001; per-item records, e.g.
+// of literature constants, are many and stay in the manifest, and criticalBanner shows the [CRITICAL] ones (the same
+// rule as qcsope.provenance.manifest.notable_warnings)
+export function showWarnings(sel, man) {
+  const all = man && Array.isArray(man.warnings) ? man.warnings : [];
+  const lines = all.filter((w) => typeof w === "string" && !/^\[(verify|calibration|override|CRITICAL)\]/.test(w));
+  const el = $(sel);
+  el.innerHTML = lines.map((w) => `<p>⚠ ${esc(w)}</p>`).join("");
+  el.hidden = lines.length === 0;
+}
 export const RUNS = new Map(); // id → {has: [...]}：只請求存在的文件，避免 404 / only fetch documents that exist
 
 export async function getDoc(run, kind) {

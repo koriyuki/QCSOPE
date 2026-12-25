@@ -167,6 +167,7 @@ Compiler (spec §10): circuit → Physical IR. Single-qubit circuits take the di
 | `compile_mbqc(…)` | function | 以 FBQC 路線編譯 / compile via the FBQC route. |
 | `compile_measurement(…)` | function | 量測基元 dr_measure / pol_measure(θ, φ)：bit 0 對應輸入態 \|ψ(θ, φ)⟩（spec §9.4）。 Measurement primitive: bit 0 corresponds to the input state \|ψ(θ, φ)⟩. |
 | `compile_postselected(…)` | function | 編譯到 postselected CZ 晶片（只用控制系統的已知模型）/ compile onto the post-selected CZ chip. |
+| `compile_readout(…)` | function | 編譯單 qubit 電路，使結果機率對「任何」輸入態都正確：bit 0 對應輸入態 R†\|0⟩。 Compile a single-qubit circuit so that its outcome probabilities are right for *any* input state: bit 0 corresponds to the input state R†\|0⟩. |
 | `decompose_clifford_t(circuit: 'QuantumCircuit \| LogicalIR', epsilon: 'float' = 0.001) -> 'CliffordTProgram'` | function | P2：分解為 Clifford+T / decompose to Clifford+T (spec §10.1). |
 | `predicted_success(prog: 'AnyProgram') -> 'float'` | function | 已知模型預測的 shot 成功率 / shot success predicted by the known model. |
 | `route_cost(prog: 'AnyProgram') -> 'CostVector \| None'` | function | 路線的 CostVector：直接路徑（P6 由已知模型算出）或 FBQC 的程式成本 / a route's CostVector (direct, post-selected or FBQC). |
@@ -625,11 +626,11 @@ Analysis: tomography, noise budget and sensitivity (spec §13.3, §17); CP14 rou
 | `noise_budget(…)` | function | 計算 noise budget（spec §17）/ compute a noise budget. |
 | `probability_metric(fn: 'Callable[[Mapping[str, float]], float]') -> 'Metric'` | function | 把「機率（含被拒絕分類，分母為全部 shot）→ 數值」包成 ``Result`` 指標 / wrap a metric on the probabilities incl. rejected classes as a ``Result`` metric. |
 | `process_fidelity(choi: 'ComplexArray', unitary: 'ComplexArray') -> 'float'` | function | 與么正 U 的過程 fidelity F = ⟨⟨U\|J\|U⟩⟩ / d²（J 的跡為 d）/ process fidelity with a unitary. |
-| `process_tomography(…)` | function | 單 qubit 過程斷層掃描（4 準備 × 3 基底）/ single-qubit process tomography. |
+| `process_tomography(…)` | function | 單 qubit 過程斷層掃描（4 準備 × 3 基底；光學見模組說明，``settings`` 同 :func:`state_tomography`）/ single-qubit process tomography (4 preparations × 3 bases; optics: module docstring, ``settings`` as for :func:`state_tomography`). |
 | `qec_threshold_report(…)` | function | 產生閾值報告（時空體積 d × d × d）/ build the threshold report (spacetime volume d × d × d). |
 | `sensitivity_parameters(…)` | function | 敏感度分析的參數（``元件型別.參數``，裝置上存在且非零；ln 需要正值）/ parameters for the sensitivity method (``type.param`` present on the device and non-zero, since ln needs > 0). |
 | `state_fidelity(rho: 'ComplexArray', psi: 'ComplexArray') -> 'float'` | function | ⟨ψ\|ρ\|ψ⟩. |
-| `state_tomography(…)` | function | 單 qubit 態斷層掃描 / single-qubit state tomography. |
+| `state_tomography(…)` | function | 單 qubit 態斷層掃描（光學見模組說明）/ single-qubit state tomography (optics: module docstring). |
 
 子模組 / submodules:
 

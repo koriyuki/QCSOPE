@@ -64,6 +64,7 @@ def test_r2_f_01_sampled_runs_use_the_settings(kind: str) -> None:
 
 
 # ------------------------------------------------------------------------------------ F-07 / I-08
+@pytest.mark.platform_b1
 @pytest.mark.parametrize("platform", ["p1", "b1"])
 @pytest.mark.parametrize("gates", [(), (("x", ()),), (("h", ()),), (("s", ()), ("h", ())), (("t", ()),)])
 def test_r2_f_07_ideal_optics_give_the_named_gate(
@@ -85,6 +86,7 @@ def test_r2_f_07_ideal_optics_give_the_named_gate(
         assert st.frequencies[name] == pytest.approx(abs(np.vdot(e0, psi)) ** 2, abs=1e-6)
 
 
+@pytest.mark.platform_b1
 @pytest.mark.parametrize("platform", ["p1", "b1"])
 def test_r2_f_07_windows_follow_the_light_at_zero_amplitude(platform: str) -> None:
     """理想裝置準備 |0⟩ 時，兩個探測器的視窗仍同時開啟（兩臂等長）/ with |0⟩ prepared on an ideal device the
@@ -99,6 +101,7 @@ def test_r2_f_07_windows_follow_the_light_at_zero_amplitude(platform: str) -> No
     assert opened[dets[0]] == pytest.approx(opened[dets[1]], abs=20e-12)
 
 
+@pytest.mark.platform_b1
 def test_r2_f_07_plate_error_gives_the_analytic_infidelity() -> None:
     """只有半波片有誤差時，過程保真度為 cos²(2δ)：偏振多轉 2δ。
     With an error of the half-wave plate alone the process fidelity is cos²(2δ): the polarization turns by
@@ -152,6 +155,7 @@ def _coherence(hwp: float, qwp: float, fwhm_hz: float) -> float:
     return float(abs(rho[0, 1]))
 
 
+@pytest.mark.platform_b1
 def test_r2_f_07_e4_coherence_is_the_dispersion_of_the_plates() -> None:
     """E4 的下降等於兩片石英波片對頻譜的平均（舊程式只有 2.5 × 10⁻⁷）/ the E4 drop equals the spectral average
     over the two quartz plates (it was 2.5 × 10⁻⁷)."""

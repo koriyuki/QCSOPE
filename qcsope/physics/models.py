@@ -21,8 +21,10 @@ from __future__ import annotations
 import difflib
 import math
 from collections.abc import Callable, Iterable, Mapping, Sequence
-from dataclasses import replace
+from dataclasses import astuple, is_dataclass, replace
 from typing import Any
+
+import numpy as np
 
 from qcsope.errors import PhysicsError, QHDLError
 from qcsope.hardware import RealizedDevice, ResolvedParam, RuntimeState
@@ -42,6 +44,7 @@ from qcsope.physics.detectors import SNSPD, SPAD
 from qcsope.physics.electronics import FPGAController, RealtimeDecoder, TimeTagger
 from qcsope.physics.em.coupler import DirectionalCoupler
 from qcsope.physics.em.waveguide import Waveguide
+from qcsope.physics.environment import EnvironmentSample
 from qcsope.physics.sources import QuantumDotSource, SPDCSource
 from qcsope.physics.sources.laser import PulsedLaser
 from qcsope.physics.stages import CryostatStage, RotationStage
@@ -53,6 +56,7 @@ __all__ = [
     "component_params",
     "component_settings",
     "excluded_effects",
+    "inert_overrides",
     "load_model_plugins",
     "model_validity_warnings",
     "physics_model",
@@ -209,6 +213,65 @@ def override_value_error(rd: RealizedDevice, component_id: str, params: Mapping[
         elif limits is None and not math.isfinite(v):
             bad.append(f"{component_id}.{name} = {v:g} (must be finite)")
     return ", ".join(bad) or None
+
+
+def inert_overrides(
+    rd: RealizedDevice,
+    overrides: Mapping[str, Mapping[str, float]],
+    env: EnvironmentSample,
+    wavelength_m: float,
+    fidelity: Mapping[str, str] | None = None,
+) -> tuple[str, ...]:
+    """L0 元件忽略的覆寫，每個（型別, 參數）一行警告：理想元件不讀損耗與雜訊參數，覆寫後元件作用完全不變。
+    Overrides that parts at L0 ignore, one warning line per (type, parameter): ideal parts do not read loss and
+    noise parameters, so the component action stays exactly the same.
+
+    Args:
+        fidelity: 單次執行的精度層級（元件 id → 層級）/ per-run fidelity levels (component id → level).
+    """
+    found: dict[tuple[str, str], list[str]] = {}
+    for cid, given in overrides.items():
+        comp = rd.device.components.get(cid)
+        if comp is None or {comp.fidelity, (fidelity or {}).get(cid, "L0")} != {"L0"}:
+            continue
+        params = component_params(rd, cid)
+        try:
+            model = build_component(rd, cid)
+            base = model.derive_dynamics(params, env, wavelength_m)
+            for name, value in given.items():
+                if name in params and params[name].value_si == float(value):
+                    continue
+                moved = model.derive_dynamics(
+                    component_params(rd, cid, overrides={cid: {name: value}}), env, wavelength_m
+                )
+                if type(base) is type(moved) and _identical(_plain(base), _plain(moved)):
+                    found.setdefault((comp.type, name), []).append(cid)
+        except PhysicsError:
+            continue  # 沒有光學模型的元件（例如電子元件）由使用它的程式讀參數 / parts without an optical model
+    return tuple(
+        f"[override] {t}.{name}: L0 的元件忽略這個覆寫 / parts at L0 ignore this override: "
+        + ", ".join(ids[:3])
+        + (f" (+{len(ids) - 3})" if len(ids) > 3 else "")
+        for (t, name), ids in sorted(found.items())
+    )
+
+
+def _plain(action: Any) -> Any:
+    """元件作用的內容，展開成 tuple / the content of a component action as nested tuples."""
+    return astuple(action) if is_dataclass(action) and not isinstance(action, type) else action
+
+
+def _identical(a: Any, b: Any) -> bool:
+    """兩份內容的數值是否完全相同 / whether two contents hold exactly the same numbers."""
+    if type(a) is not type(b):
+        return False
+    if isinstance(a, np.ndarray):
+        return bool(np.array_equal(a, b))
+    if isinstance(a, Mapping):
+        return a.keys() == b.keys() and all(_identical(a[k], b[k]) for k in a)
+    if isinstance(a, tuple | list):
+        return len(a) == len(b) and all(_identical(x, y) for x, y in zip(a, b, strict=True))
+    return bool(a == b)
 
 
 def _near(names: Sequence[str]) -> str:

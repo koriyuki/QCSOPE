@@ -1,6 +1,6 @@
 // 儀表板 v2 的頁面（CP13）：Device 3D、QEC、Experiments、Calibration、Provenance、Twin。
 // Dashboard v2 pages (CP13).
-import { $, platformBanner, getDoc, getJSON, postJSON, waitJob, layout, plot, empty, estimate, fmt, fmtTime, cards, css, esc, table } from "./core.js";
+import { $, platformBanner, showWarnings, getDoc, getJSON, postJSON, waitJob, layout, plot, empty, estimate, fmt, fmtTime, cards, css, esc, table } from "./core.js";
 import { Scene3D, webglAvailable } from "./scene.js";
 
 export const DEVICES = new Map(); // hash → {id, file, preset, …}
@@ -120,7 +120,8 @@ async function selectComponent(hash, cid) {
 
 // --------------------------------------------------------------------------------------------- QEC
 export async function renderQEC(run) {
-  const q = await getDoc(run, "qec");
+  const [q, man] = await Promise.all([getDoc(run, "qec"), manifestOf(run)]);
+  showWarnings("#qec-warnings", q ? man : null);
   if (!q) {
     cards("#qec-summary", []);
     noSyndrome("此 run 沒有 QEC 資料 / this run has no QEC data");
@@ -155,7 +156,7 @@ export async function renderQEC(run) {
 // p_L 對 p（每個碼距一條曲線）；回傳要說明的事 / p_L against p, one curve per distance; returns remarks
 function drawCurve(curve) {
   if (!curve.length) {
-    empty("chart-pl", "這個 run 沒有 p_L 對 p 的曲線 / this run has no p_L against p curve");
+    empty("chart-pl", "這個 run 沒有 p_L 對 p 的曲線；以 qcsope qec --curve 產生 / this run has no p_L against p curve; qcsope qec --curve makes one");
     return [];
   }
   const notes = [];

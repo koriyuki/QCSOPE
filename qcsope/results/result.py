@@ -184,7 +184,10 @@ def _wilson(p: float, n: float, z: float = _Z95) -> tuple[float, float]:
     den = 1.0 + z * z / n
     centre = (p + z * z / (2 * n)) / den
     half = z * math.sqrt(p * (1 - p) / n + z * z / (4 * n * n)) / den
-    return (max(0.0, centre - half), min(1.0, centre + half))
+    # p = 0 與 1 時端點恰為 0 與 1；算式會留下捨入誤差 / at p = 0 and 1 the end points are exactly 0 and 1,
+    # which the formula misses by round-off
+    low = 0.0 if p <= 0.0 else max(0.0, centre - half)
+    return (low, 1.0 if p >= 1.0 else min(1.0, centre + half))
 
 
 @dataclass(frozen=True, slots=True)

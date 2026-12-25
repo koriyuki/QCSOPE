@@ -88,6 +88,18 @@ def host_platform() -> str:
     return sysconfig.get_platform().replace("-", "_").replace(".", "_")
 
 
+#: 逐項記錄的警告行的開頭 / how the warning lines that are per-item records begin
+ITEM_RECORDS = ("[verify]", "[calibration]", "[override]")
+
+
+def notable_warnings(manifest: Mapping[str, Any]) -> tuple[str, ...]:
+    """manifest 中要顯示給使用者的警告，例如 QEC-W001 與模型沒有涵蓋的部分。文獻常數等逐項記錄
+    （:data:`ITEM_RECORDS`）數量多，只留在 manifest。
+    The warnings of a manifest to show the user, such as QEC-W001 and what a model leaves out. Per-item records
+    (:data:`ITEM_RECORDS`), e.g. of literature constants, are many and stay in the manifest."""
+    return tuple(w for w in map(str, manifest.get("warnings") or ()) if not w.startswith(ITEM_RECORDS))
+
+
 def run_manifest(fields: Mapping[str, Any], *, strict: bool = True) -> dict[str, Any]:
     """組出完整的 RunManifest / build the full RunManifest.
 

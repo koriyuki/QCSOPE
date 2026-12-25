@@ -41,7 +41,7 @@ import contextlib
 import io
 import runpy
 import sys
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -86,6 +86,42 @@ def _cmd_validate(args: argparse.Namespace) -> int:
     return 0
 
 
+#: 終端機最多列出的警告數 / the most warnings listed in the terminal
+_MAX_WARNINGS = 10
+
+
+def _print_warnings(manifest: Mapping[str, Any]) -> None:
+    """列出 run 的警告（:func:`~qcsope.provenance.manifest.notable_warnings`）/ list a run's warnings."""
+    from qcsope.provenance.manifest import notable_warnings
+
+    lines = notable_warnings(manifest)
+    for w in lines[:_MAX_WARNINGS]:
+        print(f"  ⚠ {w}")
+    if len(lines) > _MAX_WARNINGS:
+        more = len(lines) - _MAX_WARNINGS
+        print(f"  ⚠ 其餘 {more} 項見 manifest.json / {more} more in manifest.json")
+
+
+def _print_result(path: Path, res: Any) -> None:
+    """一次執行的摘要：接受率、（被接受的 shot 之中）最可能的結果與警告 / a run's summary: the accepted
+    fraction, the most likely outcomes (among accepted shots) and the warnings."""
+    man = res.manifest
+    print(
+        f"✓ {path}: tier {man.get('tier')}, {man.get('shots')} shots, "
+        f"accepted_fraction = {res.accepted_fraction:.4g}"
+    )
+    probs = res.probabilities()
+    if probs:
+        top = sorted(probs.items(), key=lambda kv: -kv[1])[:4]
+        print("  " + ", ".join(f"P({k}) = {v:.4g}" for k, v in top))
+    else:
+        classes = ", ".join(f"{k} {n}" for k, n in res.shot_classes.items() if n)
+        print(
+            f"  沒有任何 shot 被接受，無法估計機率 / no shot was accepted, so there are no probabilities ({classes})"
+        )
+    _print_warnings(man)
+
+
 def _cmd_resume(args: argparse.Namespace) -> int:
     from qcsope.backends.longrun import resume
     from qcsope.dashboard.bundle import write_run_bundle
@@ -96,7 +132,7 @@ def _cmd_resume(args: argparse.Namespace) -> int:
         print("已中斷 / interrupted")
         return 1
     write_run_bundle(bundle.parent, res, run_id=bundle.name, **_page_data(res))
-    print(f"✓ {bundle}: {res.manifest['shots']} shots, accepted_fraction = {res.accepted_fraction:.4g}")
+    _print_result(bundle, res)
     return 0
 
 
@@ -313,10 +349,7 @@ def _cmd_run(args: argparse.Namespace) -> int:
     program = qc if circuit_only else _compile(backend, qc, args.multiplexing)
     res = backend.run(program, int(args.shots)).result()
     path = write_run_bundle(root, res, run_id=rid, circuit=qc, device=dev, **_page_data(res))
-    probs = res.probabilities()
-    top = sorted(probs.items(), key=lambda kv: -kv[1])[:4]
-    print(f"✓ {path}: tier {res.manifest.get('tier')}, {int(args.shots)} shots")
-    print("  " + ", ".join(f"P({k}) = {v:.4g}" for k, v in top))
+    _print_result(path, res)
     return 0
 
 
@@ -332,32 +365,72 @@ def _cmd_qec(args: argparse.Namespace) -> int:
     from qcsope.qec import MWPMDecoder, UnionFindDecoder
     from qcsope.qec.decoders import Decoder
 
+    curve = _fractions(args.curve)
+    if args.curve_shots < 1:
+        raise _UsageError(
+            f"--curve-shots 必須是正整數 / --curve-shots must be a positive integer: {args.curve_shots}"
+        )
     root, rid = _bundle_target(args.out)
     shots = int(float(args.shots))
     if shots < 1 or shots != float(args.shots):
         raise _UsageError(f"--shots 必須是正整數 / --shots must be a positive integer: {args.shots}")
     decoder: Decoder = UnionFindDecoder() if args.decoder == "uf" else MWPMDecoder()
     rd = _device(args.device, args.preset).realize(args.seed)
-    doc = qec_doc(rd, args.d, args.rounds, shots, args.seed, decoder=decoder, detail_shots=args.detail_shots)
+    doc = qec_doc(
+        rd,
+        args.d,
+        args.rounds,
+        shots,
+        args.seed,
+        decoder=decoder,
+        detail_shots=args.detail_shots,
+        curve_fractions=curve,
+        curve_shots=args.curve_shots,
+    )
+    manifest = {
+        **rd.manifest_fields(),
+        **literature_manifest_fields(rd.device, doc["result"]["warnings"]),
+        "tier": "T2",
+        "abstraction_level": "syndrome",
+        "shots": shots,
+        "seed": int(args.seed),
+    }
     path = write_document_bundle(
         root,
         rid,
         "qec",
-        {
-            **rd.manifest_fields(),
-            **literature_manifest_fields(rd.device),
-            "tier": "T2",
-            "abstraction_level": "syndrome",
-            "shots": shots,
-            "seed": int(args.seed),
-        },
+        manifest,
         {"qec": doc},
         name=f"qec memory d={args.d}",
     )
     pl = doc["result"]["p_logical"]
     print(f"✓ {path}: d = {args.d}, rounds = {args.rounds}, {shots} shots, decoder {args.decoder}")
     print(f"  p_L = {pl['value']:.4g}  [{pl['low']:.4g}, {pl['high']:.4g}]")
+    for pt in doc["curve"]:
+        c = pt["p_logical"]
+        print(
+            f"  {pt['label']}, d = {pt['d']}: p = {pt['p']:.4g}, p_L = {c['value']:.4g}  "
+            f"[{c['low']:.4g}, {c['high']:.4g}]"
+        )
+    _print_warnings(manifest)
     return 0
+
+
+def _fractions(text: str | None) -> tuple[float, ...]:
+    """``--curve`` 的值：0 與 1 之間、以逗號分隔的數字 / the value of ``--curve``: comma-separated numbers
+    between 0 and 1."""
+    if text is None:
+        return ()
+    try:
+        xs = tuple(float(x) for x in text.split(","))
+    except ValueError:
+        xs = ()
+    if not xs or not all(0.0 <= x <= 1.0 for x in xs):
+        raise _UsageError(
+            f"--curve 必須是 0 與 1 之間、以逗號分隔的數字 / --curve takes comma-separated numbers between 0 and "
+            f"1: {text!r}"
+        )
+    return xs
 
 
 def _cmd_budget(args: argparse.Namespace) -> int:
@@ -493,6 +566,22 @@ def main(argv: Sequence[str] | None = None) -> int:
         default=2000,
         dest="detail_shots",
         help="逐 shot 解碼取延遲分布的 shot 數 / shots decoded one by one for the latency histogram",
+    )
+    p_qec.add_argument(
+        "--curve",
+        nargs="?",
+        const="0,0.5,0.9,0.95,0.98,1",
+        metavar="X,X,…",
+        help="另外模擬 p_L 對 p 曲線（d = 3、5）：每個 x 是所有誤差朝理想值改善的比例（預設 0,0.5,0.9,0.95,0.98,1）/ also "
+        "simulate p_L against p (d = 3, 5): each x is the fraction by which all errors move towards their "
+        "ideal values (default 0,0.5,0.9,0.95,0.98,1)",
+    )
+    p_qec.add_argument(
+        "--curve-shots",
+        type=int,
+        default=300,
+        dest="curve_shots",
+        help="曲線每一點的 shot 數 / shots per point of the curve",
     )
     p_qec.add_argument("--out", required=True, help="runs/<run id>")
     p_qec.set_defaults(func=_cmd_qec)
