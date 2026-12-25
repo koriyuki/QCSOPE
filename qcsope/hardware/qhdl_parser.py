@@ -243,6 +243,20 @@ def set_dotted(mapping: MutableMapping[str, Any], dotted: str, value: Any) -> No
     set_dotted(sub, rest, value)
 
 
+def _positive(raw: Any, dimension: str, location: str, diags: DiagnosticList) -> float | None:
+    """有限的正數（SI）；不是時回報並回傳 None / a finite positive SI value, or None after a diagnostic."""
+    try:
+        value = parse_quantity(raw, dimension)
+    except QHDLUnitError as exc:
+        diags.add("QHDL-E010", exc.message_zh, exc.message_en, location)
+        return None
+    if not 0.0 < value < math.inf:
+        name = location.rpartition(".")[2]
+        diags.add("QHDL-E006", f"{name} 必須是有限的正值", f"{name} must be finite and positive", location)
+        return None
+    return value
+
+
 def apply_overrides(
     doc: dict[str, Any], overrides: Mapping[str, Any], origin: str, diags: DiagnosticList
 ) -> None:
@@ -852,18 +866,13 @@ def parse_document(
     pd.device_id = str(device.get("id", ""))
     pd.architecture = str(device.get("architecture", ""))
     if "calibration_validity" in device:
-        try:
-            pd.calibration_validity_s = parse_quantity(device["calibration_validity"], "time")
-        except QHDLUnitError as exc:
-            diags.add("QHDL-E010", exc.message_zh, exc.message_en, f"{source}:device.calibration_validity")
+        validity = _positive(
+            device["calibration_validity"], "time", f"{source}:device.calibration_validity", diags
+        )
+        pd.calibration_validity_s = validity if validity is not None else DEFAULT_CALIBRATION_VALIDITY_S
     timing = doc.get("timing") or {}
     if "f_rep" in timing:
-        try:
-            pd.f_rep_hz = parse_quantity(timing["f_rep"], "frequency")
-        except QHDLUnitError as exc:
-            diags.add("QHDL-E010", exc.message_zh, exc.message_en, f"{source}:timing.f_rep")
-        if pd.f_rep_hz is not None and pd.f_rep_hz <= 0:
-            diags.add("QHDL-E006", "f_rep 必須為正", "f_rep must be positive", f"{source}:timing.f_rep")
+        pd.f_rep_hz = _positive(timing["f_rep"], "frequency", f"{source}:timing.f_rep", diags)
     check_environment(doc.get("environment"), source, diags)
 
     # overlays 檔 / overlay files

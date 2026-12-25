@@ -158,6 +158,7 @@ def test_r2_a_10_compiler_grid_spans_the_table() -> None:
     assert (axis[0], axis[-1]) == (pytest.approx(-4.0 * rms, rel=1e-6), pytest.approx(4.0 * rms, rel=1e-6))
 
 
+@pytest.mark.platform_b1
 def test_r2_a_10_device_runs_with_a_table(tmp_path: Path) -> None:
     path = DEVICE.with_name("b1_polarization.qhdl.yaml")
     doc = safe_load(path.read_text(encoding="utf-8"))

@@ -4,15 +4,18 @@ docstrings)."""
 
 from __future__ import annotations
 
+import copy
 import math
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
+import numpy as np
 import pytest
 from qhdl_helpers import NOW, component, write_yaml
 
-from qcsope.hardware import QHDLValidationError, load_device, validate_qhdl
+from qcsope.hardware import QHDLValidationError, device_from_mapping, load_device, validate_qhdl
+from qcsope.hardware.canonical import canonical_json
 from qcsope.hardware.yamlio import safe_load
 from qcsope.integration.drivers.safety import _design_limits
 from qcsope.physics.env_model import EnvironmentModel
@@ -275,3 +278,124 @@ def test_r2_a_06_connection_medium(doc: Doc, write_device: Write, medium: Doc, c
     found = _errors(write_device(doc))
     assert [c for c, _ in found] == ([] if code is None else [code])
     assert all(f"connections[{k}].medium" in text for _, text in found)
+
+
+# ----------------------------------------------------------------------------------- A-13 … A-16
+def test_r2_a_13_yes_and_off_are_strings(doc: Doc, write_device: Write) -> None:
+    """A-13：YAML 1.2 的布林只有 true/false；``pnr: yes`` 是字串，不得當成 true。
+    A-13: YAML 1.2 knows only true/false; ``pnr: yes`` is a string and must not turn into true."""
+    assert safe_load("[yes, No, on, OFF, y]") == ["yes", "No", "on", "OFF", "y"]
+    assert safe_load("[true, True, TRUE, false, False, FALSE]") == [True] * 3 + [False] * 3
+    path = write_device(doc)
+    text = path.read_text(encoding="utf-8")
+    assert _errors(path) == []
+    path.write_text(text.replace("pnr: false", "pnr: yes"), encoding="utf-8")
+    assert {code for code, _ in _errors(path)} == {"QHDL-E011"}
+
+
+def test_r2_a_14_spellings_of_a_dimensionless_value_hash_alike(doc: Doc) -> None:
+    """A-14：``0.9``、``{value: 0.9}`` 與 ``{value: 0.9, unit: "1"}`` 是同一個值，雜湊必須相同（AC-01.3）。
+    A-14: these are one value to the parser, so they need one hash (AC-01.3)."""
+
+    def hashed(efficiency: Any, spread: Doc) -> str:
+        d = copy.deepcopy(doc)
+        det = component(d, "det_r0")
+        det["design"]["system_efficiency"] = efficiency
+        det["fabrication"] = {"system_efficiency": spread}
+        dev = device_from_mapping(d, now=NOW)
+        assert dev.realize(0).resolve("det_r0.system_efficiency").value_si == pytest.approx(0.9, abs=0.05)
+        return dev.design_hash()
+
+    normal = {"distribution": "normal", "mean": 0.9, "sigma": 0.001}
+    spellings = [0.9, {"value": 0.9}, {"nominal": 0.9}, {"value": 0.9, "unit": "1"}]
+    assert len({hashed(s, normal) for s in spellings}) == 1
+    assert hashed(0.9, normal | {"unit": "1"}) == hashed(0.9, normal)
+    assert hashed({"value": 0.91}, normal) != hashed(0.9, normal)
+    with_error = {
+        "value": 0.9,
+        "uncertainty": 0.01,
+    }  # 帶不確定度時不是純數字 / no bare number with an error bar
+    assert hashed(with_error, normal) == hashed(with_error | {"unit": "1"}, normal) != hashed(0.9, normal)
+
+
+@pytest.mark.parametrize(("value", "unit"), [(-5, "s"), (0, "s"), (math.inf, "s")])
+def test_r2_a_15_calibration_validity_must_be_positive(
+    doc: Doc, write_device: Write, value: float, unit: str
+) -> None:
+    """A-15：非正或無限的有效期讓過期警告失去意義 / no staleness warning makes sense with such a period."""
+    doc["device"]["calibration_validity"] = {"value": value, "unit": unit}
+    ((code, text),) = _errors(write_device(doc))
+    assert (code, "calibration_validity" in text) == ("QHDL-E006", True)
+
+
+def test_r2_a_15_infinite_numbers_are_e006(doc: Doc, write_device: Write) -> None:
+    """A-15：無限的重複率與不確定度 / an infinite repetition rate or uncertainty."""
+    broken = copy.deepcopy(doc)
+    broken["timing"]["f_rep"] = {"value": math.inf, "unit": "Hz"}
+    assert [c for c, _ in _errors(write_device(broken))] == ["QHDL-E006"]
+    component(doc, "rail0")["design"]["length"] = {"value": 1, "unit": "mm", "uncertainty": math.inf}
+    assert [c for c, _ in _errors(write_device(doc))] == ["QHDL-E006"]
+
+
+def test_r2_a_15_dataset_hash_must_be_hexadecimal(doc: Doc, write_device: Write) -> None:
+    """A-15：64 個 "z" 不是資料集雜湊，不得把 twin_level 升到 V3 / 64 letters "z" are no dataset hash and must not
+    lift the twin level to V3."""
+    entry = {"value": 0.9, "uncertainty": 0.01, "calibrated_at": CAL_AT, "routine": "r"}
+
+    def attested(sha: str) -> Path:
+        cal = {
+            "layer": "calibration",
+            "attestation": {"origin": "hardware", "dataset_sha256": sha},
+            "entries": {"det_r0.system_efficiency": entry},
+        }
+        doc["overlays"] = {"calibration": ["a.cal.yaml"]}
+        return write_device(doc, files={"a.cal.yaml": cal})
+
+    assert [c for c, _ in _errors(attested("z" * 64))] == ["QHDL-E011"]
+    assert [c for c, _ in _errors(attested("0" * 64 + "\n"))] == ["QHDL-E011"]
+    assert _errors(attested("0123456789abcdefABCDEF0123456789" * 2)) == []
+
+
+def test_r2_a_15_validate_never_raises(doc: Doc, write_device: Write) -> None:
+    """A-15：``!!binary`` 與 400 位的整數原本讓 ``validate_qhdl`` 拋出 TypeError／OverflowError。
+    A-15: these made ``validate_qhdl`` raise TypeError / OverflowError."""
+    path = write_device(doc)
+    text = path.read_text(encoding="utf-8")
+    assert "stabilization: tec" in text
+    path.write_text(text.replace("stabilization: tec", "stabilization: !!binary enp6"), encoding="utf-8")
+    assert [c for c, _ in _errors(path)] == ["QHDL-E011"]
+    huge = 10**400
+    component(doc, "rail0")["design"]["length"] = {"value": huge, "unit": "nm"}
+    component(doc, "rail0")["fabrication"] = {
+        "width_deviation": {"distribution": "normal", "sigma": huge, "unit": "nm"}
+    }
+    component(doc, "det_r0")["design"]["system_efficiency"] = huge
+    component(doc, "det_r1")["fabrication"] = {
+        "system_efficiency": {"distribution": "table", "values": [0.9], "probs": [huge]}
+    }
+    codes = [c for c, _ in _errors(write_device(doc))]
+    assert set(codes) == {"QHDL-E010", "QHDL-E011"}
+    assert canonical_json({"a": huge, "b": {"value": huge, "unit": "nm"}})
+
+
+@pytest.mark.parametrize("value", [np.float64(0.5), np.float32(0.5), {"value": np.float32(0.5), "unit": "1"}])
+def test_r2_a_16_numpy_overrides(doc: Doc, value: Any) -> None:
+    """A-16：掃描參數時常見的 NumPy 純量都可以當 override，雜湊與 Python 數字相同。
+    A-16: NumPy scalars, common in parameter sweeps, work as overrides and hash like Python numbers."""
+    dev = device_from_mapping(doc, now=NOW)
+    key = "det_r0.system_efficiency"
+    new = dev.with_overrides({key: value})
+    assert new.realize(0).resolve(key).value_si == 0.5
+    assert new.hash() == dev.with_overrides({key: 0.5}).hash()
+
+
+def test_r2_a_16_numpy_integers_and_booleans(doc: Doc) -> None:
+    """A-16：整數、布林欄位與程式產生的文件 / integers, boolean fields and generated documents."""
+    key = "det_r0.system_efficiency"
+    dev = device_from_mapping(doc, now=NOW, overrides={key: np.int64(1), "det_r0.pnr": np.True_})
+    assert dev.realize(0).resolve(key).value_si == 1.0
+    assert dev.components["det_r0"].layer("design")["pnr"].flag is True
+    component(doc, "det_r0")["design"]["system_efficiency"] = np.float32(0.5)
+    assert device_from_mapping(doc, now=NOW).realize(0).resolve(key).value_si == 0.5
+    with pytest.raises(QHDLValidationError, match="QHDL-E010"):
+        dev.with_overrides({key: np.True_})

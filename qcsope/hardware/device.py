@@ -1092,6 +1092,7 @@ def _build(
     d = diags if diags is not None else DiagnosticList()
     source = str(path) if path is not None else "<memory>"
     base_doc = unshare(base_doc)
+    overrides = None if overrides is None else unshare(overrides)
     if bind != "none":
         schema_diagnostics(base_doc, source, d)  # 格式錯的文件不進行綁定 / never bind a malformed document
         d.raise_if_errors()

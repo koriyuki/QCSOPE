@@ -8,6 +8,7 @@ from __future__ import annotations
 import datetime as _dt
 import json
 import math
+import sys
 from collections.abc import Mapping
 from typing import Any
 
@@ -68,7 +69,10 @@ def timestamp_text(value: Any) -> str | None:
 
 
 def _is_num(x: Any) -> bool:
-    return isinstance(x, int | float) and not isinstance(x, bool)
+    """float64 能表示的數字（不含布林與過大的整數）/ a number float64 can hold: no booleans, no huge integers."""
+    if isinstance(x, bool) or not isinstance(x, int | float):
+        return False
+    return isinstance(x, float) or abs(x) <= sys.float_info.max
 
 
 class _Ctx:
@@ -197,8 +201,12 @@ def _parse_numeric(
         unit = raw.get("unit", "1") if isinstance(raw.get("unit", "1"), str) else "1"
         if "uncertainty" in raw:
             uncertainty = ctx.quantity({"value": raw["uncertainty"], "unit": unit}, dim)
-            if uncertainty is not None and uncertainty < 0:
-                ctx.err("QHDL-E006", "不確定度為負", "negative uncertainty")
+            if uncertainty is not None and not 0.0 <= uncertainty < math.inf:
+                ctx.err(
+                    "QHDL-E006",
+                    "不確定度必須是有限的非負值",
+                    "the uncertainty must be finite and non-negative",
+                )
         if "range" in raw:
             rng = _parse_range(ctx, raw["range"], unit, spec)
         for k in ("calibrated_at", "routine", "source", "stabilization", "note"):
@@ -367,7 +375,7 @@ def _parse_scalar(
 ) -> FieldValue | None:
     kind = spec.kind
     if kind == "int":
-        if not isinstance(raw, int) or isinstance(raw, bool):
+        if not isinstance(raw, int) or not _is_num(raw):
             ctx.err("QHDL-E011", f"'{name}' 必須是整數", f"'{name}' must be an integer")
             return None
         return FieldValue(layer, name, param, kind, value_si=float(raw))

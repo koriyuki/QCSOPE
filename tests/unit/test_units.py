@@ -67,6 +67,13 @@ CASES: list[tuple[Any, str, float]] = [
     (q(1.0, "mK"), "temperature", 1e-3),
     (q(1.0, "meV"), "energy", 1e-3 * EV),
     (q(1.0, "mrad"), "angle", 1e-3),
+    # A-17（第二輪稽核）：spec §6.2 的文法讓 deg、degree、dB 也能加字首；這裡原本把 kdeg、mdB 列為錯誤寫法
+    # A-17 (round-2 audit): the spec §6.2 grammar gives deg, degree and dB prefixes too; kdeg and mdB used to
+    # be listed here as malformed
+    (q(20.0, "mdeg"), "angle", math.radians(0.020)),
+    (q(1.0, "kdeg"), "angle", math.radians(1000.0)),
+    (q(3.0, "udegree/s"), "angular_rate", math.radians(3e-6)),
+    (q(5.0, "mdB"), "decibel", 5e-3),
     # --- exponents, products, quotients 指數、乘除 ---
     (q(0.027, "ps^2"), "s^2", 0.027e-24),
     (q(0.05, "1/ns"), "rate", 0.05e9),
@@ -142,9 +149,8 @@ def test_ac_00_3_dimension_mismatch_raises_e010(obj: Any, dim: str) -> None:
 MALFORMED: list[Any] = [
     q(1.0, "furlong"),
     q(1.0, "xm"),
-    q(1.0, "kdeg"),
-    q(1.0, "mdB"),
     q(1.0, "k1"),
+    q(1.0, "1/m1"),
     q(1.0, ""),
     q(1.0, "m//s"),
     q(1.0, "m^"),
