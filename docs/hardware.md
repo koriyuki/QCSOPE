@@ -128,6 +128,15 @@ driver layer refuses writes outside the approved scope (HW-E009). `--auto` does 
 only. A calibration is accepted when the TVD between the real and the virtual result is below `--tvd` (default
 0.01); otherwise the loop raises an alert.
 
+**[中]** 基準電路與掃描量完就把動過的控制量寫回初始值，所以循環結束時（接受、警示、拒絕、失敗或 Ctrl-C）與等待確認時
+都沒有輸出留著；接受的校正保留，下次執行才寫入。還原不了的控制量列為嚴重警告（`NOT restored`）。`RealBackend.run`
+失敗或中斷時同樣還原；成功時控制量留在該次的設定，`RealBackend.restore()` 可寫回初始值。
+**[EN]** Benchmarks and scans put the controls they moved back to their initial values as soon as they have measured,
+so no output stays on when a loop ends (accepted, alert, refused, failed or Ctrl-C) or while it waits for an answer;
+the accepted calibration stays, and the next run writes it. A control that could not be restored is a critical warning
+(`NOT restored`). `RealBackend.run` restores in the same way when it fails or is interrupted; after a success the
+controls keep that run's settings, and `RealBackend.restore()` puts them back.
+
 **[中]** 下一次校正的時間取兩者中較早的：校正過期（QHDL-W003），或量測到的漂移到達容許值。
 **[EN]** The next calibration is due at the earlier of expiry (QHDL-W003) and the measured drift reaching its
 tolerance.

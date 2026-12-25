@@ -8,20 +8,24 @@ from __future__ import annotations
 
 import json
 import sys
+import threading
+import time
 import types
 from collections.abc import Callable
 from dataclasses import replace
 from typing import Any, ClassVar
 
 import pytest
-from instrument_helpers import Bench
+from instrument_helpers import Bench, Server, once
 
 from qcsope.backends import RealBackend
+from qcsope.backends.drivers import apply_control
 from qcsope.backends.executor import pir_runtime
 from qcsope.calibration import run_calibration
 from qcsope.compiler.pir import Instruction, PhysicalIR, validate_pir_against_device
-from qcsope.errors import HardwareError, PIRError, QCSOPEError
+from qcsope.errors import CRITICAL, HardwareError, PIRError, QCSOPEError
 from qcsope.frontend import QuantumCircuit
+from qcsope.integration.closed_loop import ApprovalRequest, ClosedLoopCalibrator
 from qcsope.integration.drivers import open_transport
 from qcsope.integration.drivers.transport import TcpTransport
 
@@ -98,6 +102,37 @@ def test_r2_g_01_an_interrupted_calibration_reports_its_restore_truthfully(
     assert b.hot() == {}
     (note,) = err.value.__notes__
     assert "every touched control was restored" in note
+
+
+def test_r2_g_01_an_interrupted_command_cannot_act_after_the_restore() -> None:
+    """儀器分別處理每條連線：舊連線上還沒執行的設定不能晚於還原 / the instrument serves each connection on its own: a
+    setting still waiting on the old one must not come after the restore."""
+    state, done = {"power": 0.0}, threading.Event()
+
+    def handle(cmd: bytes) -> bytes | None:
+        name, _, value = cmd.partition(b" ")
+        if name == b"POW":
+            if float(value):  # 慢的儀器 / a slow instrument
+                time.sleep(0.3)
+            state["power"] = float(value)
+            if state["power"]:
+                done.set()
+            return None
+        return b"0" if name == b"ERR?" else str(state["power"]).encode()
+
+    server = Server(handle)
+    link = open_transport(server.address)
+    assert isinstance(link, TcpTransport)
+    link._sock = _Interrupted(link._sock)  # type: ignore[assignment]
+    link.write(b"POW 5")
+    with pytest.raises(KeyboardInterrupt):
+        link.query(b"ERR?", 30.0)
+    link.write(b"POW 0")  # 還原 / the restore
+    assert link.query(b"ERR?", 30.0) == b"0"
+    assert done.wait(30.0)
+    assert link.query(b"POW?", 30.0) == b"0.0"
+    link.close()
+    server.sock.close()
 
 
 class _LateSession:
@@ -236,3 +271,149 @@ def test_r2_g_04_a_static_setting_in_another_unit_is_refused(bench: Callable[...
     for value, unit in ((0.01, "mW"), (0.01, "V")):  # 0.01 mW 會被當成 10 mW 寫入 / would be written as 10 mW
         with pytest.raises(PIRError, match="PIR-E003"):
             validate_pir_against_device(pir.with_setting(*path, value, unit), b.dev)
+
+
+# ---------------------------------------------------------------------------------- G-03
+OPTS: dict[str, Any] = {"mzi_fringe": {"points": 15, "shots": 2000, "targets": ["mzi_a"]}}
+
+
+def _loop(b: Bench, approver: Callable[[ApprovalRequest], bool], tvd: float) -> ClosedLoopCalibrator:
+    backend = RealBackend(b.dev, b.conn.drivers)
+    return ClosedLoopCalibrator(
+        backend,
+        backend.twin(),
+        ["mzi_fringe"],
+        [_circuit(1.0, "a"), _circuit(1.6, "b")],
+        tvd,
+        approver=approver,
+        shots=2000,
+        options=OPTS,
+    )
+
+
+def _was_hot(b: Bench) -> bool:
+    return any(r.path.startswith("mzi_a.") and (r.value or 0.0) > 0.0 for r in b.conn.log)
+
+
+@pytest.mark.parametrize(
+    ("tvd", "answers", "status", "applied"),
+    [
+        (0.9, (True, True), "accepted", True),
+        (1e-9, (True, True), "alert", True),
+        (0.9, (True, False), "awaiting_approval", False),
+    ],
+)
+def test_r2_g_03_no_output_stays_on_after_a_loop(
+    tvd: float, answers: tuple[bool, ...], status: str, applied: bool, bench: Callable[..., Bench]
+) -> None:
+    b = bench()
+    hot_while_asked, queue = [], list(answers)
+
+    def approver(_request: ApprovalRequest) -> bool:
+        hot_while_asked.append(b.hot())
+        return queue.pop(0)
+
+    loop = _loop(b, approver, tvd)
+    (report,) = loop.run(lambda r: True)
+    assert (report.status, report.applied) == (status, applied)
+    assert _was_hot(b)
+    assert b.hot() == {}
+    assert hot_while_asked == [{}, {}]
+    # 接受的校正留下 / the applied calibration stays
+    assert bool(loop.backend.calibration) is applied
+    assert not any(CRITICAL in w for w in report.warnings)
+
+
+def test_r2_g_03_no_output_stays_on_after_ctrl_c_at_the_prompt(bench: Callable[..., Bench]) -> None:
+    b = bench()
+    asked = []
+
+    def approver(request: ApprovalRequest) -> bool:
+        asked.append(request.stage)
+        if len(asked) == 3:  # 第二次循環的第一個問題 / the first question of the second loop
+            raise KeyboardInterrupt
+        return True
+
+    loop = _loop(b, approver, 1e-9)
+    with pytest.raises(KeyboardInterrupt):
+        loop.run(lambda r: r.accepted, 5)
+    assert _was_hot(b)
+    assert b.hot() == {}
+    assert loop.backend.calibration != ()
+
+
+def test_r2_g_03_an_output_that_stays_on_is_named(
+    bench: Callable[..., Bench], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    b = bench()
+    loop = _loop(b, lambda _r: True, 0.9)
+    restore = loop.backend.restore
+    calls = []
+
+    def fails_at_the_end() -> None:
+        calls.append(1)
+        if len(calls) == 2:  # 驗證之後 / after the verification
+            monkeypatch.setattr(b.servers["heater"], "lose", lambda *_: True)
+        restore()
+
+    monkeypatch.setattr(loop.backend, "restore", fails_at_the_end)
+    report = loop.step()
+    assert (report.status, report.applied) == (
+        "accepted",
+        True,
+    )  # 量到的校正沒有丟掉 / nothing measured is lost
+    (warning,) = [w for w in report.warnings if w.startswith(CRITICAL)]
+    assert "NOT restored" in warning
+    assert "mzi_a.internal_phase.power" in warning
+    assert set(loop.backend.touched) >= {"mzi_a.internal_phase.power", "mzi_a.external_phase.power"}
+
+
+@pytest.mark.parametrize("dead", [False, True])
+def test_r2_g_03_a_failed_run_restores_or_names_its_controls(dead: bool, bench: Callable[..., Bench]) -> None:
+    b = bench({"tagger": once(1, b"TAGS?")})
+    if (
+        dead
+    ):  # 時間標記器失敗之後加熱器電源也不再回應 / the heater supply stops answering after the tagger failed
+        b.servers["heater"].lose = lambda *_: b.servers["tagger"].asked > 0
+    with pytest.raises(HardwareError, match="TAGS") as err:
+        RealBackend(b.dev, b.conn.drivers).run(_circuit(), 10)
+    assert _was_hot(b)
+    note = "\n".join(err.value.__notes__)
+    assert ("NOT restored" if dead else "every touched control was restored") in note
+    assert "mzi_a.internal_phase.power" in note
+    if not dead:
+        assert b.hot() == {}
+
+
+def test_r2_g_03_an_interrupted_run_restores_its_controls(
+    bench: Callable[..., Bench], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    b = bench()
+    backend = RealBackend(b.dev, b.conn.drivers)
+    backend.run(_circuit(2.0), 10)
+    assert b.hot() != {}  # 成功的執行保留設定 / a successful run keeps its settings
+
+    def interrupted(_shots: int) -> None:
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(backend, "trigger", interrupted)
+    with pytest.raises(KeyboardInterrupt):
+        backend.run(_circuit(), 10)
+    assert b.hot() == {}
+    assert backend.touched == ()
+
+
+def test_r2_g_03_going_back_needs_no_approval_but_nothing_else_slips_through(
+    bench: Callable[..., Bench],
+) -> None:
+    b = bench()
+    loop = _loop(b, lambda _r: False, 0.9)
+    path = "mzi_a.internal_phase.power"
+    loop.backend.run(_circuit(), 10)
+    with loop._writes(lambda _p, _v: False):
+        with pytest.raises(HardwareError, match="HW-E009"):
+            apply_control(b.conn.drivers, path, 1e-4)
+        with pytest.raises(HardwareError, match="HW-E009"):  # 這次沒有動過的 / one that was not moved
+            apply_control(b.conn.drivers, "mzi_b.internal_phase.power", 0.0)
+        loop.backend.restore()
+    assert b.hot() == {}

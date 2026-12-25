@@ -9,11 +9,14 @@
     sim://memory                            協定模擬器，只記住寫入的值 / protocol simulator, memory only
 
 任何連線失敗、逾時或儀器回報的錯誤都是 HW-E003，不會被當成量測值。失敗或中斷（Ctrl-C）後連線作廢，下一個指令重新連線
-（還原控制量需要），因此上一個查詢遲到的回應不會被當成下一個查詢的答案；指令不會自動重送。``close()`` 之後不再連線。
+（還原控制量需要），因此上一個查詢遲到的回應不會被當成下一個查詢的答案；指令不會自動重送。被中斷的指令可能還沒執行，所以
+重新連線前先等它的回應（最多一次逾時），否則它會在還原之後才執行。``close()`` 之後不再連線。
 Every connection failure, timeout or instrument-reported error is HW-E003; none is read as a measurement. A
 failure or an interrupt (Ctrl-C) drops the connection and the next command opens a new one (restoring the
 controls needs it), so the late answer to one query is never taken for the answer to the next; commands are
-never sent again on their own. Nothing is reopened after ``close()``.
+never sent again on their own. The instrument may not have carried out an interrupted command yet, so its
+answer is waited for (one timeout at most) before the new connection; otherwise it could still act after the
+controls were restored. Nothing is reopened after ``close()``.
 """
 
 from __future__ import annotations
@@ -81,19 +84,34 @@ class Transport(ABC):
 class _Dropping(Transport):
     """中途失敗就作廢連線的 transport / a transport that drops its connection when anything goes wrong."""
 
+    #: 被中斷的指令還沒有回應：重新連線前最多等這麼久 / a command was interrupted before its answer came: wait
+    #: this long at most before the connection is replaced
+    _owed_s = 0.0
+
     @abstractmethod
     def _drop(self) -> None: ...
 
+    def _outstanding(self, timeout_s: float) -> None:
+        """等被中斷指令的回應，讀到就丟掉 / wait for the answer of an interrupted command and discard it."""
+        return None
+
     @contextlib.contextmanager
-    def _whole(self) -> Iterator[None]:
+    def _whole(self, timeout_s: float) -> Iterator[None]:
         """指令與它的回應是一個整體：不論因什麼原因沒有做完（包括 Ctrl-C），連線都作廢，否則之後每個查詢都會讀到
         前一個的回應。
         A command and its answer belong together: whatever keeps them from completing (Ctrl-C included), the
         connection is dropped; otherwise every later query would read the answer to the one before it."""
+        if self._owed_s:
+            self._outstanding(self._owed_s)
+            self._drop()
+            self._owed_s = 0.0
         try:
             yield
-        except BaseException:
+        except HardwareError:
             self._drop()
+            raise
+        except BaseException:
+            self._owed_s = timeout_s
             raise
 
 
@@ -126,8 +144,22 @@ class TcpTransport(_Dropping):
         if sock is not None:
             sock.close()
 
+    def _outstanding(self, timeout_s: float) -> None:
+        sock, end = self._sock, time.monotonic() + timeout_s
+        if sock is None:
+            return
+        with contextlib.suppress(OSError):  # 包括逾時 / a timeout included
+            sock.shutdown(
+                socket.SHUT_WR
+            )  # 沒有回應的指令：儀器做完後關閉連線 / no answer due: it closes when done
+            while (left := end - time.monotonic()) > 0:
+                sock.settimeout(left)
+                chunk = sock.recv(1 << 16)
+                if not chunk or _TERM in chunk:
+                    return
+
     def write(self, cmd: bytes) -> None:
-        with self._whole():
+        with self._whole(self._timeout_s):
             sock = self._link()
             try:
                 sock.settimeout(self._timeout_s)
@@ -136,7 +168,7 @@ class TcpTransport(_Dropping):
                 raise transport_error(self.address, f"寫入失敗（{exc}）", f"write failed ({exc})") from exc
 
     def query(self, cmd: bytes, timeout_s: float) -> bytes:
-        with self._whole():
+        with self._whole(timeout_s):
             self.write(cmd)
             sock = self._link()
             end = time.monotonic() + timeout_s
@@ -292,10 +324,17 @@ class VisaTransport(_LibraryTransport):
             self._reopening = True
             return handle
 
+        self._timeout_s = timeout_s
         super().__init__(address, opener, errors)
 
+    def _outstanding(self, timeout_s: float) -> None:
+        if self._handle is not None:
+            with contextlib.suppress(*self._errors):  # 包括逾時 / a timeout included
+                self._handle.timeout = 1000.0 * timeout_s
+                self._handle.read_raw()
+
     def write(self, cmd: bytes) -> None:
-        with self._whole():
+        with self._whole(self._timeout_s):
             self._io("write", lambda h: h.write_raw(cmd + _TERM))
 
     def query(self, cmd: bytes, timeout_s: float) -> bytes:
@@ -303,7 +342,7 @@ class VisaTransport(_LibraryTransport):
             h.timeout = 1000.0 * timeout_s
             return bytes(h.read_raw())
 
-        with self._whole():
+        with self._whole(timeout_s):
             self.write(cmd)
             return bytes(self._io("read", read).rstrip(b"\r\n"))
 

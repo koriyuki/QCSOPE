@@ -39,6 +39,7 @@ from qcsope.backends.drivers import (
     check_pir,
     recording,
     restore_controls,
+    restored_on_failure,
 )
 from qcsope.backends.executor import pir_runtime, shot_period, wavelength_of
 from qcsope.backends.virtual import (
@@ -268,6 +269,11 @@ class RealBackend(QuantumBackend):
         )
         self._last_pir = pir
 
+    @property
+    def touched(self) -> tuple[str, ...]:
+        """:meth:`load` 設定過、還沒還原的控制量 / controls :meth:`load` set and that are not restored yet."""
+        return tuple(self._touched)
+
     def restore(self) -> None:
         """把 :meth:`load` 設定過的控制量寫回裝置的初始 runtime 值；每一個都會嘗試。
         Write every control set by :meth:`load` back to the device's initial runtime value; all are tried.
@@ -368,6 +374,10 @@ class RealBackend(QuantumBackend):
         ``seed`` 只記錄在 manifest；真實機器的雜訊不受控制 / recorded only — a real lab's noise is not
         seeded.
 
+        成功後控制量留在這次的設定；失敗或中斷時全部寫回初始值，沒有還原的列在錯誤的附註 / after a success the
+        controls keep their settings; after a failure or an interrupt all of them go back to their initial
+        values, and the notes of the error name any that did not.
+
         Raises:
             PIRError: PIR 與裝置不符 / the PIR does not match the device.
             BackendError: BACK-E003（shots 不合法）、BACK-E004（驅動不支援的控制）。
@@ -378,6 +388,10 @@ class RealBackend(QuantumBackend):
                 f"shots 必須為正整數（得到 {shots!r}）",
                 f"shots must be a positive integer (got {shots!r})",
             )
+        with restored_on_failure(self):
+            return self._run(program, shots, seed, settle_s)
+
+    def _run(self, program: Runnable, shots: int, seed: int | None, settle_s: float) -> Job:
         t0 = time.perf_counter()
         pir, n_clbits, name, prog = self._pir(program)
         start = self.drivers.mark()

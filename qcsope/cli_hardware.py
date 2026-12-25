@@ -572,6 +572,8 @@ def _cmd_loop(args: argparse.Namespace) -> int:
     for r in reports:
         # 詢問的內容已印出 / the request was printed when asking
         print(replace(r, request=None, warnings=once(r.warnings)).text())
+    if not backend.touched:
+        print("  儀器輸出已回到初始值 / the outputs of the instruments are back at their initial values")
     print(f"  紀錄 / history → {folder} ({lab.source})")
     return 0 if reports[-1].accepted else 1
 

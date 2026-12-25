@@ -31,6 +31,7 @@ from collections.abc import Callable, Iterable, Iterator, Mapping, MutableMappin
 from contextlib import contextmanager, suppress
 from dataclasses import dataclass, field
 from functools import partial
+from typing import Protocol
 
 import numpy as np
 from numpy.typing import NDArray
@@ -60,6 +61,7 @@ __all__ = [
     "put_back",
     "recording",
     "restore_controls",
+    "restored_on_failure",
 ]
 
 TimeTagStream = EventBatch
@@ -428,6 +430,34 @@ def restore_controls(drivers: DriverSet, initial: MutableMapping[str, float]) ->
             "在儀器上手動關閉，或排除連線問題後再還原一次",
             "switch them off at the instrument, or fix the connection and restore again",
         )
+
+
+class _Restorable(Protocol):
+    """動過控制量、可以還原的物件 / something that moved controls and can put them back."""
+
+    @property
+    def touched(self) -> tuple[str, ...]: ...
+
+    def restore(self) -> None: ...
+
+
+@contextmanager
+def restored_on_failure(owner: _Restorable) -> Iterator[None]:
+    """失敗或中斷（Ctrl-C）時把 ``owner`` 動過的控制量寫回初始值，並把結果附在原本的錯誤上。
+    On a failure or an interrupt (Ctrl-C) put the controls ``owner`` moved back to their initial values, and
+    attach the outcome to the original error."""
+    try:
+        yield
+    except BaseException as exc:
+        moved = ", ".join(owner.touched)
+        try:
+            owner.restore()
+        except Exception as err:
+            exc.add_note(f"⚠ {err}")
+        else:
+            if moved:
+                exc.add_note(f"✓ 動過的控制量都已還原 / every touched control was restored: {moved}")
+        raise
 
 
 def _not_restored(initial: Mapping[str, float]) -> tuple[str, str]:
