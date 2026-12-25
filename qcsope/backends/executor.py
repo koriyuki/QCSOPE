@@ -222,7 +222,7 @@ def batch_physics(
     else:
         net = nb.spectral_network(starts, [float(x) for x in C_LIGHT / grid])
     if grid is not None and len(emissions) > 1:
-        net = _with_private_copies(net, len(emissions))
+        net = _with_private_copies(net, _private_slots(emissions))
     responses: dict[str, DetectorPOVM] = {}
     for d in sorted({lab.split(":", 1)[0] for lab in net.modes_out} | set(windows)):
         r = nb.action(d)
@@ -422,13 +422,13 @@ def _spectral_input(
 ) -> list[MixedInput]:
     """頻譜模式的輸入組態：每個光子帶其光源的頻譜振幅 / photons carry their source's spectrum.
 
-    多個發射時內部基底是 1 + E 份頻率格點（:func:`_with_private_copies`）：第 0 份是共同的頻譜模式，
-    第 k + 1 份是發射 k 的私有（雜質）模式。發射 k 以機率 x_k = √M_k 處於其頻譜，否則整個發射移到私有
-    份，與其他發射正交（與 Gram 模型 :func:`_distinguishable` 相同的分支）。
-    With several emissions the internal basis is 1 + E copies of the frequency grid: copy 0 is the
-    shared spectral mode, copy k + 1 emission k's private (impurity) mode. Emission k is in its
-    spectrum with probability x_k = √M_k, otherwise the whole emission moves to its private copy,
-    orthogonal to every other emission (the same branches as the Gram model).
+    多個發射時內部基底是多份頻率格點（:func:`_with_private_copies`）：第 0 份是共同的頻譜模式，其餘各份
+    是私有模式，與其他各份正交。發射 k 以 :func:`_purity` 的機率處於其頻譜，否則移到一份私有模式；量子點
+    的額外光子一律各用一份（與 Gram 模型 :func:`_distinguishable` 相同的分支）。
+    With several emissions the internal basis is a number of copies of the frequency grid: copy 0 is the
+    shared spectral mode, the others are private modes orthogonal to every other copy. Emission k is in its
+    spectrum with the probability of :func:`_purity`, otherwise it moves to a private copy; every extra
+    photon of a quantum dot has a private copy of its own (the same branches as the Gram model).
     """
     kinds = sorted(set(origin))
     k_bins = len(nu)
@@ -436,9 +436,11 @@ def _spectral_input(
         xi = _source_spectrum(emissions[0], nu, weights)
         internal = np.repeat(xi[:, None], len(inp.photons), axis=1)
         return [MixedInput(inp.weight, inp.photons, internal=internal)]
-    dim = k_bins * (1 + len(emissions))
+    dim = k_bins * (1 + _private_slots(emissions))
     spectra = {k: _source_spectrum(emissions[k], nu, weights) for k in kinds}
-    purity = {k: math.sqrt(max(min(_indistinguishability(emissions[k]), 1.0), 0.0)) for k in kinds}
+    purity = {k: _purity(emissions[k], list(origin).count(k)) for k in kinds}
+    # 只有一個發射時沒有可干涉的對象，內部態不影響結果 / a single emission has nothing to interfere with
+    extra = _extra_photons(origin, emissions) if len(kinds) > 1 else [False] * len(origin)
     impure = [k for k in kinds if purity[k] < 1.0] if len(kinds) > 1 else []
     out: list[MixedInput] = []
     for mask in itertools.product((True, False), repeat=len(impure)):
@@ -447,21 +449,52 @@ def _spectral_input(
         if w <= 0.0:
             continue
         internal = np.zeros((dim, len(inp.photons)), dtype=np.complex128)
+        slot = {k: 1 + i for i, k in enumerate(sorted(private))}
+        used = len(slot)
         for col, k in enumerate(origin):
-            start = (k + 1) * k_bins if k in private else 0
+            if extra[col]:
+                used += 1
+            start = (used if extra[col] else slot.get(k, 0)) * k_bins
             internal[start : start + k_bins, col] = spectra[k]
         out.append(MixedInput(w, inp.photons, internal=internal))
     return out
 
 
-def _indistinguishability(em: SourceEmission) -> float:
-    return float(em.internal.get("indistinguishability", em.internal.get("purity", 1.0)))
+def _purity(em: SourceEmission, n_photons: int) -> float:
+    """有 ``n_photons`` 個光子的發射處於其波包的機率 / the probability that an emission of ``n_photons``
+    is in its wavepacket.
+
+    兩個以上光子時是 √M；只有一個時，它也可能是額外光子
+    （:meth:`~qcsope.physics.base.SourceEmission.lone_photon_purity`）。
+    √M for two photons or more; a lone photon may also be the extra one.
+    """
+    return em.lone_photon_purity() if n_photons == 1 else math.sqrt(em.indistinguishability)
 
 
-def _with_private_copies(net: LinearOpticalNetwork, n_emissions: int) -> LinearOpticalNetwork:
-    """把內部基底擴成 1 + E 份頻率格點：每份上的光路作用相同 / the internal basis as 1 + E copies of the
-    frequency grid, with the same network action on every copy."""
-    reps = 1 + int(n_emissions)
+def _extra_photons(origin: Sequence[int], emissions: Sequence[SourceEmission]) -> list[bool]:
+    """每個光子是否為量子點的額外光子（再激發、雷射洩漏），與所有光子可區分（spec §7.10）。
+    Whether each photon is a quantum dot's extra photon (re-excitation, laser leakage), which is
+    distinguishable from every photon. SPDC photons of one emission share one state."""
+    seen: set[int] = set()
+    out = []
+    for k in origin:
+        out.append(k in seen and emissions[k].separate_extra_photons)
+        seen.add(k)
+    return out
+
+
+def _private_slots(emissions: Sequence[SourceEmission]) -> int:
+    """一個組態最多需要幾份私有模式：每個發射一份，每個額外光子再一份 / private copies that a
+    configuration can need: one per emission, plus one per extra photon."""
+    return sum(
+        max([1, *(sum(occ) for occ in e.distribution)]) if e.separate_extra_photons else 1 for e in emissions
+    )
+
+
+def _with_private_copies(net: LinearOpticalNetwork, n_private: int) -> LinearOpticalNetwork:
+    """把內部基底擴成 1 + ``n_private`` 份頻率格點：每份上的光路作用相同 / the internal basis as
+    1 + ``n_private`` copies of the frequency grid, with the same network action on every copy."""
+    reps = 1 + int(n_private)
     if net.spectral is not None:
         return replace(net, spectral=np.tile(np.asarray(net.spectral), (reps, 1, 1)))
     if net.internal_phase is not None:
@@ -552,13 +585,15 @@ def _distinguishable(
 ) -> list[MixedInput]:
     """不同光源的光子：波包 Gram 矩陣 + 正交雜質（x = √M）/ photons from different sources.
 
-    同一次發射的光子共享內部態與雜質分支；量子點以指數波包（γ = 1/τ）、SPDC 以高斯波包（濾波頻寬）表示，
+    SPDC 同一次發射的光子共享內部態與雜質分支；量子點雙光子發射的額外光子與所有光子可區分
+    （:func:`_extra_photons`）；量子點以指數波包（γ = 1/τ）、SPDC 以高斯波包（濾波頻寬）表示，
     皆含中心頻率差與到達時間差。
-    每個發射以機率 x_k = √M_k 處於其波包，否則處於與其他發射正交的私有模式。
-    Photons of one emission share the internal state and the impurity branch; QDs use exponential
-    wavepackets (γ = 1/τ), SPDC Gaussian ones (filter bandwidth), both with the centre-frequency and
-    arrival-time differences. Emission k is in its
-    wavepacket with probability √M_k, otherwise private.
+    每個發射以 :func:`_purity` 的機率處於其波包，否則處於與其他發射正交的私有模式。
+    Photons of one SPDC emission share the internal state and the impurity branch; the extra photon of a
+    quantum dot's two-photon emission is distinguishable from every photon (:func:`_extra_photons`). QDs
+    use exponential wavepackets (γ = 1/τ), SPDC Gaussian ones (filter bandwidth), both with the
+    centre-frequency and arrival-time differences. Emission k is in its wavepacket with the probability
+    of :func:`_purity`, otherwise private.
 
     Args:
         arrival_s: 每個發射到達輸出的平均群延遲（波包起點）/ mean group delay of each emission to the
@@ -575,8 +610,8 @@ def _distinguishable(
         omega = 2.0 * math.pi * (nu + float(em.internal.get("frequency_offset_hz", 0.0)))
         t0 = float(arrival_s[k]) if arrival_s is not None else 0.0
         packets[k] = _packet(em, tau, t0, omega)
-        m = float(em.internal.get("indistinguishability", em.internal.get("purity", 1.0)))
-        purity[k] = math.sqrt(max(min(m, 1.0), 0.0))
+        purity[k] = _purity(em, list(origin).count(k))
+    extra = _extra_photons(origin, emissions)
     impure = [k for k in kinds if purity[k] < 1.0]
     n = len(origin)
     out: list[MixedInput] = []
@@ -589,7 +624,9 @@ def _distinguishable(
         for i in range(n):
             for j in range(i + 1, n):
                 ki, kj = origin[i], origin[j]
-                if ki == kj:
+                if extra[i] or extra[j]:
+                    gram[i, j] = 0.0
+                elif ki == kj:
                     gram[i, j] = 1.0
                 elif ki in private or kj in private:
                     gram[i, j] = 0.0

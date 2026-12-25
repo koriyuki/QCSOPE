@@ -61,7 +61,7 @@ def detector_occupations(
     Output distribution from the Fock engine, polarization modes merged per detector."""
     det_ids = tuple(sorted({lab.split(":", 1)[0] for lab in net.modes_out} | set(extra_detectors)))
     col = tuple(det_ids.index(lab.split(":", 1)[0]) for lab in net.modes_out)
-    dist, trunc = engine.mixed_output_distribution(net, inputs)
+    dist, trunc = _mixed_output(net, inputs, engine)
     agg: dict[tuple[int, ...], float] = {}
     for occ, p in dist.items():
         key = [0] * len(det_ids)
@@ -77,6 +77,82 @@ def detector_occupations(
     occ_arr = np.array(keys, dtype=np.int64).reshape(len(keys), len(det_ids))
     # trunc 已包含在 1 − total / trunc is included in 1 − total
     return DetectorOccupations(det_ids, occ_arr, probs / total, max(0.0, 1.0 - total), col, trunc)
+
+
+def _mixed_output(
+    net: LinearOpticalNetwork, inputs: Sequence[MixedInput], engine: FockEngine
+) -> tuple[dict[tuple[int, ...], float], float]:
+    """與 :meth:`FockEngine.mixed_output_distribution` 相同的分布與截斷權重；不可能干涉的光子分開計算。
+    The distribution and truncated weight of ``FockEngine.mixed_output_distribution``, with photons that
+    cannot interfere solved separately.
+
+    內部態沒有共同支撐的光子群互相獨立，佔據數相加、分布摺積。引擎的 ``max_photons`` 仍對整個組態檢查，
+    ``max_modes`` 則限制每次實際求解的大小。同一群光子在許多組態裡重複出現，只算一次。
+    Groups of photons whose internal states share no support are independent: their occupations add and
+    their distributions are convolved. ``max_photons`` still holds for the whole configuration;
+    ``max_modes`` limits the size of each problem actually solved. A group that recurs in many
+    configurations is solved once.
+    """
+    solved: dict[tuple[bytes, ...], dict[tuple[int, ...], float]] = {}
+    total: dict[tuple[int, ...], float] = {}
+    truncated = 0.0
+    for inp in inputs:
+        if inp.weight < engine.w_min:
+            truncated += inp.weight
+            continue
+        groups = _independent_groups(inp)
+        if len(inp.photons) > engine.max_photons:
+            groups = [list(range(len(inp.photons)))]  # SIM-E001
+        dist: dict[tuple[int, ...], float] = {}
+        for g in groups:
+            photons = [np.asarray(inp.photons[j], dtype=np.complex128) for j in g]
+            gram = None if inp.gram is None else np.asarray(inp.gram)[np.ix_(g, g)]
+            internal = None if inp.internal is None else np.asarray(inp.internal)[:, g]
+            key = tuple(a.tobytes() for a in (*photons, gram, internal) if a is not None)
+            if key not in solved:
+                solved[key] = engine.output_distribution(net, photons, gram, internal)
+            dist = _convolve(dist, solved[key]) if dist else solved[key]
+        for occ, p in dist.items():
+            total[occ] = total.get(occ, 0.0) + inp.weight * p
+    return total, truncated
+
+
+def _independent_groups(inp: MixedInput) -> list[list[int]]:
+    """內部態互不重疊的光子群：群間的 Gram 元素恰為 0，或明確內部態沒有共同的基底分量 / groups of photons
+    with no internal overlap: a Gram element of exactly 0, or no common basis component."""
+    n = len(inp.photons)
+    if n < 2:
+        return [list(range(n))]
+    if inp.internal is not None:
+        a = np.abs(np.asarray(inp.internal))
+        linked = (a.T @ a) > 0.0
+    elif inp.gram is not None:
+        linked = np.asarray(inp.gram) != 0.0
+    else:
+        return [list(range(n))]
+    left = list(range(n))
+    groups: list[list[int]] = []
+    while left:
+        group, queue = [], [left.pop(0)]
+        while queue:
+            j = queue.pop()
+            group.append(j)
+            queue += [k for k in left if linked[j, k]]
+            left = [k for k in left if not linked[j, k]]
+        groups.append(sorted(group))
+    return groups
+
+
+def _convolve(
+    a: dict[tuple[int, ...], float], b: dict[tuple[int, ...], float]
+) -> dict[tuple[int, ...], float]:
+    """兩群獨立光子的佔據數之和的分布 / the distribution of the summed occupations of independent groups."""
+    out: dict[tuple[int, ...], float] = {}
+    for x, p in a.items():
+        for y, q in b.items():
+            key = tuple(i + j for i, j in zip(x, y, strict=True))
+            out[key] = out.get(key, 0.0) + p * q
+    return out
 
 
 def capture_probability(resp: DetectorPOVM, arrival_s: float, window: tuple[float, float]) -> float:

@@ -133,6 +133,9 @@ class SourceEmission:
         internal: 光子內部態的摘要（不可區分性、線寬、頻率偏移、純度…），供多光子引擎（CP5）使用 /
             summary of the photons' internal state (indistinguishability, linewidth, offset, purity…)
             for the multi-photon engine (CP5).
+            ``extra_photon_fraction``（量子點）：發射的光子中屬於額外光子（再激發、雷射洩漏）的比例；
+            額外光子與所有光子可區分 / (quantum dots) the share of extra photons (re-excitation, laser
+            leakage) among the emitted ones; an extra photon is distinguishable from every photon.
     """
 
     modes_out: tuple[str, ...]
@@ -166,6 +169,42 @@ class SourceEmission:
     def mean_photon_number(self, mode: int = 0) -> float:
         """⟨n⟩ of one output port."""
         return float(sum(p * occ[mode] for occ, p in self.distribution.items()))
+
+    @property
+    def indistinguishability(self) -> float:
+        """M：一般光子（不是再激發或洩漏光子）的不可區分性，在 [0, 1] / M of a regular photon.
+
+        量子點為單光子重疊 M（不含 g2 的損失，spec §7.10）；SPDC 為頻譜純度。The single-photon overlap M
+        for a quantum dot (without the g2 loss), the spectral purity for SPDC.
+        """
+        m = float(self.internal.get("indistinguishability", self.internal.get("purity", 1.0)))
+        return max(min(m, 1.0), 0.0)
+
+    @property
+    def separate_extra_photons(self) -> bool:
+        """同一發射的第二個光子是否與其他光子可區分（量子點：再激發、雷射洩漏）/ whether the second photon
+        of one emission is distinguishable from every photon (a quantum dot's re-excitation or leakage)."""
+        return "extra_photon_fraction" in self.internal
+
+    def lone_photon_purity(self) -> float:
+        """只有一個光子的發射中，該光子處於光源波包的機率 √M (1 − q) / the probability that the photon of
+        a one-photon emission is in the source's wavepacket.
+
+        q 是該光子其實是額外光子（一般光子已在光源的收集鏈中損失）的機率：額外光子的平均數
+        ``extra_photon_fraction``·⟨n⟩ 扣掉雙光子發射中的部分。/ q is the probability that this photon is
+        the extra one, the regular photon having been lost in the source's collection chain: the mean number
+        of extra photons, ``extra_photon_fraction``·⟨n⟩, minus those in emissions of two photons.
+        """
+        x = math.sqrt(self.indistinguishability)
+        if not self.separate_extra_photons:
+            return x
+        p1 = sum(p for occ, p in self.distribution.items() if sum(occ) == 1)
+        if p1 <= 0.0:
+            return x
+        mean = sum(p * sum(occ) for occ, p in self.distribution.items())
+        paired = sum(p * (sum(occ) - 1) for occ, p in self.distribution.items() if sum(occ) >= 2)
+        q = (float(self.internal["extra_photon_fraction"]) * mean - paired) / p1
+        return x * (1.0 - max(min(q, 1.0), 0.0))
 
 
 @dataclass(frozen=True, slots=True)

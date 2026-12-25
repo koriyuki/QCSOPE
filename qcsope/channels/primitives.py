@@ -535,12 +535,14 @@ def _simulate(
             raise TypeError(f"{prim.source} is not a source / 不是光源")
         p1 = sum(p for occ, p in em.distribution.items() if sum(occ) >= 1)
         multi = sum(p for occ, p in em.distribution.items() if sum(occ) >= 2)
-        m_src = float(em.internal.get("indistinguishability", em.internal.get("purity", 1.0)))
+        # 加倍分支（photon_g2）自己產生額外光子；否則光源唯一的光子也可能是額外光子 / the doubled branches
+        # (photon_g2) emit the extra photon themselves; otherwise the lone photon may be the extra one
+        x_src = em.lone_photon_purity() if photon_g2 is None else math.sqrt(em.indistinguishability)
         for a in range(prim.n_ancilla_photons):
             if prim.ancilla_state is None:
                 # 單光子輔助：光源效率 = 輸入欄 √η / single-photon ancilla: source efficiency on its column
                 s[:, 2 * nq_in + a] *= math.sqrt(max(min(p1, 1.0), 0.0))
-            purity[nq_in + a] = min(purity[nq_in + a], math.sqrt(max(min(m_src, 1.0), 0.0)))
+            purity[nq_in + a] = min(purity[nq_in + a], x_src)
         src_params = list(nb.params(prim.source).values())
     if transmission < 1.0:
         # 均勻傳輸率與線性光路對易：等同在每個輸入前加損耗 / uniform transmission commutes with the
