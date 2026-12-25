@@ -49,6 +49,8 @@ Trend = Literal["decreasing", "increasing"]
 _P = ParamSpec("_P")
 _DEVICES = data_dir("devices") / "photonic"
 C_LIGHT = 299_792_458.0
+#: 趨勢至少要改變最大值的這個比例 / a trend changes the metric by at least this share of its largest value
+MIN_RELATIVE_EFFECT = 1e-4
 
 
 def device_path(name: str) -> Path:
@@ -84,15 +86,18 @@ class PresetResult:
     device: str
     changes: tuple[tuple[JSONObject, ...], ...] = field(default=())
 
-    def trend_ok(self, metric: str, n_sigma: float = 3.0) -> bool:
-        """端點之差符合預期方向（超過 n_sigma 個合併標準誤差），且中間點不反向超過誤差。
-        The end-to-end change has the expected sign beyond ``n_sigma`` combined errors, and no step
-        reverses by more than its error."""
+    def trend_ok(self, metric: str, n_sigma: float = 3.0, min_effect: float = MIN_RELATIVE_EFFECT) -> bool:
+        """端點之差符合預期方向（超過 n_sigma 個合併標準誤差，且至少為最大值的 ``min_effect`` 倍），且中間點不
+        反向超過誤差。確定性指標沒有統計誤差，所以要有最小效應：否則 10⁻⁷ 的殘餘變化也會被當成趨勢。
+        The end-to-end change has the expected sign beyond ``n_sigma`` combined errors and is at least
+        ``min_effect`` of the largest value, and no step reverses by more than its error. Deterministic
+        metrics have no statistical error, so without a minimum effect a residual change of 10⁻⁷ would pass
+        as a trend."""
         y = np.asarray(self.metrics[metric], dtype=float)
         e = np.asarray(self.errors.get(metric, (0.0,) * len(y)), dtype=float)
         sign = 1.0 if self.expected[metric] == "increasing" else -1.0
         total = sign * (y[-1] - y[0])
-        if total <= n_sigma * math.hypot(e[0], e[-1]):
+        if total <= max(n_sigma * math.hypot(e[0], e[-1]), min_effect * float(np.max(np.abs(y)))):
             return False
         steps = sign * np.diff(y)
         tol = n_sigma * np.hypot(e[1:], e[:-1]) + 1e-12
@@ -258,7 +263,13 @@ def e1_chip_temperature(offsets_k: Sequence[float] = (0.0, 0.5, 1.0, 2.0), seed:
 
 
 def e2_waveplate_angle(angles_deg: Sequence[float] = (0.0, 0.5, 1.0, 2.0), seed: int = 0) -> PresetResult:
-    """E2：半波片角度誤差（b1_polarization）/ half-wave-plate angle error."""
+    """E2：半波片角度誤差（b1_polarization）/ half-wave-plate angle error.
+
+    斷層掃描的輸入態由參考光學準備，波片只做「閘 + 量測基底」；角度誤差 δ 使偏振多轉 2δ（Bloch 球上 4δ），理想元件的
+    過程保真度為 cos²(2δ) = 1 − sin²(2δ)。The tomography's reference optics prepare the inputs and the
+    plates do "gate + measurement basis" only; an angle error δ turns the polarization by 2δ more (4δ on the
+    Bloch sphere), so with ideal parts the process fidelity is cos²(2δ) = 1 − sin²(2δ).
+    """
     exp = Experiment(_backend("b1_polarization", seed=seed))
     qc = _h_circuit()
     fid: list[float] = []
@@ -319,9 +330,13 @@ def e4_photon_bandwidth(
     through the VirtualBackend and the T0 engine).
 
     T0 在 ``points`` 個頻率格點上重新推導每個元件（波片延遲 Γ(λ) 的材料色散），光子帶 SPDC 的濾波頻譜
-    （``ExecutionSettings(spectral_bins=points)``，SPEC-ENV-008）；ρ 由精確態斷層掃描得到。
+    （``ExecutionSettings(spectral_bins=points)``，SPEC-ENV-008）；ρ 由精確態斷層掃描得到，量測基底由消色差的
+    參考光學選擇，所以相干的下降來自 H 閘波片的色散。零階波片的效應很小：|ρ_HV| 的下降與 Δν² 成正比，10 THz 時約
+    1.8 × 10⁻⁴。
     T0 re-derives every component on ``points`` frequencies (material dispersion of the retardance
-    Γ(λ)) and the photons carry the filtered SPDC spectrum; ρ comes from exact state tomography.
+    Γ(λ)) and the photons carry the filtered SPDC spectrum; ρ comes from exact state tomography, whose
+    achromatic reference optics select the basis, so the lost coherence is the dispersion of the H gate's
+    plates. With zero-order plates the effect is small: |ρ_HV| falls with Δν², by about 1.8 × 10⁻⁴ at 10 THz.
     """
     from qcsope.analysis.tomography import state_tomography
     from qcsope.backends.executor import ExecutionSettings

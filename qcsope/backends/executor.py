@@ -38,7 +38,7 @@ from numpy.typing import NDArray
 from qcsope.compiler.pir import PhysicalIR
 from qcsope.engines.t0.detection import capture_probability, click_pattern_distribution, detector_occupations
 from qcsope.engines.t0.fock import FockEngine, LinearOpticalNetwork, MixedInput
-from qcsope.engines.t0.network import NetworkBuilder, PortMode
+from qcsope.engines.t0.network import NetworkBuilder, PortMode, RotatorStage
 from qcsope.engines.t0.wavepacket import ExponentialWavepacket, GaussianWavepacket, Wavepacket, overlap
 from qcsope.errors import BackendError
 from qcsope.hardware import RealizedDevice, RuntimeState
@@ -52,6 +52,7 @@ from qcsope.results.events import CAUSE_AFTERPULSE, CAUSE_DARK, CAUSE_MULTI, CAU
 __all__ = [
     "BatchPhysics",
     "ExecutionSettings",
+    "ReferenceOptics",
     "batch_physics",
     "environment_samples",
     "exact_outcomes",
@@ -63,6 +64,50 @@ __all__ = [
     "wavelength_of",
     "with_crosstalk",
 ]
+
+
+@dataclass(frozen=True, slots=True)
+class ReferenceOptics:
+    """斷層掃描的參考光學：裝置旋轉元件的另一組，只用於準備輸入態或轉換量測基底（T0 直接路徑）。
+
+    它是校正好的光學：與控制系統的模型 ``device`` 完全相同（含損耗），沒有製程抽樣與注入的故障，處於環境設定點，且
+    消色差（只以中心波長求值）。所以斷層掃描看到的是受測元件的誤差，不是參考光學的。
+    The reference optics of a tomography: a second set of the device's rotator parts that only prepares the
+    input state or changes the measurement basis (T0 direct path). They are calibrated: exactly as the
+    control system's model ``device`` has them (losses included), without sampled fabrication or injected
+    faults, at the environment set-points, and achromatic (evaluated at the centre wavelength only). A
+    tomography therefore shows the errors of the parts under test, not of the reference.
+
+    Attributes:
+        device: 這組元件的模型（控制系統的模型）/ the model of these parts (the control system's).
+        controls: ``元件.欄位`` → SI 值 / ``component.field`` → SI value.
+        entry / exit: |0⟩、|1⟩ 的輸入與輸出模式 ``(埠, 偏振)`` / input and output modes ``(port, pol)``.
+        before: True = 在受測元件之前（製備）；False = 之後（分析，左右相反地放置，見
+            :class:`~qcsope.engines.t0.network.RotatorStage`）/ before the parts under test (preparation) or
+            after them (analysis; mirrored, see :class:`~qcsope.engines.t0.network.RotatorStage`).
+    """
+
+    device: RealizedDevice
+    controls: Mapping[str, float]
+    entry: tuple[tuple[str, str], tuple[str, str]]
+    exit: tuple[tuple[str, str], tuple[str, str]]
+    before: bool
+
+    def to_json(self) -> dict[str, Any]:
+        """manifest 的 ``reference_optics`` / the manifest's ``reference_optics``."""
+        return {"role": "preparation" if self.before else "analysis", "controls": dict(self.controls)}
+
+    def stage(self, wavelength_m: float, fidelity: Mapping[str, str]) -> RotatorStage:
+        """組出這組元件 / build these parts."""
+        rd = self.device
+        runtime = rd.device.runtime_state()
+        for path, value in self.controls.items():
+            runtime.set(path, float(value), 0.0)
+        env = with_crosstalk(rd, runtime, EnvironmentModel.from_device(rd).nominal())
+        a, b = (PortMode(*m) for m in self.entry)
+        c, d = (PortMode(*m) for m in self.exit)
+        nb = NetworkBuilder(rd, runtime, env, wavelength_m, None, fidelity)
+        return RotatorStage(nb, (a, b), (c, d), self.before)
 
 
 @dataclass(frozen=True, slots=True)
@@ -96,6 +141,8 @@ class ExecutionSettings:
             不變（spec §17；以 fusion 條件化抽樣執行）；其他路線拒絕（BACK-E003）/ the FBQC (T1)
             ``fusion_failure`` counterfactual: intrinsic fusion failures count as successes, loss and
             noise unchanged (run with fusion-conditioned sampling); other routes refuse it.
+        reference: 斷層掃描的參考光學（只有 T0 直接路徑）/ the reference optics of a tomography (T0 direct path
+            only).
     """
 
     overrides: Mapping[str, Mapping[str, float]] = field(default_factory=dict)
@@ -107,6 +154,7 @@ class ExecutionSettings:
     w_min: float = 1e-7
     spectral_bins: int | None = None
     ideal_fusion: bool = False
+    reference: ReferenceOptics | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -186,7 +234,8 @@ def batch_physics(
     lam = wavelength_m if wavelength_m is not None else wavelength_of(pir)
     runtime = pir_runtime(rd, pir)
     env = with_crosstalk(rd, runtime, env)
-    nb = NetworkBuilder(rd, runtime, env, lam, opts.overrides, opts.fidelity)
+    stage = None if opts.reference is None else opts.reference.stage(lam, opts.fidelity)
+    nb = NetworkBuilder(rd, runtime, env, lam, opts.overrides, opts.fidelity, stage)
     sources = _triggered(pir)
     if not sources:
         raise BackendError("BACK-E002", "PIR 沒有觸發任何光源", "the PIR triggers no source")
@@ -616,8 +665,7 @@ def auto_spectral_mode(
     ]
     dnu_max = max(half)
     for dnu in (-dnu_max, dnu_max):
-        edge = NetworkBuilder(nb.rd, nb.runtime, nb.env, C_LIGHT / (nu0 + dnu), nb.overrides, nb.fidelity)
-        s_e = edge.network(starts, keys).S
+        s_e = nb.at(C_LIGHT / (nu0 + dnu)).network(starts, keys).S
         t = s0 * _delay_phases(centre.input_delays_s, np.array([dnu]))[:, 0][None, :]
         rows = np.sum(s_e * np.conj(t), axis=1)
         r = np.where(np.abs(rows) > 0, rows / np.where(np.abs(rows) > 0, np.abs(rows), 1.0), 1.0)

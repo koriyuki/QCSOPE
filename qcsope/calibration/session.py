@@ -169,6 +169,10 @@ class LabSession:
         arrival: dict[str, list[float]] = {}
         for lab, d in zip(net.modes_out, net.delays_s, strict=True):
             arrival.setdefault(lab.split(":", 1)[0], []).append(float(d))
+        # 此設定下振幅為 0 的探測器，也在光會到達的時間開窗 / a detector with zero amplitude at these settings
+        # opens its window when light would arrive, too
+        for det, d in nb.path_delays(starts).items():
+            arrival.setdefault(det, [d])
         t_emit = float(np.mean(delays)) if delays else 0.0
         windows: dict[str, tuple[float, float]] = {}
         for det in detectors:

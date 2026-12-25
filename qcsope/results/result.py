@@ -436,6 +436,11 @@ class Result:
         MLE (Hradil) single-qubit state or process tomography by re-running the circuit in the
         tomography bases on the same backend.
 
+        模擬的 T0 直接路徑上，製備或量測基底由另一組校正好的元件完成，所以量到的是電路的閘；真實機器與 T1 把兩者一起
+        編譯（結果的 ``optics`` 說明是哪一種）。On the simulated T0 direct path a second, calibrated set of parts
+        prepares the inputs or selects the bases, so the circuit's own gate is measured; real machines and T1
+        compile both together (``optics`` of the result says which).
+
         Args:
             kind: ``"state"`` 或 ``"process"``。
             shots: 每個設定的 shot 數；預設沿用此結果的 shot 數，None = 精確機率 / shots per setting;

@@ -691,6 +691,10 @@ def _schedule(
     arrival: dict[str, float] = {}
     for label, d in zip(net.modes_out, net.delays_s, strict=True):
         arrival.setdefault(label.split(":", 1)[0], float(d))
+    # 此設定下振幅為 0 的探測器，也在光會到達的時間開窗 / a detector with zero amplitude at these
+    # settings opens its window when light would arrive, too
+    for det, d in nb.path_delays(starts).items():
+        arrival.setdefault(det, d)
     slot_s = 1.0 / known.device.f_rep_hz if known.device.f_rep_hz else 12.5e-9
     width_min = (options or CompileOptions()).detection_window_s
     windows: dict[str, tuple[float, float]] = {}

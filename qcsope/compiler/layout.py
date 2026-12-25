@@ -15,7 +15,7 @@ from dataclasses import dataclass
 from qcsope.errors import CompileError
 from qcsope.hardware import RealizedDevice
 
-__all__ = ["QubitLayout", "find_layout"]
+__all__ = ["QubitLayout", "find_layout", "rotator_modes"]
 
 _SOURCE_TYPES = ("qd_single_photon_source", "spdc_source")
 _DETECTOR_TYPES = ("snspd", "spad")
@@ -47,6 +47,16 @@ class QubitLayout:
     routes: tuple[int, int] | None = None
     heralds: tuple[str, ...] = ()
     rail_ports: tuple[tuple[str, str], tuple[str, str]] = (("", ""), ("", ""))
+
+
+def rotator_modes(rd: RealizedDevice, layout: QubitLayout) -> tuple[tuple[str, str], tuple[str, str]]:
+    """旋轉元件輸出 |0⟩、|1⟩ 的模式 ``(埠, 偏振)``（輸入模式為 ``layout.rail_ports``）/ the output modes
+    ``(port, polarization)`` of |0⟩ and |1⟩ behind the rotator (its inputs are ``layout.rail_ports``)."""
+    last = layout.rotator[-1]
+    if layout.encoding == "dual_rail":
+        return ((f"{last}.out0", ""), (f"{last}.out1", ""))
+    out = next(p.name for p in rd.device.components[last].ports if p.kind == "optical_out")
+    return ((f"{last}.{out}", "H"), (f"{last}.{out}", "V"))
 
 
 def _downstream_detector(rd: RealizedDevice, port: str, depth: int = 0) -> str | None:

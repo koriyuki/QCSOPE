@@ -16,6 +16,7 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, replace
 
 import numpy as np
+from numpy.typing import NDArray
 
 from qcsope.engines.t0.fock import LinearOpticalNetwork
 from qcsope.errors import BackendError
@@ -36,6 +37,7 @@ __all__ = [
     "FIBER_CONNECTIONS",
     "NetworkBuilder",
     "PortMode",
+    "RotatorStage",
     "check_overrides",
     "mode_label",
     "override_problems",
@@ -82,6 +84,35 @@ class PortMode:
     pol: str = ""
 
 
+@dataclass(frozen=True, slots=True)
+class RotatorStage:
+    """插在光路中的另一組旋轉元件：光子在裝置自己的旋轉元件之前（或之後）多經過一次同型的光學元件，例如斷層掃描
+    用的製備或分析光學。Another set of rotation optics in the beam: before (or after) the device's own
+    rotator the photons pass a second set of the same parts, e.g. the preparation or analysis optics of a
+    tomography.
+
+    Attributes:
+        builder: 這組元件的實體與控制設定 / the instance and the controls of these parts.
+        entry / exit: 其 |0⟩、|1⟩ 的輸入與輸出模式 / the input and output modes of its |0⟩ and |1⟩.
+        before: True = 在裝置的旋轉元件之前；False = 之後，且左右相反地放置（光由 ``exit`` 端進入）。被動線性
+            光學是互易的，反向的轉移矩陣是轉置 / before the device's rotator; when False, behind it and
+            mirrored (light enters at ``exit``): passive linear optics are reciprocal, so the reversed
+            transfer matrix is the transpose.
+    """
+
+    builder: NetworkBuilder
+    entry: tuple[PortMode, PortMode]
+    exit: tuple[PortMode, PortMode]
+    before: bool
+
+    def matrix(self) -> NDArray[np.complex128]:
+        """2×2 轉移振幅（輸出, 輸入），以光實際的方向；σ_max < 1 時的缺額是損耗 / the 2×2 transfer amplitudes
+        (output, input) in the direction the light takes; what is missing from a unitary is loss."""
+        keys = [(m.port, m.pol) for m in self.exit]
+        s = self.builder.network(self.entry, keys, [m.port for m in self.exit]).S
+        return s if self.before else s.T
+
+
 def mode_label(cid: str, pol: str) -> str:
     """探測器模式標籤 / detector mode label."""
     return f"{cid}:{pol}" if pol else cid
@@ -96,6 +127,7 @@ class NetworkBuilder:
         env: 環境樣本 / environment sample.
         wavelength_m: 求值波長 / wavelength.
         overrides: 元件 id → 參數 → SI 值（noise budget 的理想化）/ per-component overrides.
+        stage: 插在光路中的另一組旋轉元件 / another set of rotation optics in the beam.
     """
 
     def __init__(
@@ -106,6 +138,7 @@ class NetworkBuilder:
         wavelength_m: float = 925e-9,
         overrides: Mapping[str, Mapping[str, float]] | None = None,
         fidelity: Mapping[str, str] | None = None,
+        stage: RotatorStage | None = None,
     ) -> None:
         self.rd = rd
         self.runtime = runtime
@@ -116,6 +149,16 @@ class NetworkBuilder:
         self._models: dict[str, PhysicalComponent] = {}
         self._actions: dict[str, ComponentAction] = {}
         self._open_outputs: frozenset[str] = frozenset()
+        self.stage = stage
+        self._stage_matrix: NDArray[np.complex128] | None = None
+
+    def at(self, wavelength_m: float) -> NetworkBuilder:
+        """另一個波長的同一光路：裝置的每個元件重新推導；``stage`` 是消色差的，保持自己的波長 / the same
+        optics at another wavelength: every component of the device is re-derived; ``stage`` is achromatic
+        and keeps its own wavelength."""
+        return NetworkBuilder(
+            self.rd, self.runtime, self.env, wavelength_m, self.overrides, self.fidelity, self.stage
+        )
 
     # -- components ------------------------------------------------------------------------------
     def model(self, cid: str) -> PhysicalComponent:
@@ -203,11 +246,24 @@ class NetworkBuilder:
         delay: float,
         acc: dict[tuple[str, str], list[complex]],
         depth: int,
+        staged: bool = False,
     ) -> None:
         if amp == 0 or depth > _MAX_DEPTH:
             if depth > _MAX_DEPTH:
                 raise BackendError("BACK-E002", "光路有迴圈", "the optical network has a loop")
             return
+        if self.stage is not None and not staged:
+            modes = self.stage.entry if self.stage.before else self.stage.exit
+            hit = [j for j, m in enumerate(modes) if m.port == mode.port and m.pol in ("", mode.pol)]
+            if hit:
+                # 光先經過另一組元件，再由同一位置繼續；偵測視窗隨之對齊，所以不加它的延遲 / through the other
+                # set first, then on from the same place; the detection windows follow, so its delay is not added
+                if self._stage_matrix is None:
+                    self._stage_matrix = self.stage.matrix()
+                for m, a in zip(modes, self._stage_matrix[:, hit[0]], strict=True):
+                    on = PortMode(m.port, m.pol or mode.pol)
+                    self._propagate(on, amp * complex(a), delay, acc, depth + 1, staged=True)
+                return
         cid, _, pname = mode.port.partition(".")
         comp = self.rd.device.components.get(cid)
         if comp is None:
@@ -251,6 +307,45 @@ class NetworkBuilder:
             self._propagate(
                 PortMode(f"{cid}.{p_out}", pol_out), amp * s, delay + act.group_delay_s[j], acc, depth + 1
             )
+
+    def path_delays(self, starts: Sequence[PortMode]) -> dict[str, float]:
+        """每個接得到光路的探測器 → 群延遲，不論該設定下的振幅是否為 0（:meth:`network` 只含振幅不為 0 的輸出）。
+        Group delay to every detector that a light path leads to, also where the amplitude of the present
+        settings is zero (:meth:`network` holds outputs with a non-zero amplitude only).
+
+        偵測視窗由此排程：理想元件在 |0⟩ → |0⟩ 的設定下不送光到另一個探測器，但真實裝置漏過去的光、或另一個
+        輸入態的光，仍在同一時間到達。Detection windows need it: at a |0⟩ → |0⟩ setting ideal parts send no
+        light to the other detector, yet what leaks there on the real device, and the light of another input
+        state, still arrives at that time.
+        """
+        out: dict[str, float] = {}
+        todo = [(st, 0.0) for st in starts]
+        seen = set(starts)
+        for mode, delay in todo:  # 廣度優先；todo 在迴圈中增長 / breadth first; todo grows on the way
+            cid, _, pname = mode.port.partition(".")
+            comp = self.rd.device.components.get(cid)
+            if comp is None:
+                continue
+            port = comp.port(pname)
+            leaves = port.kind == "optical_out" if port is not None else pname.startswith("out")
+            nxt: list[tuple[PortMode, float]] = []
+            if leaves:
+                for e in self.rd.device.graph.outgoing(mode.port):
+                    d = self._medium_factor(cid, e.length_m, e.medium)[1]
+                    nxt.append((PortMode(e.dst, mode.pol), delay + d))
+            else:
+                act = self.action(cid)
+                if isinstance(act, DetectorPOVM):
+                    out.setdefault(cid, delay)
+                elif isinstance(act, ModeTransfer):
+                    for m, d in zip(act.modes_out, act.group_delay_s, strict=True):
+                        p_out, _, pol = m.partition(".")
+                        nxt.append((PortMode(f"{cid}.{p_out}", pol or mode.pol), delay + float(d)))
+            for to, d in nxt:
+                if to not in seen:
+                    seen.add(to)
+                    todo.append((to, d))
+        return out
 
     @staticmethod
     def _record(
@@ -327,6 +422,5 @@ class NetworkBuilder:
             keys = list(detector_modes)
         mats = []
         for lam in wavelengths_m:
-            nb = NetworkBuilder(self.rd, self.runtime, self.env, float(lam), self.overrides, self.fidelity)
-            mats.append(nb.network(starts, keys, open_outputs).S)
+            mats.append(self.at(float(lam)).network(starts, keys, open_outputs).S)
         return replace(centre, spectral=np.stack(mats).astype(np.complex128))

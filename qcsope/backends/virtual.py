@@ -137,6 +137,7 @@ def _reject_settings(settings: ExecutionSettings | None, where: str, supported: 
         "w_min": settings.w_min != d.w_min,
         "spectral_bins": settings.spectral_bins != d.spectral_bins,
         "ideal_fusion": settings.ideal_fusion,
+        "reference": settings.reference is not None,
     }
     bad = [name for name, set_ in given.items() if set_ and name not in supported]
     if bad:
@@ -308,7 +309,7 @@ class VirtualBackend(QuantumBackend):
         #: 控制系統所知的裝置（``calibrate()`` 之前）；None = 模擬實體的已知部分 / the device as the control
         #: system knows it (before ``calibrate()``); None: the known part of the simulated instance
         self._control: RealizedDevice | None = None
-        self._mods: tuple[tuple[str, str], Any] | None = None
+        self._mods: tuple[tuple[str, str, int], Any] | None = None
         if device is not None:
             self.configure(device, preset)
 
@@ -551,7 +552,8 @@ class VirtualBackend(QuantumBackend):
         # 控制量由控制系統的模型反解，含 calibrate() 的結果（spec §12.5）/ controls are inverted with
         # the control system's model, calibrate() results included
         model = self.model
-        key = (rd.simulation_hash(), model.simulation_hash())
+        # overlay 可能不改變物理，只改變來源記錄 / an overlay may change the provenance only, not the physics
+        key = (rd.simulation_hash(), model.simulation_hash(), len(self._model_calibration))
         if self._mods is None or self._mods[0] != key:
             self._mods = (key, ModuleInstruments(rd, known=model, cache_dir=self.cache_dir))
         return self._mods[1]
@@ -757,7 +759,7 @@ class VirtualBackend(QuantumBackend):
         prog = self._program(program)
         _reject_settings(
             settings, "T0", ("overrides", "fidelity", "environment", "max_photons", "max_source_occupation",
-                             "w_min", "spectral_bins"),
+                             "w_min", "spectral_bins", "reference"),
         )  # fmt: skip
         return self.exact_physics(prog, settings, env)[0]
 
@@ -962,7 +964,7 @@ class VirtualBackend(QuantumBackend):
         # fusion 的反事實只存在於 FBQC（T1）路線 / the fusion counterfactual exists on the FBQC route only
         _reject_settings(
             opts, "T0", ("overrides", "fidelity", "environment", "max_photons", "max_source_occupation",
-                         "w_min", "spectral_bins"),
+                         "w_min", "spectral_bins", "reference"),
         )  # fmt: skip
         _check_settings(self.realized, opts)
         extra: dict[str, Any] = {}
@@ -1017,6 +1019,7 @@ class VirtualBackend(QuantumBackend):
             "effects": list(effects),
             "overrides": {k: dict(v) for k, v in opts.overrides.items()},
             "fidelity_overrides": dict(opts.fidelity),
+            **({} if opts.reference is None else {"reference_optics": opts.reference.to_json()}),
             "circuit": name,
             "compiled_with_known_answer": known_answer,
             "pir_sha256": hashlib.sha256(pir.dumps().encode("utf-8")).hexdigest(),

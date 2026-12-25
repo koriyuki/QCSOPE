@@ -65,6 +65,7 @@ __all__ = [
     "QECOptions",
     "compile_circuit",
     "compile_measurement",
+    "compile_readout",
     "source_wavelength",
 ]
 
@@ -501,6 +502,10 @@ class SchedulePass(CompilerPass):
         arrival: dict[str, float] = {}
         for label, d in zip(net.modes_out, net.delays_s, strict=True):
             arrival.setdefault(label.split(":", 1)[0], float(d))
+        # 此設定下振幅為 0 的探測器，也在光會到達的時間開窗 / a detector with zero amplitude at these
+        # settings opens its window when light would arrive, too
+        for det, d in nb.path_delays(starts).items():
+            arrival.setdefault(det, d)
         slot_s = 1.0 / known.device.f_rep_hz if known.device.f_rep_hz else 12.5e-9
         windows: dict[str, tuple[float, float]] = {}
         for det in (*layout.detectors, *layout.heralds):
@@ -663,6 +668,26 @@ def compile_measurement(
     )
     ctx = CompileContext.create(device, options or CompileOptions())
     dec = Decomposed(ir, _decompose(ir), theta, phi, "measure")
+    prog, _stages = run_passes(dec, ctx, DIRECT_PASSES[2:])
+    assert isinstance(prog, CompiledProgram)
+    return prog
+
+
+def compile_readout(
+    circuit: QuantumCircuit | LogicalIR, device: RealizedDevice, options: CompileOptions | None = None
+) -> CompiledProgram:
+    """編譯單 qubit 電路，使結果機率對「任何」輸入態都正確：bit 0 對應輸入態 R†|0⟩。
+    Compile a single-qubit circuit so that its outcome probabilities are right for *any* input state: bit 0
+    corresponds to the input state R†|0⟩.
+
+    :func:`compile_circuit` 只保證 |0⟩ 輸入的輸出態 R|0⟩；過程斷層掃描的輸入另由參考光學準備。
+    :func:`compile_circuit` guarantees the output R|0⟩ of the input |0⟩ only; in a process tomography the
+    inputs are prepared by separate reference optics.
+    """
+    ir = _frontend(circuit)
+    rot = _decompose(ir)
+    ctx = CompileContext.create(device, options or CompileOptions())
+    dec = Decomposed(ir, rot, *rot.inverse().bloch_of_zero(), "measure")
     prog, _stages = run_passes(dec, ctx, DIRECT_PASSES[2:])
     assert isinstance(prog, CompiledProgram)
     return prog

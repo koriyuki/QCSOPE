@@ -51,6 +51,10 @@ class Rotation:
         n = math.sqrt(self.w**2 + self.x**2 + self.y**2 + self.z**2)
         return Rotation(self.w / n, self.x / n, self.y / n, self.z / n)
 
+    def inverse(self) -> Rotation:
+        """反旋轉 / the inverse rotation."""
+        return Rotation(self.w, -self.x, -self.y, -self.z)
+
     def apply(self, v: tuple[float, float, float]) -> tuple[float, float, float]:
         """旋轉 Bloch 向量 / rotate a Bloch vector."""
         w, x, y, z = self.w, self.x, self.y, self.z
