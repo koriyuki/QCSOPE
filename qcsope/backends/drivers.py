@@ -37,7 +37,7 @@ import numpy as np
 from numpy.typing import NDArray
 
 from qcsope.compiler.pir import PhysicalIR, eo_volts
-from qcsope.errors import BackendError, HardwareError, QCSOPEError
+from qcsope.errors import BackendError, HardwareError, QCSOPEError, choices
 from qcsope.results.events import EventBatch
 
 __all__ = [
@@ -265,6 +265,9 @@ def _need(driver: object | None, kind: str, path: str) -> object:
             "BACK-E004",
             f"設定 '{path}' 需要 {kind} 驅動，但實驗室沒有提供",
             f"setting '{path}' needs a {kind} driver, which the lab does not provide",
+            f"在實驗室檔為 '{path.split('.', 1)[0]}' 加入 {kind} 驅動的通道，或把該驅動加進 DriverSet",
+            f"add a channel of a {kind} driver for '{path.split('.', 1)[0]}' to the lab file, or add that "
+            "driver to the DriverSet",
         )
     return driver
 
@@ -303,7 +306,15 @@ def _setter(drivers: DriverSet, path: str) -> Callable[[float], None]:
     if fld == "fast_axis_angle":
         mount = drivers.waveplates.get(cid)
         if mount is None:
-            raise BackendError("BACK-E004", f"'{cid}' 沒有旋轉台驅動", f"'{cid}' has no mount driver")
+            raise BackendError(
+                "BACK-E004",
+                f"'{cid}' 沒有旋轉台驅動",
+                f"'{cid}' has no mount driver",
+                f"在實驗室檔為 '{cid}' 加入旋轉台的通道，或加進 DriverSet 的 waveplates；目前有："
+                f"{choices(drivers.waveplates, cid)}",
+                f"add a rotation-mount channel for '{cid}' to the lab file, or add it to the waveplates of "
+                f"the DriverSet; now present: {choices(drivers.waveplates, cid)}",
+            )
         return mount.set_angle
     raise BackendError(
         "BACK-E004",
@@ -342,7 +353,13 @@ def check_pir(drivers: DriverSet, pir: PhysicalIR) -> None:
             _need(drivers.switch, "switch", ins.target)
         elif ins.op not in ("trigger_source", "set_switch", "detect_window", "set_eo_phase"):
             raise BackendError(
-                "BACK-E004", f"序列器不支援指令 '{ins.op}'", f"the sequencer does not support '{ins.op}'"
+                "BACK-E004",
+                f"序列器不支援指令 '{ins.op}'",
+                f"the sequencer does not support '{ins.op}'",
+                "序列器只執行 trigger_source、set_switch、set_eo_phase 與 detect_window；以本版的編譯器重新"
+                "編譯電路，不要手改 PIR 的 op",
+                "the sequencer runs only trigger_source, set_switch, set_eo_phase and detect_window; "
+                "compile the circuit again with this version instead of editing the ops of the PIR",
             )
         elif (volts := eo_volts(ins)) is not None:
             values.append((f"{ins.target}.voltage", volts))

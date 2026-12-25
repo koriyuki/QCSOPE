@@ -1660,6 +1660,10 @@ class InstrumentFamily:
                 "SIM-E004",
                 f"內插後的 instrument 違反 CP-TNI／TP（TP 誤差 {out.tp_error():.3g}）",
                 f"the interpolated instrument violates CP-TNI/TP (TP error {out.tp_error():.3g})",
+                "以 InstrumentFamily.build() 由每個網格點都是 CP-TNI／TP 的 instrument 重新建立 family；手"
+                "動給的 chois 或網格是錯誤來源",
+                "build the family again with InstrumentFamily.build() from grid instruments that are all "
+                "CP-TNI/TP; hand-made chois or grid entries are the source of this error",
             )
         return out
 
