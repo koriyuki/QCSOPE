@@ -79,7 +79,10 @@ def suggest_parts(device: Device, catalog: PartCatalog, objective: str) -> list[
         groups.setdefault((comp.type, str(parts.get(cid, {}).get("part", ""))), []).append(cid)
     total = {t: sum(len(v) for (u, _), v in groups.items() if u == t) for t, _ in groups}
     out = []
+    known = catalog.profiles.types()  # 其他平台的型別沒有零件 / types of other platforms have no parts
     for (ctype, current), ids in groups.items():
+        if ctype not in known:
+            continue
         for part in catalog.find(ctype):
             if part.ref == current or part.lifecycle == "obsolete":
                 continue
