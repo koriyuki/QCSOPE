@@ -244,7 +244,7 @@ QHDL hardware description: parsing, validation, five-layer state resolution (spe
 - `qcsope.hardware.qhdl_parser` — QHDL 載入與驗證（spec §6.1、§6.6）。
 - `qcsope.hardware.registry` — 元件型別註冊表（spec §6.4）。以明確字典實作；plugin 於邊界登錄（spec §5.5、§23.5）。
 - `qcsope.hardware.thermal` — 晶片熱串擾網路的資料（spec §7.4）：由 QHDL ``thermal`` 區塊與加熱功率求鄰近相移器的溫升。
-- `qcsope.hardware.yamlio` — QHDL 的 YAML 讀取：YAML 1.2 數字規則、不接受重複 key 的 safe loader。
+- `qcsope.hardware.yamlio` — QHDL 的 YAML 讀取：YAML 1.2 數字與布林規則、不接受重複 key 的 safe loader。
 
 ## `qcsope.integration`
 
