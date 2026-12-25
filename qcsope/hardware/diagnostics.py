@@ -5,7 +5,8 @@ QHDL diagnostics (spec §6.6).
 錯誤碼對應 / Error-code mapping used by the loader:
 
 * QHDL-E001 unknown component type · E002 duplicate id · E003 missing connection endpoint
-* E004 port direction/kind mismatch · E005 more than one connection into an input port
+* E004 port direction/kind mismatch
+* E005 more than one connection into an input port, or one optical output feeding several inputs
 * E006 non-physical value (outside a field's physical range, invalid enum choice)
 * E007 unsupported fidelity level · E008 include cycle · E009 dangling template / component reference
   (also an unmatched preset or override path)

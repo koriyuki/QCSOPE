@@ -4,7 +4,7 @@
 
 | 欄位 Field | 值 Value |
 |---|---|
-| 文件版本 Document version | 0.2.8 (data packs, whole-machine assembly, see §27.G) |
+| 文件版本 Document version | 0.2.9 (one optical output feeds one input, see §27.G) |
 | 日期 Date | 2026-12-18 |
 | 狀態 Status | 待審核 Under review |
 | 授權 License | MIT |
@@ -744,7 +744,7 @@ class PhysicalComponent(ABC):
 | QHDL-E002 | 重複 id · duplicate id |
 | QHDL-E003 | 連線端點不存在 · connection endpoint does not exist |
 | QHDL-E004 | 連線方向或種類不符（out→in、optical→optical）· port direction/kind mismatch |
-| QHDL-E005 | 輸入 port 有多於一條連線 · more than one connection into an input port |
+| QHDL-E005 | 輸入 port 有多於一條連線；或一個光學輸出 port 接到多個輸入（被動連線不能複製光子，分光必須使用耦合器或分束器元件；雷射的古典光束與電訊號可以分接）· more than one connection into an input port, or one optical output port feeding several inputs (a passive connection cannot copy photons, so light MUST be split by a coupler or beam-splitter component; a laser's classical beam and electrical signals MAY fan out) |
 | QHDL-E006 | 非物理值（效率 ∉ [0,1]、負長度、負損耗、非正的 `correlation_time`）· non-physical value (incl. non-positive `correlation_time`, §7.14) |
 | QHDL-E007 | 不支援的精度層級 · unsupported fidelity level |
 | QHDL-E008 | 循環 include · include cycle |
@@ -3157,6 +3157,7 @@ Fiber delay           L = c Δt / n_g
 | 0.2.6 | 2026-12-18 | §19.1 範例改寫為可原樣執行 · §19.1 example made runnable as written: 改用 `p2_fbqc_small`、以 `min_success_probability` 明確降低成功率門檻、Shor 走 `CompileOptions.qec` 邏輯路徑、注入目標改為 p2 的探測器 `fz_d1a`、註解改為實際輸出並說明原因；行為規則不變 · uses `p2_fbqc_small`, lowers the success target explicitly, runs Shor on the logical route, injects into p2's detector `fz_d1a`, and shows real outputs with the reasons; no rule changes (audit SPEC-API-002) |
 | 0.2.7 | 2026-12-22 | Plugin override 通道 · plug-in override channel（§5.5）：noise budget 的理想化與單次執行的參數覆寫經 `simulate(program, rd, env, overrides)`、`model(rd, env, overrides)` 與 `component_params(..., overrides=)` 作用在 plugin 架構，不再被拒絕；plugin 可登錄命名空間 noise budget 群組 `ComponentPlugin.noise_groups`；§19.1 Shor 註解改為實際輸出 `(3, 5) 1.0` 並說明 `p_success_per_shot` 是經驗估計 · noise-budget idealizations and per-run parameter overrides reach plug-in architectures through the extractor/model signatures and `component_params(..., overrides=)` instead of being refused; plug-ins may register namespaced noise-budget groups; §19.1 Shor comment shows the real output `(3, 5) 1.0` and explains that `p_success_per_shot` is an empirical estimate (audit SPEC-EXP-006, SPEC-API-002) |
 | 0.2.8 | 2026-12-24 | 真實硬體整合層的補充 · additions to the real-hardware layer：資料包與一鍵切換（§12.6.7）、整機 3D 組裝（§12.6.8）、閉環校正的確認／版本／排程規則（§12.6.6）、overlay `attestation`（§6.3 規則 8）、HW-E001..E010 逐項定義（§27.B）、CLI（§19.3）、Machine 頁（§20.2）、選用套件（§23.2）、AC-17.8 與 17.9 · data packs and the one-step switch, whole-machine assembly, approval / history / scheduling rules of the closed loop, overlay `attestation`, HW error codes one by one, CLI, Machine page, extras, AC-17.8 and 17.9 |
+| 0.2.9 | 2026-12-25 | 一個光學輸出 port 只能接一個輸入 · one optical output port feeds one input：QHDL-E005 補上輸出端的條件（§6.6），與程式現有的檢查一致（bug.md HW-03）· QHDL-E005 now states the output side too, as the code already checks |
 
 ### H. Provenance 受控詞彙 · Provenance Controlled Vocabulary
 
