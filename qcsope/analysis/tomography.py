@@ -57,6 +57,7 @@ from qcsope.errors import BackendError
 from qcsope.frontend import LogicalIR, QuantumCircuit
 from qcsope.frontend.ir import LogicalOp
 from qcsope.results.result import platform_label_for, register_analysis
+from qcsope.rng import child_seed
 
 __all__ = [
     "ProcessTomographyResult",
@@ -70,6 +71,9 @@ __all__ = [
 ]
 
 ComplexArray = NDArray[np.complex128]
+#: 斷層掃描各設定的 seed 串流 / the seed stream of the settings of a tomography
+_STREAM = 1017
+
 Optics = Literal["analysis", "preparation", "merged"]
 
 _I = np.eye(2, dtype=np.complex128)
@@ -336,9 +340,11 @@ def state_tomography(
     accf: dict[str, float] = {}
     for k, (name, gates, (e0, e1)) in enumerate(BASES):
         if gate is not None:
-            p0, acc, n = _p0(backend, gate, shots, seed + k, analysis[name])
+            p0, acc, n = _p0(backend, gate, shots, child_seed(seed, _STREAM, k), analysis[name])
         else:
-            p0, acc, n = _p0(backend, _circuit(body, gates, f"tomo_{name}"), shots, seed + k, settings)
+            p0, acc, n = _p0(
+                backend, _circuit(body, gates, f"tomo_{name}"), shots, child_seed(seed, _STREAM, k), settings
+            )
         freqs[name], accf[name] = p0, acc
         w = n if shots is not None else 1.0
         projectors += [np.outer(e0, e0.conj()), np.outer(e1, e1.conj())]
@@ -468,7 +474,7 @@ def process_tomography(
                 qc, s = prog, analysis[bname]
             else:
                 qc, s = readouts[bname], _reference(backend, prog, settings, "preparation")
-            p0, _, n = _p0(backend, qc, shots, seed + k, s)
+            p0, _, n = _p0(backend, qc, shots, child_seed(seed, _STREAM, k), s)
             k += 1
             freqs[(pname, bname)] = p0
             w = n if shots is not None else 1.0

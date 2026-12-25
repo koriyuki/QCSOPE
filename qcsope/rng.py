@@ -20,7 +20,19 @@ from dataclasses import dataclass, field
 
 import numpy as np
 
-__all__ = ["RandomStreams", "make_generator"]
+__all__ = ["RandomStreams", "check_seed", "child_seed", "make_generator"]
+
+
+def check_seed(seed: int) -> int:
+    """非負整數的 seed；不強制轉型，否則 1.7 與 1 會得到相同的亂數 / a non-negative integer seed, never coerced:
+    otherwise 1.7 and 1 would give the same random numbers.
+
+    Raises:
+        ValueError: ``seed`` 不是非負整數 / ``seed`` is no non-negative integer.
+    """
+    if isinstance(seed, bool) or not isinstance(seed, int | np.integer) or seed < 0:
+        raise ValueError(f"seed must be a non-negative integer / seed 必須為非負整數 (got {seed!r})")
+    return int(seed)
 
 
 def make_generator(seed: int, spawn_key: tuple[int, ...] = ()) -> np.random.Generator:
@@ -32,10 +44,23 @@ def make_generator(seed: int, spawn_key: tuple[int, ...] = ()) -> np.random.Gene
         spawn_key: SeedSequence 的 spawn key（根串流為空）/ SeedSequence spawn key (empty for root).
     Returns:
         ``numpy.random.Generator``。
+    Raises:
+        ValueError: ``seed`` 不是非負整數 / ``seed`` is no non-negative integer.
     """
-    if seed < 0:
-        raise ValueError("seed must be non-negative / seed 必須為非負整數")
-    return np.random.Generator(np.random.PCG64(np.random.SeedSequence(seed, spawn_key=spawn_key)))
+    return np.random.Generator(np.random.PCG64(np.random.SeedSequence(check_seed(seed), spawn_key=spawn_key)))
+
+
+def child_seed(seed: int, *key: int) -> int:
+    """由 ``seed`` 與 ``key`` 決定的獨立 seed，給一次執行中的各個子執行使用。``seed + k`` 會讓相鄰的 seed 共用子執行
+    （seed 2 的第 2 次就是 seed 3 的第 1 次），對多個 seed 取平均時不獨立。
+    An independent seed determined by ``seed`` and ``key``, for the sub-runs of one run. With ``seed + k``
+    neighbouring seeds share sub-runs (the 2nd of seed 2 is the 1st of seed 3), and averages over seeds are
+    not independent.
+
+    Returns:
+        [0, 2⁵³) 的整數，JSON 與 JavaScript 可精確表示 / an integer in [0, 2⁵³), exact in JSON and JavaScript.
+    """
+    return int(make_generator(seed, key).integers(0, 2**53))
 
 
 class _SpawnCounter:

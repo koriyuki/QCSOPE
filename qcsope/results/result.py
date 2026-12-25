@@ -22,7 +22,7 @@ from qcsope.provenance.trace import ProvenanceSummary, ProvenanceTrace, summariz
 from qcsope.results.decode import SHOT_CLASSES, DecodedShots
 from qcsope.results.events import EventBatch
 from qcsope.results.resources import LogicalResourceReport
-from qcsope.rng import make_generator
+from qcsope.rng import child_seed, make_generator
 
 if TYPE_CHECKING:
     from qcsope.compiler.compile import CompiledProgram
@@ -110,6 +110,8 @@ def platform_label_for(device_platform: str | None) -> str | None:
 
 _Z95 = 1.959963984540054
 _BOOTSTRAP = 400
+#: 系集成員的 seed 串流 / the seed stream of the ensemble members
+_ENSEMBLE_STREAM = 1019
 
 #: 上層（``qcsope.analysis``）登錄的分析函式。results 位在後端之下，不能匯入分析層；分析層在匯入時
 #: 以 :func:`register_analysis` 登錄，``import qcsope`` 會載入它。
@@ -711,11 +713,13 @@ class Result:
             metric: Result → 數值；預設為最常見位元串的機率 / Result → value; defaults to the
                 probability of the most frequent key.
         Raises:
-            ValueError: 此結果不是由可重跑的後端產生，或 ``n_ensemble`` < 1 / the result has no re-run
-                hook, or ``n_ensemble`` < 1.
+            ValueError: 此結果不是由可重跑的後端產生，或 ``n_ensemble`` 不是正整數 / the result has no
+                re-run hook, or ``n_ensemble`` is no positive integer.
         """
-        if int(n_ensemble) < 1:
-            raise ValueError(f"n_ensemble 必須 ≥ 1 / n_ensemble must be ≥ 1 (got {n_ensemble!r})")
+        if isinstance(n_ensemble, bool) or not isinstance(n_ensemble, int | np.integer) or n_ensemble < 1:
+            raise ValueError(
+                f"n_ensemble 必須為正整數 / n_ensemble must be a positive integer (got {n_ensemble!r})"
+            )
         if self.rerun is None:
             raise ValueError(
                 "此 Result 沒有重跑函式（只有後端產生的結果可估計模型不確定度）/ this Result has no re-run hook"
@@ -731,8 +735,8 @@ class Result:
         nominal = float(metric(self))
         vals: list[float] = []
         stats: list[float] = []
-        for k in range(int(n_ensemble)):
-            r = self.rerun(seed + k)
+        for k in range(n_ensemble):
+            r = self.rerun(child_seed(seed, _ENSEMBLE_STREAM, k))
             vals.append(float(metric(r)))
             stats.append(r._stat_error(metric))
         arr = np.array(vals)
@@ -818,7 +822,7 @@ def _exact(value: float) -> Estimate:
 
 def _seed(seed: int | None, origin: RunOrigin) -> int:
     if seed is not None:
-        return int(seed)
+        return seed
     return int(origin.seed) if origin.seed is not None else 0
 
 

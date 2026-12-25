@@ -66,7 +66,7 @@ from qcsope.hardware.qhdl_parser import (
 )
 from qcsope.hardware.registry.fields import ParameterUncertainty
 from qcsope.hardware.thermal import CrosstalkLink, parse_crosstalk
-from qcsope.rng import make_generator
+from qcsope.rng import check_seed, make_generator
 
 __all__ = [
     "DEFAULT_PRESET",
@@ -622,7 +622,7 @@ class RealizedDevice:
         An instance with every uncertain parameter drawn from :meth:`parameter_uncertainties` (used by
         ``Result.model_uncertainty``). Draws are clipped to the field's physical range; the source layer
         is kept and ``source_ref`` names the sample seed."""
-        rng = make_generator(int(seed), (_PARAM_SAMPLE_STREAM,))
+        rng = make_generator(seed, (_PARAM_SAMPLE_STREAM,))
         inst = {cid: dict(v) for cid, v in self._instance.items()}
         cal = {cid: dict(v) for cid, v in self._calibration.items()}
         for u in self.parameter_uncertainties():
@@ -634,13 +634,13 @@ class RealizedDevice:
             if fs is not None and fs.physical is not None:
                 value = min(max(value, fs.physical[0]), fs.physical[1])
             drawn = ResolvedParam(
-                u.path, value, rp.uncertainty_si, rp.source_layer, f"{rp.source_ref} [sample {int(seed)}]"
+                u.path, value, rp.uncertainty_si, rp.source_layer, f"{rp.source_ref} [sample {seed}]"
             )
             (cal if rp.source_layer == "calibration" else inst).setdefault(cid, {})[param] = drawn
         return RealizedDevice(
             self.device,
             self.seed,
-            f"{self.instance_id}:sample{int(seed)}",
+            f"{self.instance_id}:sample{seed}",
             inst,
             cal,
             self.twin_level,
@@ -969,8 +969,7 @@ _MAX_REDRAWS = 100
 
 
 def _realize(dev: Device, seed: int, instance: Overlay | None, diags: DiagnosticList) -> RealizedDevice:
-    if seed < 0:
-        raise ValueError("seed must be non-negative / seed 必須為非負整數")
+    seed = check_seed(seed)
     measured: dict[str, dict[str, ResolvedParam]] = {}
     for comp in dev.components.values():
         for fv in comp.layer("instance").values():
