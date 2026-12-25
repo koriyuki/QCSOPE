@@ -515,6 +515,119 @@ def _check_refs(pd: ParsedDocument, diags: DiagnosticList) -> None:
                 )
 
 
+#: ``fbqc`` 可用的基元名稱（即 ``qcsope.channels.primitives`` 中適用者）/ the primitive names an ``fbqc``
+#: block may use (those of ``qcsope.channels.primitives`` that fit)
+FBQC_PRIMITIVES: Mapping[str, tuple[str, ...]] = {
+    "generators": ("bell_pair_heralded", "ghz3_heralded", "ghz3h_heralded"),
+    "fusion": ("fusion_II", "fusion_II_boosted", "fusion_II_boosted1", "fusion_II_boosted_evl"),
+}
+#: 量測模組的光路零件 ``<原型>_<字尾>`` / the optical parts ``<prototype>_<suffix>`` of a measurement module
+_MODULE_PARTS: Mapping[str, tuple[str, ...]] = {
+    "mx_static": ("mzi", "ps"),
+    "mx_eo": ("mzi", "pm"),
+    "mz": ("w0", "w1"),
+}
+
+
+def _component_ref(target: Any, pd: ParsedDocument, loc: str, diags: DiagnosticList) -> None:
+    if not isinstance(target, str) or target not in pd.components:
+        diags.add(
+            "QHDL-E009",
+            f"參照不存在的元件 '{target}'",
+            f"references missing component '{target}'",
+            loc,
+        )
+
+
+def _check_fbqc(raw: Any, pd: ParsedDocument, loc: str, diags: DiagnosticList) -> None:
+    """``fbqc`` 區塊的每個名稱都要存在；缺探測器的原型由編譯器回報 COMP-E030。
+    Every name in the ``fbqc`` block must exist; prototypes without detectors are reported by the
+    compiler (COMP-E030)."""
+    if not isinstance(raw, Mapping):
+        return  # 沒有這個區塊，或結構錯誤已由 schema 回報 / absent, or already reported by the schema
+
+    def entries(key: str) -> list[tuple[str, Mapping[str, Any]]]:
+        block = raw.get(key)
+        if key == "switch":
+            block = {} if block is None else {"": block}
+        items = enumerate(block) if isinstance(block, list) else (block or {}).items()
+        return [
+            (f"{loc}.{key}" + (f"[{k}]" if isinstance(k, int) else f".{k}" if k else ""), v)
+            for k, v in items
+            if isinstance(v, Mapping)
+        ]
+
+    def needs(entry: Mapping[str, Any], at: str, *keys: str) -> bool:
+        if any(k in entry for k in keys):
+            return True
+        names = " / ".join(f"'{k}'" for k in keys)
+        diags.add("QHDL-E011", f"缺少 {names}", f"needs {names}", at)
+        return False
+
+    for group, known in FBQC_PRIMITIVES.items():
+        for at, entry in entries(group):
+            keys = ("primitive", "plugin") if group == "generators" else ("primitive",)
+            if not needs(entry, at, *keys):
+                continue
+            if "primitive" in entry and entry["primitive"] not in known:
+                diags.add(
+                    "QHDL-E009",
+                    f"沒有名為 '{entry['primitive']}' 的基元",
+                    f"there is no primitive '{entry['primitive']}'",
+                    f"{at}.primitive",
+                    f"可用：{', '.join(known)}",
+                    f"available: {', '.join(known)}",
+                )
+            config = entry.get("config")
+            if "primitive" not in entry and isinstance(config, Mapping) and config.get("source") is not None:
+                _component_ref(config["source"], pd, f"{at}.config.source", diags)
+    for at, entry in entries("measurement"):
+        if needs(entry, at, "modules") and isinstance(entry["modules"], list):
+            for proto in entry["modules"]:
+                for part in _MODULE_PARTS.get(at.rsplit(".", 1)[-1], ()):
+                    _component_ref(f"{proto}_{part}", pd, f"{at}.modules", diags)
+    for key in ("switch", "delay_lines"):
+        for at, entry in entries(key):
+            if needs(entry, at, "component"):
+                _component_ref(entry["component"], pd, f"{at}.component", diags)
+    for at, entry in entries("feedforward"):
+        for k in ("tagger", "controller"):
+            if k in entry:  # 缺少時 schema 已回報 / the schema reports a missing key
+                _component_ref(entry[k], pd, f"{at}.{k}", diags)
+
+
+def _check_gate_model(raw: Any, pd: ParsedDocument, loc: str, diags: DiagnosticList) -> None:
+    """``gate_model`` 的每個元件與 qubit 編號都要存在 / every component and qubit index of the ``gate_model``
+    block must exist."""
+    if not isinstance(raw, Mapping):
+        return
+    qubits = [q for q in raw.get("qubits") or [] if isinstance(q, Mapping)]
+    for i, q in enumerate(qubits):
+        at = f"{loc}.qubits[{i}]"
+        dets = q.get("detectors")
+        for key, target in (
+            ("source", q.get("source")),
+            ("herald", q.get("herald")),
+            *(("detectors", d) for d in (dets if isinstance(dets, list) else [])),
+        ):
+            if target is not None:
+                _component_ref(target, pd, f"{at}.{key}", diags)
+    for j, layer in enumerate(raw.get("layers") or []):
+        cells = layer.get("cells") if isinstance(layer, Mapping) else None
+        for k, cell in enumerate(cells if isinstance(cells, list) else []):
+            for key, target in cell.items() if isinstance(cell, Mapping) else ():
+                at = f"{loc}.layers[{j}].cells[{k}].{key}"
+                if key not in ("control", "target"):
+                    _component_ref(target, pd, at, diags)
+                elif not isinstance(target, int) or not 0 <= target < len(qubits):
+                    diags.add(
+                        "QHDL-E009",
+                        f"參照不存在的 qubit {target!r}（共 {len(qubits)} 個）",
+                        f"references missing qubit {target!r} (there are {len(qubits)})",
+                        at,
+                    )
+
+
 def _parse_connections(pd: ParsedDocument, raw_list: Any, source: str, diags: DiagnosticList) -> None:
     inputs_used: dict[str, int] = {}
     outputs_used: dict[str, str] = {}
@@ -776,6 +889,8 @@ def parse_document(
         if tmpl is not None:
             pd.templates[tmpl.id] = tmpl
     _check_refs(pd, diags)
+    _check_fbqc(doc.get("fbqc"), pd, f"{source}:fbqc", diags)
+    _check_gate_model(doc.get("gate_model"), pd, f"{source}:gate_model", diags)
     _parse_connections(pd, doc.get("connections"), source, diags)
 
     try:
