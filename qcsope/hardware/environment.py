@@ -15,9 +15,9 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
 
-from qcsope.errors import QHDLUnitError
+from qcsope.errors import QHDLUnitError, choices
 from qcsope.hardware.diagnostics import DiagnosticList
-from qcsope.units import parse_quantity
+from qcsope.units import parse_quantity, si_unit
 
 __all__ = [
     "DEFAULT_CORRELATION_TIME_S",
@@ -213,7 +213,16 @@ def check_environment(env: Any, source: str, diags: DiagnosticList) -> None:
         return
     base = f"{source}:environment"
     if not isinstance(env, Mapping):
-        diags.add("QHDL-E011", "environment 必須是對應表", "environment must be a mapping", base)
+        diags.add(
+            "QHDL-E011",
+            "environment 必須是對應表",
+            "environment must be a mapping",
+            base,
+            "寫成 environment: 底下縮排的欄位；可用："
+            f"{', '.join(sorted({k.split('.')[0] for k in _NUMBERS}))}",
+            "write indented fields under environment:; available: "
+            f"{', '.join(sorted({k.split('.')[0] for k in _NUMBERS}))}",
+        )
         return
     _check_node(env, "", base, diags)
     _check_vibration_and_drift(env, base, diags)
@@ -237,7 +246,16 @@ def _check_node(node: Mapping[str, Any], path: str, base: str, diags: Diagnostic
             )
             continue
         if sub in _NODE_KEYS and sub not in _NUMBERS and not isinstance(val, Mapping):
-            diags.add("QHDL-E011", f"'{sub}' 必須是對應表", f"'{sub}' must be a mapping", loc)
+            diags.add(
+                "QHDL-E011",
+                f"'{sub}' 必須是對應表",
+                f"'{sub}' must be a mapping",
+                loc,
+                f"寫成 {sub}: 底下縮排的欄位；可用："
+                f"{choices(k[len(sub) + 1 :] for k in _NUMBERS if k.startswith(sub + '.'))}",
+                f"write indented fields under {sub}:; available: "
+                f"{choices(k[len(sub) + 1 :] for k in _NUMBERS if k.startswith(sub + '.'))}",
+            )
             continue
         if sub in _NUMBERS:
             _check_number(val, sub, loc, diags)
@@ -252,7 +270,14 @@ def _check_number(val: Any, path: str, loc: str, diags: DiagnosticList) -> None:
             str(k) for k in set(val) - {"value", "nominal", "unit", "uncertainty", "source", "note"}
         )
         if extra:
-            diags.add("QHDL-E013", f"數量含未知鍵 {extra}", f"quantity has unknown keys {extra}", loc)
+            diags.add(
+                "QHDL-E013",
+                f"數量含未知鍵 {extra}",
+                f"quantity has unknown keys {extra}",
+                loc,
+                f"移除 {extra}；{path} 只需要 value 與 unit，出處寫在 source 或 note",
+                f"remove {extra}; {path} needs only value and unit, and its origin goes in source or note",
+            )
     try:
         x = parse_quantity(_core(val), spec.dimension)
     except QHDLUnitError as exc:
@@ -273,6 +298,9 @@ def _check_number(val: Any, path: str, loc: str, diags: DiagnosticList) -> None:
             f"{name} = {x:g}（SI）不在允許範圍 {span}",
             f"{name} = {x:g} (SI) is outside the allowed range {span}",
             loc,
+            f"以絕對的 SI 量給值（{si_unit(spec.dimension)}）；溫度用 K，不是 °C",
+            f"the range is in SI units ({si_unit(spec.dimension)}); a temperature is absolute, in K and "
+            "not in °C",
         )
 
 
@@ -289,6 +317,8 @@ def _check_psd_table(vib: Mapping[str, Any], used: bool, base: str, diags: Diagn
                 "psd_table 只能與 psd_model: table 並用",
                 "psd_table is only used with psd_model: table",
                 loc,
+                "移除 psd_table，或設 psd_model: table",
+                "remove psd_table, or set psd_model: table",
             )
         return
     if "band" in vib:
@@ -297,6 +327,8 @@ def _check_psd_table(vib: Mapping[str, Any], used: bool, base: str, diags: Diagn
             "psd_model: table 的頻帶由 psd_table 的頻率範圍決定，不可另給 band",
             "with psd_model: table the band is the frequency range of psd_table; do not give band",
             f"{base}.band",
+            "移除 band；要限制頻帶時縮短 psd_table",
+            "remove band; to limit the band, shorten psd_table",
         )
     if not isinstance(points, list | tuple) or len(points) < 2:
         diags.add(
@@ -316,13 +348,22 @@ def _check_psd_table(vib: Mapping[str, Any], used: bool, base: str, diags: Diagn
                 "psd_table 的每一點必須恰有 frequency 與 psd",
                 "every psd_table point needs exactly the keys frequency and psd",
                 f"{loc}[{i}]",
+                "寫成 {frequency: {value: 1, unit: Hz}, psd: {value: 1.0e-2, unit: nm^2/Hz}}",
+                "write {frequency: {value: 1, unit: Hz}, psd: {value: 1.0e-2, unit: nm^2/Hz}}",
             )
             continue
         for key, dimension in _PSD_POINT.items():
             try:
                 x = parse_quantity(_core(point[key]), dimension)
             except QHDLUnitError as exc:
-                diags.add("QHDL-E010", exc.message_zh, exc.message_en, f"{loc}[{i}].{key}")
+                diags.add(
+                    "QHDL-E010",
+                    exc.message_zh,
+                    exc.message_en,
+                    f"{loc}[{i}].{key}",
+                    exc.hint_zh,
+                    exc.hint_en,
+                )
                 continue
             low = last if key == "frequency" else 0.0
             if not (math.isfinite(x) and x > low):
@@ -333,6 +374,8 @@ def _check_psd_table(vib: Mapping[str, Any], used: bool, base: str, diags: Diagn
                     f"{key} = {x:g} (SI) must be finite and above {low:g}"
                     + (" (frequencies must increase)" if key == "frequency" else ""),
                     f"{loc}[{i}].{key}",
+                    f"{'依頻率由小到大排列各點，並移除重複的頻率' if key == 'frequency' else 'PSD 用線性單位（例如 nm^2/Hz），不是 dB；沒有訊號的頻段從表中移除'}",
+                    f"{'sort the points by frequency and drop repeated ones' if key == 'frequency' else 'give the PSD in linear units (e.g. nm^2/Hz), not dB, and drop the points without signal'}",
                 )
             elif key == "frequency":
                 last = x
@@ -343,7 +386,14 @@ def _check_vibration_and_drift(env: Mapping[str, Any], base: str, diags: Diagnos
     if isinstance(vib, Mapping):
         if not isinstance(vib.get("enabled", True), bool):
             loc = f"{base}.vibration.enabled"
-            diags.add("QHDL-E011", "enabled 必須是 true/false", "enabled must be true/false", loc)
+            diags.add(
+                "QHDL-E011",
+                "enabled 必須是 true/false",
+                "enabled must be true/false",
+                loc,
+                f"目前為 {vib['enabled']!r}；改成 true 或 false（YAML 1.2 的 yes、on 是文字）",
+                f"got {vib['enabled']!r}; write true or false (yes and on are text in YAML 1.2)",
+            )
         model = vib.get("psd_model", _PSD_MODELS[0])
         if model not in _PSD_MODELS:
             diags.add(
@@ -351,6 +401,8 @@ def _check_vibration_and_drift(env: Mapping[str, Any], base: str, diags: Diagnos
                 f"psd_model {model!r} 不在允許值 {list(_PSD_MODELS)} 內",
                 f"psd_model {model!r} is not one of {list(_PSD_MODELS)}",
                 f"{base}.vibration.psd_model",
+                "1/f 位移雜訊用 one_over_f，平坦頻譜用 white，量測的頻譜用 table",
+                "one_over_f is 1/f displacement noise, white a flat spectrum, table a measured spectrum",
             )
         else:
             _check_psd_table(vib, model == "table", f"{base}.vibration", diags)
@@ -361,6 +413,9 @@ def _check_vibration_and_drift(env: Mapping[str, Any], base: str, diags: Diagnos
             "pump_drift 需要 correlation_time",
             "pump_drift needs correlation_time",
             f"{base}.pump_drift",
+            "加上例如 correlation_time: {value: 1, unit: s}；功率起伏的快慢決定同一 shot 內的脈衝是否相關",
+            "add e.g. correlation_time: {value: 1, unit: s}; it decides whether pulses of one shot "
+            "fluctuate together",
         )
     if diags.errors:
         return
@@ -372,4 +427,8 @@ def _check_vibration_and_drift(env: Mapping[str, Any], base: str, diags: Diagnos
             f"振動頻帶的 min（{lo:g} Hz）必須小於 max（{hi:g} Hz）",
             f"vibration band min ({lo:g} Hz) must be below max ({hi:g} Hz)",
             f"{base}.vibration.band",
+            f"對調兩者，或只給一端：min 的預設為 {VIBRATION_BAND_HZ[0]:g} Hz，max 為 "
+            f"{VIBRATION_BAND_HZ[1]:g} Hz",
+            f"swap them; an end left out defaults to {VIBRATION_BAND_HZ[0]:g} Hz (min) or "
+            f"{VIBRATION_BAND_HZ[1]:g} Hz (max)",
         )

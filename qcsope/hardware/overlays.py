@@ -107,11 +107,25 @@ def overlay_from_mapping(doc: Any, source: str, diags: DiagnosticList) -> Overla
     """由已載入的 YAML 物件建立 overlay；錯誤寫入 ``diags``。
     Build an overlay from a loaded YAML object; errors go to ``diags``."""
     if not isinstance(doc, Mapping):
-        diags.add("QHDL-E011", "overlay 檔必須是對應表", "an overlay file must be a mapping", source)
+        diags.add(
+            "QHDL-E011",
+            "overlay 檔必須是對應表",
+            "an overlay file must be a mapping",
+            source,
+            f"第一層要有 layer: 與 entries:，目前是 {type(doc).__name__}",
+            f"the outermost level holds layer: and entries:, but here it is a {type(doc).__name__}",
+        )
         return None
     extra = sorted(set(doc) - _OVERLAY_KEYS)
     if extra:
-        diags.add("QHDL-E013", f"overlay 含未知鍵 {extra}", f"overlay has unknown keys {extra}", source)
+        diags.add(
+            "QHDL-E013",
+            f"overlay 含未知鍵 {extra}",
+            f"overlay has unknown keys {extra}",
+            source,
+            f"元件的值要放在 entries: 之下；可用的鍵：{', '.join(sorted(_OVERLAY_KEYS))}",
+            f"component values belong under entries:; available keys: {', '.join(sorted(_OVERLAY_KEYS))}",
+        )
     layer = doc.get("layer")
     if layer not in ("fabrication", "instance", "calibration"):
         diags.add(
@@ -119,6 +133,9 @@ def overlay_from_mapping(doc: Any, source: str, diags: DiagnosticList) -> Overla
             "overlay 的 layer 必須是 fabrication、instance 或 calibration",
             "overlay layer must be fabrication, instance or calibration",
             source,
+            f"目前為 {layer!r}；製程抽樣用 fabrication，單一晶片的量測用 instance，校正結果用 calibration",
+            f"got {layer!r}; use fabrication for process spreads, instance for measurements of one chip, "
+            "calibration for calibration results",
         )
         return None
     entries = doc.get("entries", {})
@@ -128,16 +145,32 @@ def overlay_from_mapping(doc: Any, source: str, diags: DiagnosticList) -> Overla
             "entries 必須是 {<元件>.<欄位>: 值}",
             "entries must be {<component>.<field>: value}",
             source,
+            "例如 entries: {wg_003.loss: {value: 0.5, unit: dB/cm}}",
+            "e.g. entries: {wg_003.loss: {value: 0.5, unit: dB/cm}}",
         )
         return None
     applies = doc.get("applies_to", {}) or {}
     if not isinstance(applies, Mapping):
-        diags.add("QHDL-E011", "applies_to 必須是對應表", "applies_to must be a mapping", source)
+        diags.add(
+            "QHDL-E011",
+            "applies_to 必須是對應表",
+            "applies_to must be a mapping",
+            source,
+            "寫成例如 applies_to: {design_hash: <Device.design_hash() 的值>}",
+            "write e.g. applies_to: {design_hash: <the value of Device.design_hash()>}",
+        )
         return None
     instance_id = doc.get("instance_id")
     if layer == "instance" and not isinstance(instance_id, str):
         diags.add(
-            "QHDL-E011", "instance overlay 需要 instance_id", "an instance overlay needs instance_id", source
+            "QHDL-E011",
+            "instance overlay 需要 instance_id",
+            "an instance overlay needs instance_id",
+            source,
+            "加上這片晶片的名稱，例如 instance_id: chip-07；同片晶片的校正 overlay 以 "
+            "applies_to.instance_id 指向它",
+            "add the name of the chip, e.g. instance_id: chip-07; a calibration overlay of that chip "
+            "names it in applies_to.instance_id",
         )
         return None
     dh = applies.get("design_hash")
@@ -175,6 +208,9 @@ def _attested_origin(att: Any, source: str, diags: DiagnosticList) -> str:
             "attestation 需要 origin（hardware／simulation／mocklab）與 dataset_sha256（64 位十六進位）",
             "attestation needs origin (hardware / simulation / mocklab) and dataset_sha256 (64 hex digits)",
             source,
+            "attestation 由校正流程寫入，請勿手改；手寫的 overlay 移除整個 attestation 區塊",
+            "the calibration routines write this block, so do not edit it; remove the whole attestation "
+            "from a hand-written overlay",
         )
         return "file"
     return str(origin)
@@ -188,7 +224,15 @@ def load_overlay(path: str | Path) -> Overlay:
     try:
         doc = load_file(p)
     except (OSError, yaml.YAMLError) as exc:
-        diags.add("QHDL-E011", f"無法讀取 overlay：{exc}", f"cannot read overlay: {exc}", str(p))
+        diags.add(
+            "QHDL-E011",
+            f"無法讀取 overlay：{exc}",
+            f"cannot read overlay: {exc}",
+            str(p),
+            "確認路徑存在、可讀取，且內容是合法的 YAML（以空格縮排）",
+            "make sure the path exists and can be read, and that the file is valid YAML (indented with "
+            "spaces)",
+        )
         diags.raise_if_errors()
         raise AssertionError("unreachable") from exc  # pragma: no cover
     ov = overlay_from_mapping(doc, str(p), diags)

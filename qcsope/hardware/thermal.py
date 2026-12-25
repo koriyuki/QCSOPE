@@ -27,7 +27,7 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
 
-from qcsope.errors import QHDLError
+from qcsope.errors import QHDLError, choices
 from qcsope.hardware.model import ComponentDecl
 from qcsope.units import parse_quantity
 
@@ -73,12 +73,24 @@ def _is_shifter(path: str, components: Mapping[str, ComponentDecl]) -> bool:
     )
 
 
+def _shifters(components: Mapping[str, ComponentDecl]) -> list[str]:
+    """裝置上所有可加熱的相移器 / every heated shifter of the device."""
+    return [
+        f"{cid}.{name}".removesuffix(".power")
+        for cid, comp in components.items()
+        for name in comp.spec.layer_fields("runtime")
+        if name == "power" or name.endswith(".power")
+    ]
+
+
 def _r_th(raw: Any, source_layer: str) -> tuple[float, float | None]:
     if not isinstance(raw, Mapping):
         raise QHDLError(
             "QHDL-E011",
             f"r_th 必須是 {{value, unit: K/W}}：{raw!r}",
             f"r_th must be {{value, unit: K/W}}, got {raw!r}",
+            "寫成例如 r_th: {value: 120, unit: K/W}",
+            "write e.g. r_th: {value: 120, unit: K/W}",
         )
     r = parse_quantity(raw, "K/W")
     unc = None
@@ -88,7 +100,14 @@ def _r_th(raw: Any, source_layer: str) -> tuple[float, float | None]:
     # value may not
     floor = -5.0 * (unc or 0.0) if source_layer == "calibration" else 0.0
     if not floor <= r < math.inf or (unc is not None and not 0.0 <= unc < math.inf):
-        raise QHDLError("QHDL-E006", f"r_th = {r:g} K/W 不合物理", f"r_th = {r:g} K/W is not physical")
+        raise QHDLError(
+            "QHDL-E006",
+            f"r_th = {r:g} K/W 不合物理",
+            f"r_th = {r:g} K/W is not physical",
+            "r_th 與 uncertainty 都必須是有限的非負值；校正得到的 r_th 最多可低於 0 五個 uncertainty",
+            "r_th and its uncertainty must be finite and non-negative; a calibrated r_th may lie below 0 "
+            "by at most 5 uncertainties",
+        )
     return r, unc
 
 
@@ -106,7 +125,13 @@ def parse_crosstalk(
         return ()
     items = block.get("crosstalk", []) if isinstance(block, Mapping) else None
     if not isinstance(items, list):
-        raise QHDLError("QHDL-E012", "thermal.crosstalk 必須是清單", "thermal.crosstalk must be a list")
+        raise QHDLError(
+            "QHDL-E012",
+            "thermal.crosstalk 必須是清單",
+            "thermal.crosstalk must be a list",
+            "寫成 crosstalk: 底下以 - 開頭的項目，每項為 {heater, target, r_th}",
+            "write items that start with - under crosstalk:, each {heater, target, r_th}",
+        )
     out = []
     for it in items:
         if not isinstance(it, Mapping) or not {"heater", "target", "r_th"} <= set(it):
@@ -114,6 +139,10 @@ def parse_crosstalk(
                 "QHDL-E012",
                 "每條 crosstalk 需要 heater、target、r_th",
                 "each crosstalk entry needs heater, target and r_th",
+                "例如 {heater: mzi_q0.internal_phase, target: mzi_q0.external_phase, r_th: {value: 120, "
+                "unit: K/W}}",
+                "e.g. {heater: mzi_q0.internal_phase, target: mzi_q0.external_phase, r_th: {value: 120, "
+                "unit: K/W}}",
             )
         for key in ("heater", "target"):
             # <元件>.<相移器>（MZI 內的相移器）或獨立相移器的 <元件> / <component>.<shifter> (a shifter
@@ -124,6 +153,8 @@ def parse_crosstalk(
                     f"thermal.crosstalk 的 {key} '{it[key]}' 不是 <元件>.<相移器> 或獨立相移器 <元件>",
                     f"thermal.crosstalk {key} '{it[key]}' is not <component>.<shifter> or a standalone "
                     "shifter <component>",
+                    f"可用的相移器：{choices(_shifters(components), it[key])}",
+                    f"available shifters: {choices(_shifters(components), it[key])}",
                 )
         r, unc = _r_th(it["r_th"], source_layer)
         out.append(CrosstalkLink(str(it["heater"]), str(it["target"]), r, unc, source_layer))
