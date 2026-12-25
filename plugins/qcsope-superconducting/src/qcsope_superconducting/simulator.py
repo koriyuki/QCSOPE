@@ -14,7 +14,7 @@ from typing import Any
 
 import numpy as np
 
-from qcsope.channels.extractors import ProgramOutcome
+from qcsope.channels.extractors import ProgramOutcome, uncalibrated_frequency_warning
 from qcsope.compiler.dialects import ArchitectureProgram
 from qcsope.hardware import RealizedDevice
 from qcsope.physics.environment import EnvironmentSample
@@ -43,8 +43,9 @@ def simulate(
     t_end = max((p.end for p in pulses), default=0.0)
     t_meas = min((float(m["t_s"]) for m in meas), default=t_end)
     open_system = any(q.gamma1 > 0 or q.gamma_phi > 0 for q in system.qubits)
-    rho = evolve(system, system.initial_state(), pulses, 0.0, max(t_end, t_meas), open_system)
-    diag = np.clip(np.real(np.diag(rho)), 0.0, None)
+    t_read = max(t_end, t_meas)
+    rho = evolve(system, system.initial_state(), pulses, 0.0, t_read, open_system)
+    diag = np.clip(system.level_populations(rho, t_read), 0.0, None)
     diag = diag / diag.sum()
     # 每個 qubit 的讀出：能階 ≥ 1 判為激發態（|2⟩ 讀成 1）/ level ≥ 1 reads as excited
     n_clbits = program.logical_ir.n_clbits
@@ -77,10 +78,22 @@ def simulate(
         comp = rd.device.components[cid]
         if comp.type in ("transmon", "tunable_coupler", "readout_resonator"):
             effects.update(build_component(rd, cid).effects_included())
+    # 沒有脈衝的 qubit 停在能量本徵態，失諧沒有作用 / a qubit without pulses stays in an energy eigenstate,
+    # where a detuning does nothing
+    driven = {str(p.op["target"]) for p in pulses}
+    for cid, i, j, _, _ in system.couplers:
+        if cid in driven:
+            driven |= {system.qubits[i].id, system.qubits[j].id}
+    offsets = [
+        uncalibrated_frequency_warning(q.id, "max_frequency", system.qubit_hz[k], system.frame_hz(k), t_end)
+        for k, q in enumerate(system.qubits)
+        if q.id in driven
+    ]
     details: dict[str, Any] = {"duration_s": float(doc["metadata"].get("duration_s", t_end))}
     return ProgramOutcome(
         {k: v for k, v in sorted(probs.items())},
         tuple(sorted(effects)),
         leak,
         {k: float(v) for k, v in details.items() if isinstance(v, int | float) and math.isfinite(float(v))},
+        tuple(w for w in offsets if w is not None),
     )

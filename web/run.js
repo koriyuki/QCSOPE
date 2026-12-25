@@ -1,14 +1,21 @@
 // Run 頁與 noise budget 的 what-if 滑桿（spec §20.2）/ the Run page and noise-budget what-if sliders.
-import { $, RUNS, getDoc, getJSON, layout, plot, empty, fmt, cards, css, esc, table, postJSON, waitJob } from "./core.js";
+import { $, CAUSES, RUNS, getDoc, getJSON, layout, plot, empty, fmt, cards, css, esc, table, postJSON, waitJob } from "./core.js";
 
-// true_cause → 名稱；−1 是經由實驗室驅動讀到的點擊 / names by true_cause; −1 marks clicks read through lab drivers
-const CAUSES = new Map([[0, "光子 photon"], [1, "暗計數 dark"], [2, "afterpulse"], [3, "多光子 multi"], [-1, "未知（實驗室量測）unknown (lab data)"]]);
+// 不是執行電路的 run：說明是什麼、該看哪一頁 / runs that execute no circuit: what they are and which page shows them
+const NO_CIRCUIT = {
+  qec: ["QEC 模擬", "a QEC simulation", "QEC"], calibration: ["校正", "a calibration", "Calibration"],
+  experiment: ["預設實驗", "a set of preset experiments", "Experiments"], device: ["裝置資料", "a device record", "Device"],
+};
 
 // ---------------------------------------------------------------------------------------- Run
 export async function renderRun(run) {
   const [circ, pir, ir, man] = await Promise.all([
     getDoc(run, "circuit"), getDoc(run, "program"), getDoc(run, "ir"), getDoc(run, "manifest"),
   ]);
+  const info = RUNS.get(decodeURIComponent(run));
+  const what = NO_CIRCUIT[man && man.tier === "T2" ? "qec" : info && info.kind];
+  const other = what && !circ ? `這是${what[0]}，沒有執行電路；請看 ${what[2]} 頁 / this is ${what[1]}, no circuit was run; see the ${what[2]} page` : null;
+  const tier = man ? man.tier : null;
   cards("#run-summary", [
     ["tier", man ? man.tier : "—"],
     ["電路 circuit", circ ? `${circ.name} · ${circ.n_qubits} qubits · ${circ.ops.length} ops` : "—"],
@@ -20,7 +27,7 @@ export async function renderRun(run) {
     table("run-circuit", ["#", "op", "qubits", "params", "clbits"],
       circ.ops.map((o, i) => [i, o.name, o.qubits.join(","), o.params.map((p) => fmt(p, 3)).join(","), o.clbits.join(",")]));
   } else {
-    $("#run-circuit").innerHTML = "<caption>此 run 沒有 circuit.json / no circuit.json</caption>";
+    $("#run-circuit").innerHTML = `<caption>${esc(other || "此 run 沒有 circuit.json / no circuit.json")}</caption>`;
   }
   // 2. 圖樣與 fusion 網路（MBQC）/ pattern and fusion network (MBQC)
   const box = $("#run-pattern");
@@ -39,9 +46,9 @@ export async function renderRun(run) {
   } else {
     // T1 執行的一定是 MBQC 程式：沒有 ir.json 只表示沒有存 / T1 always runs an MBQC program, so a missing ir.json
     // only means that it was not stored
-    const why = man && man.tier === "T1" ? "這個 bundle 沒有存 MBQC 圖樣（ir.json）/ the MBQC pattern (ir.json) is not stored in this bundle"
-      : man && man.tier === "T3" ? "T3 執行邏輯電路，沒有 MBQC 圖樣 / T3 runs the logical circuit; there is no MBQC pattern"
-        : "此程式沒有 MBQC 圖樣（單 qubit 或 postselected 路線）/ no MBQC pattern for this route";
+    const why = other || (tier === "T1" ? "這個 bundle 沒有存 MBQC 圖樣（ir.json）/ the MBQC pattern (ir.json) is not stored in this bundle"
+      : tier === "T3" ? "T3 執行邏輯電路，沒有 MBQC 圖樣 / T3 runs the logical circuit; there is no MBQC pattern"
+        : "此程式沒有 MBQC 圖樣（單 qubit 或 postselected 路線）/ no MBQC pattern for this route");
     box.innerHTML = `<div class="empty">${esc(why)}</div>`;
     $("#run-network").innerHTML = "";
   }
@@ -54,21 +61,22 @@ export async function renderRun(run) {
       marker: { color: css("--accent"), size: 9 }, hovertemplate: "%{text} → %{y}<br>t = %{x:.3e} s<extra></extra>",
     }], layout("Physical IR 指令 · instructions", { xaxis: { type: "linear", title: { text: "t (s)" } }, yaxis: { type: "category" } }));
   } else {
-    empty("chart-pir", "沒有 PIR（T3 執行邏輯電路）/ no PIR (T3 runs the logical circuit)");
+    empty("chart-pir", other || (tier === "T3" ? "沒有 PIR（T3 執行邏輯電路）/ no PIR (T3 runs the logical circuit)"
+      : pir ? "PIR 沒有任何指令 / the PIR holds no instruction" : "這個 bundle 沒有存 PIR / the PIR is not stored in this bundle"));
   }
   // 4. 光子事件時間軸與偵測點擊 / photon-event timeline and detector clicks
-  const info = RUNS.get(decodeURIComponent(run));
   const ev = info && info.has.includes("events") ? await getJSON(`/api/runs/${run}/events?offset=0&limit=2000`) : null;
   if (!ev || !ev.total) {
-    empty("chart-events", "此 run 沒有事件（T1／T3 只存解碼結果）/ no events (T1/T3 keep decoded shots only)");
+    empty("chart-events", other || (["T1", "T3"].includes(tier) ? "此 run 沒有事件（T1／T3 只存解碼結果）/ no events (T1/T3 keep decoded shots only)"
+      : ev ? "沒有任何探測器事件 / no detector clicked" : "這個 bundle 沒有存事件 / the events are not stored in this bundle"));
     empty("chart-clicks", "—");
     $("#run-events-note").textContent = "";
     return;
   }
   const c = ev.columns;
   const tIn = c.t_click_s.map((t, i) => t - c.shot[i] * ev.slot_s);
-  const traces = [...CAUSES].map(([k, name]) => {
-    const idx = c.true_cause.map((v, i) => (v === k ? i : -1)).filter((i) => i >= 0);
+  const traces = Object.entries(CAUSES).map(([k, name]) => {
+    const idx = c.true_cause.map((v, i) => (v === Number(k) ? i : -1)).filter((i) => i >= 0);
     return { type: "scattergl", mode: "markers", name, x: idx.map((i) => c.shot[i]), y: idx.map((i) => tIn[i] * 1e9),
       text: idx.map((i) => c.detector[i]), marker: { size: 5 }, hovertemplate: "shot %{x} · %{text}<br>%{y:.3f} ns<extra></extra>" };
   }).filter((tr) => tr.x.length);

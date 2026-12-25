@@ -462,9 +462,10 @@ class PartCatalog:
                 equal), or a glob for ``manufacturer`` / ``part_number`` / ``lifecycle`` / ``origin``.
 
         Raises:
-            HardwareError: HW-E005，該型別沒有這個規格，或比較方式、單位不合 / the type has no such spec,
-                or the comparison or unit does not fit it.
+            HardwareError: HW-E005，不認得的型別、該型別沒有這個規格，或比較方式、單位不合 / an unknown
+                type, a spec the type does not have, or a comparison or unit that does not fit it.
         """
+        self.profiles.latest(component_type)
         for key, want in (constraints or {}).items():
             self._check_constraint(component_type, key, want)
         out = []

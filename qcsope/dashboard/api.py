@@ -14,6 +14,7 @@ from typing import Any
 
 from qcsope.dashboard.bundle import (
     BUNDLE_FILES,
+    CALIBRATION_OVERLAY,
     EVENTS_PAGE_MAX,
     SCHEMAS,
     BundleFileError,
@@ -23,6 +24,7 @@ from qcsope.dashboard.bundle import (
     with_schema,
 )
 from qcsope.errors import QCSOPEError
+from qcsope.hardware.overlays import Overlay, load_overlay
 from qcsope.results import platform_label_for
 
 __all__ = ["RunNotFoundError", "RunStore"]
@@ -197,6 +199,20 @@ class RunStore:
                 "true_cause": ev.true_cause[sl].tolist(),
             },
         }
+
+    def calibration(self, run_id: str) -> Overlay | None:
+        """run 自己量到的校正（``qcsope calibrate`` 寫的 overlay），沒有時為 None / the calibration a run made
+        (the overlay ``qcsope calibrate`` writes), or None.
+
+        Raises:
+            RunNotFoundError: 沒有這個 run / no such run.
+            BundleFileError: 檔案損壞 / a damaged file.
+        """
+        f = self._dir(run_id) / CALIBRATION_OVERLAY
+        if not f.is_file():
+            return None
+        with _reading(f):
+            return load_overlay(f)
 
     def shot(self, run_id: str, shot: int) -> dict[str, Any]:
         """``GET /api/runs/{id}/shots/{k}``：一個 shot 的溯源（Provenance 頁的 shot 選擇器，spec §20.2）：

@@ -377,9 +377,13 @@ def _cmd_qec(args: argparse.Namespace) -> int:
             f"--curve-shots 必須是正整數 / --curve-shots must be a positive integer: {args.curve_shots}"
         )
     root, rid = _bundle_target(args.out)
-    shots = int(float(args.shots))
-    if shots < 1 or shots != float(args.shots):
+    try:
+        count = float(args.shots)  # 可寫成 1e5 / may be written as 1e5
+    except ValueError:
+        count = 0.0
+    if count < 1 or not count.is_integer():  # inf 與 nan 也不是整數 / neither inf nor nan is an integer
         raise _UsageError(f"--shots 必須是正整數 / --shots must be a positive integer: {args.shots}")
+    shots = int(count)
     decoder: Decoder = UnionFindDecoder() if args.decoder == "uf" else MWPMDecoder()
     rd = _device(args.device, args.preset).realize(args.seed)
     doc = qec_doc(
@@ -484,7 +488,7 @@ def _cmd_calibrate(args: argparse.Namespace) -> int:
     from qcsope.backends.mocklab import MockLab, reveal
     from qcsope.calibration import run_calibration
     from qcsope.cli_hardware import calibrate_with_lab
-    from qcsope.dashboard.bundle import write_document_bundle
+    from qcsope.dashboard.bundle import CALIBRATION_OVERLAY, write_document_bundle
     from qcsope.dashboard.reports import calibration_report
 
     if args.mocklab and (args.dry_run or args.save_data):
@@ -515,7 +519,7 @@ def _cmd_calibrate(args: argparse.Namespace) -> int:
         {"calibration": calibration_report(cal, model, reveal(lab).realized)},
         name=f"MockLab calibration {dev.id}",
     )
-    overlay = cal.to_yaml(model, path / "calibration.qhdl-cal.yaml")
+    overlay = cal.to_yaml(model, path / CALIBRATION_OVERLAY)
     print(f"✓ {path}: {len(cal.results)} routine(s), {len(cal.entries())} parameter(s) → {overlay.name}")
     for w in cal.warnings():
         print(f"  ⚠ {w}")

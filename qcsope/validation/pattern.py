@@ -15,6 +15,7 @@ from numpy.typing import NDArray
 
 from qcsope.compiler.native import NativeLogicalIR
 from qcsope.compiler.pattern import MeasurementPattern
+from qcsope.gatedefs import gate_matrix, guarded
 from qcsope.rng import make_generator
 from qcsope.validation.ideal import _embed
 
@@ -24,12 +25,10 @@ ComplexMatrix = NDArray[np.complex128]
 _S2 = 2**-0.5
 
 
-_H = np.array([[1, 1], [1, -1]], dtype=np.complex128) * _S2
-
-
 def j_matrix(alpha: float) -> ComplexMatrix:
     """J(α) = H·diag(1, e^{iα})."""
-    return np.array([[1, np.exp(1j * alpha)], [1, -np.exp(1j * alpha)]], dtype=np.complex128) * _S2
+    out: ComplexMatrix = gate_matrix("h") @ np.diag([1.0, np.exp(1j * alpha)])
+    return out
 
 
 def native_unitary(nir: NativeLogicalIR) -> ComplexMatrix:
@@ -37,14 +36,13 @@ def native_unitary(nir: NativeLogicalIR) -> ComplexMatrix:
     (MZ ignored; MX = H·MZ contributes its H)."""
     n = nir.n_qubits
     u = np.eye(2**n, dtype=np.complex128)
-    cz = np.diag([1, 1, 1, -1]).astype(np.complex128)
     for op in nir.ops:
         if op.kind == "J":
             u = _embed(j_matrix(op.angle), op.qubits, n) @ u
         elif op.kind == "CZ":
-            u = _embed(cz, op.qubits, n) @ u
+            u = _embed(gate_matrix("cz"), op.qubits, n) @ u
         elif op.kind == "MX":
-            u = _embed(_H, op.qubits, n) @ u
+            u = _embed(gate_matrix("h"), op.qubits, n) @ u
     return u
 
 
@@ -138,21 +136,20 @@ def _run(
     try_measure()
     assert pos == len(order), "pattern could not be fully measured / 圖樣無法完成量測"
     outs = [p.outputs[w] for w in range(p.n_qubits)]
-    x_ = np.array([[0, 1], [1, 0]], dtype=np.complex128)
-    z_ = np.diag([1, -1]).astype(np.complex128)
     for w, q in enumerate(outs):
         fx, fz = p.output_frame[w]
         if sum(signals[d] for d in fz) & 1:
-            st.apply(q, z_)
+            st.apply(q, gate_matrix("z"))
         if sum(signals[d] for d in fx) & 1:
-            st.apply(q, x_)
+            st.apply(q, gate_matrix("x"))
         if p.nodes[q].plane == "X":
             # X 量測 = H 後量 Z：與 native_unitary 的 MX 約定相同 / X measurement = H then Z, as MX
             # in native_unitary
-            st.apply(q, _H)
+            st.apply(q, gate_matrix("h"))
     return st.vector(outs)
 
 
+@guarded
 def simulate_pattern_ideal(p: MeasurementPattern, rng: np.random.Generator | None = None) -> ComplexMatrix:
     """理想圖樣模擬（驗證用）/ ideal pattern simulation (validation only).
 

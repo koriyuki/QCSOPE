@@ -16,9 +16,9 @@ models up to the tier that ran it.
 * MBQC 路線（:class:`MBQCProgram`）：P4.5 為該操作選中的路徑（基元元件、fusion 種類、量測模組），加上
   該路徑資源態與 fusion 的 instrument / the path P4.5 chose for the op plus the instruments of its
   resource states and fusion.
-* plugin 架構（:class:`ArchitectureProgram`）：方言 PIR 不保留操作歸屬，所以每個操作列出程式用到的
-  所有元件（``compiled_path_id = "plugin:<架構>:whole_program"``）/ the dialect PIR keeps no op
-  attribution, so each op lists every component the program uses.
+* plugin 架構（:class:`ArchitectureProgram`）：路徑產生器記錄的 ``op_paths``；沒有記錄的 plugin，每個操作
+  列出 PIR 提到的所有元件（``compiled_path_id = "whole_program"``）/ the ``op_paths`` the path generator
+  recorded; for a plug-in that records none, every op lists all components its PIR names.
 """
 
 from __future__ import annotations
@@ -36,6 +36,7 @@ from qcsope.compiler.linear_optics import PostselectedProgram, gate_model_layout
 from qcsope.compiler.mbqc import MBQCProgram, _assign_copies
 from qcsope.compiler.modules import ModuleInstruments
 from qcsope.compiler.native import expand_macros
+from qcsope.compiler.paths import OpPath
 from qcsope.compiler.plan import op_parts, photonic_choice
 from qcsope.errors import PhysicsError
 from qcsope.hardware import RealizedDevice, ResolvedParam
@@ -271,25 +272,27 @@ def _feedforward_line(rd: RealizedDevice, module: str, route: str) -> tuple[str,
 
 
 def _plugin(prog: ArchitectureProgram, rd: RealizedDevice, ind: tuple[str, ...]) -> list[ProvenanceTrace]:
-    used = sorted({t for t in _targets(prog.physical_ir.doc) if t in rd.device.components})
-    pid = f"plugin:{prog.architecture}:whole_program"
-    return [_trace(rd, i, op.name, used, pid, independence=ind) for i, op in enumerate(prog.logical_ir.ops)]
+    paths = prog.op_paths
+    if not paths:
+        used = tuple(sorted({s for s in _strings(prog.physical_ir.doc) if s in rd.device.components}))
+        paths = (OpPath("whole_program", used),) * len(prog.logical_ir.ops)
+    return [
+        _trace(rd, i, op.name, p.components, f"plugin:{prog.architecture}:{p.path_id}", independence=ind)
+        for i, (op, p) in enumerate(zip(prog.logical_ir.ops, paths, strict=True))
+    ]
 
 
-def _targets(doc: Any) -> Iterable[str]:
-    """方言 PIR 文件中所有 ``target`` / ``component`` 欄位 / every target in a dialect PIR document."""
-    if isinstance(doc, Mapping):
-        for k, v in doc.items():
-            if k in ("target", "component", "targets", "components"):
-                if isinstance(v, str):
-                    yield v
-                elif isinstance(v, list | tuple):
-                    yield from (str(x) for x in v if isinstance(x, str))
-            else:
-                yield from _targets(v)
+def _strings(doc: Any) -> Iterable[str]:
+    """方言 PIR 文件中的所有字串值（目標、雷射、偵測器、共振腔…）/ every string value in a dialect PIR
+    document (targets, lasers, detectors, resonators, …)."""
+    if isinstance(doc, str):
+        yield doc
+    elif isinstance(doc, Mapping):
+        for v in doc.values():
+            yield from _strings(v)
     elif isinstance(doc, list | tuple):
         for v in doc:
-            yield from _targets(v)
+            yield from _strings(v)
 
 
 def op_traces(

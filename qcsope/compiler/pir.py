@@ -22,10 +22,11 @@ from typing import TYPE_CHECKING, Any
 
 import jsonschema
 
-from qcsope.errors import BackendError, PIRError
+from qcsope.errors import BackendError, PIRError, QHDLUnitError
 from qcsope.hardware import Device
 from qcsope.hardware.registry import get_spec
 from qcsope.jsontypes import JSONObject, JSONValue
+from qcsope.units import parse_quantity, si_unit
 
 if TYPE_CHECKING:
     from qcsope.compiler.mbqc import MBQCProgram
@@ -36,6 +37,8 @@ __all__ = [
     "LogicalBit",
     "PhysicalIR",
     "StaticSetting",
+    "eo_in_volts",
+    "eo_volts",
     "photon_sequence",
     "pir_schema",
     "sequence_duration",
@@ -368,6 +371,62 @@ class PhysicalIR:
         }
 
 
+#: 訊息用的 SI 單位名稱 / the SI unit names used in messages
+_SI_NAME = {"voltage": "V", "power": "W", "length": "m", "angle": "rad", "time": "s", "temperature": "K"}
+
+
+def _si(what: str, value: float, unit: str | None, dimension: str) -> float:
+    """PIR 的值換成 SI；沒寫單位就是 SI / a PIR value in SI; without a unit it is in SI already.
+
+    Raises:
+        PIRError: PIR-E003，單位不是這個量的單位 / the unit does not belong to this quantity.
+    """
+    si = _SI_NAME.get(dimension) or si_unit(dimension)
+    if not unit or unit == si:
+        return float(value)
+    try:
+        return parse_quantity({"value": float(value), "unit": unit}, dimension)
+    except QHDLUnitError as exc:
+        raise PIRError(
+            "PIR-E003",
+            f"{what} 的單位 '{unit}' 不是 {dimension} 的單位（{exc.message_zh}）",
+            f"the unit '{unit}' of {what} is not a unit of {dimension} ({exc.message_en})",
+            f"以 {si} 給值",
+            f"give the value in {si}",
+        ) from exc
+
+
+def eo_volts(ins: Instruction) -> float | None:
+    """``set_eo_phase`` 直接給定的驅動電壓（V）；沒寫單位就是 V，其他電壓單位會換算。別的指令，以及由
+    feed-forward 規則決定的角度（``value_expr``），為 None。
+    The drive voltage (V) a ``set_eo_phase`` states: V without a unit, other voltage units are converted. None
+    for other instructions and for angles a feed-forward rule decides (``value_expr``).
+
+    Raises:
+        PIRError: PIR-E003，單位不是電壓 / the unit is not a voltage.
+    """
+    if ins.op != "set_eo_phase" or ins.value is None:
+        return None
+    return _si(f"set_eo_phase {ins.target}", ins.value, ins.unit, "voltage")
+
+
+def eo_in_volts(pir: PhysicalIR) -> PhysicalIR:
+    """把時序裡每個 EO 電壓寫成 V 的 PIR，因此檢查的值就是儀器收到的值 / the PIR with every timed EO voltage
+    written in V, so that the value checked is the value the instrument gets.
+
+    Raises:
+        PIRError: PIR-E003。
+    """
+    volts = [eo_volts(i) for i in pir.instructions]
+    return replace(
+        pir,
+        instructions=tuple(
+            i if v is None else replace(i, value=v, unit="V")
+            for i, v in zip(pir.instructions, volts, strict=True)
+        ),
+    )
+
+
 def split_slot(t: float, slot_s: float) -> tuple[int, float]:
     """時間 → (時槽, 時槽內偏移)，0 ≤ 偏移 < slot_s；k·slot_s 的浮點誤差不會落到前一個時槽 / time → (slot,
     in-slot offset) with 0 ≤ offset < slot_s; the rounding error of k·slot_s never lands in slot k − 1."""
@@ -491,6 +550,7 @@ def validate_pir_against_device(pir: PhysicalIR, device: Device) -> None:
                 )
         if i.value is not None and not math.isfinite(float(i.value)):
             raise PIRError("PIR-E003", f"{i.target} 的值不是有限數", f"the value of {i.target} is not finite")
+        eo_volts(i)
     for b in pir.logical_bits:
         for r in b.rails:
             if r not in comps:
@@ -536,6 +596,17 @@ def _check_setting(device: Device, s: StaticSetting) -> None:
     if spec is None:
         return
     fs = spec.runtime_fields.get(s.field)
+    if fs is not None and fs.kind == "quantity":
+        # 靜態設定的值一律是 SI（spec §11），單位只是標示；標示別的單位表示值被寫錯了 / a static setting is in
+        # SI (spec §11) and the unit is a tag: another unit means that the value is not what was intended
+        what = f"{s.component}.{s.field}"
+        if _si(what, s.value, s.unit, fs.dimension) != s.value:
+            si = _SI_NAME.get(fs.dimension) or si_unit(fs.dimension)
+            raise PIRError(
+                "PIR-E003",
+                f"{what} = {s.value:.6g} {s.unit}：靜態設定的值必須是 SI（{si}）",
+                f"{what} = {s.value:.6g} {s.unit}: a static setting must be in SI ({si})",
+            )
     if fs is not None and fs.physical is not None:
         lo, hi = fs.physical
         if not (lo - 1e-15 <= s.value <= hi + 1e-15):

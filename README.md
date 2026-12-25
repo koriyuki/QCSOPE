@@ -128,8 +128,8 @@ rep = qec_threshold_report(rd, name="literature_2026")      # 是否低於閾值
 print(rep.to_markdown())                                    # below threshold? + per-group 1D scans
 ```
 
-**[中]** 6-ring fusion 網路的 syndrome 圖以 FCC 晶格實作（鍵滲流閾值 0.1202 與論文的 11.98 % 一致）；每個 fusion 的 XX／ZZ 結果由 fusion instrument 推導，(2,2) Shor 編碼 fusion 以 4 個物理 fusion 精確列舉。以 `literature_2026` 參數，每個 fusion 結果的 erasure 約 89 %，遠高於閾值，報告會如實說明。
-**[EN]** The 6-ring network's syndrome graph is realized as an FCC lattice (bond-percolation threshold 0.1202, matching the paper's 11.98 %); each fusion's XX/ZZ outcomes come from the fusion instrument, and the (2,2)-Shor encoded fusion is an exact enumeration over 4 physical fusions. With `literature_2026` parameters each fusion outcome is erased about 89 % of the time, far above threshold, and the report says so.
+**[中]** 6-ring fusion 網路的 syndrome 圖以 FCC 晶格實作（鍵滲流閾值 0.1202 與論文的 11.98 % 一致）；每個 fusion 的 XX／ZZ 結果由 fusion instrument 推導，(2,2) Shor 編碼 fusion 以 4 個物理 fusion 精確列舉。以 `literature_2026` 參數，單一物理 fusion 的每個結果約有 90 % 被 erase，編碼 fusion 更高，約 99.95 %（上面印出的 `mean_p_erase`），遠高於閾值，報告會如實說明。
+**[EN]** The 6-ring network's syndrome graph is realized as an FCC lattice (bond-percolation threshold 0.1202, matching the paper's 11.98 %); each fusion's XX/ZZ outcomes come from the fusion instrument, and the (2,2)-Shor encoded fusion is an exact enumeration over 4 physical fusions. With `literature_2026` parameters each outcome of one physical fusion is erased about 90 % of the time and each outcome of the encoded fusion even more often, about 99.95 % (the `mean_p_erase` printed above), far above threshold, and the report says so.
 
 ### 有 QEC 的演算法 · Algorithms with QEC (T3)
 
@@ -261,6 +261,7 @@ qcsope data use my_lab                       # 一次切換；或用儀表板右
 ruff check . && ruff format --check .   # 風格 style
 mypy                                    # --strict on qcsope/
 lint-imports                            # 架構合約 architecture contracts (spec §23.4)
+lint-imports plugins/importlinter.toml  # 同上，架構 plug-ins（需先安裝）/ same for the architecture plug-ins (installed)
 pytest -m "not slow" -n auto            # 測試 tests；pytest -k ac_01 只跑 CP1 驗收 / CP1 acceptance only
 ```
 

@@ -124,8 +124,11 @@ def test_ac_12_3_qec_beats_no_qec_below_threshold() -> None:
     res = _shor_qec()
     p_qec = res.success_probability(lambda k: k in SHOR_KEYS)
     prog = _no_qec_program(m.patch.multiplexing)
-    bound_no_qec = prog.predicted_shot_success
-    assert p_qec.low > bound_no_qec
+    # 預測與 T1 量到的接受率相差不到 0.5 個十的次方（AC-10.3、AC-10.5），所以上界再放寬 0.5；以對數比較，因為
+    # 機率本身接近下溢 / the prediction is within half a decade of the acceptance T1 measures (AC-10.3,
+    # AC-10.5), so the bound is raised by that much; in logarithms, since the probability is close to underflow
+    log10_no_qec = prog.cost.log_success / math.log(10.0) + 0.5
+    assert math.log10(p_qec.low) > log10_no_qec
     assert p_qec.low > 0.25  # 高於均勻亂猜（8 個結果中 2 個）/ above uniform guessing (2 of 8)
 
 

@@ -117,6 +117,25 @@ def parse_vector(raw: Any, where: str) -> Vec3:
     return (x, y, z)
 
 
+def cavity_flaw(cav: Cavity, size: Vec3) -> tuple[str, str] | None:
+    """可用空間為何不可能在 ``size`` 的外殼內 (中文, 英文)；合理時為 None / why the usable space cannot lie
+    inside a housing of ``size``, or None when it can."""
+    if min(cav.size) <= 0 or cav.base_m < 0:
+        return (
+            "cavity 的尺寸須大於 0，base 不可為負",
+            "the cavity needs positive sizes and a base of at least 0",
+        )
+    if any(a > b + 1e-9 for a, b in zip(cav.size, size, strict=True)):
+        return "cavity 比 size 大", "the cavity is larger than the part"
+    if cav.base_m + cav.size[2] > size[2] + 1e-9:
+        top, height = (cav.base_m + cav.size[2]) * 1e3, size[2] * 1e3
+        return (
+            f"cavity 的頂端（base + 高 = {top:g} mm）高於外殼（{height:g} mm）",
+            f"the cavity ends at {top:g} mm (base + height), above the {height:g} mm high part",
+        )
+    return None
+
+
 def parse_mechanical(raw: Mapping[str, Any], where: str) -> MechanicalSpec:
     """解析 ``mechanical`` 區塊 / parse a ``mechanical`` block. Raises: HardwareError (HW-E006)."""
 
@@ -146,8 +165,9 @@ def parse_mechanical(raw: Mapping[str, Any], where: str) -> MechanicalSpec:
         except QHDLUnitError as exc:
             raise bad(f"cavity.base：{exc.message_zh}", f"cavity.base: {exc.message_en}") from exc
         cavity = Cavity(room, base, raw.get("cavity_shape", "box") == "cylinder")
-        if any(a > b + 1e-9 for a, b in zip(cavity.size, size, strict=True)):
-            raise bad("cavity 比 size 大", "the cavity is larger than the part")
+        flaw = cavity_flaw(cavity, size)
+        if flaw is not None:
+            raise bad(*flaw)
     capacity = raw.get("capacity", 1)
     if not isinstance(capacity, int) or isinstance(capacity, bool) or capacity < 1:
         raise bad("capacity 必須是正整數", "capacity must be a positive integer")

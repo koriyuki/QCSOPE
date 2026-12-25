@@ -23,12 +23,12 @@ from typing import Any, Protocol
 
 import jsonschema
 
-from qcsope.compiler.paths import PathGenerator
+from qcsope.compiler.paths import OpPath, PathGenerator
 from qcsope.compiler.pir import pir_schema
 from qcsope.errors import BackendError, CompileError, PIRError
 from qcsope.frontend import LogicalIR, QuantumCircuit, lower_conditions, prepare_circuit
 from qcsope.hardware import RealizedDevice
-from qcsope.hardware.registry.plugins import plugin_objects
+from qcsope.hardware.registry.plugins import add_unique, plugin_objects
 from qcsope.jsontypes import JSONObject, as_list, as_object
 from qcsope.provenance.trace import ProvenanceTrace
 
@@ -121,6 +121,9 @@ class ArchitectureProgram:
         metadata: 編譯細節（純量）/ compile details (scalars).
         plan: 路徑產生器給模擬器的已知模型資訊（例如每個閘的預測保真度）/ known-model details for the
             simulator's report (e.g. predicted gate fidelities).
+        op_paths: 每個邏輯操作由哪條路徑、哪些元件實作（§9.5；空 = 產生器沒有記錄，trace 改列整個程式）/
+            the path and components that implement each logical op (§9.5; empty = the generator does not
+            record them and the traces list the whole program).
     """
 
     architecture: str
@@ -129,6 +132,7 @@ class ArchitectureProgram:
     diagnostics: tuple[str, ...] = ()
     metadata: JSONObject = field(default_factory=dict)
     plan: JSONObject = field(default_factory=dict)
+    op_paths: tuple[OpPath, ...] = ()
     #: 編譯時使用的控制系統模型（:meth:`trace` 用）/ the control model the program was compiled
     #: against (used by :meth:`trace`).
     model: RealizedDevice | None = field(default=None, repr=False, compare=False)
@@ -193,7 +197,7 @@ def load_dialect_plugins() -> None:
         d = obj() if callable(obj) and not isinstance(obj, PIRDialect) else obj
         if not isinstance(d, PIRDialect):
             raise TypeError(f"qcsope.pir_dialects:{name} must be a PIRDialect / 須為 PIRDialect")
-        PIR_DIALECTS.setdefault(d.name, d)
+        add_unique(PIR_DIALECTS, d.name, d, "PIR dialect")
     for name, obj in plugin_objects("qcsope.path_generators").items():
         gen = obj() if isinstance(obj, type) and issubclass(obj, ArchitecturePathGenerator) else obj
         if not isinstance(gen, ArchitecturePathGenerator):
@@ -255,6 +259,12 @@ def compile_architecture(
             "BACK-E003",
             f"{arch} 的路徑產生器沒有回傳 ArchitectureProgram",
             f"the {arch} path generator did not return an ArchitectureProgram",
+        )
+    if prog.op_paths and len(prog.op_paths) != len(prog.logical_ir.ops):
+        raise BackendError(
+            "BACK-E003",
+            f"{arch} 的路徑產生器為 {len(prog.logical_ir.ops)} 個操作給了 {len(prog.op_paths)} 個 op_paths",
+            f"the {arch} path generator gave {len(prog.op_paths)} op_paths for {len(prog.logical_ir.ops)} ops",
         )
     pir_dialect(prog.physical_ir.dialect).validate(prog.physical_ir.doc)
     return prog if prog.model is not None else replace(prog, model=known)

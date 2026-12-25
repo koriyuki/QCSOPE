@@ -12,6 +12,15 @@ the PIR, the idle frequency the compiler assumed; the actual idle frequency when
 microwave pulses are described in it. An actual idle frequency f_i ≠ F_i is a detuning (f_i − F_i) n_i
 that is always on; the exchange term carries e^{iΔt} on the absolute clock with Δ = F_i − F_j, and a flux
 pulse adds [f_i(Φ(t)) − f_i(Φ_idle)] n_i.
+
+殘餘耦合 g_res 在閒置時也開啟，所以 qubit 態是閒置 Hamiltonian 的本徵態（綴飾態，Krantz2019 §IV），不是裸態：
+控制線的頻率取綴飾頻率，初始態與色散讀出都在綴飾基底（:meth:`TransmonSystem.qubit_basis`）；沒有殘餘耦合時兩者
+相同。剩下的 ZZ 位移 ζ = E11 − E10 − E01 + E00 由 CZ 校正吸收它在閘內的部分，閘外的部分是真實誤差。
+The residual coupling g_res stays on while idle, so the qubit states are the eigenstates of the idle
+Hamiltonian (dressed states, Krantz2019 §IV), not the bare ones: the control lines run at the dressed
+frequencies, and the initial state and the dispersive readout are in the dressed basis
+(:meth:`TransmonSystem.qubit_basis`). Without residual coupling the two agree. Of the remaining ZZ shift
+ζ = E11 − E10 − E01 + E00 the CZ calibration absorbs what builds up during the gate; the rest is a real error.
 """
 
 from __future__ import annotations
@@ -25,6 +34,7 @@ from typing import Any
 
 import numpy as np
 from numpy.typing import NDArray
+from scipy.optimize import linear_sum_assignment
 
 from qcsope.engines.lindblad import evolve_density, evolve_unitary
 from qcsope.hardware import RealizedDevice
@@ -93,6 +103,56 @@ class TransmonSystem:
         given reference frequencies (qubit id → Hz); qubits not named keep their idle frequency."""
         return replace(self, frames_hz=tuple(float(frames_hz.get(q.id, q.idle_hz)) for q in self.qubits))
 
+    @cached_property
+    def _dressed(self) -> tuple[NDArray[np.float64], ComplexArray] | None:
+        """閒置 Hamiltonian（實驗室框架，含殘餘耦合）的本徵值（Hz）與本徵向量，依最大重疊對應到裸態；沒有殘餘
+        耦合時為 None / eigenvalues (Hz) and eigenvectors of the idle Hamiltonian (lab frame, residual
+        coupling included), matched to the bare states by overlap; None without residual coupling."""
+        if all(c[4] == 0.0 for c in self.couplers):
+            return None
+        h = np.zeros((self.dim, self.dim), dtype=np.complex128)
+        for q, n in zip(self.qubits, self.number, strict=True):
+            h += q.idle_hz * n + 0.5 * q.anharmonicity_hz * (n @ n - n)
+        for _, i, j, _, g_res in self.couplers:
+            h += g_res * self.exchange_ops(i, j)[0]
+        energy, vec = np.linalg.eigh(h)
+        _, column = linear_sum_assignment(-(np.abs(vec) ** 2))
+        vec = vec[:, column]
+        diag = np.diag(vec)
+        return energy[column], np.asarray(vec * (np.abs(diag) / diag), dtype=np.complex128)
+
+    @cached_property
+    def qubit_hz(self) -> tuple[float, ...]:
+        """每個 qubit 的閒置躍遷頻率（其他 qubit 在 |0⟩），含殘餘耦合的位移 / every qubit's idle transition
+        frequency with the others in |0⟩, shifted by the residual coupling."""
+        if self._dressed is None:
+            return tuple(q.idle_hz for q in self.qubits)
+        energy = self._dressed[0]
+        steps = [self.dim // int(np.prod(self.dims[: k + 1])) for k in range(len(self.dims))]
+        return tuple(float(energy[step] - energy[0]) for step in steps)
+
+    def qubit_basis(self, t: float) -> ComplexArray | None:
+        """時刻 t 的 qubit 態（欄，框架座標）；沒有殘餘耦合時為 None（裸態）/ the qubit states at time t as
+        columns, in frame coordinates; None (the bare states) without residual coupling.
+
+        框架以 R(t) = exp(i 2πt Σ F_i n_i) 旋轉，欄 k 另乘 exp(−i 2πt Σ F_i n_i(k))，使單一激發的態在 F 等於
+        :attr:`qubit_hz` 時不累積相位 / the frame turns with R(t) = exp(i 2πt Σ F_i n_i); column k carries
+        exp(−i 2πt Σ F_i n_i(k)), so single-excitation states gather no phase when F is :attr:`qubit_hz`.
+        """
+        if self._dressed is None:
+            return None
+        phase = np.zeros(self.dim)
+        for k, n in enumerate(self.number):
+            phase += TWO_PI * self.frame_hz(k) * t * np.real(np.diag(n))
+        turn = np.exp(1j * phase)
+        return np.asarray(turn[:, None] * self._dressed[1] * turn.conj()[None, :], dtype=np.complex128)
+
+    def level_populations(self, rho: ComplexArray, t: float) -> NDArray[np.float64]:
+        """時刻 t 的 ρ 在 qubit 態（色散讀出量測的本徵態）上的機率 / populations of ρ at time t in the qubit
+        states, i.e. the eigenstates that a dispersive readout measures."""
+        b = self.qubit_basis(t)
+        return np.real(np.diag(rho if b is None else b.conj().T @ rho @ b))
+
     def frame_hz(self, k: int) -> float:
         return self.frames_hz[k] if self.frames_hz else self.qubits[k].idle_hz
 
@@ -160,7 +220,8 @@ class TransmonSystem:
             rho = np.asarray(
                 np.kron(rho, np.diag(np.asarray(pops, dtype=np.complex128))), dtype=np.complex128
             )
-        return rho
+        b = self.qubit_basis(0.0)
+        return rho if b is None else np.asarray(b @ rho @ b.conj().T, dtype=np.complex128)
 
     def drive_ops(self, k: int) -> tuple[ComplexArray, ComplexArray]:
         """(a + a†, i(a† − a)) 於 qubit k / the two drive quadratures on qubit k."""

@@ -52,9 +52,9 @@ from qcsope.errors import CompileError
 from qcsope.frontend import LogicalIR, QuantumCircuit, prepare_circuit
 from qcsope.frontend.ir import LogicalOp
 from qcsope.hardware import RealizedDevice
-from qcsope.physics import NOMINAL_ENVIRONMENT, build_component, component_params
 from qcsope.physics.base import DetectorPOVM, SourceEmission
 from qcsope.physics.env_model import EnvironmentModel
+from qcsope.physics.models import source_wavelength
 from qcsope.provenance.trace import ProvenanceTrace
 
 __all__ = [
@@ -358,14 +358,6 @@ def _decompose(ir: LogicalIR) -> Rotation:
         if op.name in _SINGLE:
             r = r.then(rotation_of(op))
     return r
-
-
-def source_wavelength(rd: RealizedDevice, source: str) -> float:
-    """光源中心波長 / source centre wavelength."""
-    model = build_component(rd, source)
-    act = model.derive_dynamics(component_params(rd, source), NOMINAL_ENVIRONMENT, 925e-9)
-    assert isinstance(act, SourceEmission)
-    return act.wavelength_m
 
 
 def _control_range(rd: RealizedDevice, mzi: str) -> tuple[float, float]:

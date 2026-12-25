@@ -159,6 +159,13 @@ def fit_from_params(params: ParamMap, prefix: str = "") -> CouplerFit | None:
     )
 
 
+#: ``excess_loss`` 是量到的總額外損耗，所以耦合器內的傳播損耗不另外計算；波導 template 只提供截面 /
+#: ``excess_loss`` is the measured total, so propagation loss inside the coupler is not counted again; the
+#: waveguide template supplies the cross-section only
+_LOSS_ZH = "excess_loss 是總額外損耗，含耦合器內的傳播損耗"
+_LOSS_EN = "excess_loss is the total excess loss, including propagation inside the coupler"
+
+
 class DirectionalCoupler(PhysicalComponent):
     """定向耦合器模型 / directional-coupler model."""
 
@@ -174,14 +181,14 @@ class DirectionalCoupler(PhysicalComponent):
         "L0": ValidityDomain(assumptions_zh=("理想 50:50",), assumptions_en=("ideal 50:50",)),
         "L1": ValidityDomain(
             ranges={"gap": (100e-9, 1.5e-6)},
-            assumptions_zh=("指數 κ(gap) 擬合",),
-            assumptions_en=("exponential κ(gap) fit",),
+            assumptions_zh=("指數 κ(gap) 擬合", _LOSS_ZH),
+            assumptions_en=("exponential κ(gap) fit", _LOSS_EN),
             references=("Yariv1973",),
         ),
         "L2": ValidityDomain(
             ranges={"gap": (100e-9, 1.5e-6), "wavelength": (400e-9, 2.0e-6)},
-            assumptions_zh=("弱耦合耦合模理論", "有效折射率法超模"),
-            assumptions_en=("weak-coupling coupled-mode theory", "effective-index supermodes"),
+            assumptions_zh=("弱耦合耦合模理論", "有效折射率法超模", _LOSS_ZH),
+            assumptions_en=("weak-coupling coupled-mode theory", "effective-index supermodes", _LOSS_EN),
             references=("Yariv1973",),
         ),
         "L3": ValidityDomain(
@@ -190,11 +197,13 @@ class DirectionalCoupler(PhysicalComponent):
                 "耦合模理論",
                 "2D 半向量有限差分超模（quasi-TE）",
                 "忽略彎曲段（θ_bend）以外的過渡區",
+                _LOSS_ZH,
             ),
             assumptions_en=(
                 "coupled-mode theory",
                 "2D semi-vectorial finite-difference supermodes (quasi-TE)",
                 "transitions beyond θ_bend neglected",
+                _LOSS_EN,
             ),
             references=("Yariv1973",),
         ),

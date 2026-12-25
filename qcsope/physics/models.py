@@ -30,8 +30,8 @@ from qcsope.errors import PhysicsError, QHDLError
 from qcsope.hardware import RealizedDevice, ResolvedParam, RuntimeState
 from qcsope.hardware.model import FieldValue, TemplateDecl
 from qcsope.hardware.registry import LAYERS, ComponentSpec, Layer, get_spec, load_plugins
-from qcsope.hardware.registry.plugins import ComponentPlugin, plugin_objects
-from qcsope.physics.base import PhysicalComponent
+from qcsope.hardware.registry.plugins import ComponentPlugin, add_unique, plugin_objects
+from qcsope.physics.base import PhysicalComponent, SourceEmission
 from qcsope.physics.components.demux import ActiveDemux
 from qcsope.physics.components.eo import EOPhaseModulator, EOSwitch
 from qcsope.physics.components.fiber import FiberCoupler, FiberDelayLine
@@ -44,12 +44,13 @@ from qcsope.physics.detectors import SNSPD, SPAD
 from qcsope.physics.electronics import FPGAController, RealtimeDecoder, TimeTagger
 from qcsope.physics.em.coupler import DirectionalCoupler
 from qcsope.physics.em.waveguide import Waveguide
-from qcsope.physics.environment import EnvironmentSample
+from qcsope.physics.environment import NOMINAL_ENVIRONMENT, EnvironmentSample
 from qcsope.physics.sources import QuantumDotSource, SPDCSource
 from qcsope.physics.sources.laser import PulsedLaser
 from qcsope.physics.stages import CryostatStage, RotationStage
 
 __all__ = [
+    "DEFAULT_WAVELENGTH_M",
     "MODEL_REGISTRY",
     "PHYSICS_MODELS",
     "build_component",
@@ -60,6 +61,7 @@ __all__ = [
     "load_model_plugins",
     "model_validity_warnings",
     "physics_model",
+    "source_wavelength",
     "validity_manifest_fields",
 ]
 
@@ -289,6 +291,10 @@ def component_params(
     ``overrides``（元件 id → 參數 → SI 值）是單次執行的覆寫（noise budget 的理想化；spec §5.5、§17）：
     被覆寫的參數取覆寫值（``source_ref="override"``），不寫回裝置 / per-run overrides (component id →
     parameter → SI value): an overridden parameter takes the override value, never written back.
+
+    L0 是理想元件規格（spec §4.4）：抽樣的製程偏差屬於較高層級，所以 L0 元件的參數取設計（已知）值 / L0 is
+    the ideal spec (spec §4.4): sampled fabrication deviations belong to the higher levels, so an L0
+    component takes the design (known) value.
     """
     out = _component_params(rd, component_id, runtime)
     for name, value in ((overrides or {}).get(component_id) or {}).items():
@@ -299,6 +305,33 @@ def component_params(
             else ResolvedParam(f"{component_id}.{name}", float(value), None, "runtime", "override")
         )
     return out
+
+
+#: 沒有光源的裝置的工作波長 / working wavelength of a device without a source
+DEFAULT_WAVELENGTH_M = 925e-9
+_SOURCE_TYPES = ("qd_single_photon_source", "spdc_source")
+
+
+def source_wavelength(
+    rd: RealizedDevice,
+    source: str | None = None,
+    overrides: Mapping[str, Mapping[str, float]] | None = None,
+) -> float:
+    """光源的中心波長，即光路的工作波長 / a source's centre wavelength, at which the optics work.
+
+    ``source`` 為 None 或不在裝置中時取第一個光源（依 id 排序）；沒有光源時為 :data:`DEFAULT_WAVELENGTH_M` /
+    with ``source`` None or not on the device, the first source by id; without any source,
+    :data:`DEFAULT_WAVELENGTH_M`.
+    """
+    comps = rd.device.components
+    if source is None or source not in comps:
+        source = min((cid for cid, c in comps.items() if c.type in _SOURCE_TYPES), default=None)
+    if source is None:
+        return DEFAULT_WAVELENGTH_M
+    params = component_params(rd, source, overrides=overrides)
+    act = build_component(rd, source).derive_dynamics(params, NOMINAL_ENVIRONMENT, DEFAULT_WAVELENGTH_M)
+    assert isinstance(act, SourceEmission)
+    return float(act.wavelength_m)
 
 
 def _component_params(
@@ -325,6 +358,14 @@ def _component_params(
                 out[key] = ResolvedParam(
                     f"{prefix}{key}", tv.value_si, tv.uncertainty_si, "design", tv.source_ref
                 )
+    if comp.fidelity == "L0":
+        sampled = [name for name, rp in out.items() if rp.source_layer == "fabrication_sampled"]
+        known = rd.known().params(component_id) if sampled else {}
+        for name in sampled:
+            if name in known:
+                out[name] = known[name]
+            else:  # 只有偏差、沒有名義值的參數：L0 沒有偏差 / a pure deviation: none at L0
+                del out[name]
     return out
 
 
@@ -348,7 +389,7 @@ def load_model_plugins() -> None:
                     raise TypeError(
                         f"plug-in model {name!r} is not a PhysicalComponent subclass / 不是 PhysicalComponent"
                     )
-                MODEL_REGISTRY.setdefault(name, cls)
+                add_unique(MODEL_REGISTRY, name, cls, "component model")
     for name, fn in plugin_objects("qcsope.physics_models").items():
         PHYSICS_MODELS.setdefault(name, fn)
     _PLUGINS_LOADED = True

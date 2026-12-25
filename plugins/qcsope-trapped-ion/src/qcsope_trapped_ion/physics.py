@@ -81,6 +81,8 @@ class IonSystem:
     light_shift_per_rabi: float = 0.0
     #: 質心模的實際頻率 / the actual centre-of-mass mode frequency
     mode_hz: float = 0.0
+    #: ion_trap 元件 id / id of the ion_trap component
+    trap: str = ""
 
     @property
     def n(self) -> int:
@@ -240,6 +242,7 @@ def build_system(
         tuple(tdet),
         laser.light_shift_ratio(lp),
         mode_hz,
+        traps[0],
     )
 
 

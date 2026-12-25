@@ -29,8 +29,9 @@ ignored.
 from __future__ import annotations
 
 import math
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
+from itertools import pairwise
 from pathlib import Path
 from typing import Any
 
@@ -68,9 +69,13 @@ _CLEAR = 5.0  # 不同連線的平行走線至少相隔（µm）/ least distance
 _SNAP = 0.5  # 擺放格點（µm）/ placement grid (µm)
 _ROW_GAP = 60.0
 _TOL = 2e-3  # 端點比對容差（µm）/ endpoint tolerance (µm)
+_REACH = (
+    _PITCH / 2
+)  # 電極內緣離中心線更遠時，同樣靠近另一臂 / an electrode edge farther off is as near the other arm
 _MIN_CROSSING_DEG = 25.0  # 夾角更小的相交視為短路 / waveguides that meet at a smaller angle are shorted
 
 Point = tuple[float, float]
+Box = tuple[float, float, float, float]
 
 
 def _gdstk() -> Any:
@@ -110,6 +115,7 @@ class LayoutComponent:
         paths: 波導中心線（晶片座標）/ waveguide centre lines in chip coordinates.
         heaters: 加熱器外框 (x0, y0, x1, y1)（µm）/ heater boxes.
         electrodes: 電極外框 / electrode boxes.
+        problems: 加熱器與電極畫在不起作用的位置 / heaters and electrodes drawn where they do not act.
     """
 
     id: str
@@ -119,6 +125,7 @@ class LayoutComponent:
     paths: tuple[LayoutPath, ...] = ()
     heaters: tuple[tuple[float, float, float, float], ...] = ()
     electrodes: tuple[tuple[float, float, float, float], ...] = ()
+    problems: tuple[Diagnostic, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -254,17 +261,18 @@ def _draw(cid: str, ctype: str, dim: Mapping[str, float], radius: float) -> _Dra
         return _Drawn(span, [(up, w), (lo, w)], ports=_ports_2x2(span))
     if ctype == "mzi":
         up, lo = _coupler_rails(0.0, dim["coupler_a.gap"], dim["coupler_a.length"], w)
-        x, arm, ps = up[-1][0], dim["arm_length"], dim["heater_length"]
+        x, arm = up[-1][0], dim["arm_length"]
+        ps_int, ps_ext = dim["internal_heater"], dim["external_heater"]
         up2, lo2 = _coupler_rails(x + arm, dim["coupler_b.gap"], dim["coupler_b.length"], w)
         x2 = up2[-1][0]
-        span = x2 + ps + 40.0
+        span = x2 + ps_ext + 40.0
         h = _PITCH / 2
         d = _Drawn(span, [([*up, *up2, (span, h)], w), ([*lo, *lo2, (span, -h)], w)])
-        inner = min(ps, max(arm - 20.0, 1.0))
+        inner = min(ps_int, max(arm - 20.0, 1.0))
         mid = x + arm / 2
         d.heaters = [
             (mid - inner / 2, h - hw / 2, mid + inner / 2, h + hw / 2),
-            (x2 + 20.0, h - hw / 2, x2 + 20.0 + ps, h + hw / 2),
+            (x2 + 20.0, h - hw / 2, x2 + 20.0 + ps_ext, h + hw / 2),
         ]
         d.ports = _ports_2x2(span)
         return d
@@ -319,7 +327,8 @@ def _dimensions(device: Device, cid: str, pdk: PDKAdapter) -> dict[str, float]:
     elif t == "mzi":
         for k in ("coupler_a.gap", "coupler_a.length", "coupler_b.gap", "coupler_b.length", "arm_length"):
             dim[k] = get(k)
-        dim["heater_length"] = get("control.internal_phase.length", 200.0)
+        for which in ("internal", "external"):
+            dim[f"{which}_heater"] = get(f"control.{which}_phase.length", 200.0)
     elif t == "eo_phase_modulator":
         dim["length"] = get("length", 5000.0)  # 薄膜 LiNbO₃ 的常見電極長度 / a typical TFLN electrode
     else:
@@ -837,15 +846,17 @@ def _read_component(
             res.append((min(a, c), min(b, d), max(a, c), max(b, d)))
         return tuple(res)
 
-    heaters, electrodes = boxes("heater"), boxes("electrode")
+    heaters, electrodes, chains = boxes("heater"), boxes("electrode"), _chains(raw)
+    labels = {lb.text: (float(lb.origin[0]), float(lb.origin[1])) for lb in ref.cell.labels}
     return LayoutComponent(
         cid,
         ctype,
-        {lb.text: put(lb.origin) for lb in ref.cell.labels},
-        {k: v * mag for k, v in _measure(ctype, _chains(raw), heaters, electrodes).items()},
+        {name: put(p) for name, p in labels.items()},
+        {k: v * mag for k, v in _measure(ctype, chains, heaters, electrodes).items()},
         paths,
         placed(heaters),
         placed(electrodes),
+        tuple(_misplaced(cid, ctype, chains, heaters, electrodes, labels)),
     )
 
 
@@ -890,19 +901,116 @@ def _parallel_sections(a: LayoutPath, b: LayoutPath) -> list[tuple[float, float,
     return segs
 
 
+def _straight(p: LayoutPath) -> list[tuple[float, float, float]]:
+    """水平直線段：(x 起點, x 終點, y) / horizontal straight runs."""
+    pairs = zip(p.points, p.points[1:], strict=False)
+    return [(min(a[0], b[0]), max(a[0], b[0]), a[1]) for a, b in pairs if abs(a[1] - b[1]) <= 1e-9]
+
+
+def _shared(a: Sequence[Point], b: Sequence[Point]) -> float:
+    """兩組區間共同涵蓋的長度 / the length that both sets of intervals cover."""
+
+    def covers(spans: Sequence[Point], x: float) -> bool:
+        return any(lo <= x <= hi for lo, hi in spans)
+
+    xs = sorted({x for span in (*a, *b) for x in span})
+    return math.fsum(
+        x1 - x0 for x0, x1 in pairwise(xs) if covers(a, (x0 + x1) / 2) and covers(b, (x0 + x1) / 2)
+    )
+
+
+def _driven_length(p: LayoutPath, electrodes: Sequence[Box]) -> float:
+    """波導兩側都有電極的長度（µm）：只有這一段受電場作用
+    The length of a waveguide with an electrode on either side (µm); only there does the field act on it."""
+    total = 0.0
+    for x0, x1, y in _straight(p):
+        near = [(max(e[0], x0), min(e[2], x1), e) for e in electrodes if e[0] < x1 and e[2] > x0]
+        above = [(a, b) for a, b, e in near if p.width / 2 <= e[1] - y <= _REACH]
+        below = [(a, b) for a, b, e in near if p.width / 2 <= y - e[3] <= _REACH]
+        total += _shared(above, below)
+    return total
+
+
+def _phase_heaters(
+    paths: Sequence[LayoutPath], heaters: Sequence[Box]
+) -> dict[str, tuple[tuple[str, str], list[Box]]] | None:
+    """MZI 的內部與外部相位加熱器：(應在的位置, 該處的加熱器)；兩個耦合器不完整時為 None
+    The internal and external phase heaters of an MZI: (where they belong, the heaters found there); None
+    when the two couplers are not complete."""
+    if len(paths) != 2:
+        return None
+    close = sorted(s for s in _parallel_sections(*paths) if s[2] < _PITCH / 2)
+    if len(close) != 2:
+        return None
+    (xa, la, _), (xb, lb, _) = close
+    return {
+        "internal_phase": (
+            ("兩個耦合器之間", "between the couplers"),
+            [h for h in heaters if h[0] >= xa + la and h[2] <= xb],
+        ),
+        "external_phase": (("耦合器 b 之後", "after coupler b"), [h for h in heaters if h[0] >= xb + lb]),
+    }
+
+
+def _misplaced(
+    cid: str,
+    ctype: str,
+    paths: Sequence[LayoutPath],
+    heaters: Sequence[Box],
+    electrodes: Sequence[Box],
+    ports: Mapping[str, Point],
+) -> Iterator[Diagnostic]:
+    """畫在不起作用之處的加熱器與電極（元件座標）/ heaters and electrodes where they do not act (component
+    coordinates)."""
+    if ctype == "mzi":
+        for name, ((zh, en), found) in (_phase_heaters(paths, heaters) or {}).items():
+            which = f"{cid}.control.{name}"
+            if len(found) != 1:
+                yield _diag(
+                    f"{which} 需要恰好一個位於{zh}的加熱器，版圖有 {len(found)} 個",
+                    f"{which} needs exactly one heater {en}; the layout has {len(found)}",
+                    cid,
+                )
+                continue
+            on = next((p for p in paths if _covers(found[0], p)), None)
+            ends = (on.points[0], on.points[-1]) if on is not None and "in0" in ports else ()
+            if ends and min(math.dist(end, ports["in0"]) for end in ends) > _TOL:
+                yield _diag(
+                    f"{which} 的加熱器在 in1–out1 波導上，應在 in0–out0",
+                    f"the heater of {which} is on the in1–out1 waveguide; it belongs on in0–out0",
+                    cid,
+                    "相位的符號會相反",
+                    "its phase would have the opposite sign",
+                )
+    elif ctype in ("eo_phase_modulator", "eo_switch"):
+        runs = [(x0, x1, y, p.width / 2) for p in paths for x0, x1, y in _straight(p)]
+        for e in electrodes:
+            if any(e[0] < x1 and e[2] > x0 and e[1] < y + hw and e[3] > y - hw for x0, x1, y, hw in runs):
+                yield _diag(f"{cid} 的電極壓在波導上", f"an electrode of {cid} lies on a waveguide", cid)
+        if not all(_driven_length(p, electrodes) for p in paths):
+            yield _diag(
+                f"{cid} 的波導兩側沒有成對的電極",
+                f"no pair of electrodes runs along both sides of a waveguide of {cid}",
+                cid,
+                f"電極內緣離波導中心線不超過 {_REACH:g} µm",
+                f"the inner edges have to be within {_REACH:g} µm of the centre line of the waveguide",
+            )
+
+
 def _measure(
     ctype: str,
     paths: Sequence[LayoutPath],
-    heaters: Sequence[tuple[float, float, float, float]],
-    electrodes: Sequence[tuple[float, float, float, float]],
+    heaters: Sequence[Box],
+    electrodes: Sequence[Box],
 ) -> dict[str, float]:
     """由圖形量出 QHDL 尺寸（SI）/ measure QHDL dimensions (SI) from the shapes."""
     if ctype == "waveguide" and len(paths) == 1:
         return {"length": paths[0].length_m, "width": paths[0].width * _UM}
     if ctype == "thermo_optic_phase_shifter" and heaters:
         return {"length": (heaters[0][2] - heaters[0][0]) * _UM}
-    if ctype == "eo_phase_modulator" and electrodes:
-        return {"length": min(e[2] - e[0] for e in electrodes) * _UM}
+    if ctype == "eo_phase_modulator" and len(paths) == 1:
+        driven = _driven_length(paths[0], electrodes)
+        return {"length": driven * _UM} if driven else {}
     if ctype in ("directional_coupler", "mzi") and len(paths) == 2:
         w = 0.5 * (paths[0].width + paths[1].width)
         close = [s for s in _parallel_sections(*paths) if s[2] < _PITCH / 2]
@@ -919,10 +1027,7 @@ def _measure(
             }
             if len(arms) == 1:
                 out["arm_length"] = arms[0][1] * _UM
-            for name, boxes in (
-                ("internal_phase", [h for h in heaters if a[0] < (h[0] + h[2]) / 2 < b[0]]),
-                ("external_phase", [h for h in heaters if (h[0] + h[2]) / 2 > b[0]]),
-            ):
+            for name, (_, boxes) in (_phase_heaters(paths, heaters) or {}).items():
                 if len(boxes) == 1:
                     out[f"control.{name}.length"] = (boxes[0][2] - boxes[0][0]) * _UM
             return out
@@ -1006,6 +1111,8 @@ def _check_drawing(c: LayoutComponent) -> list[Diagnostic]:
     for x0, y0, x1, y1 in c.heaters:
         if not any(_covers((x0, y0, x1, y1), p) for p in c.paths):
             out.append(_diag(f"{c.id} 的加熱器不在波導上", f"a heater of {c.id} is not on a waveguide", c.id))
+    if not out:
+        out += c.problems
     lost = [n for n in want.measured if n not in c.geometry]
     if lost and not out:
         names = ", ".join(lost)

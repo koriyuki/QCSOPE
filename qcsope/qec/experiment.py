@@ -29,7 +29,7 @@ from numpy.typing import NDArray
 
 from qcsope.channels.extraction import Instrument
 from qcsope.channels.primitives import PreparationInstrument
-from qcsope.compiler.modules import DEFAULT_WAVELENGTH_M, ModuleInstruments
+from qcsope.compiler.modules import ModuleInstruments
 from qcsope.compiler.provenance import lattice_trace
 from qcsope.engines.t1 import ExecutablePattern, FuseStep, PrepStep, T1Engine
 from qcsope.engines.t1.engine import KrausInstrument
@@ -323,7 +323,7 @@ def device_qec_model(
         summary=summary,
         flip_drifts=tuple(flip_drifts),
         preparation=prep,
-        warnings=inert_overrides(rd, mi.overrides, mi.env_model.nominal(), DEFAULT_WAVELENGTH_M),
+        warnings=inert_overrides(rd, mi.overrides, mi.env_model.nominal(), mi.wavelength_m),
     )
 
 

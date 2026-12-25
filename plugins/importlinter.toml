@@ -1,0 +1,13 @@
+# 架構 plugin 的 import 合約（spec §3 P1、§24.3）；核心的合約在根目錄的 pyproject.toml，不需要安裝 plugin。
+# Import contracts of the architecture plug-ins (spec §3 P1, §24.3). The core's contracts are in the root
+# pyproject.toml and do not need the plug-ins installed.
+# 用法 / usage: lint-imports plugins/importlinter.toml
+[tool.importlinter]
+root_packages = ["qcsope", "qcsope_superconducting", "qcsope_trapped_ion"]
+
+[[tool.importlinter.contracts]]
+id = "plugin-ideal-isolation"
+name = "Architecture plug-ins never import ideal gate matrices"
+type = "forbidden"
+source_modules = ["qcsope_superconducting", "qcsope_trapped_ion"]
+forbidden_modules = ["qcsope.gatedefs", "qcsope.validation"]

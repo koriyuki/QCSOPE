@@ -12,9 +12,10 @@ from pathlib import Path
 from typing import Any, Literal
 
 from qcsope.errors import HardwareError
-from qcsope.hardware.binding import ORIGIN_REAL
+from qcsope.hardware.binding import ORIGIN_REAL, ORIGIN_STAND_IN
 from qcsope.hardware.overlays import load_overlay
 from qcsope.hardware.registry import get_spec
+from qcsope.hardware.yamlio import load_file
 from qcsope.integration.assembly import check_assembly_file
 from qcsope.integration.catalog import PartBinding
 from qcsope.integration.datapack import PACK_FILE, DataPack, DeviceEntry, builtin_packs, load_pack
@@ -42,6 +43,15 @@ REFERENCE_ITEMS: Mapping[str, tuple[str, str, str]] = {
         "量測資料夾（manifest.json + CSV）/ a measurement folder (manifest.json + CSV)",
     ),
 }
+
+
+_SAFETY = Path(__file__).parent / "datapacks" / "standin" / "safety.yaml"
+_SAFETY_NOTE = """\
+# 換成你的儀器的範圍後刪除下一行；在那之前 `qcsope data check` 把它們列為替代資料
+# Delete the next line once these are the ranges of your instruments; until then `qcsope data check` lists them
+# as stand-in data
+origin: stand_in
+"""
 
 
 @dataclass(frozen=True)
@@ -114,10 +124,12 @@ def readiness(pack: DataPack) -> list[ReadinessItem]:
         )
     )  # fmt: skip
     safety = pack.doc.get("safety")
+    template = bool(safety) and _is_safety_template(pack.path(str(safety)))
     out.append(
         ReadinessItem(
-            "safety", "lab", "missing" if not safety else "real" if pack.is_real else "stand_in",
-            "儀器安全限制", "instrument safety limits", str(safety or ""),
+            "safety", "lab", "missing" if not safety else "real" if pack.is_real and not template else "stand_in",
+            "儀器安全限制", "instrument safety limits",
+            f"{safety}: 範本的範圍 / the ranges of the template" if template else str(safety or ""),
         )
     )  # fmt: skip
     lab = pack.doc.get("drivers")
@@ -139,6 +151,12 @@ def readiness(pack: DataPack) -> list[ReadinessItem]:
             )
         )  # fmt: skip
     return out
+
+
+def _is_safety_template(path: Path) -> bool:
+    """範圍是否仍是範本的替代值 / whether the ranges are still the placeholders of the template."""
+    ours, shipped = ({k: (v.lo, v.hi) for k, v in load_safety_file(f).items()} for f in (path, _SAFETY))
+    return ours == shipped or load_file(path).get("origin") == ORIGIN_STAND_IN
 
 
 def _twin_origins(pack: DataPack, rel: str) -> set[str]:
@@ -328,7 +346,8 @@ _README = """\
 2. 在 `datapack.yaml` 的 `bindings` 指定每種元件用哪個零件；有 PDK、量測資料時一併填入。
 3. `qcsope data check {name}`：檢查格式、單位，並列出仍缺少的真實資料。
 4. `qcsope data use {name}`：一次切換。`qcsope data use standin` 可切回替代資料。
-5. 接上儀器：由 `templates/` 複製 `lab.yaml.txt`、`safety.yaml.txt`，填入位址、通道與安全範圍，再執行
+5. 接上儀器：由 `templates/` 複製 `lab.yaml.txt`、`safety.yaml.txt`，填入位址、通道與安全範圍（並刪除
+   `origin: stand_in`），再執行
    `qcsope lab check --device <裝置>`；`qcsope calibrate --device <裝置> --dry-run` 先列出所有寫入。
 6. 建立數位分身：`qcsope calibrate --device <裝置> --save-data <資料夾>`，再執行
    `qcsope twin fit --device <裝置> --data <資料夾> --out {root}/twins/chip_0001`，並在 `datapack.yaml` 填
@@ -342,7 +361,7 @@ _README = """\
 3. `qcsope data check {name}` checks formats and units and lists the real data still missing.
 4. `qcsope data use {name}` switches everything at once; `qcsope data use standin` switches back.
 5. Instruments: copy `lab.yaml.txt` and `safety.yaml.txt` from `templates/`, fill in addresses, channels and
-   safe ranges, then run `qcsope lab check --device <device>`; `qcsope calibrate --device <device> --dry-run`
+   safe ranges (and delete `origin: stand_in`), then run `qcsope lab check --device <device>`; `qcsope calibrate --device <device> --dry-run`
    lists every write first.
 6. Digital twin: `qcsope calibrate --device <device> --save-data <folder>`, then
    `qcsope twin fit --device <device> --data <folder> --out {root}/twins/chip_0001`, and set
@@ -384,6 +403,7 @@ def init_pack(name: str, base: str | Path) -> Path:
     demo = Path(__file__).parent / "datapacks" / "standin" / "pdk" / "demo_sin.pdk.yaml"
     (root / "templates" / "foundry.pdk.yaml.txt").write_text(demo.read_text("utf-8"), encoding="utf-8")
     (root / "templates" / "lab.yaml.txt").write_text(_LAB_TEMPLATE, encoding="utf-8")
-    safety = demo.parents[1] / "safety.yaml"
-    (root / "templates" / "safety.yaml.txt").write_text(safety.read_text("utf-8"), encoding="utf-8")
+    (root / "templates" / "safety.yaml.txt").write_text(
+        _SAFETY_NOTE + _SAFETY.read_text("utf-8"), encoding="utf-8"
+    )
     return root
