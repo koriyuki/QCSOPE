@@ -1,5 +1,5 @@
-# literature_2026 預設參數表（spec §5.2 元件表、§5.4 延遲鏈、§27.E）。
-# The literature_2026 default-parameter table (spec §5.2 component table, §5.4 latency chain, §27.E).
+# literature_2026 預設參數表（spec §5.2、§5.3 元件表、§5.4 延遲鏈、§27.E）。
+# The literature_2026 default-parameter table (spec §5.2 and §5.3 component tables, §5.4 latency chain, §27.E).
 #
 # 每筆 / every entry:
 #   type:       QHDL 元件型別 / QHDL component type
@@ -7,6 +7,9 @@
 #   value/unit: §5.2 的數值；無因次量 unit 為 "1" / the §5.2 value; "1" for dimensionless
 #   refs:       文獻 key（qcsope.hardware.registry.BIBLIOGRAPHY）；"—" 的列為 [] / bibliography keys
 #   verified:   true 只在數值已逐字對照原文時 / true only once checked word-for-word against the source
+#   layer:      參數所在的層，未給為 design；fabrication 的 value 是分布的 σ，calibration 是典型的校正值 /
+#               layer of the parameter, design when absent; for fabrication the value is the σ of the
+#               distribution, for calibration a typical calibrated value
 #   bound:      "max"/"min" 表示 §5.2 只給上下限（例如頻寬 > 10 GHz）/ §5.2 gives only a bound
 #
 # derived: §5.2 以光源的「量測結果」給出的數值（光纖端效率、g2、M）。它們不是 QHDL 參數，而是由 QD 模型
@@ -36,7 +39,15 @@ entries:
   - {type: waveguide, param: loss, value: 0.5, unit: dB/cm, refs: [], verified: false}
   # ---- 定向耦合器 / directional coupler
   - {type: directional_coupler, param: gap, value: 300, unit: nm, refs: [], verified: false}
-  # ---- 熱光相移器 / thermo-optic phase shifter（dn/dT 在 materials.yaml / dn/dT lives in materials.yaml）
+  - {type: directional_coupler, layer: fabrication, param: gap_deviation, value: 5, unit: nm, refs: [], verified: false}
+  - {type: mzi, layer: fabrication, param: coupler_gap_deviation, value: 5, unit: nm, refs: [], verified: false}
+  # ---- 熱光相移器 / thermo-optic phase shifter
+  # dn/dT 的來源是 materials.yaml 的 Si3N4；design.dn_dT 只在覆寫時使用 / dn/dT comes from Si3N4 in
+  # materials.yaml; design.dn_dT is only an override.
+  # P_π ≈ 30 mW 是校正值；沒有校正時模型由 R_th、長度與 dn/dT 推導 / P_π ≈ 30 mW is a calibrated value;
+  # without calibration the model derives it from R_th, the length and dn/dT
+  - {type: thermo_optic_phase_shifter, param: dn_dT, value: 2.45e-5, unit: 1/K, refs: [Arbabi2013], verified: false}
+  - {type: thermo_optic_phase_shifter, layer: calibration, param: power_per_pi, value: 30, unit: mW, refs: [Arbabi2013], verified: false}
   - {type: thermo_optic_phase_shifter, param: time_constant, value: 10, unit: us, refs: [Arbabi2013], verified: false}
   # ---- EO 相位調變器 / EO phase modulator
   - {type: eo_phase_modulator, param: v_pi, value: 2, unit: V, refs: [WangC2018], verified: false}
@@ -68,6 +79,10 @@ entries:
   # ---- FPGA 控制器 / FPGA controller
   - {type: fpga_controller, param: clock_frequency, value: 250, unit: MHz, refs: [], verified: false}
   - {type: fpga_controller, param: io_latency, value: 8, unit: ns, refs: [], verified: false}
+  # ---- 馬達旋轉台 / motorized rotation stage（§5.3）
+  - {type: rotation_stage, param: resolution, value: 0.01, unit: deg, refs: [], verified: false}
+  - {type: rotation_stage, param: repeatability_sigma, value: 0.02, unit: deg, refs: [], verified: false}
+  - {type: rotation_stage, param: speed, value: 20, unit: deg/s, refs: [], verified: false}
   # ---- 低溫平台 / cryostat
   - {type: cryostat_stage, param: epsilon, value: 1.5, unit: K, refs: [], verified: false}
 

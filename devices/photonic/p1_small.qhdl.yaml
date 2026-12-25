@@ -151,8 +151,8 @@ components:
     fidelity: L1
     design:
       resolution: {value: 1, unit: ps}
-      jitter_rms: {value: 8, unit: ps}
-      latency: {value: 100, unit: ns}
+      jitter_rms: {value: 5, unit: ps}
+      latency: {value: 10, unit: ns}
       n_channels: 8
     ports:
       ch0: {kind: electrical_in}
@@ -164,7 +164,7 @@ components:
     fidelity: L1
     design:
       clock_frequency: {value: 250, unit: MHz}
-      io_latency: {value: 40, unit: ns}
+      io_latency: {value: 8, unit: ns}
 
   - id: cryo0
     type: cryostat_stage

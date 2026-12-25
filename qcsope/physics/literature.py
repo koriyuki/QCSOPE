@@ -52,7 +52,13 @@ LITERATURE_DIR = data_dir("data") / "literature"
 
 @dataclass(frozen=True, slots=True)
 class PresetEntry:
-    """預設表的一列 / one row of the preset table."""
+    """預設表的一列 / one row of the preset table.
+
+    ``layer``：參數所在的 QHDL 層。``design``（預設）；``fabrication`` 的值為分布的 σ；``calibration`` 為校正後的
+    典型值，裝置各有自己的量測值 / the QHDL layer of the parameter: ``design`` (default); ``fabrication``,
+    where the value is the σ of the distribution; ``calibration``, a typical calibrated value (each device
+    has its own measurement).
+    """
 
     type: str
     param: str
@@ -62,6 +68,21 @@ class PresetEntry:
     refs: tuple[str, ...]
     verified: bool
     bound: str | None  # None | "min" | "max"
+    layer: str = "design"
+
+    def device_value(self, layers: Mapping[str, Mapping[str, FieldValue]]) -> float | None:
+        """裝置在此列的層與參數上的值（SI；fabrication 為 σ）；沒有時為 None / the device's value for this
+        row's layer and parameter (SI; σ for fabrication), None if absent."""
+        fv = layers.get(self.layer, {}).get(self.param)
+        if fv is None:
+            return None
+        if self.layer == "fabrication":
+            return (
+                None
+                if fv.distribution is None or fv.distribution.kind == "lognormal"
+                else fv.distribution.sigma
+            )
+        return None if fv.value_si is None else float(fv.value_si)
 
     def matches(self, value_si: float) -> bool:
         """裝置值是否就是這個預設值 / whether a device value is this default."""
@@ -111,6 +132,7 @@ def preset_table(name: str = "literature_2026", directory: Path | None = None) -
             refs=tuple(str(r) for r in e.get("refs") or ()),
             verified=bool(e["verified"]),
             bound=None if e.get("bound") is None else str(e["bound"]),
+            layer=str(e.get("layer", "design")),
         )
         for e in doc.get("entries") or ()
     )
@@ -141,12 +163,13 @@ def _material_flags() -> dict[str, tuple[str, bool, bool]]:
     return out
 
 
-def _blocks(device: Device) -> Iterator[tuple[str, str, Mapping[str, FieldValue]]]:
-    """(名稱, 型別, 設計欄位)：元件與 template / (name, type, design fields) of components and templates."""
+def _blocks(device: Device) -> Iterator[tuple[str, str, Mapping[str, Mapping[str, FieldValue]]]]:
+    """(名稱, 型別, 層 → 欄位)：元件與 template（只有 design）/ (name, type, layer → fields) of components and
+    templates (design only)."""
     for cid, comp in sorted(device.components.items()):
-        yield cid, comp.type, comp.values.get("design", {})
+        yield cid, comp.type, comp.values
     for tid, tmpl in sorted(device.templates.items()):
-        yield tid, tmpl.type, tmpl.values
+        yield tid, tmpl.type, {"design": tmpl.values}
 
 
 def unverified_constants(device: Device, preset: str = "literature_2026") -> list[dict[str, Any]]:
@@ -158,9 +181,9 @@ def unverified_constants(device: Device, preset: str = "literature_2026") -> lis
     flags = _material_flags()
     items: dict[tuple[str, str], dict[str, Any]] = {}
     types: set[str] = set()
-    for _name, ctype, values in _blocks(device):
+    for _name, ctype, layers in _blocks(device):
         types.add(ctype)
-        for fv in values.values():
+        for fv in layers.get("design", {}).values():
             if fv.text is not None and fv.text in flags:
                 ref, coeff, dndt = flags[fv.text]
                 if not (coeff and dndt):
@@ -172,10 +195,10 @@ def unverified_constants(device: Device, preset: str = "literature_2026") -> lis
                         "detail": "+".join(what),
                     }
         for e in table.entries:
-            fv_e = values.get(e.param) if e.type == ctype else None
-            if e.verified or fv_e is None or fv_e.value_si is None:
+            used = e.device_value(layers) if e.type == ctype else None
+            if e.verified or used is None:
                 continue
-            if e.matches(float(fv_e.value_si)):
+            if e.matches(used):
                 key = f"{e.type}.{e.param}"
                 items[("parameter", key)] = {
                     "kind": "parameter",
