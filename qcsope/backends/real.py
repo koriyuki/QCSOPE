@@ -410,14 +410,8 @@ class RealBackend(QuantumBackend):
             PIRError: PIR 與裝置不符 / the PIR does not match the device.
             BackendError: BACK-E003（shots 不合法）、BACK-E004（驅動不支援的控制）。
         """
-        if not isinstance(shots, int | np.integer) or shots <= 0:
-            raise BackendError(
-                "BACK-E003",
-                f"shots 必須為正整數（得到 {shots!r}）",
-                f"shots must be a positive integer (got {shots!r})",
-                "給 shots=1000 之類的整數；浮點數先以 int() 轉換",
-                "give an integer such as shots=1000; convert a float with int()",
-            )
+        shots = checked_shots(shots)
+        seed = None if seed is None else checked_seed(seed)
         with restored_on_failure(self):
             return self._run(program, shots, seed, settle_s)
 

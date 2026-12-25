@@ -199,23 +199,6 @@ def _check_settings(rd: RealizedDevice, settings: ExecutionSettings | None) -> N
         )
 
 
-def _checked_shots(shots: Any) -> int:
-    """正整數的 shots；不強制轉型 / shots as a positive integer, never coerced.
-
-    Raises:
-        BackendError: BACK-E003。
-    """
-    if isinstance(shots, bool) or not isinstance(shots, int | np.integer) or shots <= 0:
-        raise BackendError(
-            "BACK-E003",
-            f"shots 必須為正整數（得到 {shots!r}）",
-            f"shots must be a positive integer (got {shots!r})",
-            "給 shots=1000 之類的整數；浮點數先以 int() 轉換",
-            "give an integer such as shots=1000; convert a float with int()",
-        )
-    return int(shots)
-
-
 def device_capabilities(
     model: RealizedDevice, platform: str, tiers: tuple[str, ...] | None = None
 ) -> BackendCapabilities:

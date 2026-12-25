@@ -476,15 +476,9 @@ def run_resumable(
         BackendError: BACK-E003（shots 或區塊大小不合法、程式不是 MBQC、``bundle`` 已有另一次執行）/
             invalid shots or chunk size, not an MBQC program, or ``bundle`` already holds a run.
     """
-    if int(shots) <= 0 or int(chunk_shots) <= 0:
-        raise BackendError(
-            "BACK-E003",
-            "shots 與 chunk_shots 必須為正",
-            "shots and chunk_shots must be positive",
-            f"給正整數，例如 shots=10000、chunk_shots=1000（得到 {shots!r}、{chunk_shots!r}）",
-            f"give positive integers such as shots=10000, chunk_shots=1000 (got {shots!r} and "
-            f"{chunk_shots!r})",
-        )
+    shots, chunk_shots = checked_shots(shots), checked_count("chunk_shots", chunk_shots)
+    run_seed = backend.seed if seed is None else checked_seed(seed)
+    every = backend.checkpoint_every_s if checkpoint_every_s is None else checked_interval(checkpoint_every_s)
     out = Path(bundle)
     if (out / "job.json").exists():
         raise BackendError(
