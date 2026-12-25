@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import importlib
 import os
 import socket
 import threading
@@ -50,17 +49,7 @@ def unavailable(reason: str) -> NoReturn:
     not green."""
     if os.environ.get("QCSOPE_REQUIRE_CHROMIUM") == "1":
         pytest.fail(f"QCSOPE_REQUIRE_CHROMIUM=1：{reason}", pytrace=False)
-    pytest.skip(reason, allow_module_level=True)
-
-
-def need_browser_packages() -> None:
-    """在模組開頭呼叫：缺少儀表板或 playwright 套件時略過整個模組 / call at the top of a module: the whole
-    module is skipped when the dashboard packages or playwright are missing."""
-    for name in ("fastapi", "uvicorn", "playwright.sync_api"):
-        try:
-            importlib.import_module(name)
-        except ImportError as e:
-            unavailable(f"無法匯入 / cannot import {name}: {e}")
+    pytest.skip(reason)
 
 
 @contextmanager

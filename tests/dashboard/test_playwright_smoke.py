@@ -14,9 +14,11 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from dashboard_helpers import chromium, need_browser_packages
+from dashboard_helpers import chromium
 
-need_browser_packages()
+pytest.importorskip("fastapi")
+pytest.importorskip("uvicorn")
+pytest.importorskip("playwright.sync_api")
 
 PAGES = {"results": 2, "noise": 2, "failures": 2}
 

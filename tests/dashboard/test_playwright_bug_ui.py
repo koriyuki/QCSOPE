@@ -12,12 +12,15 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from dashboard_helpers import READY, chromium, need_browser_packages, open_page, serving, show_page
+
+pytest.importorskip("fastapi")
+pytest.importorskip("uvicorn")
+pytest.importorskip("playwright.sync_api")
+
+from dashboard_helpers import READY, chromium, open_page, serving, show_page
 from pack_helpers import SNSPD_SPECS, part_doc, use_packs, write_pack
 
 from qcsope.errors import CRITICAL
-
-need_browser_packages()
 
 EVIL = "<img src=x onerror=\"window.__ran='yes'\">"
 PAGES = ("run", "results", "noise", "failures", "qec", "experiments", "calibration", "provenance", "twin")

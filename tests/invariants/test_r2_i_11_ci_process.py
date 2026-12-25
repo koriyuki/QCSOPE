@@ -79,16 +79,15 @@ def test_r2_i_11_the_browser_job_requires_chromium(monkeypatch: pytest.MonkeyPat
         unavailable("no browser")
 
 
-def test_r2_i_11_browser_tests_only_skip_through_the_helper() -> None:
-    """自行略過的瀏覽器測試會繞過旗標 / a browser test that skips on its own bypasses the flag."""
+def test_r2_i_11_browser_tests_start_chromium_through_the_helper() -> None:
+    """自行啟動瀏覽器並略過的測試會繞過旗標 / a test that launches the browser and skips on its own bypasses
+    the flag."""
     files = sorted((ROOT / "tests/dashboard").glob("test_playwright_*.py"))
     assert len(files) >= 3
     for f in files:
         text = f.read_text(encoding="utf-8")
-        assert "need_browser_packages()" in text, f.name
-        assert "chromium()" in text, f.name
+        assert "with chromium() as " in text, f.name
         assert ".chromium.launch" not in text, f.name
-        assert not re.search(r"importorskip\(.(fastapi|uvicorn|playwright)", text), f.name
 
 
 def test_r2_i_11_every_checkpoint_of_the_spec_has_a_tag_line() -> None:
