@@ -8,15 +8,20 @@
     sim://mocklab?seed=1                    協定模擬器，背後是 MockLab / protocol simulator on a MockLab
     sim://memory                            協定模擬器，只記住寫入的值 / protocol simulator, memory only
 
-任何連線失敗、逾時或儀器回報的錯誤都是 HW-E003，不會被當成量測值。
-Every connection failure, timeout or instrument-reported error is HW-E003; none is read as a measurement.
+任何連線失敗、逾時或儀器回報的錯誤都是 HW-E003，不會被當成量測值。失敗後連線作廢，下一個指令重新連線（還原控制量需要）；
+指令不會自動重送。``close()`` 之後不再連線。
+Every connection failure, timeout or instrument-reported error is HW-E003; none is read as a measurement. A
+failure drops the connection and the next command opens a new one (restoring the controls needs it); commands
+are never sent again on their own. Nothing is reopened after ``close()``.
 """
 
 from __future__ import annotations
 
+import contextlib
 import socket
 import time
 from abc import ABC, abstractmethod
+from collections.abc import Callable
 from typing import Any
 from urllib.parse import parse_qsl, unquote, urlsplit
 
@@ -33,6 +38,8 @@ __all__ = [
 ]
 
 _TERM = b"\n"
+#: 序列線安靜這麼久就算沒有遲到的回應 / a serial line silent for this long holds no late answer
+_QUIET_S = 0.2
 
 
 def transport_error(address: str, zh: str, en: str) -> HardwareError:
@@ -44,6 +51,10 @@ def transport_error(address: str, zh: str, en: str) -> HardwareError:
         "檢查電源、接線與位址",
         "check power, cabling and the address",
     )
+
+
+def _is_closed(address: str) -> HardwareError:
+    return transport_error(address, "連線已關閉", "the connection is closed")
 
 
 class Transport(ABC):
@@ -71,42 +82,66 @@ class TcpTransport(Transport):
 
     def __init__(self, host: str, port: int, timeout_s: float = 5.0) -> None:
         self.address = f"tcp://{host}:{port}"
+        self._where = (host, port)
+        self._timeout_s = timeout_s
         self._buf = b""
-        try:
-            self._sock = socket.create_connection((host, port), timeout=timeout_s)
-        except OSError as exc:
-            raise transport_error(self.address, f"無法連線（{exc}）", f"cannot connect ({exc})") from exc
+        self._closed = False
+        self._sock: socket.socket | None = None
+        self._link()
+
+    def _link(self) -> socket.socket:
+        """目前的連線；失敗過就重新連線 / the present connection, reopened after a failure."""
+        if self._closed:
+            raise _is_closed(self.address)
+        if self._sock is None:
+            self._buf = b""
+            try:
+                self._sock = socket.create_connection(self._where, timeout=self._timeout_s)
+            except OSError as exc:
+                raise transport_error(self.address, f"無法連線（{exc}）", f"cannot connect ({exc})") from exc
+        return self._sock
+
+    def _drop(self) -> None:
+        sock, self._sock = self._sock, None
+        if sock is not None:
+            sock.close()
 
     def write(self, cmd: bytes) -> None:
+        sock = self._link()
         try:
-            self._sock.sendall(cmd + _TERM)
+            sock.settimeout(self._timeout_s)
+            sock.sendall(cmd + _TERM)
         except OSError as exc:
+            self._drop()
             raise transport_error(self.address, f"寫入失敗（{exc}）", f"write failed ({exc})") from exc
 
     def query(self, cmd: bytes, timeout_s: float) -> bytes:
         self.write(cmd)
+        sock = self._link()
         end = time.monotonic() + timeout_s
         while _TERM not in self._buf:
             left = end - time.monotonic()
             if left <= 0:
                 raise self._timeout(cmd, timeout_s)
-            self._sock.settimeout(left)
             try:
-                chunk = self._sock.recv(1 << 16)
+                sock.settimeout(left)
+                chunk = sock.recv(1 << 16)
             except TimeoutError as exc:
                 raise self._timeout(cmd, timeout_s) from exc
             except OSError as exc:
+                self._drop()
                 raise transport_error(self.address, f"讀取失敗（{exc}）", f"read failed ({exc})") from exc
             if not chunk:
+                self._drop()
                 raise transport_error(self.address, "儀器關閉了連線", "the instrument closed the connection")
             self._buf += chunk
         line, _, self._buf = self._buf.partition(_TERM)
         return line.rstrip(b"\r")
 
     def _timeout(self, cmd: bytes, timeout_s: float) -> HardwareError:
-        # 遲到的回應會被誤認為下一個查詢的答案，所以逾時後關閉連線 / a late answer would be taken for the
-        # next query's, so the connection is closed after a timeout
-        self.close()
+        # 遲到的回應會被誤認為下一個查詢的答案，所以逾時後丟棄這條連線 / a late answer would be taken for the
+        # next query's, so the connection is dropped after a timeout
+        self._drop()
         name = cmd[:40].decode("ascii", "replace")
         return transport_error(
             self.address,
@@ -115,26 +150,52 @@ class TcpTransport(Transport):
         )
 
     def close(self) -> None:
-        self._sock.close()
+        self._closed = True
+        self._drop()
 
 
 class _LibraryTransport(Transport):
     """以第三方函式庫的物件讀寫 / reads and writes through a third-party library object."""
 
-    _errors: tuple[type[BaseException], ...] = (OSError,)
-
-    def __init__(self, address: str, handle: Any) -> None:
+    def __init__(
+        self, address: str, opener: Callable[[], Any], errors: tuple[type[BaseException], ...]
+    ) -> None:
         self.address = address
-        self._h = handle
+        self._open = opener
+        self._errors = errors
+        self._open_errors: tuple[type[BaseException], ...] = (ValueError, *errors)
+        self._closed = False
+        self._handle: Any = None
+        self._link()
 
-    def _io(self, what: str, fn: Any) -> Any:
+    def _link(self) -> Any:
+        """目前的物件；失敗過就重新開啟 / the present object, reopened after a failure."""
+        if self._closed:
+            raise _is_closed(self.address)
+        if self._handle is None:
+            try:
+                self._handle = self._open()
+            except self._open_errors as exc:
+                raise transport_error(self.address, f"無法開啟（{exc}）", f"cannot open ({exc})") from exc
+        return self._handle
+
+    def _drop(self) -> None:
+        handle, self._handle = self._handle, None
+        if handle is not None:
+            with contextlib.suppress(*self._errors):  # 已經壞掉的連線 / it is broken already
+                handle.close()
+
+    def _io(self, what: str, fn: Callable[[Any], Any]) -> Any:
+        handle = self._link()
         try:
-            return fn()
+            return fn(handle)
         except self._errors as exc:
+            self._drop()
             raise transport_error(self.address, f"{what} 失敗（{exc}）", f"{what} failed ({exc})") from exc
 
     def close(self) -> None:
-        self._h.close()
+        self._closed = True
+        self._drop()
 
 
 class SerialTransport(_LibraryTransport):
@@ -143,26 +204,41 @@ class SerialTransport(_LibraryTransport):
     def __init__(self, port: str, baud: int = 115_200, timeout_s: float = 5.0) -> None:
         address = f"serial://{port}"
         serial = _library("serial", "pyserial", address)
-        self._errors = (OSError, serial.SerialException)
-        try:
-            handle = serial.Serial(port, baudrate=baud, timeout=timeout_s, write_timeout=timeout_s)
-        except (OSError, ValueError, serial.SerialException) as exc:
-            raise transport_error(address, f"無法開啟（{exc}）", f"cannot open ({exc})") from exc
-        super().__init__(address, handle)
+        self._late_s = 0.0
+        super().__init__(
+            address,
+            lambda: serial.Serial(port, baudrate=baud, timeout=timeout_s, write_timeout=timeout_s),
+            (OSError, serial.SerialException),
+        )
 
     def write(self, cmd: bytes) -> None:
-        self._io("write", lambda: self._h.write(cmd + _TERM))
+        if self._late_s:
+            self._io("read", self._discard_late)
+        self._io("write", lambda h: h.write(cmd + _TERM))
 
     def query(self, cmd: bytes, timeout_s: float) -> bytes:
-        self._h.reset_input_buffer()
-        self._h.timeout = timeout_s
+        self._io("read", lambda h: h.reset_input_buffer())
         self.write(cmd)
-        line = bytes(self._io("read", lambda: self._h.read_until(_TERM)))
+
+        def read(h: Any) -> bytes:
+            h.timeout = timeout_s
+            return bytes(h.read_until(_TERM))
+
+        line = self._io("read", read)
         if not line.endswith(_TERM):
+            self._late_s = timeout_s
             raise transport_error(
                 self.address, f"在 {timeout_s:g} s 內沒有完整回應", f"no complete answer in {timeout_s:g} s"
             )
-        return line.rstrip(b"\r\n")
+        return bytes(line.rstrip(b"\r\n"))
+
+    def _discard_late(self, h: Any) -> None:
+        # 序列線沒有「新連線」可以丟掉遲到的回應，所以逾時後先等到線路安靜 / a serial line has no new connection
+        # that would discard a late answer, so after a timeout wait until the line is quiet
+        end, self._late_s = time.monotonic() + self._late_s, 0.0
+        h.timeout = _QUIET_S
+        while h.read(1 << 12) and time.monotonic() < end:
+            pass
 
 
 class VisaTransport(_LibraryTransport):
@@ -171,21 +247,24 @@ class VisaTransport(_LibraryTransport):
     def __init__(self, resource: str, timeout_s: float = 5.0) -> None:
         address = f"visa://{resource}"
         pyvisa = _library("pyvisa", "pyvisa pyvisa-py", address)
-        self._errors = (OSError, pyvisa.errors.Error)
-        try:
+
+        def opener() -> Any:
             handle = pyvisa.ResourceManager().open_resource(resource)
-        except (OSError, ValueError, pyvisa.errors.Error) as exc:
-            raise transport_error(address, f"無法開啟（{exc}）", f"cannot open ({exc})") from exc
-        handle.timeout = 1000.0 * timeout_s
-        super().__init__(address, handle)
+            handle.timeout = 1000.0 * timeout_s
+            return handle
+
+        super().__init__(address, opener, (OSError, pyvisa.errors.Error))
 
     def write(self, cmd: bytes) -> None:
-        self._io("write", lambda: self._h.write_raw(cmd + _TERM))
+        self._io("write", lambda h: h.write_raw(cmd + _TERM))
 
     def query(self, cmd: bytes, timeout_s: float) -> bytes:
-        self._h.timeout = 1000.0 * timeout_s
+        def read(h: Any) -> bytes:
+            h.timeout = 1000.0 * timeout_s
+            return bytes(h.read_raw())
+
         self.write(cmd)
-        return bytes(self._io("read", self._h.read_raw)).rstrip(b"\r\n")
+        return bytes(self._io("read", read).rstrip(b"\r\n"))
 
 
 def _library(module: str, package: str, address: str) -> Any:

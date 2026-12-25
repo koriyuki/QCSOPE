@@ -42,7 +42,7 @@ from __future__ import annotations
 import fnmatch
 import hashlib
 import os
-from collections.abc import Iterator, Mapping
+from collections.abc import Iterable, Iterator, Mapping
 from dataclasses import dataclass, field
 from importlib.resources import files
 from pathlib import Path
@@ -52,9 +52,10 @@ import yaml
 
 from qcsope.errors import HardwareError
 from qcsope.hardware.binding import DATA_PACK_KEY, ORIGIN_REAL, ORIGIN_STAND_IN, unshare
-from qcsope.hardware.yamlio import safe_load
+from qcsope.hardware.yamlio import load_file
 from qcsope.integration.catalog import PartBinding, PartCatalog, PartDefinition, part_ref
 from qcsope.integration.pdk import PDKAdapter, demo_pdk, load_pdk, pdk_fields
+from qcsope.integration.profiles import as_mapping
 
 __all__ = [
     "ENV_ACTIVE",
@@ -65,6 +66,7 @@ __all__ = [
     "activate",
     "active_name",
     "active_pack",
+    "builtin_packs",
     "device_entry",
     "device_pdk",
     "discover",
@@ -94,21 +96,34 @@ def _error(source: str, zh: str, en: str, hint_zh: str = "", hint_en: str = "") 
 
 @dataclass(frozen=True)
 class DeviceEntry:
-    """某個裝置適用的設定 / the settings that apply to one device."""
+    """某個裝置適用的設定 / the settings that apply to one device.
+
+    Attributes:
+        bindings: 所有綁定 / every binding.
+        levels: 依優先順序排列的綁定：先是最具體的裝置樣式，最後是替代資料包；空的表示只有 ``bindings``
+            一層 / the bindings in order of precedence, the most specific device pattern first and the
+            stand-in pack last; empty means ``bindings`` is the only level.
+    """
 
     bindings: Mapping[str, Mapping[str, Any]] = field(default_factory=dict)
     pdk: Mapping[str, Any] | None = None
     twin: str | None = None
     assembly: str | None = None
+    levels: tuple[Mapping[str, Mapping[str, Any]], ...] = ()
 
     def binding_for(self, cid: str, ctype: str) -> Mapping[str, Any] | None:
-        """元件的綁定：完整 id ≻ id 樣式 ≻ ``type:<型別>`` / exact id ≻ id glob ≻ ``type:<type>``."""
-        if cid in self.bindings:
-            return self.bindings[cid]
-        for pat, b in self.bindings.items():
-            if not pat.startswith("type:") and fnmatch.fnmatchcase(cid, pat):
-                return b
-        return self.bindings.get(f"type:{ctype}")
+        """元件的綁定：先找較具體的裝置樣式，每一層內為完整 id ≻ id 樣式 ≻ ``type:<型別>``
+        The binding of a component: more specific device patterns first, and within each of them exact
+        id ≻ id glob ≻ ``type:<type>``."""
+        for level in self.levels or (self.bindings,):
+            if cid in level:
+                return level[cid]
+            for pat, b in level.items():
+                if not pat.startswith("type:") and fnmatch.fnmatchcase(cid, pat):
+                    return b
+            if f"type:{ctype}" in level:
+                return level[f"type:{ctype}"]
+        return None
 
 
 @dataclass(frozen=True)
@@ -157,11 +172,13 @@ class DataPack:
             if fnmatch.fnmatchcase(device_id, str(pat))
         ]
         merged: dict[str, Any] = {}
-        bindings: dict[str, Any] = {}
+        levels: list[Mapping[str, Any]] = []
         for _, _, d in sorted(hits, key=lambda h: (h[0], h[1])):
-            bindings = {**bindings, **(d.get("bindings") or {})}
+            levels.insert(0, d.get("bindings") or {})
             merged.update({k: v for k, v in d.items() if k != "bindings"})
-        return DeviceEntry(bindings, merged.get("pdk"), merged.get("twin"), merged.get("assembly"))
+        return DeviceEntry(
+            _flat(levels), merged.get("pdk"), merged.get("twin"), merged.get("assembly"), tuple(levels)
+        )
 
     def pdk_for(self, entry: DeviceEntry) -> tuple[PDKAdapter, str] | None:
         """裝置使用的 PDK 與製程角 / the device's PDK and process corner."""
@@ -179,6 +196,14 @@ class DataPack:
         return self.catalog.get(str(ref)) if ref else None
 
 
+def _flat(levels: Iterable[Mapping[str, Any]]) -> dict[str, Any]:
+    """同一個樣式以較前面的一層為準 / a pattern given in several levels counts in the first one."""
+    out: dict[str, Any] = {}
+    for level in levels:
+        out.update({k: v for k, v in level.items() if k not in out})
+    return out
+
+
 # ---------------------------------------------------------------------------- locating packs
 def _repo_root() -> Path | None:
     here = Path(__file__).resolve().parents[2]
@@ -187,6 +212,16 @@ def _repo_root() -> Path | None:
 
 def _home() -> Path:
     return Path(os.environ.get("QCSOPE_HOME") or Path.home() / ".qcsope")
+
+
+def _builtin_root() -> Path:
+    return Path(str(files("qcsope.integration") / "datapacks"))
+
+
+def builtin_packs() -> tuple[str, ...]:
+    """內建資料包的名稱；這些名稱保留，使用者的資料包不能同名 / names of the built-in packs. They are
+    reserved: a pack of the user cannot take one."""
+    return tuple(sorted(f.parent.name for f in _builtin_root().glob(f"*/{PACK_FILE}")))
 
 
 def search_paths() -> tuple[Path, ...]:
@@ -201,7 +236,7 @@ def search_paths() -> tuple[Path, ...]:
     if repo is not None:
         out.append(repo / "datapacks")
     out.append(_home() / "datapacks")
-    out.append(Path(str(files("qcsope.integration") / "datapacks")))
+    out.append(_builtin_root())
     seen: dict[Path, None] = {}
     for p in out:
         seen.setdefault(p.resolve(), None)
@@ -209,8 +244,13 @@ def search_paths() -> tuple[Path, ...]:
 
 
 def discover() -> dict[str, Path]:
-    """名稱 → 資料夾；以資料夾名稱為資料包名稱 / name → folder, keyed by the folder name."""
-    out: dict[str, Path] = {}
+    """名稱 → 資料夾；以資料夾名稱為資料包名稱。內建名稱一定指內建資料包，其次是以路徑選用的資料包。
+    Name → folder, keyed by the folder name. A built-in name always means the built-in pack; a pack
+    chosen by its path comes next."""
+    out: dict[str, Path] = {n: _builtin_root() / n for n in builtin_packs()}
+    chosen = Path(_choice()[0])
+    if chosen.is_absolute() and (chosen / PACK_FILE).is_file():
+        out.setdefault(chosen.name, chosen)
     for base in search_paths():
         if base.is_dir():
             for f in sorted(base.glob(f"*/{PACK_FILE}")):
@@ -253,8 +293,8 @@ _INIT_HINT = ("以 qcsope data init <名稱> 建立範本", "create a template w
 def _load(path: Path) -> DataPack:
     src = f"{path.name}/{PACK_FILE}"
     try:
-        doc = safe_load((path / PACK_FILE).read_text(encoding="utf-8"))
-    except (OSError, UnicodeDecodeError, yaml.YAMLError) as exc:
+        doc = load_file(path / PACK_FILE)
+    except (OSError, yaml.YAMLError) as exc:
         raise _error(src, f"無法讀取：{exc}", f"cannot read: {exc}") from exc
     if not isinstance(doc, Mapping):
         raise _error(src, "必須是對應表", "must be a mapping")
@@ -272,15 +312,27 @@ def _load(path: Path) -> DataPack:
         raise _error(src, "origin 必須是 real 或 stand_in", "origin must be real or stand_in")
     if doc.get("fallback", ORIGIN_STAND_IN) not in (ORIGIN_STAND_IN, "error"):
         raise _error(src, "fallback 必須是 stand_in 或 error", "fallback must be stand_in or error")
-    for pat, d in (doc.get("devices") or {}).items():
-        if not isinstance(d, Mapping) or set(d) - _DEVICE_KEYS:
+    for pat, raw in _block(doc, "devices", src).items():
+        d = as_mapping(raw, f"{src}: devices['{pat}']", "HW-E010")
+        if set(d) - _DEVICE_KEYS:
             raise _error(
                 src,
                 f"devices['{pat}'] 只能有 {sorted(_DEVICE_KEYS)}",
                 f"devices['{pat}'] may only hold {sorted(_DEVICE_KEYS)}",
             )
+        _block(d, "pdk", f"{src}: devices['{pat}']")
+        for sel, b in _block(d, "bindings", f"{src}: devices['{pat}']").items():
+            PartBinding.parse(b, f"{src}: devices['{pat}'].bindings['{sel}']")
+        for key in ("twin", "assembly"):
+            _relative(d, key, f"{src}: devices['{pat}']")
+    for key in ("shapes", "reference"):
+        inner = _block(doc, key, src)
+        for name in inner:
+            _relative(inner, name, f"{src}: {key}")
+    for key in ("safety", "drivers", "assembly"):
+        _relative(doc, key, src)
     catalog = PartCatalog()
-    standin = Path(str(files("qcsope.integration") / "datapacks" / STANDIN))
+    standin = _builtin_root() / STANDIN
     if (path / "profiles").is_dir():
         catalog.profiles.load(path / "profiles")
     # 內建替代零件永遠可用，讓真實資料包只需提供它有的部分 / the built-in stand-ins stay available, so a
@@ -296,6 +348,17 @@ def _load(path: Path) -> DataPack:
     return DataPack(
         path.name, origin, path, doc, catalog, digest.hexdigest(), str(doc.get("description") or "")
     )
+
+
+def _block(doc: Mapping[str, Any], key: str, where: str) -> dict[str, Any]:
+    return as_mapping(doc.get(key), f"{where}: {key}", "HW-E010")
+
+
+def _relative(doc: Mapping[str, Any], key: str, where: str) -> None:
+    """這個值必須是文字（檔案路徑或零件參照）/ the value has to be text (a file path or a part reference)."""
+    v = doc.get(key)
+    if v is not None and not isinstance(v, str):
+        raise _error(f"{where}: {key}", f"必須是文字，得到 {v!r}", f"must be text, got {v!r}")
 
 
 def open_pack(name: str) -> DataPack:
@@ -315,8 +378,8 @@ def _state_file() -> Path:
     return _home() / "active_datapack"
 
 
-def active_name() -> tuple[str, str]:
-    """(名稱, 由誰決定) / (name, decided by): ``env``、``file`` 或 ``default``。"""
+def _choice() -> tuple[str, str]:
+    """(名稱或絕對路徑, 由誰決定) / (name or absolute path, decided by)."""
     env = os.environ.get(ENV_ACTIVE, "").strip()
     if env:
         return env, "env"
@@ -327,26 +390,46 @@ def active_name() -> tuple[str, str]:
     return (saved, "file") if saved else (STANDIN, "default")
 
 
+def active_name() -> tuple[str, str]:
+    """(名稱, 由誰決定) / (name, decided by): ``env``、``file`` 或 ``default``。"""
+    name, by = _choice()
+    return (Path(name).name if any(ch in name for ch in "/\\") else name), by
+
+
 def active_pack() -> DataPack:
     """目前作用中的資料包（預設為內建的替代資料）/ the active pack (the built-in stand-ins by default)."""
-    return open_pack(active_name()[0])
+    return open_pack(_choice()[0])
+
+
+_SET_HERE: list[str] = []  # activate() 在本行程寫入環境變數的值 / what activate() put into the environment
+
+
+def env_choice() -> str | None:
+    """使用者自己設的 ``QCSOPE_DATAPACK``，它優先於 ``data use`` 的選擇；沒設時為 None / the user's own
+    ``QCSOPE_DATAPACK``, which wins over the choice ``data use`` stores; None when it is not set."""
+    env = os.environ.get(ENV_ACTIVE, "").strip()
+    return env if env and env not in _SET_HERE else None
 
 
 def activate(name: str, *, persist: bool = True) -> DataPack:
     """切換資料包：立即對本行程（與之後的子行程）生效，並記住選擇。
     Switch packs: takes effect at once in this process (and its later child processes) and is remembered.
 
-    先完整載入新資料包；有錯誤就拋出例外並維持原來的選擇。
-    The new pack is loaded in full first; on any error the previous choice stays in force.
+    先完整載入新資料包；有錯誤就拋出例外並維持原來的選擇。內建資料包之外記住的是完整路徑，因此換到別的
+    資料夾仍然有效。
+    The new pack is loaded in full first; on any error the previous choice stays in force. For packs that
+    are not built in the full path is remembered, so the choice holds in every folder.
     """
     pack = open_pack(name)
     for entry in (pack.doc.get("devices") or {}).values():
         pack.pdk_for(DeviceEntry(pdk=(entry or {}).get("pdk")))
-    os.environ[ENV_ACTIVE] = name
+    choice = pack.name if pack.root.parent == _builtin_root().resolve() else str(pack.root)
+    os.environ[ENV_ACTIVE] = choice
+    _SET_HERE.append(choice)
     if persist:
         f = _state_file()
         f.parent.mkdir(parents=True, exist_ok=True)
-        f.write_text(name + "\n", encoding="utf-8")
+        f.write_text(choice + "\n", encoding="utf-8")
     return pack
 
 
@@ -400,7 +483,7 @@ def resolve_document(
         comp["binding"] = {"part": part.ref, "spec_point": binding.spec_point}
         if binding.operating_point is not None:
             comp["binding"]["operating_point"] = binding.operating_point
-        parts[cid] = part.record(binding.spec_point)
+        parts[cid] = part.record(binding.spec_point, binding.operating_point)
         ref = part_ref(part)
         for bv in pack.catalog.values(
             PartBinding(part.ref, binding.spec_point, binding.operating_point), ctype
@@ -457,7 +540,7 @@ def resolve_document(
 
 
 def _standin_pack() -> DataPack:
-    return load_pack(Path(str(files("qcsope.integration") / "datapacks" / STANDIN)))
+    return load_pack(_builtin_root() / STANDIN)
 
 
 def device_entry(pack: DataPack, device_id: str) -> DeviceEntry:
@@ -467,13 +550,8 @@ def device_entry(pack: DataPack, device_id: str) -> DeviceEntry:
     if pack.name == STANDIN or pack.strict:
         return own
     base = _standin_pack().device_entry(device_id)
-    return DeviceEntry(
-        # 樣式依序比對，資料包自己的在前 / patterns match in order, the pack's own first
-        {**own.bindings, **{k: v for k, v in base.bindings.items() if k not in own.bindings}},
-        own.pdk or base.pdk,
-        own.twin,
-        own.assembly or base.assembly,
-    )
+    levels = (*own.levels, *base.levels)  # 資料包自己的在前 / the pack's own first
+    return DeviceEntry(_flat(levels), own.pdk or base.pdk, own.twin, own.assembly or base.assembly, levels)
 
 
 def device_pdk(pack: DataPack, device_id: str) -> PDKAdapter:

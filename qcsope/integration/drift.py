@@ -26,7 +26,7 @@ from dataclasses import dataclass, field
 
 import numpy as np
 
-from qcsope.integration.history import CalibrationHistory, HistoryEntry, utc_text
+from qcsope.integration.history import CalibrationHistory, HistoryEntry, as_utc, utc_text
 
 __all__ = ["DriftRate", "DriftTracker", "Schedule"]
 
@@ -68,7 +68,7 @@ class Schedule:
     rates: Mapping[str, DriftRate] = field(default_factory=dict)
 
     def is_due(self, now: _dt.datetime) -> bool:
-        return now >= self.due_at
+        return as_utc(now) >= self.due_at
 
     def text(self) -> str:
         why = {
@@ -132,7 +132,7 @@ class DriftTracker:
         stamps = [] if active is None else _stamps(active)
         rates = self.rates(history.entries)
         if active is None or not stamps:
-            return Schedule(now, "uncalibrated", None, rates)
+            return Schedule(as_utc(now), "uncalibrated", None, rates)
         oldest, path = min(stamps)
         best = Schedule(oldest + _dt.timedelta(seconds=self.validity_s), "expiry", path, rates)
         since = dict((p, t) for t, p in stamps)
@@ -154,4 +154,4 @@ def _stamps(entry: HistoryEntry) -> list[tuple[_dt.datetime, str]]:
         for path, raw in ov.entries.items():
             if isinstance(raw, Mapping) and raw.get("calibrated_at"):
                 latest[path] = str(raw["calibrated_at"])
-    return [(_dt.datetime.fromisoformat(s.replace("Z", "+00:00")), p) for p, s in latest.items()]
+    return [(as_utc(s), p) for p, s in latest.items()]

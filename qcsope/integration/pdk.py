@@ -35,6 +35,7 @@ from qcsope.hardware import Device, FabricationOverlay
 from qcsope.hardware.binding import ORIGIN_REAL, ORIGIN_STAND_IN
 from qcsope.hardware.registry import get_spec
 from qcsope.hardware.yamlio import safe_load
+from qcsope.integration.profiles import as_mapping, check_fields
 from qcsope.physics.materials import Material, get_material, material_names
 from qcsope.units import parse_quantity
 
@@ -193,15 +194,18 @@ class YamlPDK(PDKAdapter):
         self.sha256 = sha256
         self.source = source
         self._stack = self._parse_stack(doc["layer_stack"])
-        self._cells = self._parse_cells(doc.get("cells") or {})
-        self._variation = self._parse_variation(doc.get("process_variation") or {})
-        r = doc["design_rules"]
+        self._cells = self._parse_cells(self._map(doc.get("cells"), "cells"))
+        self._variation = self._parse_variation(self._map(doc.get("process_variation"), "process_variation"))
+        r = self._map(doc["design_rules"], "design_rules")
         self._rules = DesignRules(
-            self._len(r.get("min_width"), "min_width"),
-            self._len(r.get("min_gap"), "min_gap"),
-            self._len(r.get("min_bend_radius"), "min_bend_radius"),
-            self._len(r.get("grid", {"value": 1, "unit": "nm"}), "grid"),
+            self._positive(r.get("min_width"), "design_rules.min_width"),
+            self._positive(r.get("min_gap"), "design_rules.min_gap"),
+            self._positive(r.get("min_bend_radius"), "design_rules.min_bend_radius"),
+            self._positive(r.get("grid", {"value": 1, "unit": "nm"}), "design_rules.grid"),
         )
+
+    def _map(self, raw: Any, name: str) -> dict[str, Any]:
+        return as_mapping(raw, f"{self.source}: {name}", "HW-E007")
 
     def _len(self, raw: Any, name: str) -> float:
         try:
@@ -209,9 +213,23 @@ class YamlPDK(PDKAdapter):
         except QHDLUnitError as exc:
             raise _error(self.source, f"{name}：{exc.message_zh}", f"{name}: {exc.message_en}") from exc
 
+    def _positive(self, raw: Any, name: str) -> float:
+        x = self._len(raw, name)
+        if not (math.isfinite(x) and x > 0):
+            raise _error(self.source, f"{name} 必須大於 0，得到 {raw}", f"{name} must be positive, got {raw}")
+        return x
+
     def _parse_stack(self, raw: Any) -> LayerStack:
+        if not isinstance(raw, list):
+            raise _error(self.source, "layer_stack 必須是各層的清單", "layer_stack must be a list of layers")
         out = []
-        for ly in raw:
+        for i, entry in enumerate(raw, 1):
+            ly = self._map(entry, f"layer_stack[{i}]")
+            if not ly.get("name"):
+                raise _error(
+                    self.source, f"layer_stack 第 {i} 層缺少 name", f"layer {i} of layer_stack has no name"
+                )
+            where = f"layer_stack[{ly['name']}]"
             role, mat = str(ly.get("role")), str(ly.get("material"))
             if role not in _ROLES:
                 raise _error(self.source, f"未知的層角色 '{role}'", f"unknown layer role '{role}'")
@@ -224,13 +242,21 @@ class YamlPDK(PDKAdapter):
                     f"available: {', '.join(material_names())}",
                 )
             gds = ly.get("gds")
+            if gds is not None and not (
+                isinstance(gds, list) and len(gds) == 2 and all(type(v) is int and v >= 0 for v in gds)
+            ):
+                raise _error(
+                    self.source,
+                    f"{where}.gds 必須是 [layer, datatype]，得到 {gds!r}",
+                    f"{where}.gds must be [layer, datatype], got {gds!r}",
+                )
             out.append(
                 StackLayer(
                     str(ly["name"]),
                     mat,
                     role,
-                    self._len(ly.get("thickness"), "thickness"),
-                    self._len(ly.get("z_bottom", {"value": 0, "unit": "um"}), "z_bottom"),
+                    self._positive(ly.get("thickness"), f"{where}.thickness"),
+                    self._len(ly.get("z_bottom", {"value": 0, "unit": "um"}), f"{where}.z_bottom"),
                     (int(gds[0]), int(gds[1])) if gds is not None else None,
                 )
             )
@@ -242,9 +268,10 @@ class YamlPDK(PDKAdapter):
 
     def _parse_cells(self, raw: Mapping[str, Any]) -> dict[str, CellModel]:
         out = {}
-        for ctype, cell in raw.items():
-            spec = get_spec(str(ctype))
-            params = dict(cell.get("params") or {})
+        for ctype, entry in raw.items():
+            spec = get_spec(ctype)
+            cell = self._map(entry, f"cells.{ctype}")
+            params = self._map(cell.get("params"), f"cells.{ctype}.params")
             bad = [p for p in params if spec is None or p not in spec.design_fields]
             if spec is None or bad:
                 raise _error(
@@ -252,20 +279,28 @@ class YamlPDK(PDKAdapter):
                     f"cells.{ctype} 的型別或欄位不存在：{bad}",
                     f"cells.{ctype}: unknown type or fields {bad}",
                 )
+            check_fields(ctype, "design", params, f"{self.source}: cells.{ctype}", "HW-E007")
             fp = cell.get("footprint")
-            out[str(ctype)] = CellModel(
-                str(ctype),
-                params,
-                (self._len(fp[0], "footprint"), self._len(fp[1], "footprint")) if fp else None,
-            )
+            if fp is not None and not (isinstance(fp, list) and len(fp) == 2):
+                raise _error(
+                    self.source,
+                    f"cells.{ctype}.footprint 必須是兩個長度 [寬, 高]",
+                    f"cells.{ctype}.footprint must be two lengths [width, height]",
+                )
+            size = [self._positive(v, f"cells.{ctype}.footprint") for v in fp or []]
+            out[ctype] = CellModel(ctype, params, (size[0], size[1]) if size else None)
         return out
 
     def _parse_variation(self, raw: Mapping[str, Any]) -> dict[str, dict[str, Any]]:
         out: dict[str, dict[str, Any]] = {CORNER_TYPICAL: {}, CORNER_STATISTICAL: {}}
-        blocks = {CORNER_STATISTICAL: raw.get(CORNER_STATISTICAL) or {}, **(raw.get("corners") or {})}
-        for corner, entries in blocks.items():
-            for key, _val in entries.items():
-                ctype, _, fname = str(key).partition(".")
+        blocks = {
+            CORNER_STATISTICAL: raw.get(CORNER_STATISTICAL),
+            **self._map(raw.get("corners"), "process_variation.corners"),
+        }
+        for corner, block in blocks.items():
+            entries = self._map(block, f"process_variation.{corner}")
+            for key, val in entries.items():
+                ctype, _, fname = key.partition(".")
                 spec = get_spec(ctype)
                 if spec is None or fname not in spec.fabrication_fields:
                     raise _error(
@@ -273,10 +308,16 @@ class YamlPDK(PDKAdapter):
                         f"process_variation 的 '{key}' 不是 fabrication 欄位",
                         f"process_variation '{key}' is not a fabrication field",
                     )
+                if corner != CORNER_STATISTICAL and "value" not in self._map(val, f"corners.{corner}.{key}"):
+                    raise _error(
+                        self.source,
+                        f"corners.{corner}.{key} 需要 value 與 unit（固定的偏移）",
+                        f"corners.{corner}.{key} needs value and unit (a fixed shift)",
+                    )
             if corner == CORNER_STATISTICAL:
-                out[corner] = dict(entries)
+                out[corner] = entries
             else:  # 製程角是固定的偏移 / a corner is a fixed shift
-                out[str(corner)] = {
+                out[corner] = {
                     k: {
                         "distribution": "normal",
                         "mean": v["value"],
@@ -285,6 +326,10 @@ class YamlPDK(PDKAdapter):
                     }
                     for k, v in entries.items()
                 }
+            for key, val in out[corner].items():
+                ctype, _, fname = key.partition(".")
+                where = f"{self.source}: process_variation.{corner}.{ctype}"
+                check_fields(ctype, "fabrication", {fname: val}, where, "HW-E007")
         return out
 
     def layer_stack(self) -> LayerStack:

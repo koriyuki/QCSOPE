@@ -29,11 +29,14 @@ from importlib.resources import files
 from pathlib import Path
 from typing import Any
 
-from qcsope.errors import HardwareError
+import yaml
+
+from qcsope.errors import HardwareError, QHDLUnitError
 from qcsope.hardware import Device
 from qcsope.hardware.binding import ORIGIN_REAL, ORIGIN_STAND_IN, bound_parts
 from qcsope.hardware.diagnostics import Diagnostic
-from qcsope.hardware.yamlio import safe_load
+from qcsope.hardware.registry import get_spec
+from qcsope.hardware.yamlio import load_file
 from qcsope.integration.catalog import PartDefinition
 from qcsope.integration.datapack import (
     DataPack,
@@ -53,6 +56,7 @@ from qcsope.integration.mechanical import (
     parse_mechanical,
     parse_vector,
 )
+from qcsope.integration.profiles import as_mapping
 from qcsope.units import parse_quantity
 
 __all__ = ["Assembly", "Body", "Conflict", "Link", "assemble", "check_assembly_file"]
@@ -274,47 +278,159 @@ def _chip_json(g: LayoutGraph) -> dict[str, Any]:
 
 
 # ---------------------------------------------------------------------------- settings
+def _merge(base: Mapping[str, Any], own: Mapping[str, Any], where: str) -> dict[str, Any]:
+    """只換掉寫出來的鍵；一個數量（含 ``value``）與清單視為整體 / replace only the keys that are given; a
+    quantity (with ``value``) and a list count as one piece."""
+    out = dict(base)
+    for k, v in own.items():
+        old = base.get(k)
+        if not isinstance(old, Mapping) or "value" in old:
+            out[k] = copy.deepcopy(v)
+            continue
+        new = as_mapping(v, f"{where}{k}", "HW-E007")
+        extra = sorted(set(new) - set(old))
+        if extra:
+            raise HardwareError(
+                "HW-E007",
+                f"{where}{k} 含未知鍵 {extra}（可用：{sorted(old)}）",
+                f"{where}{k}: unknown keys {extra} (known: {sorted(old)})",
+            )
+        out[k] = _merge(old, new, f"{where}{k}.")
+    return out
+
+
 def _settings(pack: DataPack, entry: DeviceEntry) -> dict[str, Any]:
-    """內建的組裝設定，加上資料包自己的 / the built-in settings, overlaid with the pack's own."""
+    """內建的組裝設定，加上資料包自己的（只需寫要改的鍵），並檢查結果
+    The built-in settings overlaid with the pack's own, which only need the keys they change; checked.
+
+    Raises:
+        HardwareError: HW-E006／E007，組裝檔讀不出來、有未知的鍵或不合法的值 / the assembly file cannot be
+            read, holds unknown keys or values that make no sense.
+    """
     base = Path(str(files("qcsope.integration") / "datapacks" / "standin" / "assembly" / "machine.yaml"))
-    out: dict[str, Any] = safe_load(base.read_text(encoding="utf-8"))
+    out: dict[str, Any] = load_file(base)
     out["_origin"] = dict.fromkeys(out, ORIGIN_STAND_IN)
     rel = entry.assembly or pack.doc.get("assembly")
     if not rel:
         return out
     p = pack.path(str(rel))
-    doc = safe_load(p.read_text(encoding="utf-8"))
-    allowed = {*out, "fixed", "layout"} - {"_origin"}
-    if not isinstance(doc, Mapping) or set(doc) - allowed:
-        extra = sorted(set(doc) - allowed) if isinstance(doc, Mapping) else []
+    try:
+        doc = load_file(p)
+    except (OSError, yaml.YAMLError) as exc:
+        raise HardwareError(
+            "HW-E007",
+            f"{p.name}：組裝檔無法讀取（{exc}）",
+            f"{p.name}: cannot read the assembly file ({exc})",
+        ) from exc
+    doc = as_mapping(doc, p.name, "HW-E007")
+    extra = sorted(set(doc) - ({*out, "fixed", "layout"} - {"_origin"}))
+    if extra:
         raise HardwareError(
             "HW-E007", f"{p.name}：組裝檔含未知鍵 {extra}", f"{p.name}: unknown assembly keys {extra}"
         )
+    origin = dict(out.pop("_origin"))
     for k, v in doc.items():
-        out[k] = copy.deepcopy(v)
-        out["_origin"][k] = pack.origin
+        # 只改了其他鍵、尺寸仍是替代值時，外型仍標為替代 / a block whose size is still the stand-in one stays
+        # labelled as stand-in
+        if not (isinstance(out.get(k), Mapping) and "size" in out[k] and "size" not in (v or {})):
+            origin[k] = pack.origin
+    out = _merge(out, doc, f"{p.name}: ")
+    _check_settings(out, f"{p.name}: ")
+    out["_origin"] = origin
+    if out.get("layout"):
+        pack.path(str(out["layout"]))
     return out
 
 
 def check_assembly_file(pack: DataPack, rel: str) -> None:
-    """檢查資料包的組裝檔 / check a pack's assembly file. Raises: HardwareError (HW-E006, HW-E007)."""
-    cfg = _settings(pack, DeviceEntry(assembly=rel))
-    try:
-        for key, name in (("rack", "size"), ("rack", "usable"), ("table", "size"), ("chip_package", "size")):
-            parse_vector(cfg[key][name], f"{key}.{name}")
-        for s in cfg.get("support") or []:
-            parse_vector(s["size"], f"support.{s['id']}.size")
-        for bid, f in (cfg.get("fixed") or {}).items():
-            if "position" in f:
-                parse_vector(f["position"], f"fixed.{bid}.position")
-            elif not {"rack", "u"} <= set(f):
-                raise KeyError(f"fixed.{bid}: position | rack + u")
-        if cfg.get("layout"):
-            pack.path(str(cfg["layout"]))
-    except (KeyError, TypeError) as exc:
-        raise HardwareError(
-            "HW-E007", f"{rel}：組裝檔缺少或寫錯 {exc}", f"{rel}: missing or malformed assembly key {exc}"
-        ) from exc
+    """檢查資料包的組裝檔 / check a pack's assembly file. Raises: HardwareError (HW-E006, HW-E007, HW-E010)."""
+    _settings(pack, DeviceEntry(assembly=rel))
+
+
+def _bad(where: str, zh: str, en: str) -> HardwareError:
+    return HardwareError("HW-E007", f"{where} {zh}", f"{where} {en}")
+
+
+_SUPPORT_KEYS = frozenset({"id", "label", "mount", "size", "shape", "per", "every", "link"})
+
+
+def _check_settings(cfg: Mapping[str, Any], where: str) -> None:
+    """檢查合併後的組裝設定 / check the merged settings."""
+    for key in ("rack", "table", "chip_package", "shelf"):
+        if min(parse_vector(cfg[key]["size"], f"{where}{key}.size")) <= 0:
+            raise _bad(f"{where}{key}.size", "必須大於 0", "must be positive")
+    usable = parse_vector(cfg["rack"]["usable"], f"{where}rack.usable")
+    size = parse_vector(cfg["rack"]["size"], f"{where}rack.size")
+    if min(usable) <= 0 or any(u > s + CONTACT_M for u, s in zip(usable, size, strict=True)):
+        raise _bad(f"{where}rack.usable", "必須大於 0 且不大於 size", "must be positive and fit inside size")
+    _whole(cfg["rack"]["units"], f"{where}rack.units")
+    for key in ("chip_package", "shelf"):
+        _cavity(cfg[key]["cavity"], f"{where}{key}.cavity")
+    for name, raw in (
+        ("table.margin", cfg["table"]["margin"]),
+        ("chip_package.carrier_margin", cfg["chip_package"]["carrier_margin"]),
+        ("gap", cfg["gap"]),
+        ("fiber_slack", cfg["fiber_slack"]),
+    ):
+        try:
+            low = _len(raw) < 0
+        except QHDLUnitError as exc:
+            raise _bad(f"{where}{name}", f"：{exc.message_zh}", f"- {exc.message_en}") from exc
+        if low:
+            raise _bad(f"{where}{name}", "不可為負", "must not be negative")
+    support = cfg.get("support") or []
+    if not isinstance(support, list):
+        raise _bad(f"{where}support", "必須是清單", "must be a list")
+    seen: set[str] = set()
+    for i, raw in enumerate(support, 1):
+        s = as_mapping(raw, f"{where}support[{i}]", "HW-E007")
+        name = f"{where}support[{s.get('id') or i}]"
+        extra = sorted(set(s) - _SUPPORT_KEYS)
+        if extra or not s.get("id") or str(s["id"]) in seen:
+            raise _bad(name, f"需要不重複的 id；未知鍵 {extra}", f"needs a unique id; unknown keys {extra}")
+        seen.add(str(s["id"]))
+        if min(parse_vector(s.get("size"), f"{name}.size")) <= 0:
+            raise _bad(f"{name}.size", "必須大於 0", "must be positive")
+        if s.get("mount") not in ("rack", "floor"):
+            raise _bad(f"{name}.mount", "必須是 rack 或 floor", "must be rack or floor")
+        per = s.get("per", "machine")
+        if per not in ("machine", "chip", "cryostat", "rack") and not (
+            isinstance(per, list) and per and all(get_spec(str(t)) is not None for t in per)
+        ):
+            raise _bad(
+                f"{name}.per",
+                f"必須是 machine、chip、cryostat、rack 或元件型別的清單，得到 {per!r}",
+                f"must be machine, chip, cryostat, rack or a list of component types, got {per!r}",
+            )
+        _whole(s.get("every", 1), f"{name}.every")
+    for bid, raw in as_mapping(cfg.get("fixed"), f"{where}fixed", "HW-E007").items():
+        name = f"{where}fixed.{bid}"
+        f = as_mapping(raw, name, "HW-E007")
+        if "position" in f and set(f) <= {"position", "yaw"}:
+            parse_vector(f["position"], f"{name}.position")
+            yaw = f.get("yaw", 0.0)
+            if isinstance(yaw, bool) or not isinstance(yaw, int | float) or not math.isfinite(yaw):
+                raise _bad(
+                    f"{name}.yaw",
+                    f"必須是角度（度），得到 {yaw!r}",
+                    f"must be an angle in degrees, got {yaw!r}",
+                )
+        elif set(f) == {"rack", "u"}:
+            _whole(f["rack"], f"{name}.rack")
+            _whole(f["u"], f"{name}.u")
+        else:
+            raise _bad(
+                name,
+                f"必須是 {{position, yaw}} 或 {{rack, u}}，得到 {sorted(f)}",
+                f"must be {{position, yaw}} or {{rack, u}}, got {sorted(f)}",
+            )
+    if cfg.get("layout") is not None and not isinstance(cfg["layout"], str):
+        raise _bad(f"{where}layout", "必須是 GDS 檔的路徑", "must be the path of a GDS file")
+
+
+def _whole(v: Any, where: str) -> None:
+    if isinstance(v, bool) or not isinstance(v, int) or v < 1:
+        raise _bad(where, f"必須是 1 以上的整數，得到 {v!r}", f"must be an integer of at least 1, got {v!r}")
 
 
 def _len(raw: Any) -> float:
@@ -322,7 +438,11 @@ def _len(raw: Any) -> float:
 
 
 def _cavity(raw: Mapping[str, Any], where: str) -> Cavity:
-    return Cavity(parse_vector(raw, where), _len({"value": raw.get("base", 0), "unit": raw["unit"]}))
+    room = parse_vector(raw, where)
+    try:
+        return Cavity(room, _len({"value": raw.get("base", 0), "unit": raw["unit"]}))
+    except QHDLUnitError as exc:
+        raise _bad(f"{where}.base", f"：{exc.message_zh}", f"- {exc.message_en}") from exc
 
 
 # ---------------------------------------------------------------------------- geometry
@@ -416,6 +536,8 @@ class _Builder:
         self.gap = _len(self.cfg["gap"])
         self.fixed: Mapping[str, Mapping[str, Any]] = self.cfg.get("fixed") or {}
         self._shape_cache: dict[tuple[str, str], _Shape] = {}
+        self._cryo_ids: list[str] = []
+        self._n_racks = 0
 
     # -- shapes ----------------------------------------------------------------------------------
     def shape(self, cid: str) -> _Shape:
@@ -440,7 +562,7 @@ class _Builder:
                     f"{bound.ref} 沒有 mechanical 資料，外型改用 {part.ref} / has no mechanical data; shape "
                     f"taken from {part.ref}"
                 )
-            spec = parse_mechanical(part.mechanical, part.ref)
+            spec = parse_mechanical(part.mechanical, f"{Path(part.source).name}: mechanical")
             return _Shape(spec, bound or part, part.origin, self._model(part, spec))
         raise HardwareError(
             "HW-E007", f"型別 {ctype} 沒有外型資料", f"no mechanical shape for component type {ctype}"
@@ -521,10 +643,18 @@ class _Builder:
         systems = self._systems(
             [c for c in by_mount.get("floor", []) if c not in self.host and c not in cryo]
         )
-        # 先放固定的，再放自動的 / fixed bodies first, automatic ones around them
+        # 先放所有固定的，再放自動的 / every fixed body first, automatic ones around them
+        standing = [
+            *systems,
+            *(k for k in cryo.values() if k.parent is None and k.kind == "cryostat"),
+            *(b for b, _ in self._support_floor(cryo, chip is not None)),
+            *([self._table_body()] if by_mount.get("table") else []),
+        ]
+        for b in standing:
+            if b.id in pinned:
+                self._fill(self.floor(b, 0.0, 0.0, 0.05))
         floor: list[tuple[Body, float, float, float]] = []
-        rack_w = self._place_racks(rack_units, pinned)
-        x0, x1 = -rack_w / 2, rack_w / 2
+        x0, x1 = self._place_racks(rack_units)
         front = -parse_vector(self.cfg["rack"]["size"], "rack.size")[1] / 2 if rack_units else 0.0
         for s in systems:
             y = front + s.size[1] / 2
@@ -532,10 +662,15 @@ class _Builder:
         for k in cryo.values():
             if k.parent is None and k.kind == "cryostat":
                 floor.append((k, x1 + self.gap + k.size[0] / 2, front + k.size[1] / 2, 0.05))
-        for b, x, y, step in sorted(floor, key=lambda f: f[0].id not in pinned):
-            placed = self.floor(b, x, y, step)
-            self._fill(placed)
-        self._support_floor()
+        for b, x, y, step in floor:
+            if b.id not in self.bodies:
+                self._fill(self.floor(b, x, y, step))
+        for b, host in self._support_floor(cryo, chip is not None):
+            if b.id in self.bodies:
+                continue
+            h = self.bodies.get(host or "")
+            x, y = (h.position[0], h.position[1] + h.size[1] / 2 + 0.35 + b.size[1] / 2) if h else (0.0, 1.5)
+            self.floor(b, x, y, 0.05)
         if by_mount.get("table"):
             self._table(by_mount["table"], x0, bool(rack_units))
         self._links(chip)
@@ -549,10 +684,36 @@ class _Builder:
                     f"可用：{sorted(self.bodies)[:20]}", f"available: {sorted(self.bodies)[:20]}",
                 )
             )  # fmt: skip
+        self._unused_places()
         return Assembly(
             dev.id, tuple(self.bodies.values()), tuple(self.links), tuple(self.conflicts), tuple(self.log),
             chip, self.models,
         )  # fmt: skip
+
+    def _unused_places(self) -> None:
+        """固定位置沒有用到的，說明該怎麼寫 / report fixed places that could not be used, and what would work."""
+        for bid in self.fixed:
+            b = self.bodies.get(bid)
+            if b is None or b.fixed:
+                continue
+            home = self.bodies.get(b.parent or "")
+            if home is None:
+                zh, en = "落地設備，請寫 position", "it stands on the floor: give a position"
+            elif home.kind == "rack":
+                zh = "機架內的設備，請寫 rack 與 u（每架一台的支援設備只能寫自己的機架）"
+                en = "it is mounted in a rack: give rack and u (support equipment with per: rack stays in its own rack)"
+            else:
+                zh, en = (
+                    f"在 {home.id} 內，位置由 {home.id} 決定",
+                    f"it sits inside {home.id}, which decides its place",
+                )
+            self.conflicts.append(
+                Conflict(
+                    "no_space", (bid,), 0.0, f"fixed.{bid} 的位置無法使用：{zh}",
+                    f"the place given in fixed.{bid} cannot be used: {en}",
+                    "修正或刪除這一項", "correct or remove this entry",
+                )
+            )  # fmt: skip
 
     def _groups(self, ids: Sequence[str]) -> list[tuple[_Shape, list[str]]]:
         """同一種零件依 ``capacity`` 分台 / split the components of one part into units by ``capacity``."""
@@ -785,45 +946,64 @@ class _Builder:
             for k in range(1, self._support_count(s, cryo, chip) + 1)
         ]
 
-    def _place_racks(self, units: list[tuple[Body, list[Body]]], pinned: Sequence[str]) -> float:
-        """依序裝入機架；回傳整排機架的寬度 / fill the racks; returns the width of the row."""
+    def _place_racks(self, units: list[tuple[Body, list[Body]]]) -> tuple[float, float]:
+        """依序裝入機架；回傳整排機架左右端的 x / fill the racks; returns the x of both ends of the row."""
         if not units:
-            return 0.0
+            return 0.0, 0.0
         cfg = self.cfg["rack"]
         size, usable = parse_vector(cfg["size"], "rack.size"), parse_vector(cfg["usable"], "rack.usable")
-        n_u = int(cfg["units"])
+        n_u = cfg["units"]
         cav = Cavity(usable, (size[2] - usable[2]) / 2)
         per_rack = [self._support_body(s, 0) for s in self._support("rack") if s.get("per") == "rack"]
         taken: list[list[bool]] = []
         placed: list[tuple[int, int, Body, list[Body]]] = []  # (機架, 起始 U, 設備, 內容物)
 
+        def height(b: Body) -> int:
+            return math.ceil(b.size[2] / _U - 1e-6)
+
+        def place(b: Body) -> tuple[int, int] | None:
+            """使用者指定的 (機架, 起始 U) / the (rack, first unit) the user fixed."""
+            f = self.fixed.get(b.id) or {}
+            return (f["rack"] - 1, f["u"] - 1) if "rack" in f else None
+
+        fixed = [(*at, b, inner) for b, inner in units if (at := place(b)) is not None]
+
         def new_rack() -> None:
             taken.append([False] * n_u)
-            for b in per_rack:
-                k = math.ceil(b.size[2] / _U - 1e-6)
-                b = replace(b, id=b.id[:-1] + str(len(taken)))
-                placed.append((len(taken) - 1, 0, b, []))
-                taken[-1][:k] = [True] * k
+            r = len(taken) - 1
+            own = [replace(b, id=f"{b.id[:-1]}{r + 1}") for b in per_rack]
+            pins = [(u, b, inner) for i, u, b, inner in fixed if i == r]
+            pins += [(pin[1], b, []) for b in own if (pin := place(b)) and pin[0] == r]
+            for u, b, inner in pins:  # 重疊由 _check 回報 / overlaps: see _check
+                placed.append((r, u, replace(b, fixed=True), inner))
+                for i in range(u, min(u + height(b), n_u)):
+                    taken[r][i] = True
+            for b in own:  # 每架一台的設備由下往上，避開固定的 / one per rack: bottom up, around fixed ones
+                if any(p[2].id == b.id for p in placed):
+                    continue
+                k = height(b)
+                spot = next((u for u in range(n_u) if free(r, u, k)), None)
+                if spot is None:
+                    self._no_space(
+                        [b.id],
+                        Body(f"rack:{r + 1}", "rack", "", size, (0, 0, 0)),
+                        "機架已滿",
+                        "the rack is full",
+                    )
+                    continue
+                placed.append((r, spot, b, []))
+                taken[r][spot : spot + k] = [True] * k
 
         def free(r: int, u: int, k: int) -> bool:
             return u + k <= n_u and not any(taken[r][u : u + k])
 
-        auto = []
-        for b, inner in units:
-            f = self.fixed.get(b.id)
-            if f is None or "rack" not in f:
-                auto.append((b, inner))
-                continue
-            r, u, k = int(f["rack"]) - 1, int(f["u"]) - 1, math.ceil(b.size[2] / _U - 1e-6)
-            while len(taken) <= r:
-                new_rack()
-            placed.append((r, u, replace(b, fixed=True), inner))  # 重疊由 _check 回報 / overlaps: see _check
-            for i in range(max(u, 0), min(u + k, n_u)):
-                taken[r][i] = True
+        auto = [(b, inner) for b, inner in units if place(b) is None]
+        while len(taken) <= max((r for r, *_ in fixed), default=-1):
+            new_rack()
         for b, inner in [a for a in auto if a[0].id in self.prefer]:
             if not taken:
                 new_rack()
-            k = math.ceil(b.size[2] / _U - 1e-6)
+            k = height(b)
             aim = (self.prefer[b.id] - cav.base_m - b.size[2] / 2) / _U
             open_u = [u for u in range(n_u) if free(0, u, k)]
             if open_u:
@@ -831,13 +1011,13 @@ class _Builder:
                 taken[0][u0 : u0 + k] = [True] * k
                 placed.append((0, u0, b, inner))
                 auto = [a for a in auto if a[0].id != b.id]
-        need = sum(math.ceil(b.size[2] / _U - 1e-6) + 1 for b, _ in auto)
+        need = sum(height(b) + 1 for b, _ in auto)
         while sum(t.count(False) for t in taken) < need:
             new_rack()
         r = 0
         cursor = 0
         for b, inner in auto:
-            k = math.ceil(b.size[2] / _U - 1e-6)
+            k = height(b)
             if k > n_u:
                 self._no_space(
                     [b.id], Body("rack:1", "rack", "", size, (0, 0, 0)), "設備比機架高", "taller than a rack"
@@ -858,37 +1038,59 @@ class _Builder:
             cursor = spot + k + 1
             placed.append((r, spot, b, inner))
         width = size[0] * len(taken)
-        for i in range(len(taken)):
-            rack = Body(f"rack:{i + 1}", "rack", "19 吋機架 / 19-inch rack", size,
-                        ((i + 0.5) * size[0] - width / 2, 0.0, 0.0), "rack", cavity=cav,
-                        shape_origin=self.cfg["_origin"]["rack"])  # fmt: skip
-            rack = self._fixed_floor(rack) or rack
-            self.add(rack)
+        row = [
+            Body(f"rack:{i + 1}", "rack", "19 吋機架 / 19-inch rack", size,
+                 ((i + 0.5) * size[0] - width / 2, 0.0, 0.0), "rack", cavity=cav,
+                 shape_origin=self.cfg["_origin"]["rack"])
+            for i in range(len(taken))
+        ]  # fmt: skip
+        for rack in row:
+            pinned = self._fixed_floor(rack)
+            if pinned is not None:
+                self.add(pinned)
+        dx = self._row_shift([r for r in row if r.id not in self.bodies])
+        for rack in row:
+            if rack.id not in self.bodies:
+                self.add(replace(rack, position=(rack.position[0] + dx, 0.0, 0.0)))
         for i, u, b, inner in placed:
             rack = self.bodies[f"rack:{i + 1}"]
             # 面板與機架前緣切齊 / panels flush with the front of the rack's usable space
-            at = rack.world((0.0, -usable[1] / 2 + b.size[1] / 2, cav.base_m + u * _U))
-            b = self.add(replace(b, position=at, yaw_deg=rack.yaw_deg, parent=rack.id))
+            front = rack.world((0.0, -usable[1] / 2 + b.size[1] / 2, cav.base_m + u * _U))
+            b = self.add(replace(b, position=front, yaw_deg=rack.yaw_deg, parent=rack.id))
             for e in inner:
                 self.add(replace(e, position=b.world(e.position), yaw_deg=rack.yaw_deg))
-        return width
+        self._n_racks = len(taken)
+        return dx - width / 2, dx + width / 2
+
+    def _row_shift(self, racks: Sequence[Body]) -> float:
+        """整排自動擺放的機架左右平移多少，才不會碰到固定的設備 / how far the row of automatic racks has to
+        move sideways to clear the fixed bodies."""
+        others = self._roots()
+        for i in range(4000):
+            dx = 0.05 * ((i + 1) // 2) * (1 if i % 2 else -1)
+            moved = [replace(r, position=(r.position[0] + dx, 0.0, 0.0)) for r in racks]
+            if all(_overlap(r, o) <= CONTACT_M for r in moved for o in others):
+                return dx
+        raise HardwareError("HW-E007", "機架找不到空位", "no free floor space for the racks")
 
     # -- floor-standing support, table -------------------------------------------------------------
-    def _support_floor(self) -> None:
+    def _support_floor(self, cryo: Mapping[str, Body], chip: bool) -> list[tuple[Body, str | None]]:
+        """落地的支援設備與它服務的冷凍機 / floor-standing support bodies and the cryostat each one serves."""
+        out: list[tuple[Body, str | None]] = []
         for s in self._support("floor"):
-            if s.get("per") != "cryostat":
-                n = 1
-                hosts: list[str | None] = [None]
+            if s.get("per") == "cryostat":
+                hosts: list[str | None] = list(self._cryo_ids)
             else:
-                hosts = list(getattr(self, "_cryo_ids", []))
-                n = len(hosts)
-            for k in range(n):
-                b = self._support_body(s, k + 1)
-                h = self.bodies.get(hosts[k] or "")
-                x, y = (
-                    (h.position[0], h.position[1] + h.size[1] / 2 + 0.35 + b.size[1] / 2) if h else (0.0, 1.5)
-                )
-                self.floor(b, x, y, 0.05)
+                n = self._n_racks if s.get("per") == "rack" else self._support_count(s, cryo, chip)
+                hosts = [None] * n
+            out += [(self._support_body(s, k), h) for k, h in enumerate(hosts, 1)]
+        return out
+
+    def _table_body(self) -> Body:
+        size = parse_vector(self.cfg["table"]["size"], "table.size")
+        return Body("table", "table", "光學桌 / optical table", size, (0.0, 0.0, 0.0), "table",
+                    cavity=Cavity((size[0], size[1], 1.0), size[2]),
+                    shape_origin=self.cfg["_origin"]["table"])  # fmt: skip
 
     def _raw(self, cid: str) -> Mapping[str, Any]:
         """元件在 QHDL 中的原始內容 / the component as written in the QHDL."""
@@ -900,12 +1102,12 @@ class _Builder:
     def _table(self, ids: Sequence[str], x0: float, racks: bool) -> None:
         """光學桌：依光路順序排列，間距取自自由空間光路的長度 / the optical table: parts in optical order,
         spaced by the free-space path lengths of the QHDL."""
-        cfg = self.cfg["table"]
-        size, margin = parse_vector(cfg["size"], "table.size"), _len(cfg["margin"])
-        cav = Cavity((size[0], size[1], 1.0), size[2])
-        table = Body("table", "table", "光學桌 / optical table", size, (0.0, 0.0, 0.0), "table", cavity=cav,
-                     shape_origin=self.cfg["_origin"]["table"])  # fmt: skip
-        table = self.floor(table, x0 - 0.8 - size[0] / 2 if racks else 0.0, 0.0, -0.05)
+        margin = _len(self.cfg["table"]["margin"])
+        table = self._table_body()
+        size = table.size
+        table = self.bodies.get("table") or self.floor(
+            table, x0 - 0.8 - size[0] / 2 if racks else 0.0, 0.0, -0.05
+        )
         rd = self.dev.realize(0).known()
         seat: dict[str, str] = {}  # 旋轉台 → 它承載的波片 / rotation stage → the plate it carries
         for c in ids:
@@ -985,7 +1187,9 @@ class _Builder:
                 f = self.fixed.get(cid)
                 if f is not None and "position" in f:
                     q = parse_vector(f["position"], f"fixed.{cid}.position")
-                    item = replace(item, position=table.world((q[0], q[1], size[2] + q[2])), fixed=True)
+                    yaw = table.yaw_deg + float(f["yaw"]) if "yaw" in f else item.yaw_deg
+                    at = table.world((q[0], q[1], size[2] + q[2]))
+                    item = replace(item, position=at, yaw_deg=yaw, fixed=True)
                 if c in carried:
                     item = replace(item, anchors={**item.anchors, "holder": (0.0, 0.0, 0.0)})
                 self.add(item)
@@ -1131,7 +1335,7 @@ class _Builder:
         for s in self.cfg.get("support") or []:
             if s.get("per") != "cryostat" or not s.get("link"):
                 continue
-            for i, h in enumerate(getattr(self, "_cryo_ids", []), 1):
+            for i, h in enumerate(self._cryo_ids, 1):
                 bid = f"support:{s['id']}:{i}"
                 if bid not in self.bodies:
                     continue

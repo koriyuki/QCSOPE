@@ -4,17 +4,22 @@ GDS export, import and consistency checks of the chip layout (spec §12.6.3). Ne
 ``gdstk`` (``pip install qcsope[layout]``).
 
 匯出 / export: 晶片上的元件（波導、耦合器、MZI、相移器、EO 元件）各畫成一個 cell，依光路順序分欄擺放，連線畫成
-有彎曲半徑的波導；連到晶片外的埠拉到晶片左右端面，以 127 µm 光纖陣列間距排列。加熱器與電極只畫元件本身，
-電性走線不在此產生。
+有彎曲半徑的波導；連到晶片外的埠拉到晶片左右端面，以 127 µm 光纖陣列間距排列。不同連線只會交叉，不會重疊
+或貼近（每條縱向走線有自己的位置，左右兩側的水平走線彼此錯開）。加熱器與電極只畫元件本身，電性走線不在此產生。
 Every on-chip component becomes a cell, placed in columns along the optical path; connections become
 waveguides with a proper bend radius, and ports that leave the chip are brought to the left / right facet
-at the 127 µm fibre-array pitch. Heaters and electrodes are drawn; electrical routing is not generated.
+at the 127 µm fibre-array pitch. Different connections only ever cross; they never overlap or run into
+each other (every vertical run has its own position and the horizontal runs of both sides are staggered).
+Heaters and electrodes are drawn; electrical routing is not generated.
 
 匯入 / import: 連線由「波導端點落在哪個埠上」這個幾何關係重建，不讀任何附帶的連線表；長度、間隙與寬度由多邊形
-路徑量得。因此手動修改或斷開的版圖會被 :func:`check_layout_vs_qhdl` 發現。
+路徑量得。因此手動修改或斷開的版圖會被 :func:`check_layout_vs_qhdl` 發現；波導之間不該有的重疊與過小的間距由
+:func:`check_design_rules` 回報。只讀 GDS 的 path；波導層上無法解讀的圖形會列為問題，不會被忽略。
 Connectivity is rebuilt from geometry (which port each waveguide end touches), never from a stored
 netlist, and lengths, gaps and widths are measured from the drawn paths, so :func:`check_layout_vs_qhdl`
-notices an edited or broken layout.
+notices an edited or broken layout; :func:`check_design_rules` reports waveguides that overlap or come too
+close. Only GDS paths are read; shapes on the waveguide layer that cannot be interpreted are reported, not
+ignored.
 
 命名慣例 / naming: 頂層 cell ``top$<裝置 id>``；元件 cell ``<型別>$<元件 id>``；cell 內以文字標籤標示埠
 （``<埠名>``），端面以 ``io:<元件>.<埠>`` 標示。Top cell ``top$<device id>``; component cells
@@ -28,6 +33,8 @@ from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
+
+import numpy as np
 
 from qcsope.errors import HardwareError, QHDLError
 from qcsope.hardware import Device, Diagnostic
@@ -56,9 +63,12 @@ _UM = 1e-6
 _PITCH = 25.0  # 兩軌間距（µm）/ rail pitch (µm)
 _SBEND = 100.0  # S 形彎長度（µm）/ S-bend length (µm)
 _FACET_PITCH = 127.0  # 光纖陣列間距（µm）/ fibre-array pitch (µm)
-_LANE = 20.0  # 走線通道內的間距（µm）/ lane pitch in routing channels (µm)
+_LANE = 20.0  # 走線通道內的最小間距（µm）/ smallest lane pitch in routing channels (µm)
+_CLEAR = 5.0  # 不同連線的平行走線至少相隔（µm）/ least distance of parallel runs of different nets (µm)
+_SNAP = 0.5  # 擺放格點（µm）/ placement grid (µm)
 _ROW_GAP = 60.0
 _TOL = 2e-3  # 端點比對容差（µm）/ endpoint tolerance (µm)
+_MIN_CROSSING_DEG = 25.0  # 夾角更小的相交視為短路 / waveguides that meet at a smaller angle are shorted
 
 Point = tuple[float, float]
 
@@ -120,6 +130,8 @@ class LayoutGraph:
         facets: 拉到端面的埠 → 端面座標（µm）/ ports brought to a facet → facet position.
         open_ends: 沒有接到任何埠的波導端點（µm）/ waveguide ends touching no port.
         size_um: 晶片外框 / chip outline.
+        problems: 檔案中無法解讀或不該出現的部分 / parts of the file that could not be interpreted or do
+            not belong there.
     """
 
     device_id: str
@@ -129,10 +141,14 @@ class LayoutGraph:
     open_ends: tuple[Point, ...]
     routes: tuple[LayoutPath, ...]
     size_um: Point = (0.0, 0.0)
+    problems: tuple[Diagnostic, ...] = ()
 
     def design_overrides(self) -> dict[str, dict[str, Any]]:
         """畫出的實際幾何，可直接作為 ``load_device(overrides=…)`` 寫入 design 層（spec §12.6.3）。
-        As-drawn geometry in the form ``load_device(overrides=…)`` takes, i.e. for the design layer."""
+        MZI 的耦合器與加熱器尺寸來自多個元件共用的 template，無法逐一覆寫，因此不在其中。
+        As-drawn geometry in the form ``load_device(overrides=…)`` takes, i.e. for the design layer. The
+        coupler and heater dimensions of an MZI come from templates which several components share; they
+        cannot be overridden one by one and are left out."""
         return {
             f"{c.id}.design.{name}": {"value": v / _UM, "unit": "um"}
             for c in self.components.values()
@@ -169,6 +185,18 @@ def _rounded(points: Sequence[Point], radius: float) -> list[Point]:
         ]
     out.append(points[-1])
     return out
+
+
+def _jog(x: float, y0: float, y1: float, radius: float) -> list[Point]:
+    """以 ``x`` 為中心、由兩段圓弧組成的高度偏移（|y1 − y0| ≤ 2 × 半徑）
+    A height offset centred at ``x`` made of two arcs (|y1 − y0| ≤ 2 radii)."""
+    h, up = abs(y1 - y0), math.copysign(1.0, y1 - y0)
+    phi = math.acos(max(1.0 - h / (2.0 * radius), -1.0))
+    half = radius * math.sin(phi)
+    n = max(1, math.ceil(32 * phi / (math.pi / 2)))
+    arc = [(radius * math.sin(phi * i / n), radius * (1.0 - math.cos(phi * i / n))) for i in range(n + 1)]
+    first = [(x - half + dx, y0 + up * dy) for dx, dy in arc]
+    return first + [(x + half - dx, y1 - up * dy) for dx, dy in reversed(arc[:-1])]
 
 
 def _unit(a: Point, b: Point) -> Point:
@@ -428,10 +456,33 @@ class LayoutIO:
         top = tops[0]
         layers = {r: _gds_layer(pdk, r) for r in ("core", "heater", "electrode")}
         comps: dict[str, LayoutComponent] = {}
+        problems = _stray_core(top, top.name, layers["core"])
         for ref in top.references:
             ctype, sep, cid = ref.cell.name.partition("$")
-            if sep and ctype in ON_CHIP_TYPES:
-                comps[cid] = _read_component(cid, ctype, ref, layers)
+            if not sep or ctype not in ON_CHIP_TYPES:
+                if ref.cell.get_polygons(depth=None, **_spec(layers["core"])):
+                    problems.append(_not_read(f"cell {ref.cell.name}", top.name))
+                continue
+            problems += _stray_core(ref.cell, cid, layers["core"])
+            if cid in comps or ref.repetition.size > 1:
+                problems.append(
+                    _diag(
+                        f"元件 '{cid}' 在版圖中放了不只一次",
+                        f"component '{cid}' is placed more than once",
+                        cid,
+                    )
+                )
+            if abs(float(ref.magnification) - 1.0) > 1e-9:
+                problems.append(
+                    _diag(
+                        f"元件 '{cid}' 以 {float(ref.magnification):g} 倍縮放放置",
+                        f"component '{cid}' is placed scaled by {float(ref.magnification):g}",
+                        cid,
+                        "縮放會改變波導寬度與所有尺寸；請以 1 倍放置",
+                        "scaling changes the waveguide width and every dimension; place it at scale 1",
+                    )
+                )
+            comps[cid] = _read_component(cid, ctype, ref, layers)
         ports = {f"{c.id}.{n}": p for c in comps.values() for n, p in c.ports.items()}
         facets = {
             lb.text[3:]: (float(lb.origin[0]), float(lb.origin[1]))
@@ -466,13 +517,47 @@ class LayoutIO:
             (x0, y0), (x1, y1) = outline[0].bounding_box()
             size = (float(x1 - x0), float(y1 - y0))
         return LayoutGraph(
-            top.name[4:], comps, frozenset(edges), seen_facets, tuple(opens), tuple(routes), size
+            top.name[4:],
+            comps,
+            frozenset(edges),
+            seen_facets,
+            tuple(opens),
+            tuple(routes),
+            size,
+            tuple(problems),
         )
 
 
 def _gds_layer(pdk: PDKAdapter, role: str) -> tuple[int, int] | None:
     stack = pdk.layer_stack()
     return stack.role(role).gds if stack.has(role) else None
+
+
+def _spec(core: tuple[int, int] | None) -> dict[str, int]:
+    """gdstk 的圖層篩選 / gdstk layer filter."""
+    ly, dt = _need(core, "core")
+    return {"layer": ly, "datatype": dt}
+
+
+def _not_read(what: str, where: str) -> Diagnostic:
+    return _diag(
+        f"波導層上的 {what} 無法解讀，未納入連線與尺寸檢查",
+        f"{what} on the waveguide layer cannot be interpreted; connections and dimensions ignore it",
+        where,
+        "波導請畫成 path，並直接放在頂層或元件 cell 內",
+        "draw waveguides as paths, directly in the top cell or in a component cell",
+    )
+
+
+def _stray_core(cell: Any, where: str, core: tuple[int, int] | None) -> list[Diagnostic]:
+    """cell 中不是 path 的波導層圖形 / waveguide-layer shapes of a cell that are not paths."""
+    out = []
+    n = sum((g.layer, g.datatype) == core for g in cell.polygons)
+    if n:
+        out.append(_not_read(f"{n} 個多邊形 / polygon(s)", where))
+    if where != cell.name and any(r.cell.get_polygons(depth=None, **_spec(core)) for r in cell.references):
+        out.append(_not_read("子 cell / sub-cell", where))
+    return out
 
 
 def _need(layer: tuple[int, int] | None, role: str) -> tuple[int, int]:
@@ -514,8 +599,83 @@ class _Lookup:
         return None
 
 
+@dataclass(frozen=True)
+class _Net:
+    """一條連線：由通道 ``k0`` 左側的埠到通道 ``k1`` 右側的埠 / a connection from a port on the left of
+    channel ``k0`` to a port on the right of channel ``k1``."""
+
+    src: str
+    dst: str
+    k0: int
+    k1: int
+
+
+def _snap(y: float) -> float:
+    return math.floor(y / _SNAP) * _SNAP
+
+
+def _stagger(fixed: Sequence[tuple[int, float]], moving: Sequence[tuple[int, float]], clear: float) -> float:
+    """``moving`` 的最小縱向位移，使它與 ``fixed`` 中屬於其他連線的高度至少相隔 ``clear``。
+    The smallest vertical shift of ``moving`` that keeps it ``clear`` away from the heights in ``fixed``
+    that belong to other nets. Entries are (net, y)."""
+    blocked = sorted((yf - ym - clear, yf - ym + clear) for i, yf in fixed for j, ym in moving if i != j)
+    lo = hi = 0.0
+    for a, b in blocked:  # 往上 / upwards
+        if a < hi - 1e-9 and b > hi + 1e-9:
+            hi = b
+    for a, b in sorted(blocked, key=lambda ab: -ab[1]):  # 往下 / downwards
+        if b > lo + 1e-9 and a < lo - 1e-9:
+            lo = a
+    if any(a < -1e-9 and b > 1e-9 for a, b in blocked):
+        return hi if hi <= -lo else lo
+    return 0.0
+
+
+def _lanes(runs: Sequence[tuple[float | None, float | None]], radius: float, pitch: float) -> list[float]:
+    """同一通道內各縱向走線的位置（由 0 起算）/ positions of the vertical runs of one channel, from 0.
+
+    每條走線由（左側水平線高度, 右側水平線高度）描述，通往匯流區的一側為 None。a 的左水平線與 b 的右水平線高度
+    相近時，a 必須在 b 之前（兩者不重疊），或在 b 之後至少兩個彎曲半徑（兩個彎角不相碰）。
+    A run is (height of its left horizontal, height of its right horizontal), None on the side that goes
+    to the bus. When the left horizontal of a and the right horizontal of b have similar heights, a comes
+    before b (they never share an x), or at least two bend radii after it (the two bends stay apart).
+    """
+    far = 2.0 * radius
+    n = len(runs)
+    clash = [
+        [
+            i != j and left is not None and right is not None and abs(left - right) < far
+            for j, (_, right) in enumerate(runs)
+        ]
+        for i, (left, _) in enumerate(runs)
+    ]
+    need = [0.0] * n
+    before = [sum(clash[j][i] for j in range(n)) for i in range(n)]  # 應排在 i 之前的 / should precede i
+    x = [0.0] * n
+    todo = list(range(n))
+    at = 0.0
+    while todo:
+        i = min(todo, key=lambda k: (max(need[k], at), before[k], k))
+        todo.remove(i)
+        x[i] = max(need[i], at)
+        at = x[i] + pitch
+        for j in todo:
+            before[j] -= clash[i][j]
+            if clash[j][i]:
+                need[j] = max(need[j], x[i] + far)
+    return x
+
+
 class _Plan:
-    """元件擺放與走線 / placement and routing."""
+    """元件擺放與走線 / placement and routing.
+
+    不同連線只以足夠大的夾角交叉 / different connections only cross, at a proper angle:
+    水平走線的高度由埠決定，每欄整體上下移動，使通道兩側不同連線的埠彼此錯開；縱向走線各有自己的位置
+    （:func:`_lanes`）；跨欄的連線在元件下方各有自己的匯流高度。
+    Horizontal runs lie at the heights of the ports, and every column is shifted as a whole until the
+    ports of different nets on both sides of a channel are staggered; vertical runs have their own
+    positions (:func:`_lanes`); connections that skip columns have their own height in the bus below.
+    """
 
     def __init__(self, device: Device, ids: list[str], drawn: Mapping[str, _Drawn], radius: float) -> None:
         on = set(ids)
@@ -533,69 +693,92 @@ class _Plan:
         level = _levels(ids, [(a.partition(".")[0], b.partition(".")[0]) for a, b in internal])
         n_col = max(level.values()) + 1
         cols = [[c for c in ids if level[c] == k] for k in range(n_col)]
-        # 通道 k 在第 k 欄左側；通道 n_col 在最右側 / channel k is left of column k
-        demand = [0] * (n_col + 1)
-        plan: list[tuple[str, str | None, int, int]] = []  # 起點、終點、起訖通道 / start, end, channels
-        for s, d in internal:
-            k0, k1 = level[s.partition(".")[0]] + 1, level[d.partition(".")[0]]
-            plan.append((s, d, k0, k1))
-        for d in to_left:
-            plan.append((f"io:{d}", d, 0, level[d.partition(".")[0]]))
-        for s in to_right:
-            plan.append((s, f"io:{s}", level[s.partition(".")[0]] + 1, n_col))
-        for _, _, k0, k1 in plan:
-            demand[k0] += 1
-            if k1 != k0:
-                demand[k1] += 1
-        channel = [4 * radius + _LANE * max(n, 1) for n in demand]
+
+        def col(port: str) -> int:
+            return level[port.partition(".")[0]]
+
+        # 通道 k 在第 k 欄左側；通道 n_col 在最右側 / channel k is left of column k, the last one is rightmost
+        nets = [_Net(s, d, col(s) + 1, col(d)) for s, d in internal]
+        nets += [_Net(f"io:{d}", d, 0, col(d)) for d in to_left]
+        nets += [_Net(s, f"io:{s}", col(s) + 1, n_col) for s in to_right]
+        starts = [[(i, n.src) for i, n in enumerate(nets) if n.k0 == k] for k in range(n_col + 1)]
+        stops = [[(i, n.dst) for i, n in enumerate(nets) if n.k1 == k] for k in range(n_col + 1)]
+        clear = math.ceil(max(_CLEAR, 0.15 * radius) / _SNAP) * _SNAP
+        pitch = max(_LANE, 0.5 * radius)
+
+        # 高度 / heights
+        y0: dict[str, float] = {}
+        high: dict[str, float] = {}
+        y_top = 0.0
+        for k, members in enumerate(cols):
+            y = 0.0
+            for c in members:
+                lo, hi = drawn[c].y_range()
+                y0[c] = y = _snap(y - hi)
+                y += lo - _ROW_GAP - 2 * radius
+            here = {f"{c}.{name}": y0[c] + p[1] for c in members for name, p in drawn[c].ports.items()}
+            shift = _stagger(
+                [(i, high[p]) for i, p in starts[k] if p in high], [(i, here[p]) for i, p in stops[k]], clear
+            )
+            high.update({name: v + shift for name, v in here.items()})
+            for c in members:
+                y0[c] += shift
+                y_top = min(y_top, y0[c] + drawn[c].y_range()[0])
+        for names, pins, k in ((to_left, stops[0], 0), (to_right, starts[n_col], n_col)):
+            order = sorted(names, key=lambda n: -high[n])
+            mid = _snap(sum(high[n] for n in order) / len(order)) if order else 0.0
+            at = {f"io:{n}": mid + ((len(order) - 1) / 2 - i) * _FACET_PITCH for i, n in enumerate(order)}
+            ends = starts[0] if k == 0 else stops[n_col]
+            shift = _stagger([(i, high[p]) for i, p in pins], [(i, at[p]) for i, p in ends], clear)
+            high.update({name: v + shift for name, v in at.items()})
+
+        # 縱向走線與橫向位置 / vertical runs and x positions
+        lane: dict[tuple[int, int], float] = {}
+        width = []
+        for k in range(n_col + 1):
+            runs: dict[int, tuple[float | None, float | None]] = {}
+            for i in sorted({i for i, _ in (*starts[k], *stops[k])}):
+                n = nets[i]
+                run = (high[n.src] if n.k0 == k else None, high[n.dst] if n.k1 == k else None)
+                if (
+                    None in run or abs(high[n.src] - high[n.dst]) > 1e-9
+                ):  # 直線不需要 / straight ones need none
+                    runs[i] = run
+            xs = _lanes(list(runs.values()), radius, pitch)
+            lane.update({(i, k): v for i, v in zip(runs, xs, strict=True)})
+            width.append(4 * radius + pitch + max(xs, default=0.0))
         self.origin: dict[str, Point] = {}
         port: dict[str, Point] = {}
         x = 0.0
-        left = []
-        y_top = 0.0
-        for k, col in enumerate(cols):
-            left.append(x)
-            x += channel[k]
-            y = 0.0
-            for c in col:
-                lo, hi = drawn[c].y_range()
-                y -= hi
-                self.origin[c] = (x, y)
-                for name, (px, py) in drawn[c].ports.items():
-                    port[f"{c}.{name}"] = (x + px, y + py)
-                y_top = min(y_top, y + lo)
-                y += lo - _ROW_GAP - 2 * radius
-            x += max(drawn[c].width for c in col)
-        left.append(x)
-        right_edge = x + channel[n_col]
+        for k in range(n_col + 1):
+            for i in {i for i, _ in (*starts[k], *stops[k])}:
+                if (i, k) in lane:
+                    lane[i, k] += x + 2 * radius + pitch / 2
+            if k == n_col:
+                break
+            x += width[k]
+            for c in cols[k]:
+                self.origin[c] = (x, y0[c])
+                port.update({f"{c}.{n}": (x + p[0], high[f"{c}.{n}"]) for n, p in drawn[c].ports.items()})
+            x += max(drawn[c].width for c in cols[k])
+        right_edge = x + width[n_col]
         self.facets: dict[str, Point] = {}
         for names, fx in ((to_left, 0.0), (to_right, right_edge)):
-            order = sorted(names, key=lambda n: -port[n][1])
-            mid = sum(port[n][1] for n in order) / len(order) if order else 0.0
-            for i, n in enumerate(order):
-                fy = mid + ((len(order) - 1) / 2 - i) * _FACET_PITCH
-                self.facets[n] = (fx, fy)
-                port[f"io:{n}"] = (fx, fy)
-        lane = [0] * (n_col + 1)
+            for name in names:
+                self.facets[name] = port[f"io:{name}"] = (fx, high[f"io:{name}"])
 
-        def next_lane(k: int) -> float:
-            lane[k] += 1
-            return left[k] + 2 * radius + _LANE * (lane[k] - 0.5)
-
-        low = min([y_top, *(p[1] for p in self.facets.values())], default=0.0)
-        bus = low - 4 * radius
+        bus = min([y_top, *(p[1] for p in self.facets.values())], default=0.0) - 4 * radius
         self.routes: list[list[Point]] = []
-        for s, d_name, k0, k1 in plan:
-            assert d_name is not None
-            p, q = port[s], port[d_name]
-            if k0 == k1:
-                self.routes.append(_route(p, q, next_lane(k0), radius))
+        for i, net in enumerate(nets):
+            p, q = port[net.src], port[net.dst]
+            if net.k0 == net.k1:
+                self.routes.append(_route(p, q, lane.get((i, net.k0), 0.0), radius))
                 continue
             # 跨欄的連線走晶片下方的匯流通道，不穿過其他元件 / routes that skip columns use a bus below
             # the components instead of running through them
-            xa, xb = next_lane(k0), next_lane(k1)
+            xa, xb = lane[i, net.k0], lane[i, net.k1]
             self.routes.append(_rounded([p, (xa, p[1]), (xa, bus), (xb, bus), (xb, q[1]), q], radius))
-            bus -= _LANE
+            bus -= pitch
         ys = [y for r in self.routes for _, y in r] + [
             o[1] + v for c, o in self.origin.items() for v in drawn[c].y_range()
         ]
@@ -607,12 +790,7 @@ def _route(p: Point, q: Point, lane_x: float, radius: float) -> list[Point]:
         return [p, q]
     if abs(p[1] - q[1]) >= 2 * radius:
         return _rounded([p, (lane_x, p[1]), (lane_x, q[1]), q], radius)
-    # 高度差小於兩個半徑：以 S 形彎連接，長度取到符合最小彎曲半徑 / S-bend long enough for the radius
-    need = math.pi * math.sqrt(radius * abs(p[1] - q[1]) / 2.0) * 1.05
-    a = max(p[0], min(lane_x - need / 2, q[0] - need))
-    return (
-        [p, *_sbend(a, p[1], a + need, q[1]), q] if a > p[0] else [*_sbend(p[0], p[1], p[0] + need, q[1]), q]
-    )
+    return [p, *_jog(lane_x, p[1], q[1], radius), q]
 
 
 def _is_optical(device: Device, endpoint: str) -> bool:
@@ -626,8 +804,8 @@ def _read_component(
     cid: str, ctype: str, ref: Any, layers: Mapping[str, tuple[int, int] | None]
 ) -> LayoutComponent:
     ox, oy = float(ref.origin[0]), float(ref.origin[1])
-    rot, flip = float(ref.rotation or 0.0), bool(ref.x_reflection)
-    cr, sr = math.cos(rot), math.sin(rot)
+    rot, flip, mag = float(ref.rotation or 0.0), bool(ref.x_reflection), float(ref.magnification)
+    cr, sr = mag * math.cos(rot), mag * math.sin(rot)
 
     def put(p: Any) -> Point:
         x, y = float(p[0]), float(p[1])
@@ -640,7 +818,7 @@ def _read_component(
         for p in ref.cell.paths
         if (p.layers[0], p.datatypes[0]) == layers["core"]
     ]
-    paths = tuple(LayoutPath(tuple(put(q) for q in p.points), p.width) for p in raw)
+    paths = tuple(LayoutPath(tuple(put(q) for q in p.points), p.width * mag) for p in raw)
 
     def boxes(role: str) -> list[tuple[float, float, float, float]]:
         out = []
@@ -664,11 +842,40 @@ def _read_component(
         cid,
         ctype,
         {lb.text: put(lb.origin) for lb in ref.cell.labels},
-        _measure(ctype, raw, heaters, electrodes),
+        {k: v * mag for k, v in _measure(ctype, _chains(raw), heaters, electrodes).items()},
         paths,
         placed(heaters),
         placed(electrodes),
     )
+
+
+def _chains(paths: Sequence[LayoutPath]) -> list[LayoutPath]:
+    """把端點相接的波導段接成一條，並讓每條都由左到右；寬度取最窄處
+    Join waveguide pieces whose ends meet, each running left to right; the width is the narrowest one."""
+    out: list[LayoutPath] = []
+    todo = [p for p in paths if len(p.points) > 1]
+    while todo:
+        pts, width = list(todo[0].points), todo.pop(0).width
+        grown = True
+        while grown:
+            grown = False
+            for i, p in enumerate(todo):
+                q = list(p.points)
+                if math.dist(pts[-1], q[0]) <= _TOL:
+                    pts += q[1:]
+                elif math.dist(pts[-1], q[-1]) <= _TOL:
+                    pts += q[-2::-1]
+                elif math.dist(pts[0], q[-1]) <= _TOL:
+                    pts = q[:-1] + pts
+                elif math.dist(pts[0], q[0]) <= _TOL:
+                    pts = q[:0:-1] + pts
+                else:
+                    continue
+                width = min(width, todo.pop(i).width)
+                grown = True
+                break
+        out.append(LayoutPath(tuple(pts if pts[0] <= pts[-1] else pts[::-1]), width))
+    return out
 
 
 def _parallel_sections(a: LayoutPath, b: LayoutPath) -> list[tuple[float, float, float]]:
@@ -694,6 +901,8 @@ def _measure(
         return {"length": paths[0].length_m, "width": paths[0].width * _UM}
     if ctype == "thermo_optic_phase_shifter" and heaters:
         return {"length": (heaters[0][2] - heaters[0][0]) * _UM}
+    if ctype == "eo_phase_modulator" and electrodes:
+        return {"length": min(e[2] - e[0] for e in electrodes) * _UM}
     if ctype in ("directional_coupler", "mzi") and len(paths) == 2:
         w = 0.5 * (paths[0].width + paths[1].width)
         close = [s for s in _parallel_sections(*paths) if s[2] < _PITCH / 2]
@@ -710,8 +919,49 @@ def _measure(
             }
             if len(arms) == 1:
                 out["arm_length"] = arms[0][1] * _UM
+            for name, boxes in (
+                ("internal_phase", [h for h in heaters if a[0] < (h[0] + h[2]) / 2 < b[0]]),
+                ("external_phase", [h for h in heaters if (h[0] + h[2]) / 2 > b[0]]),
+            ):
+                if len(boxes) == 1:
+                    out[f"control.{name}.length"] = (boxes[0][2] - boxes[0][0]) * _UM
             return out
     return {}
+
+
+_IO = (("in", "out"),)
+_RAILS = (("in0", "out0"), ("in1", "out1"))
+_COUPLER = ("coupler_{}.gap", "coupler_{}.length")
+
+
+@dataclass(frozen=True)
+class _Expected:
+    """一種元件畫出來應有的東西 / what the drawing of a component type has to contain.
+
+    Attributes:
+        rails: 應由連續波導相接的埠對 / port pairs joined by a continuous waveguide.
+        heaters, electrodes: 至少應有的個數 / least number of shapes.
+        measured: 應能由圖形量出的尺寸 / dimensions that can be measured from the shapes.
+    """
+
+    rails: tuple[tuple[str, str], ...]
+    heaters: int = 0
+    electrodes: int = 0
+    measured: tuple[str, ...] = ()
+
+
+_EXPECTED: dict[str, _Expected] = {
+    "waveguide": _Expected(_IO, measured=("length", "width")),
+    "directional_coupler": _Expected(_RAILS, measured=("gap", "length")),
+    "mzi": _Expected(
+        _RAILS,
+        heaters=2,
+        measured=(*(n.format(k) for k in "ab" for n in _COUPLER), "arm_length"),
+    ),
+    "thermo_optic_phase_shifter": _Expected(_IO, heaters=1, measured=("length",)),
+    "eo_phase_modulator": _Expected(_IO, electrodes=2, measured=("length",)),
+    "eo_switch": _Expected(_RAILS, electrodes=3),
+}
 
 
 # ---------------------------------------------------------------------------- checks
@@ -719,16 +969,81 @@ def _diag(zh: str, en: str, where: str, hint_zh: str = "", hint_en: str = "") ->
     return Diagnostic("HW-E007", zh, en, where, hint_zh, hint_en)
 
 
+def _check_drawing(c: LayoutComponent) -> list[Diagnostic]:
+    """元件內部的波導是否連續、加熱器與電極是否都在、尺寸是否量得出來 / whether the waveguides inside a
+    component are continuous, its heaters and electrodes are there, and its dimensions can be measured."""
+    want = _EXPECTED[c.type]
+    out: list[Diagnostic] = []
+    chains = _chains(c.paths)
+    for a, b in want.rails:
+        missing = " / ".join(n for n in (a, b) if n not in c.ports)
+        if missing:
+            out.append(_diag(f"{c.id} 缺少埠標籤 {missing}", f"{c.id} has no port label {missing}", c.id))
+            continue
+        hit = next((p for p in chains if _joins(p, c.ports[a], c.ports[b])), None)
+        if hit is None:
+            out.append(
+                _diag(
+                    f"{c.id}.{a} 與 {c.id}.{b} 之間沒有連續的波導",
+                    f"no continuous waveguide joins {c.id}.{a} and {c.id}.{b}",
+                    c.id,
+                    "元件 cell 內的波導被切斷、刪除或移位",
+                    "the waveguide inside the component cell is cut, deleted or displaced",
+                )
+            )
+        else:
+            chains.remove(hit)
+    if chains and not out:
+        out.append(
+            _diag(f"{c.id} 內有多餘的波導", f"{c.id} contains {len(chains)} extra waveguide shape(s)", c.id)
+        )
+    for zh, en, boxes, n in (
+        ("加熱器", "heater", c.heaters, want.heaters),
+        ("電極", "electrode", c.electrodes, want.electrodes),
+    ):
+        if len(boxes) < n:
+            out.append(_diag(f"{c.id} 少了{zh}", f"{c.id} has {len(boxes)} of its {n} {en}(s)", c.id))
+    for x0, y0, x1, y1 in c.heaters:
+        if not any(_covers((x0, y0, x1, y1), p) for p in c.paths):
+            out.append(_diag(f"{c.id} 的加熱器不在波導上", f"a heater of {c.id} is not on a waveguide", c.id))
+    lost = [n for n in want.measured if n not in c.geometry]
+    if lost and not out:
+        names = ", ".join(lost)
+        out.append(
+            _diag(
+                f"由圖形量不出 {c.id} 的 {names}",
+                f"{names} of {c.id} cannot be measured from its shapes",
+                c.id,
+                "耦合段與干涉臂需為兩條平行直線段",
+                "couplers and arms have to be pairs of parallel straight sections",
+            )
+        )
+    return out
+
+
+def _joins(p: LayoutPath, a: Point, b: Point) -> bool:
+    u, v = p.points[0], p.points[-1]
+    return min(max(math.dist(u, a), math.dist(v, b)), max(math.dist(u, b), math.dist(v, a))) <= _TOL
+
+
+def _covers(box: tuple[float, float, float, float], path: LayoutPath) -> bool:
+    """中心線是否由左到右通過方框中央 / whether the centre line runs through the middle of the box."""
+    cx, cy = (box[0] + box[2]) / 2, (box[1] + box[3]) / 2
+    reach = min(box[2] - box[0], box[3] - box[1]) / 2
+    p = np.asarray(path.points)
+    return float(_to_segments(np.array([[cx, cy]]), p[:-1], p[1:])[0].min()) <= reach
+
+
 def check_layout_vs_qhdl(layout: LayoutGraph, device: Device, *, tol_m: float = 2e-9) -> list[Diagnostic]:
-    """版圖與 QHDL 的一致性檢查（類似 LVS）：元件、連線與尺寸 / LVS-like check of a layout against the
-    QHDL: components, connections and dimensions.
+    """版圖與 QHDL 的一致性檢查（類似 LVS）：元件、元件內部、連線與尺寸 / LVS-like check of a layout
+    against the QHDL: components, what is drawn inside them, connections and dimensions.
 
     Args:
         tol_m: 尺寸容差（預設 2 nm，兩個 GDS 格點）/ dimension tolerance (default 2 nm, two grid steps).
     Returns:
         差異清單；完全一致時為空 / the differences, empty when layout and QHDL agree.
     """
-    out: list[Diagnostic] = []
+    out: list[Diagnostic] = list(layout.problems)
     want = {c: d.type for c, d in device.components.items() if d.type in ON_CHIP_TYPES}
     for cid in sorted(set(want) - set(layout.components)):
         out.append(_diag(f"版圖缺少元件 '{cid}'", f"component '{cid}' is missing from the layout", cid))
@@ -767,6 +1082,7 @@ def check_layout_vs_qhdl(layout: LayoutGraph, device: Device, *, tol_m: float = 
             if cid in want:
                 out.append(_diag(f"'{cid}' 型別不符", f"'{cid}' is a {comp.type}, not a {want[cid]}", cid))
             continue
+        out += _check_drawing(comp)
         for name, drawn in sorted(comp.geometry.items()):
             try:
                 design = rd.resolve(f"{cid}.{name}").value_si
@@ -779,11 +1095,22 @@ def check_layout_vs_qhdl(layout: LayoutGraph, device: Device, *, tol_m: float = 
                         f"{cid}.{name} 畫成 {drawn * 1e6:.4f} µm，QHDL 為 {design * 1e6:.4f} µm",
                         f"{cid}.{name} is drawn as {drawn * 1e6:.4f} µm; the QHDL says {design * 1e6:.4f} µm",
                         cid,
-                        "以 LayoutGraph.design_overrides() 採用版圖的尺寸，或修正版圖",
-                        "adopt the drawn value with LayoutGraph.design_overrides(), or fix the layout",
+                        *(_FROM_TEMPLATE if "." in name else _ADOPTABLE),
                     )
                 )
     return out
+
+
+_ADOPTABLE = (
+    "以 LayoutGraph.design_overrides()（`qcsope layout … --adopt`）採用版圖的尺寸，或修正版圖",
+    "adopt the drawn value with LayoutGraph.design_overrides() (`qcsope layout … --adopt`), or fix the layout",
+)
+_FROM_TEMPLATE = (
+    "此尺寸來自 QHDL 的 template，可能由多個元件共用，--adopt 不會採用；請修改該 template（或讓此元件改用"
+    "自己的 template），或修正版圖",
+    "this dimension comes from a QHDL template that several components may share, so --adopt leaves it out; "
+    "change the template (or give this component a template of its own), or fix the layout",
+)
 
 
 def _min_radius(points: Sequence[Point]) -> float:
@@ -797,8 +1124,136 @@ def _min_radius(points: Sequence[Point]) -> float:
     return best
 
 
+def _to_segments(p: np.ndarray, a: np.ndarray, b: np.ndarray) -> np.ndarray:
+    """點到線段的距離 / distances of points (n, 2) to segments a–b (m, 2) → (n, m)."""
+    d = b - a
+    t = np.einsum("nmk,mk->nm", p[:, None] - a, d) / np.maximum(np.einsum("mk,mk->m", d, d), 1e-30)
+    return np.asarray(np.linalg.norm(p[:, None] - (a + np.clip(t, 0.0, 1.0)[..., None] * d), axis=2))
+
+
+def _too_close(
+    p: LayoutPath, q: LayoutPath, gap: float, *, may_cross: bool
+) -> tuple[str, float, Point] | None:
+    """兩條波導的不當接近：(種類, 數值, 位置)；沒有則為 None / how two waveguides get too close, if they do.
+
+    允許的相交是夾角至少 25° 的交叉，且不在任一條的端點 / the only contact allowed is a crossing at 25° or
+    more away from the ends of both.
+
+    Args:
+        gap: 最小間隙（µm）/ smallest gap (µm).
+        may_cross: 這兩條能否交叉；耦合器、相移器等元件的波導不能被穿過 / whether these two may cross;
+            waveguides inside couplers, phase shifters and the like may not be crossed.
+    """
+    need = (p.width + q.width) / 2.0 + gap
+    a, b = np.asarray(p.points), np.asarray(q.points)
+    lo, hi = np.maximum(a.min(0), b.min(0)) - need, np.minimum(a.max(0), b.max(0)) + need
+    if (lo > hi).any():
+        return None
+
+    def near(v: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+        keep = ((np.minimum(v[:-1], v[1:]) <= hi) & (np.maximum(v[:-1], v[1:]) >= lo)).all(axis=1)
+        keep &= (v[:-1] != v[1:]).any(axis=1)
+        return v[:-1][keep], v[1:][keep]
+
+    (a0, a1), (b0, b1) = near(a), near(b)
+    if not len(a0) or not len(b0):
+        return None
+    ends = np.array([p.points[0], p.points[-1], q.points[0], q.points[-1]])
+    # 接在一起的端點是同一條連線 / ends that meet belong to the same connection
+    fine = [e for e in ends[:2] if np.linalg.norm(ends[2:] - e, axis=1).min() <= _TOL]
+    zone = 4.0 * need  # 相交或相接處附近本來就近 / close to a crossing or a joint anyway
+    da, db = a1 - a0, b1 - b0
+    cross = da[:, None, 0] * db[None, :, 1] - da[:, None, 1] * db[None, :, 0]
+    ab = b0[None] - a0[:, None]
+    with np.errstate(divide="ignore", invalid="ignore"):
+        t = (ab[..., 0] * db[None, :, 1] - ab[..., 1] * db[None, :, 0]) / cross
+        u = (ab[..., 0] * da[:, None, 1] - ab[..., 1] * da[:, None, 0]) / cross
+        sine = np.abs(cross) / (np.linalg.norm(da, axis=1)[:, None] * np.linalg.norm(db, axis=1)[None])
+    eps = 1e-9
+    hit = (sine > 1e-9) & (t >= -eps) & (t <= 1 + eps) & (u >= -eps) & (u <= 1 + eps)
+    for i, j in zip(*np.nonzero(hit), strict=True):
+        at = a0[i] + t[i, j] * da[i]
+        if any(np.linalg.norm(at - f) <= zone for f in fine):
+            continue
+        where = (float(at[0]), float(at[1]))
+        angle = math.degrees(math.asin(min(1.0, float(sine[i, j]))))
+        if angle < _MIN_CROSSING_DEG:
+            return "shallow", angle, where
+        if np.linalg.norm(ends - at, axis=1).min() < need:
+            return "end", 0.0, where
+        if not may_cross:
+            return "inside", angle, where
+        fine.append(at)
+    for pts, s0, s1 in ((np.concatenate([a0, a1]), b0, b1), (np.concatenate([b0, b1]), a0, a1)):
+        dist = _to_segments(pts, s0, s1).min(axis=1)
+        for f in fine:
+            dist[np.linalg.norm(pts - f, axis=1) <= zone] = math.inf
+        k = int(np.argmin(dist))
+        if dist[k] < need - 1e-6:
+            return "gap", float(dist[k]) - (p.width + q.width) / 2.0, (float(pts[k][0]), float(pts[k][1]))
+    return None
+
+
+def _check_spacing(layout: LayoutGraph, gap: float) -> list[Diagnostic]:
+    """不同波導之間的重疊與間距 / overlaps and spacing between separate waveguides."""
+    # (名稱, 元件 id 或 None, 可否交叉, 路徑) / (name, component or None, may be crossed, path)
+    items: list[tuple[str, str | None, bool, LayoutPath]] = [
+        (c.id, c.id, c.type == "waveguide", p)
+        for c in layout.components.values()
+        for p in c.paths
+        if len(p.points) > 1
+    ]
+    items += [(f"route[{i}]", None, True, p) for i, p in enumerate(layout.routes) if len(p.points) > 1]
+    if not items:
+        return []
+    boxes = np.array([(*np.min(p.points, axis=0), *np.max(p.points, axis=0)) for *_, p in items])
+    margin = gap + max(p.width for *_, p in items)
+    out: list[Diagnostic] = []
+    for i, (name, owner, free, p) in enumerate(items):
+        rest = boxes[i + 1 :]
+        near = (rest[:, :2] <= boxes[i, 2:] + margin) & (rest[:, 2:] >= boxes[i, :2] - margin)
+        for j in (np.nonzero(near.all(axis=1))[0] + i + 1).tolist():
+            other, owner2, free2, q = items[j]
+            if owner is not None and owner == owner2:
+                continue  # 同一元件內的間隙另行量測 / gaps inside a component are measured separately
+            hit = _too_close(p, q, gap, may_cross=free and free2)
+            if hit is None:
+                continue
+            kind, value, (x, y) = hit
+            zh, en = {
+                "shallow": (
+                    f"以 {value:.1f}° 的小夾角併在一起",
+                    f"they run into each other at only {value:.1f}°",
+                ),
+                "end": ("一條的端點落在另一條上", "one ends on the other"),
+                "inside": ("一條穿過另一個元件的內部", "one runs through the inside of a component"),
+                "gap": (
+                    f"重疊 {-value:.3f} µm" if value < 0 else f"相距僅 {value:.3f} µm",
+                    f"they overlap by {-value:.3f} µm"
+                    if value < 0
+                    else f"they are only {value:.3f} µm apart",
+                ),
+            }[kind]
+            where = f"{name} ↔ {other} @ ({x:.1f}, {y:.1f}) µm"
+            out.append(
+                _diag(
+                    f"不同波導：{zh}" + (f"（最小間隙 {gap:.3f} µm）" if kind == "gap" else ""),
+                    f"separate waveguides: {en}" + (f" (minimum gap {gap:.3f} µm)" if kind == "gap" else ""),
+                    where,
+                    "會互相耦合或短路；請移開，或改為夾角夠大的交叉",
+                    "they couple or short; move them apart or let them cross at a proper angle",
+                )
+            )
+    return out
+
+
 def check_design_rules(layout: LayoutGraph, pdk: PDKAdapter) -> list[Diagnostic]:
-    """檢查線寬、間隙與彎曲半徑 / check width, gap and bend radius against the PDK's design rules."""
+    """檢查線寬、間隙、彎曲半徑，以及不同波導之間的重疊與間距 / check width, gap and bend radius against
+    the PDK's design rules, and overlaps and spacing between separate waveguides.
+
+    夾角至少 25° 的交叉視為刻意的波導交叉，不列為錯誤 / crossings at 25° or more count as intended waveguide
+    crossings and are not reported.
+    """
     r = pdk.design_rules()
     out: list[Diagnostic] = []
     named = [(c.id, p) for c in layout.components.values() for p in c.paths]
@@ -813,4 +1268,4 @@ def check_design_rules(layout: LayoutGraph, pdk: PDKAdapter) -> list[Diagnostic]
         for name, v in c.geometry.items():
             if name.rpartition(".")[2] == "gap" and v < r.min_gap_m - 1e-12:
                 out.append(_diag(f"間隙 {v * 1e9:.0f} nm 太小", f"gap {v * 1e9:.0f} nm is too small", c.id))
-    return out
+    return out + _check_spacing(layout, r.min_gap_m / _UM)

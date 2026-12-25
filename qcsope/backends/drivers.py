@@ -27,14 +27,15 @@ from __future__ import annotations
 
 import time
 from abc import ABC, abstractmethod
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Iterator, Mapping, MutableMapping, Sequence
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 
 import numpy as np
 from numpy.typing import NDArray
 
 from qcsope.compiler.pir import PhysicalIR
-from qcsope.errors import BackendError
+from qcsope.errors import BackendError, HardwareError, QCSOPEError
 from qcsope.results.events import EventBatch
 
 __all__ = [
@@ -52,6 +53,10 @@ __all__ = [
     "WaveplateDriver",
     "apply_control",
     "apply_pir",
+    "brief",
+    "put_back",
+    "recording",
+    "restore_controls",
 ]
 
 TimeTagStream = EventBatch
@@ -299,3 +304,88 @@ def apply_pir(drivers: DriverSet, pir: PhysicalIR) -> None:
         assert isinstance(sw, SwitchDriver)
         sw.load_sequence(ch, np.asarray(slots, dtype=np.int64), np.asarray(states, dtype=float))
     drivers.timing.configure_sequence(pir)
+
+
+def put_back(actions: Mapping[str, Callable[[], None]]) -> dict[str, Exception]:
+    """執行每個還原動作，一個失敗不影響其他；連線類的失敗在全部試過之後再試一次。
+    Run every recovery action; one failure does not stop the others, and connection failures get a second try
+    after all of them had their first.
+
+    Args:
+        actions: 名稱 → 動作；動作必須可重複執行 / name → action, which must be safe to repeat.
+    Returns:
+        仍然失敗的項目與原因 / what still fails, and why.
+    """
+    failed: dict[str, Exception] = {}
+    todo = list(actions)
+    for _ in range(2):
+        for name in todo:
+            failed.pop(name, None)
+            try:
+                actions[name]()
+            except Exception as exc:  # 外掛驅動可能丟出任何例外 / a plug-in driver may raise anything
+                failed[name] = exc
+        # 安全限制之類的拒絕不會因重試而改變 / a refusal, e.g. by the safety limits, will not change
+        todo = [n for n, e in failed.items() if not isinstance(e, QCSOPEError) or e.code == "HW-E003"]
+    return failed
+
+
+def restore_controls(drivers: DriverSet, initial: MutableMapping[str, float]) -> None:
+    """把控制量寫回 ``initial`` 的值；每一個都會嘗試，成功的從 ``initial`` 移除。
+    Write the controls back to their values in ``initial``; every one is tried and those restored are removed.
+
+    Raises:
+        HardwareError: HW-E003，列出沒有還原的控制量 / names the controls that could not be restored.
+    """
+
+    def back(path: str) -> Callable[[], None]:
+        def write() -> None:
+            apply_control(drivers, path, initial[path])
+            del initial[path]
+
+        return write
+
+    try:
+        failed = put_back({p: back(p) for p in initial})
+    except BaseException as exc:  # 還原途中再次中斷 / interrupted again while restoring
+        exc.add_note(" / ".join(_not_restored(initial)))
+        raise
+    if failed:
+        zh, en = _not_restored(initial)
+        why = "".join(f"\n    {p}: {brief(e)}" for p, e in failed.items())
+        raise HardwareError(
+            "HW-E003",
+            zh,
+            en + why,
+            "在儀器上手動關閉，或排除連線問題後再還原一次",
+            "switch them off at the instrument, or fix the connection and restore again",
+        )
+
+
+def _not_restored(initial: Mapping[str, float]) -> tuple[str, str]:
+    names = "; ".join(f"{p} → {v:.6g}" for p, v in initial.items())
+    return (
+        f"沒有還原的控制量，儀器可能仍在輸出（應為，SI）：{names}",
+        f"controls NOT restored, the instruments may still be energised (should be, SI): {names}",
+    )
+
+
+def brief(exc: Exception) -> str:
+    """錯誤的代碼與訊息，不含修正建議 / an error's code and message without its hint."""
+    if isinstance(exc, QCSOPEError):
+        return f"[{exc.code}] {exc.message_zh} / {exc.message_en}"
+    return f"{type(exc).__name__}: {exc}"
+
+
+@contextmanager
+def recording(drivers: DriverSet) -> Iterator[None]:
+    """開始記錄點擊，離開時停止；中途失敗也會停止 / record clicks; recording stops on leaving, also after a
+    failure."""
+    try:
+        drivers.detectors.start()
+        yield
+    except BaseException as exc:
+        for name, err in put_back({"detectors": drivers.detectors.stop}).items():
+            exc.add_note(f"探測器可能仍在記錄 / the {name} may still be recording: {brief(err)}")
+        raise
+    drivers.detectors.stop()

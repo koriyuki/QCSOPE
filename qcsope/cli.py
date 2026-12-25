@@ -45,6 +45,8 @@ from collections.abc import Sequence
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+import yaml
+
 from qcsope import __version__
 from qcsope.cli_hardware import add_parsers
 from qcsope.errors import QCSOPEError
@@ -390,6 +392,8 @@ def _cmd_calibrate(args: argparse.Namespace) -> int:
     )
     overlay = cal.to_yaml(model, path / "calibration.qhdl-cal.yaml")
     print(f"✓ {path}: {len(cal.results)} routine(s), {len(cal.entries())} parameter(s) → {overlay.name}")
+    for w in cal.warnings():
+        print(f"  ⚠ {w}")
     if cal.skipped:
         print(f"  略過（裝置沒有對應元件）/ skipped (not applicable): {', '.join(cal.skipped)}")
     return 0
@@ -517,10 +521,28 @@ def main(argv: Sequence[str] | None = None) -> int:
     except _UsageError as exc:
         print(f"✗ {exc}", file=sys.stderr)
         return 2
-    except (QCSOPEError, ValueError) as exc:
-        print(f"✗ {exc}", file=sys.stderr)
+    except (QCSOPEError, ValueError, OSError, yaml.YAMLError) as exc:
+        # 只接預期的錯誤：引數、資料與檔案；其他例外是程式的錯誤，保留 traceback / expected errors only:
+        # arguments, data and files; anything else is a bug in the program and keeps its traceback
+        print(f"✗ {_file_error(exc) if isinstance(exc, OSError) else exc}", file=sys.stderr)
+        with contextlib.suppress(AttributeError):  # 沒有附註時不存在 / absent without notes
+            for note in exc.__notes__:  # 例如沒有還原的控制量 / e.g. controls not restored
+                print(f"  {note}", file=sys.stderr)
         return 1
     return result
+
+
+def _file_error(exc: OSError) -> str:
+    """檔案錯誤的說明 / describe a file error."""
+    names = " → ".join(str(f) for f in (exc.filename, exc.filename2) if f is not None)
+    zh, en = {
+        FileNotFoundError: ("找不到檔案或資料夾", "no such file or folder"),
+        PermissionError: ("沒有權限，或檔案被其他程式開啟", "permission denied, or open in another program"),
+        IsADirectoryError: ("這是資料夾，不是檔案", "this is a folder, not a file"),
+        NotADirectoryError: ("路徑中有一段不是資料夾", "part of the path is not a folder"),
+        FileExistsError: ("已經存在", "already exists"),
+    }.get(type(exc), ("檔案或系統錯誤", "file or system error"))
+    return f"{zh} / {en}: {names or exc}" + (f" ({exc.strerror})" if names and exc.strerror else "")
 
 
 def _multiplexing_arg(p: argparse.ArgumentParser) -> None:

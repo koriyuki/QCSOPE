@@ -13,6 +13,7 @@ otherwise HW-E005 is raised.
 
 from __future__ import annotations
 
+import math
 import re
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
@@ -20,18 +21,68 @@ from importlib.resources import files
 from pathlib import Path
 from typing import Any
 
+import yaml
+
 from qcsope.errors import HardwareError, QHDLUnitError
-from qcsope.hardware.registry import get_spec
-from qcsope.hardware.yamlio import safe_load
+from qcsope.hardware.diagnostics import DiagnosticList
+from qcsope.hardware.fieldparse import parse_layer
+from qcsope.hardware.qhdl_parser import set_dotted
+from qcsope.hardware.registry import Layer, get_spec
+from qcsope.hardware.yamlio import load_file
 from qcsope.units import parse_quantity
 
 __all__ = [
     "CapabilityProfile",
     "ProfileField",
     "ProfileRegistry",
+    "as_mapping",
     "builtin_profiles",
+    "check_fields",
     "register_migration",
 ]
+
+
+def as_mapping(raw: Any, where: str, code: str) -> dict[str, Any]:
+    """``raw`` 必須是對應表；沒寫（None）視為空的 / ``raw`` has to be a mapping; None counts as empty.
+
+    Raises:
+        HardwareError: ``code``，訊息以 ``where``（檔案與欄位）開頭 / starting with ``where`` (file and field).
+    """
+    if raw is None:
+        return {}
+    if not isinstance(raw, Mapping):
+        text = repr(raw)
+        got = text if len(text) <= 60 else text[:57] + "…"
+        raise HardwareError(
+            code,
+            f"{where} 必須是對應表（鍵: 值），得到 {got}",
+            f"{where} must be a mapping (key: value), got {got}",
+        )
+    return {str(k): v for k, v in raw.items()}
+
+
+def check_fields(ctype: str, layer: Layer, values: Mapping[str, Any], where: str, code: str) -> None:
+    """以 QHDL 的規則檢查欄位值（單位、物理範圍、格式），與載入裝置時相同。
+    Check field values (units, physical range, form) by the QHDL rules a device load applies.
+
+    Raises:
+        HardwareError: ``code``，第一個錯誤 / the first error.
+    """
+    spec = get_spec(ctype)
+    if spec is None:
+        raise HardwareError(
+            code, f"{where}：未知的元件型別 '{ctype}'", f"{where}: unknown component type '{ctype}'"
+        )
+    nested: dict[str, Any] = {}
+    for name, value in values.items():
+        set_dotted(nested, name, value)
+    diags = DiagnosticList()
+    parse_layer(spec, layer, nested, where, where, diags)
+    for d in diags.errors:
+        raise HardwareError(
+            code, f"{d.location}：{d.message_zh}", f"{d.location}: {d.message_en}", d.hint_zh, d.hint_en
+        )
+
 
 _NAME = re.compile(r"^(?P<type>[a-z0-9_]+)/(?P<major>\d+)\.(?P<minor>\d+)$")
 #: specs → specs（把舊 major 的規格欄位改成新 major 的）/ rewrites specs of one major into the next
@@ -175,17 +226,51 @@ class CapabilityProfile:
                     f"的值 {v!r} 不在 {list(f.choices)}", f"value {v!r} is not one of {list(f.choices)}"
                 )
             return
+        given = raw if isinstance(raw, Mapping) else {"typ": raw}
+        for k in ("min", "typ", "max"):
+            v = given.get(k)
+            if v is not None and (isinstance(v, bool) or not isinstance(v, int | float)):
+                raise HardwareError(
+                    "HW-E005",
+                    f"{source} 的 '{name}' 的 {k} 不是數字：{v!r}",
+                    f"'{name}' in {source}: {k} is not a number: {v!r}",
+                    "只寫數字，小數點用 '.'，不加引號；資料表寫「< 100」時填 max: 100",
+                    "write a bare number with '.' as the decimal point; for a datasheet's '< 100' give max: 100",
+                )
         pts = spec_points(raw)
         if not pts:
             raise bad("沒有 typ、min 或 max", "has no typ, min or max")
-        unit = raw.get("unit") if isinstance(raw, Mapping) else None
+        unit = given.get("unit")
         try:
             vals = {k: f.parse(v, unit) for k, v in pts.items()}
         except QHDLUnitError as exc:
             raise bad(f"單位錯誤：{exc.message_zh}", f"has a unit error: {exc.message_en}") from exc
+        self._check_physical(name, f, vals, bad)
         order = [vals[k] for k in ("min", "typ", "max") if k in vals]
         if order != sorted(order):
             raise bad("必須滿足 min ≤ typ ≤ max", "must satisfy min ≤ typ ≤ max")
+
+    def _check_physical(
+        self, name: str, f: ProfileField, vals: Mapping[str, float], bad: Callable[[str, str], HardwareError]
+    ) -> None:
+        """有限、整數規格為整數，且對應的 QHDL 欄位接受這個值 / finite, whole for integer specs, and
+        accepted by the QHDL field it maps to."""
+        for k, v in vals.items():
+            if not math.isfinite(v):
+                raise bad(f"的 {k} 不是有限值", f"has a {k} that is not finite")
+            if f.dimension == "integer" and v != int(v):
+                raise bad(f"的 {k} 必須是整數，得到 {v:g}", f"needs an integer {k}, got {v:g}")
+        spec = get_spec(self.component_type)
+        target = (f.maps_to or "").partition(".")[2]
+        physical = spec.design_fields[target].physical if spec is not None and target else None
+        if physical is None:
+            return
+        for k, v in vals.items():
+            if not physical[0] <= v * f.scale <= physical[1]:
+                raise bad(
+                    f"的 {k} = {v:g}（SI）不符物理範圍 {physical}",
+                    f"has {k} = {v:g} (SI), outside the physical range {physical}",
+                )
 
 
 def spec_points(raw: Any) -> dict[str, float]:
@@ -211,25 +296,30 @@ def parse_profile(doc: Any, source: str) -> CapabilityProfile:
 
     if not isinstance(doc, Mapping) or not isinstance(doc.get("profile"), str):
         raise bad("profile 檔需要 profile 欄位", "a profile file needs a profile key")
+
+    def block(key: str) -> dict[str, Any]:
+        return as_mapping(doc.get(key), f"{source}: {key}", "HW-E005")
+
     ctype, major, minor = split_profile_name(doc["profile"])
     if doc.get("component_type") != ctype:
         raise bad("component_type 與 profile 名稱不符", "component_type does not match the profile name")
     spec = get_spec(ctype)
     if spec is None:
         raise bad(f"未知的元件型別 '{ctype}'", f"unknown component type '{ctype}'")
-    maps = doc.get("maps_to") or {}
+    maps = block("maps_to")
     fields: dict[str, ProfileField] = {}
-    for block, required in (("required", True), ("optional", False)):
-        for name, f in (doc.get(block) or {}).items():
+    for part, required in (("required", True), ("optional", False)):
+        for name, raw in block(part).items():
+            decl = as_mapping(raw, f"{source}: {part}.{name}", "HW-E005")
             target = maps.get(name)
             scale = 1.0
             if isinstance(target, Mapping):  # {field: design.x, scale: 0.5}
                 scale, target = float(target.get("scale", 1.0)), target.get("field")
             fields[str(name)] = ProfileField(
-                str(f.get("dimension", "dimensionless")),
+                str(decl.get("dimension", "dimensionless")),
                 required,
-                tuple(f.get("conditions") or ()),
-                tuple(f.get("choices") or ()),
+                tuple(decl.get("conditions") or ()),
+                tuple(decl.get("choices") or ()),
                 target,
                 scale,
             )
@@ -260,7 +350,13 @@ class ProfileRegistry:
         """載入一個檔案或資料夾內的 ``*.yaml`` / load one file, or every ``*.yaml`` of a folder."""
         p = Path(path)
         for f in sorted(p.glob("*.yaml")) if p.is_dir() else [p]:
-            self.add(parse_profile(safe_load(f.read_text(encoding="utf-8")), f.name))
+            try:
+                doc = load_file(f)
+            except (OSError, yaml.YAMLError) as exc:
+                raise HardwareError(
+                    "HW-E005", f"{f.name}：無法讀取（{exc}）", f"{f.name}: cannot be read ({exc})"
+                ) from exc
+            self.add(parse_profile(doc, f.name))
 
     def latest(self, component_type: str) -> CapabilityProfile:
         """Raises: HardwareError (HW-E005) 該型別沒有 profile / no profile for the type."""

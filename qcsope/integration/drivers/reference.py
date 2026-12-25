@@ -21,6 +21,7 @@ commands: take these plug-ins as templates.
 from __future__ import annotations
 
 import base64
+import contextlib
 import json
 import math
 import re
@@ -62,6 +63,14 @@ __all__ = [
 ]
 
 
+#: 錯誤佇列最多讀這麼多筆 / at most this many entries are read from the error queue
+_ERROR_QUEUE = 32
+
+
+def _no_error(answer: str) -> bool:
+    return answer.split(",", 1)[0].strip() in ("0", "+0")
+
+
 # ---------------------------------------------------------------------------- instrument side of the driver
 class _Scpi:
     """指令與回應的共同處理 / shared handling of commands and answers."""
@@ -70,6 +79,7 @@ class _Scpi:
         self._t = transport
         self._timeout_s = float(config.get("timeout_s", 5.0))
         self._channels = {str(k): str(v) for k, v in (config.get("channels") or {}).items()}
+        self._fresh = True
 
     def ask(self, cmd: str, timeout_s: float | None = None) -> str:
         raw = self._t.query(cmd.encode("utf-8"), self._timeout_s if timeout_s is None else timeout_s)
@@ -79,12 +89,22 @@ class _Scpi:
             raise self.garbled(cmd, repr(raw[:40])) from exc
 
     def send(self, cmd: str) -> None:
+        if self._fresh:  # 連線前留下的錯誤不是這個指令造成的 / errors from before the connection are not ours
+            self._clear_errors()
+            self._fresh = False
         self._t.write(cmd.encode("utf-8"))
         err = self.ask("SYST:ERR?")
-        if err.split(",", 1)[0].strip() not in ("0", "+0"):
+        if not _no_error(err):
+            with contextlib.suppress(HardwareError):
+                self._clear_errors()  # 其餘的不能算到下一個指令 / the rest must not be blamed on the next one
             raise transport_error(
                 self._t.address, f"儀器回報錯誤 {err}（{cmd[:60]}）", f"instrument error {err} ({cmd[:60]})"
             )
+
+    def _clear_errors(self) -> None:
+        for _ in range(_ERROR_QUEUE):
+            if _no_error(self.ask("SYST:ERR?")):
+                return
 
     def number(self, cmd: str) -> float:
         ans = self.ask(cmd)
@@ -115,7 +135,7 @@ class _Scpi:
 
 class _LaserDriver(_Scpi, LaserDriver):
     def set_power(self, channel: str, watts: float) -> None:
-        self.send(f"SOUR{self.ch(channel)}:POW {watts!r}")
+        self.send(f"SOUR{self.ch(channel)}:POW {float(watts)!r}")
 
     def get_power(self, channel: str) -> float:
         return self.number(f"SOUR{self.ch(channel)}:POW?")
@@ -132,7 +152,7 @@ class _HeaterDriver(_Scpi, HeaterDriver):
         del address  # 連線由 transport 負責 / the transport is already open
 
     def set_power(self, channel: str, watts: float) -> None:
-        self.send(f"SOUR{self.ch(channel)}:POW {watts!r}")
+        self.send(f"SOUR{self.ch(channel)}:POW {float(watts)!r}")
 
     def get_power(self, channel: str) -> float:
         return self.number(f"SOUR{self.ch(channel)}:POW?")
@@ -140,7 +160,7 @@ class _HeaterDriver(_Scpi, HeaterDriver):
 
 class _VoltageDriver(_Scpi, EODriver, SourceTuningDriver):
     def set_voltage(self, channel: str, volts: float) -> None:
-        self.send(f"SOUR{self.ch(channel)}:VOLT {volts!r}")
+        self.send(f"SOUR{self.ch(channel)}:VOLT {float(volts)!r}")
 
     def get_voltage(self, channel: str) -> float:
         return self.number(f"SOUR{self.ch(channel)}:VOLT?")
@@ -179,7 +199,7 @@ class _MountDriver(_Motion, WaveplateDriver):
         return math.radians(self.number(f"MOV{self._c}:ANG?"))
 
     def move_to(self, rad: float) -> None:
-        self.send(f"MOV{self._c}:ANG {math.degrees(rad)!r}")
+        self.send(f"MOV{self._c}:ANG {float(math.degrees(rad))!r}")
 
     def wait_until_ready(self, timeout_s: float) -> None:
         self.settle(self._c, timeout_s)
@@ -187,7 +207,7 @@ class _MountDriver(_Motion, WaveplateDriver):
 
 class _DelayDriver(_Motion, DelayStageDriver):
     def set_position(self, channel: str, meters: float) -> None:
-        self.send(f"MOV{self.ch(channel)}:POS {1e3 * meters!r}")
+        self.send(f"MOV{self.ch(channel)}:POS {1e3 * float(meters)!r}")
         self.settle(self.ch(channel), self._move_timeout_s)
 
     def get_position(self, channel: str) -> float:
@@ -203,7 +223,16 @@ class _TaggerDriver(_Scpi, PhotonDetectorDriver):
 
     def get_counts(self) -> Mapping[str, int]:
         by_input = self._json("COUN?")
-        return {d: int(by_input.get(c, 0)) for d, c in self._channels.items()}
+        out = {}
+        for d, c in self._channels.items():
+            n = by_input.get(c, 0)
+            try:
+                out[d] = int(n)
+                if out[d] != float(n) or out[d] < 0:
+                    raise ValueError(n)
+            except (TypeError, ValueError, OverflowError) as exc:
+                raise self.garbled("COUN?", f"{c}: {n!r}") from exc
+        return out
 
     def get_timestamps(self) -> TimeTagStream:
         doc = self._json("TAGS?")

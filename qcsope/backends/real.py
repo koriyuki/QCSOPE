@@ -31,7 +31,14 @@ from typing import Any, Literal
 import numpy as np
 
 from qcsope.backends.base import BackendCapabilities, Job, QuantumBackend
-from qcsope.backends.drivers import DriverSet, FFRule, TimeTagStream, apply_pir
+from qcsope.backends.drivers import (
+    DriverSet,
+    FFRule,
+    TimeTagStream,
+    apply_pir,
+    recording,
+    restore_controls,
+)
 from qcsope.backends.executor import pir_runtime, shot_period, wavelength_of
 from qcsope.backends.virtual import (
     Program,
@@ -108,6 +115,7 @@ class RealBackend(QuantumBackend):
         self.seed = int(seed)
         self._overlays: tuple[Overlay, ...] = ()
         self._last_pir: PhysicalIR | None = None
+        self._touched: dict[str, float] = {}
         self.configure(device, preset)
         if isinstance(calibration, Overlay):
             calibration = (calibration,)
@@ -246,12 +254,26 @@ class RealBackend(QuantumBackend):
     def load(self, pir: PhysicalIR) -> None:
         """驗證並把 PIR 交給實驗室 / validate and hand a PIR to the lab."""
         validate_pir_against_device(pir, self.device)
-        apply_pir(self.drivers, self._actuated(pir))
+        act = self._actuated(pir)
+        rt0 = self.device.runtime_state()
+        for st in act.static_settings:
+            path = f"{st.component}.{st.field}"
+            self._touched.setdefault(path, float(rt0.get(path)) if rt0.has(path) else 0.0)
+        apply_pir(self.drivers, act)
         # feed-forward 規則交給序列器（FBQC 的自適應量測角度）/ feed-forward rules go to the sequencer
         self.drivers.timing.load_feedforward(
             tuple(FFRule(json.dumps(r["logic"], sort_keys=True), str(r["id"])) for r in pir.feedforward)
         )
         self._last_pir = pir
+
+    def restore(self) -> None:
+        """把 :meth:`load` 設定過的控制量寫回裝置的初始 runtime 值；每一個都會嘗試。
+        Write every control set by :meth:`load` back to the device's initial runtime value; all are tried.
+
+        Raises:
+            HardwareError: HW-E003，列出沒有還原的控制量 / names the controls that could not be restored.
+        """
+        restore_controls(self.drivers, self._touched)
 
     def _actuated(self, pir: PhysicalIR) -> PhysicalIR:
         """相位指令（``target_phase``）→ 加熱器功率（控制系統依已知模型換算；驅動只接受致動器量）。
@@ -355,9 +377,8 @@ class RealBackend(QuantumBackend):
         self.load(pir)
         if settle_s > 0:
             self.drivers.timing.wait(float(settle_s))
-        self.start()
-        self.trigger(int(shots))
-        self.stop()
+        with recording(self.drivers):
+            self.trigger(int(shots))
         stream = self.get_timestamps()
         decoded = self.decode(stream, pir, n_clbits)
         model = self.model

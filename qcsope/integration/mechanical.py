@@ -36,6 +36,7 @@ import numpy as np
 from numpy.typing import NDArray
 
 from qcsope.errors import HardwareError, QHDLUnitError
+from qcsope.integration.profiles import as_mapping
 from qcsope.units import parse_quantity
 
 __all__ = ["MOUNTS", "CadModel", "Cavity", "MechanicalSpec", "load_cad", "parse_mechanical", "parse_vector"]
@@ -122,6 +123,7 @@ def parse_mechanical(raw: Mapping[str, Any], where: str) -> MechanicalSpec:
     def bad(zh: str, en: str) -> HardwareError:
         return HardwareError("HW-E006", f"{where}：{zh}", f"{where}: {en}")
 
+    raw = as_mapping(raw, where, "HW-E006")
     extra = sorted(set(raw) - _KEYS)
     if extra:
         raise bad(f"mechanical 含未知鍵 {extra}", f"unknown mechanical keys {extra}")
@@ -138,10 +140,12 @@ def parse_mechanical(raw: Mapping[str, Any], where: str) -> MechanicalSpec:
     cavity = None
     if raw.get("cavity") is not None:
         c = raw["cavity"]
-        base = parse_quantity({"value": float(c.get("base", 0)), "unit": c["unit"]}, "length")
-        cavity = Cavity(
-            parse_vector(c, f"{where}.cavity"), base, raw.get("cavity_shape", "box") == "cylinder"
-        )
+        room = parse_vector(c, f"{where}.cavity")
+        try:
+            base = parse_quantity({"value": c.get("base", 0), "unit": c["unit"]}, "length")
+        except QHDLUnitError as exc:
+            raise bad(f"cavity.base：{exc.message_zh}", f"cavity.base: {exc.message_en}") from exc
+        cavity = Cavity(room, base, raw.get("cavity_shape", "box") == "cylinder")
         if any(a > b + 1e-9 for a, b in zip(cavity.size, size, strict=True)):
             raise bad("cavity 比 size 大", "the cavity is larger than the part")
     capacity = raw.get("capacity", 1)
@@ -153,6 +157,7 @@ def parse_mechanical(raw: Mapping[str, Any], where: str) -> MechanicalSpec:
         raise bad("model 支援 .glb、.stl、.step", "model may be .glb, .stl or .step")
     if suffix == ".stl" and "model_unit" not in raw:
         raise bad("STL 沒有單位，請填 model_unit", "STL files carry no unit: state model_unit")
+    anchors = as_mapping(raw.get("anchors"), f"{where}.anchors", "HW-E006")
     up = str(raw.get("model_up", "y" if suffix in (".glb", ".gltf") else "z"))
     if up not in ("y", "z"):
         raise bad("model_up 必須是 y 或 z", "model_up must be y or z")
@@ -163,7 +168,7 @@ def parse_mechanical(raw: Mapping[str, Any], where: str) -> MechanicalSpec:
         capacity,
         parse_vector(raw["element"], f"{where}.element") if raw.get("element") else None,
         cavity,
-        {str(k): parse_vector(v, f"{where}.anchors.{k}") for k, v in (raw.get("anchors") or {}).items()},
+        {k: parse_vector(v, f"{where}.anchors.{k}") for k, v in anchors.items()},
         str(model) if model else None,
         str(raw.get("model_unit", "m")),
         up,

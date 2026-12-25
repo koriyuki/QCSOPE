@@ -32,6 +32,7 @@ from qcsope.errors import HardwareError, QCSOPEError
 if TYPE_CHECKING:
     from qcsope.hardware import Device
     from qcsope.integration.closed_loop import ApprovalRequest
+    from qcsope.integration.dataset import MeasurementDataset
     from qcsope.integration.drivers.guard import WriteRecord
 
 __all__ = ["add_parsers", "calibrate_with_lab"]
@@ -49,7 +50,15 @@ def _load(args: argparse.Namespace) -> Device:
 
 
 def _cmd_data(args: argparse.Namespace) -> int:
-    from qcsope.integration.datapack import STANDIN, activate, active_name, discover, open_pack
+    from qcsope.integration.datapack import (
+        STANDIN,
+        activate,
+        active_name,
+        active_pack,
+        discover,
+        env_choice,
+        open_pack,
+    )
     from qcsope.integration.readiness import check_pack, init_pack, readiness
 
     if args.action == "init":
@@ -59,26 +68,37 @@ def _cmd_data(args: argparse.Namespace) -> int:
         )
         return 0
     if args.action == "use":
+        env = env_choice()
         pack = activate(_required(args.name, "data use"))
         print(f"✓ 目前資料包 / active data pack: {pack.name} ({_origin(pack.origin)})")
         print(f"  {pack.root}")
+        if env is not None and env not in (pack.name, str(pack.root)):
+            print(
+                f"⚠ 環境變數 QCSOPE_DATAPACK={env} 優先，取消該變數後這個選擇才會生效 / the environment "
+                f"variable QCSOPE_DATAPACK={env} wins; this choice takes effect once it is unset",
+                file=sys.stderr,
+            )
         if pack.name != STANDIN:
             left = sum(i.status != "real" for i in readiness(pack))
             print(f"  仍待真實資料 / still without real data: {left}  → qcsope data check {pack.name}")
         return 0
     name, by = active_name()
     if args.action == "list":
-        for known in sorted(discover()):
-            p = open_pack(known)
-            print(f"{'*' if known == name else ' '} {known:<20} {_origin(p.origin):<24} {p.root}")
+        for known, root in sorted(discover().items()):
+            mark = "*" if known == name else " "
+            try:
+                p = open_pack(known)
+            except QCSOPEError as exc:  # 壞的資料包不影響其他的 / a broken pack does not hide the others
+                print(f"{mark} {known:<20} {'✗ 無法載入 broken':<24} {root}\n    {exc}")
+                continue
+            print(f"{mark} {known:<20} {_origin(p.origin):<24} {p.root}")
         return 0
-    target = args.name or name
+    pack = open_pack(args.name) if args.name else active_pack()
     if args.action == "check":
-        pack, warnings = check_pack(open_pack(target).root)
+        pack, warnings = check_pack(pack.root)
         for w in warnings:
             print(f"⚠ {w}")
     else:
-        pack = open_pack(target)
         how = {"env": "QCSOPE_DATAPACK", "file": "qcsope data use", "default": "預設 default"}[by]
         print(f"目前資料包 / active data pack: {name}（{how}）")
     if args.action == "verify":
@@ -111,11 +131,14 @@ def _required(name: str | None, what: str) -> str:
     return name
 
 
-_WHERE = re.compile(r"^(?P<k>[a-z0-9_]+)(?P<op>>=|<=|=)(?P<v>[-+0-9.eE]+|[A-Za-z_*]+)\s*(?P<u>.*)$")
+_WHERE = re.compile(r"^(?P<k>[A-Za-z0-9_]+)\s*(?P<op>>=|<=|=)\s*(?P<v>.+)$")
+_NUMBER = re.compile(r"^(?P<v>[-+]?(?:\d+\.?\d*|\.\d+)(?:[eE][-+]?\d+)?)\s*(?P<u>.*)$")
+_WORDS = {"true": True, "false": False}
 
 
 def parse_where(items: list[str]) -> dict[str, Any]:
-    """``system_efficiency>=0.9``、``reset_time<=30ns`` → ``PartCatalog.find`` 的條件 / constraints.
+    """``system_efficiency>=0.9``、``reset_time<=30ns``、``manufacturer=Acme-*`` → ``PartCatalog.find`` 的
+    條件 / constraints.
 
     Raises:
         ValueError: 無法解析 / cannot parse.
@@ -125,17 +148,29 @@ def parse_where(items: list[str]) -> dict[str, Any]:
         m = _WHERE.match(text.strip())
         if m is None:
             raise ValueError(f"無法解析條件 / cannot parse condition: {text!r} (e.g. 'reset_time<=30ns')")
-        try:
-            v: Any = float(m["v"])
-        except ValueError:
-            v = m["v"]
-        if m["op"] == "=":
-            out[m["k"]] = v if not m["u"] else {"min": v, "max": v, "unit": m["u"]}
+        key, op, text = m["k"], m["op"], m["v"].strip()
+        bound = {">=": "min", "<=": "max"}.get(op)
+        limits = out.get(key)
+        if limits is not None and (bound is None or not isinstance(limits, dict) or bound in limits):
+            raise ValueError(f"'{key}' 的條件重複 / the conditions on '{key}' repeat: {items}")
+        if op == "=" and key in ("manufacturer", "part_number", "lifecycle", "origin"):
+            out[key] = text
             continue
-        c = out.setdefault(m["k"], {})
-        c["min" if m["op"] == ">=" else "max"] = v
-        if m["u"]:
-            c["unit"] = m["u"]
+        num = _NUMBER.match(text)
+        if num is None:
+            if bound is not None:
+                raise ValueError(f"{key}{op} 需要數值 / {key}{op} needs a number: {text!r}")
+            out[key] = _WORDS.get(text.lower(), text)
+            continue
+        v, unit = float(num["v"]), num["u"]
+        if bound is None:
+            out[key] = v if not unit else {"min": v, "max": v, "unit": unit}
+            continue
+        if limits is not None and limits.get("unit", "") != unit:
+            raise ValueError(
+                f"'{key}' 的上下限請用同一個單位 / give both limits of '{key}' in the same unit: {items}"
+            )
+        out[key] = {**(limits or {}), str(bound): v, **({"unit": unit} if unit else {})}
     return out
 
 
@@ -190,6 +225,12 @@ def _cmd_suggest(args: argparse.Namespace) -> int:
     return 0
 
 
+def _write_json(path: str, data: Any, indent: int | None = None) -> None:
+    out = Path(path)
+    out.parent.mkdir(parents=True, exist_ok=True)
+    out.write_text(json.dumps(data, ensure_ascii=False, indent=indent), encoding="utf-8")
+
+
 def _cmd_layout(args: argparse.Namespace) -> int:
     from qcsope.integration import LayoutIO, active_pack, check_design_rules, check_layout_vs_qhdl
     from qcsope.integration.datapack import device_pdk
@@ -209,8 +250,12 @@ def _cmd_layout(args: argparse.Namespace) -> int:
         f"{len(layout.edges)} 條連線 / connections, {w / 1000:.2f} × {h / 1000:.2f} mm, {pdk.ref}"
     )
     if args.adopt:
-        Path(args.adopt).write_text(json.dumps(layout.design_overrides(), indent=1), encoding="utf-8")
+        overrides = layout.design_overrides()
+        _write_json(args.adopt, overrides, indent=1)
         print(f"  版圖尺寸 / as-drawn dimensions → {args.adopt}")
+        # 採用後仍不一致的，逐項說明 / say what still differs once these values are used
+        for d in check_layout_vs_qhdl(layout, dev.with_overrides(overrides)) if diags else []:
+            print(f"  ✗ 採用後仍未解決 / not settled by adopting them: {d.render()}")
     return 1 if diags else 0
 
 
@@ -232,7 +277,7 @@ def _cmd_assemble(args: argparse.Namespace) -> int:
     for c in asm.conflicts:
         print(c.diagnostic().render())
     if args.out:
-        Path(args.out).write_text(json.dumps(asm.to_json(), ensure_ascii=False), encoding="utf-8")
+        _write_json(args.out, asm.to_json())
     ok = "✓ 裝得起來 / can be assembled" if asm.valid else f"✗ {len(asm.conflicts)} 項衝突 / conflicts"
     print(ok)
     return 0 if asm.valid else 1
@@ -243,18 +288,26 @@ def calibrate_with_lab(args: argparse.Namespace, dev: Device, root: Path, rid: s
     from qcsope.calibration import run_calibration
     from qcsope.dashboard.bundle import write_document_bundle
     from qcsope.dashboard.reports import calibration_report
-    from qcsope.integration.dataset import Recorder
+    from qcsope.integration.dataset import MeasurementDataset, Recorder
     from qcsope.integration.drivers import open_lab
 
     model = dev.realize(args.seed).known()
     routines: Any = "all" if args.routines == "all" else [r for r in args.routines.split(",") if r]
     common = {} if args.shots is None else {"shots": args.shots}
+    if args.save_data:  # 量測無法重來，先確認存得下 / measurements cannot be repeated: check the target first
+        MeasurementDataset.check_target(args.save_data)
     with open_lab(dev, dry_run=args.dry_run) as lab:
         rec = Recorder(lab.drivers)
         try:
             cal = run_calibration(
                 lab.drivers, model, routines, seed=args.seed, session_factory=rec.session, **common
             )
+        except BaseException as exc:  # 含 Ctrl-C / including Ctrl-C
+            if args.save_data and not args.dry_run and rec.scans:
+                exc.add_note(
+                    _save_data(rec.dataset(dev, lab.source, args.instance), args.save_data, root / rid)
+                )
+            raise
         finally:
             if args.dry_run:
                 _print_writes(lab.log)
@@ -262,8 +315,7 @@ def calibrate_with_lab(args: argparse.Namespace, dev: Device, root: Path, rid: s
             print("✓ 預演完成，沒有連線任何儀器 / rehearsal done; no instrument was contacted")
             return 0
         if args.save_data:
-            data = rec.dataset(dev, lab.source, args.instance).save(args.save_data)
-            print(f"  資料集 / dataset → {args.save_data} (sha256 {data.sha256[:12]}…, {data.source})")
+            print(f"  {_save_data(rec.dataset(dev, lab.source, args.instance), args.save_data, root / rid)}")
     overlay = replace(cal.to_overlay(model), origin=lab.source)
     after = model.with_calibration(overlay, dev.reference_time)
     path = write_document_bundle(
@@ -279,9 +331,25 @@ def calibrate_with_lab(args: argparse.Namespace, dev: Device, root: Path, rid: s
     print(f"✓ {path}: {n} routine(s), {len(cal.entries())} parameter(s), {lab.source}, {after.twin_level}")
     if lab.missing:
         print(f"  沒有接儀器的通道 / channels without an instrument: {', '.join(lab.missing)}")
+    for w in cal.warnings():
+        print(f"  ⚠ {w}")
     if cal.skipped:
         print(f"  略過（裝置沒有對應元件）/ skipped (not applicable): {', '.join(cal.skipped)}")
     return 0
+
+
+def _save_data(data: MeasurementDataset, folder: str, bundle: Path) -> str:
+    """存下量測；目標不能用時改存到 run bundle 旁，不丟掉資料 / save the measurements; when the target turns out
+    to be unusable they go next to the run bundle instead of being lost."""
+    try:
+        saved, where = data.save(folder), Path(folder)
+        why = ""
+    except (HardwareError, OSError) as exc:
+        stamp = _dt.datetime.now(_dt.UTC).strftime("%Y%m%dT%H%M%S%f")
+        where = bundle.with_name(f"{bundle.name}-data-{stamp}")
+        saved = data.save(where)
+        why = f"⚠ 不能存到指定的資料夾 / the given folder could not be used: {exc}\n  "
+    return f"{why}資料集 / dataset ({len(saved.scans)} scans) → {where} (sha256 {saved.sha256[:12]}…, {saved.source})"
 
 
 def _print_writes(log: Sequence[WriteRecord]) -> None:
@@ -353,17 +421,51 @@ def _ask(request: ApprovalRequest) -> bool:
         return False
 
 
+def _history_folder(args: argparse.Namespace, device_id: str) -> Path:
+    """校正紀錄的資料夾：每顆晶片一個 / the history folder: one per chip.
+
+    Raises:
+        ValueError: 有多顆晶片的紀錄而沒有指定 ``--instance`` / several chips and no ``--instance``.
+    """
+    from qcsope.integration.history import HISTORY_FILE, UNKNOWN_CHIP, CalibrationHistory, chip_folder
+
+    if args.history:
+        return Path(args.history)
+    root = Path("runs") / "loops" / device_id
+    chip = args.instance or UNKNOWN_CHIP
+    own = chip_folder(root, chip)
+    # 較早的版本把紀錄直接放在裝置的資料夾 / earlier versions kept the history in the device's folder itself
+    old = {c for c, _ in CalibrationHistory(root).chips} if (root / HISTORY_FILE).is_file() else None
+    if args.instance or args.action == "run":
+        if old is None or own.exists():
+            return own
+        if old <= {chip}:
+            return root
+        print(f"⚠ {root} 的紀錄屬於 / the history there belongs to {', '.join(sorted(old))}", file=sys.stderr)
+        return own
+    known = [p.parent for p in sorted(root.glob(f"*/{HISTORY_FILE}"))]
+    known += [root] if old is not None else []
+    if len(known) > 1:
+        names = ", ".join(sorted({c for p in known for c, _ in CalibrationHistory(p).chips}))
+        raise ValueError(
+            f"有多顆晶片的紀錄，請指定 --instance / several chips have a history; give --instance: {names}"
+        )
+    return known[0] if known else own
+
+
 def _cmd_loop(args: argparse.Namespace) -> int:
     from qcsope.backends.real import RealBackend
     from qcsope.frontend import QuantumCircuit
     from qcsope.integration.closed_loop import ClosedLoopCalibrator
     from qcsope.integration.drift import DriftTracker
     from qcsope.integration.drivers import open_lab
-    from qcsope.integration.history import CalibrationHistory
+    from qcsope.integration.history import UNKNOWN_CHIP, CalibrationHistory
 
     dev = _load(args)
-    folder = Path(args.history or Path("runs") / "loops" / dev.id)
+    folder = _history_folder(args, dev.id)
     history = CalibrationHistory(folder)
+    for w in history.warnings:
+        print(f"⚠ {w}", file=sys.stderr)
     now = _dt.datetime.now(_dt.UTC)
     if args.action == "rollback":
         if args.version is None:
@@ -374,6 +476,8 @@ def _cmd_loop(args: argparse.Namespace) -> int:
         return 0
     if args.action == "status":
         active = history.active
+        for chip, source in sorted(history.chips):
+            print(f"晶片 / chip: {chip} ({source})  {folder}")
         for e in history.entries:
             mark = "*" if active is not None and e.version == active.version else " "
             print(f"{mark} {e.version:>4}  {e.at}  {e.status:<9} {len(e.parameters)} 個參數 / parameters")
@@ -407,7 +511,7 @@ def _cmd_loop(args: argparse.Namespace) -> int:
             approver=_ask,
             history=history,
             shots=args.shots,
-            instance_id=args.instance,
+            instance_id=args.instance or UNKNOWN_CHIP,
         )
         reports = loop.run(lambda r: r.accepted, args.max_loops)
     for r in reports:
@@ -467,13 +571,19 @@ def add_parsers(sub: argparse._SubParsersAction[argparse.ArgumentParser]) -> Non
     p = sub.add_parser("loop", help="閉環校正 / closed-loop calibration")
     p.add_argument("action", choices=("run", "status", "rollback"))
     _device_opt(p)
-    p.add_argument("--history", default="", help="版本紀錄（預設 runs/loops/<裝置>）/ version history folder")
+    p.add_argument(
+        "--history",
+        default="",
+        help="版本紀錄的資料夾（預設 runs/loops/<裝置>/<晶片>）/ version history folder (default: one per chip)",
+    )
     p.add_argument("--version", type=int, default=None, help="rollback 的版本 / version to return to")
     p.add_argument("--routines", default="all", help="all 或逗號分隔 / all or comma-separated")
     p.add_argument("--tvd", type=float, default=0.01, help="接受門檻 / acceptance threshold")
     p.add_argument("--shots", type=int, default=100_000, help="每個基準電路的 shot 數 / shots per benchmark")
     p.add_argument("--max-loops", type=int, default=5)
-    p.add_argument("--instance", default="unknown", help="晶片編號 / chip id")
+    p.add_argument(
+        "--instance", default="", help="晶片編號；每顆晶片有自己的紀錄 / chip id; each has its own history"
+    )
     p.add_argument(
         "--auto", action="store_true", help="不詢問；只限模擬的實驗室 / do not ask; simulated labs only"
     )

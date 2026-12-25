@@ -196,6 +196,20 @@ class MeasurementDataset:
         """目前內容的雜湊，與存檔後的 ``sha256`` 相同 / hash of the content, equal to ``sha256`` once saved."""
         return _digest(self.files())
 
+    @staticmethod
+    def check_target(folder: str | Path) -> None:
+        """在量測之前確認資料集可以存到 ``folder`` / check before measuring that a dataset can go to ``folder``.
+
+        Raises:
+            HardwareError: HW-E008，已有資料集，或路徑不是資料夾 / it holds a dataset, or is not a folder.
+        """
+        root = Path(folder)
+        if (root / "manifest.json").exists():
+            raise dataset_error(str(root), "已有資料集，不覆寫", "already holds a dataset; not overwritten")
+        taken = next((p for p in (root, *root.parents) if p.exists()), None)
+        if taken is not None and not taken.is_dir():
+            raise dataset_error(str(root), f"{taken} 不是資料夾", f"{taken} is not a folder")
+
     def save(self, folder: str | Path) -> MeasurementDataset:
         """寫入資料夾；已有資料集時拒絕覆寫（量測資料無法重來）/ write to a folder; an existing dataset is
         never overwritten, since measurements cannot be repeated.
@@ -204,8 +218,7 @@ class MeasurementDataset:
             HardwareError: HW-E008。
         """
         root = Path(folder)
-        if (root / "manifest.json").exists():
-            raise dataset_error(str(root), "已有資料集，不覆寫", "already holds a dataset; not overwritten")
+        self.check_target(root)
         files = self.files()
         for name, body in files.items():
             p = root / name
@@ -337,9 +350,11 @@ def _positive(v: Any, what: str) -> float:
     return x
 
 
-def _table(body: bytes, name: str) -> list[dict[str, str]]:
-    rows = list(csv.DictReader(io.StringIO(body.decode("utf-8-sig"))))
-    if not rows or any(None in r or None in r.values() for r in rows):
+def _table(body: bytes, name: str) -> list[tuple[int, dict[str, str]]]:
+    """(行號, 資料列)；Excel 留下的空白列略過 / (line number, row); empty rows left by Excel are skipped."""
+    reader = csv.DictReader(io.StringIO(body.decode("utf-8-sig")))
+    rows = [(reader.line_num, r) for r in reader if None in r or any((v or "").strip() for v in r.values())]
+    if not rows or any(None in r or None in r.values() for _, r in rows):
         raise dataset_error(name, "沒有資料列，或欄位數不一致", "has no rows, or rows of unequal length")
     return rows
 
@@ -348,7 +363,7 @@ def _scan(entry: Mapping[str, Any], body: bytes) -> Scan:
     name = str(entry["file"])
     detectors = tuple(str(d) for d in entry["detectors"])
     points = []
-    for i, row in enumerate(_table(body, name), 2):
+    for i, row in _table(body, name):
         try:
             shots = _count(row["shots"])
             pats: dict[tuple[bool, ...], int] = {}
@@ -377,9 +392,11 @@ def _scan(entry: Mapping[str, Any], body: bytes) -> Scan:
 
 
 def _metrology(body: bytes) -> tuple[Metrology, ...]:
-    out = []
-    for i, row in enumerate(_table(body, "metrology.csv"), 2):
+    out: list[Metrology] = []
+    for i, row in _table(body, "metrology.csv"):
         try:
+            if any(m.parameter == row["parameter"] for m in out):
+                raise ValueError(f"{row['parameter']} 重複 / is given twice")
             value, sigma = float(row["value"]), float(row["uncertainty"])
             if not math.isfinite(value) or not math.isfinite(sigma) or sigma < 0:
                 raise ValueError("value and uncertainty must be finite")
