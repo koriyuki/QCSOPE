@@ -37,6 +37,7 @@ from numpy.typing import NDArray
 from scipy.optimize import brentq
 
 from qcsope.errors import PhysicsError
+from qcsope.hardware import Diagnostic
 from qcsope.hardware.registry import ValidityDomain
 from qcsope.physics.base import ParamMap, PhysicalComponent, SourceEmission
 from qcsope.physics.environment import EnvironmentSample
@@ -557,6 +558,44 @@ class SPDCSource(PhysicalComponent):
             self._opt(params, "cut_angle"),
             poling,
         )
+
+    def validity_warnings(
+        self, params: ParamMap, env: EnvironmentSample, wavelength_m: float | None
+    ) -> list[Diagnostic]:
+        """另外檢查晶體的 Sellmeier 擬合範圍 / also checks the crystal's Sellmeier fit range.
+
+        模型用到色散時（L2；L1 有溫度或極化週期時），泵浦、信號與閒置波長都要在各自偏振軸的擬合範圍內，否則
+        折射率是外推值。/ Where the model uses the dispersion (L2; L1 with a temperature or a poling period),
+        the pump, signal and idler wavelengths must lie in the fit range of their axes, otherwise the
+        indices are extrapolated.
+        """
+        out = PhysicalComponent.validity_warnings(self, params, env, wavelength_m)
+        entry = _CRYSTALS.get(self.settings.get("crystal", "ppktp"))
+        axes = entry[1].get(self.settings.get("phase_matching", "type_ii")) if entry else None
+        dispersive = self.fidelity == "L2" or (
+            self.fidelity == "L1" and self._mismatch(params, env) is not None
+        )
+        if entry is None or axes is None or not dispersive or not self._crystal_known(params):
+            return out
+        mat = get_material(entry[0])
+        lam_p = self._get(params, "pump_wavelength")
+        for wave, axis, lam in zip(
+            ("pump", "signal", "idler"), axes, (lam_p, 2 * lam_p, 2 * lam_p), strict=True
+        ):
+            if mat.in_range(lam, axis):
+                continue
+            lo, hi = mat.axis(axis).range_m
+            out.append(
+                Diagnostic(
+                    "QHDL-W004",
+                    f"{self.id}：{wave} 波長 {lam:.6g} m 超出 {entry[0]} 折射率擬合範圍 [{lo:.6g}, {hi:.6g}] m，"
+                    "色散為外推值",
+                    f"{self.id}: the {wave} wavelength {lam:.6g} m is outside the {entry[0]} refractive-index fit "
+                    f"range [{lo:.6g}, {hi:.6g}] m; the dispersion is extrapolated",
+                    f"{self.id}",
+                )
+            )
+        return out
 
     def frequency_offset_hz(self, params: ParamMap, env: EnvironmentSample | None = None) -> float:
         """未濾波時晶體溫度失配造成的信號光子頻移（閒置為其負值）/ the signal photon's shift from a
