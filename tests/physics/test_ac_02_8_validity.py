@@ -132,12 +132,17 @@ EXAMPLES = {
     "p1_small": (ROOT / "devices/photonic/p1_small.qhdl.yaml", 925e-9),
     "b1_polarization": (ROOT / "devices/photonic/b1_polarization.qhdl.yaml", 810e-9),
 }
+# 唯一真正超出適用範圍者：b1 以 405 nm 泵浦 PPKTP，而 KTP 的折射率擬合（Kato & Takaoka 2002，materials.yaml）
+# 由 430 nm 起（R2 B-04）/ the only one really outside its domain: b1 pumps PPKTP at 405 nm, while the KTP index
+# fit (Kato & Takaoka 2002, materials.yaml) starts at 430 nm (R2 B-04).
+OUTSIDE_DOMAIN = {("b1_polarization", "spdc0"): [("QHDL-W004", "pump wavelength 4.05e-07 m")]}
 
 
 @pytest.mark.parametrize("name", sorted(EXAMPLES))
 def test_ac_02_8_example_devices_derive_physical_actions(name: str) -> None:
-    """範例裝置每個有模型的元件都能推導出收縮的作用，且在適用範圍內。
-    Every modelled component of the examples derives a contractive action within its domain."""
+    """範例裝置每個有模型的元件都能推導出收縮的作用；除 OUTSIDE_DOMAIN 外都在適用範圍內。
+    Every modelled component of the examples derives a contractive action, within its domain except for
+    OUTSIDE_DOMAIN."""
     path, lam = EXAMPLES[name]
     rd = load_device(path).realize(seed=0)
     built = 0
@@ -153,7 +158,10 @@ def test_ac_02_8_example_devices_derive_physical_actions(name: str) -> None:
         if isinstance(act, ModeTransfer):
             assert max_singular_value(act.matrix) <= 1.0 + 1e-12
         assert act.effects == model.effects_included()
-        assert _codes(model.validity_warnings(p, NOMINAL_ENVIRONMENT, lam)) == [], cid
+        warned = model.validity_warnings(p, NOMINAL_ENVIRONMENT, lam)
+        expected = OUTSIDE_DOMAIN.get((name, cid), [])
+        assert _codes(warned) == [code for code, _ in expected], cid
+        assert all(text in w.message_en for w, (_, text) in zip(warned, expected, strict=True)), cid
         built += 1
     assert built > 0
 
