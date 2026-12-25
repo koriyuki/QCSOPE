@@ -241,7 +241,8 @@ class DriverSet:
         return frozenset()
 
     def warnings(self, since: int = 0) -> tuple[str, ...]:
-        """:meth:`deviating` 的每個控制量一則說明 / one line for every control of :meth:`deviating`."""
+        """:meth:`deviating` 的每個控制量一則嚴重警告（:data:`~qcsope.errors.CRITICAL`）/ one critical warning for
+        every control of :meth:`deviating`."""
         return ()
 
 

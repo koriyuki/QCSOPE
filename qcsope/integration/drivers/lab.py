@@ -17,10 +17,10 @@
 ``channels`` maps component channels to instrument channels. Real instruments must state it; simulators may
 omit it.
 
-``readback_tolerance`` 是讀回值與要求值可相差多少，以每個控制量安全範圍的比例計（預設 1 %）；超過時提醒，不中止
+``readback_tolerance`` 是讀回值與要求值可相差多少，以每個控制量安全範圍的比例計（預設 1 %）；超過時是嚴重警告，不中止
 （:mod:`~qcsope.integration.drivers.guard`）。
 ``readback_tolerance`` is how far a read-back may be from the request, as a fraction of each control's safe
-range (default 1 %); beyond it there is a warning, and the run goes on
+range (default 1 %); beyond it there is a critical warning, and the run goes on
 (:mod:`~qcsope.integration.drivers.guard`).
 """
 
@@ -157,8 +157,8 @@ class LabConnection:
 
     @property
     def warnings(self) -> tuple[str, ...]:
-        """讀回值與要求值不符的控制量，每個一則 / the controls whose read-back differed from the request, one
-        line each."""
+        """讀回值與要求值不符的控制量，每個一則嚴重警告 / a critical warning for every control whose read-back
+        differed from the request."""
         return self.guard.warnings()
 
     def close(self) -> None:

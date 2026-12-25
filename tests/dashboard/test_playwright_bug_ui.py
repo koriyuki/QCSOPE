@@ -20,6 +20,8 @@ pytest.importorskip("playwright.sync_api")
 from dashboard_helpers import READY, chromium, open_page, serving, show_page
 from pack_helpers import SNSPD_SPECS, part_doc, use_packs, write_pack
 
+from qcsope.errors import CRITICAL
+
 EVIL = "<img src=x onerror=\"window.__ran='yes'\">"
 PAGES = ("run", "results", "noise", "failures", "qec", "experiments", "calibration", "provenance", "twin")
 #: 頁面用來決定怎麼畫、而不是顯示的欄位 / fields that decide how to draw and are not shown
@@ -52,6 +54,11 @@ def runs(runs_v2: Path, tmp_path_factory: pytest.TempPathFactory) -> Path:
             if f.name in ("circuit.json", "program.pir.json", "realized_device.json", "progress.json"):
                 continue
             f.write_text(json.dumps(_poison(doc)), encoding="utf-8")
+    # 儀器沒有照要求設定的 run / a run whose instrument did not do as told
+    man = shutil.copytree(runs_v2 / "h-p1", root / "critical") / "manifest.json"
+    doc = json.loads(man.read_text(encoding="utf-8"))
+    doc["warnings"] = [*doc["warnings"], f"{CRITICAL} mzi_q0.internal_phase.power {EVIL}"]
+    man.write_text(json.dumps(doc), encoding="utf-8")
     # 零失敗的點、p = 0 的點，與沒有曲線的 run / points without failures, at p = 0, and a run without a curve
     qec = json.loads((root / "qec-p2/qec.json").read_text(encoding="utf-8"))
     zero = {"value": 0.0, "low": 0.0, "high": 0.02, "std_error": 0.0, "n": 150, "method": "wilson"}
@@ -106,6 +113,22 @@ def test_bug_ui_07_text_of_a_bundle_never_becomes_html(server: str, browser: Any
             assert found == [0, None], f"{run} #{name}"
         assert errors == [], run  # 包括 CSP 擋下的東西 / anything the CSP blocked would show up here
         page.close()
+
+
+def test_bug_int_39_critical_warnings_are_on_every_page_of_the_run(server: str, browser: Any) -> None:
+    page, errors = open_page(browser, f"{server}/?run=critical#results", "results")
+    banner = page.locator("#critical-warnings")
+    for name in PAGES:
+        show_page(page, name)
+        assert banner.is_visible(), name
+        assert banner.locator("p").all_inner_texts() == [
+            f"⚠ {CRITICAL} mzi_q0.internal_phase.power {EVIL}"
+        ]  # 一般警告不在這裡 / ordinary warnings are not listed here
+    page.select_option("#run-select", "h-p1")
+    page.wait_for_function("() => document.querySelector('#critical-warnings').hidden", timeout=READY)
+    assert page.evaluate("() => window.__ran") is None
+    assert errors == []
+    page.close()
 
 
 def test_bug_ui_07_pattern_is_an_image(server: str, browser: Any, runs_v2: Path) -> None:

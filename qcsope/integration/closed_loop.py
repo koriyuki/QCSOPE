@@ -35,7 +35,7 @@ from qcsope.backends.virtual import VirtualBackend
 from qcsope.calibration import run_calibration
 from qcsope.compiler import CompiledProgram
 from qcsope.compiler.entry import AnyProgram
-from qcsope.errors import HardwareError, QCSOPEError
+from qcsope.errors import HardwareError, QCSOPEError, critical_first
 from qcsope.frontend import QuantumCircuit
 from qcsope.hardware.overlays import Overlay
 from qcsope.integration.dataset import MeasurementDataset, Recorder
@@ -491,7 +491,7 @@ class ClosedLoopCalibrator:
         # 未達門檻仍比原來好時留用，否則退回原本的校正 / below par but better than before: keep it; otherwise
         # return to the previous calibration
         applied = accepted or max(tvd.values()) < max(cand.tvd_before.values())
-        warnings = list(dict.fromkeys((*cand.warnings, *self.backend.drivers.warnings(start))))
+        warnings = [*cand.warnings, *self.backend.drivers.warnings(start)]
         for k, s in sigma.items():
             if 2.0 * s > self.tvd_threshold:
                 warnings.append(
@@ -511,7 +511,7 @@ class ClosedLoopCalibrator:
             applied,
             cand.fit,
             cand.changes,
-            warnings=tuple(warnings),
+            warnings=critical_first(warnings),
         )
         self.history.commit(
             cand.at,

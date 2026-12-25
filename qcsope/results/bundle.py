@@ -42,6 +42,7 @@ from typing import TYPE_CHECKING, Any
 import numpy as np
 import yaml
 
+from qcsope.errors import is_critical
 from qcsope.frontend.circuit import QuantumCircuit
 from qcsope.frontend.ir import LogicalIR
 from qcsope.hardware import Device, RealizedDevice
@@ -232,7 +233,7 @@ def _log(result: Result) -> list[dict[str, Any]]:
     for code in as_list(man.get("model_validity_warnings")):
         out.append(log_entry("warning", "model validity warning", str(code)))
     for w in as_list(man.get("warnings")):
-        out.append(log_entry("warning", str(w)))
+        out.append(log_entry("critical" if is_critical(str(w)) else "warning", str(w)))
     for d in as_list(man.get("compile_diagnostics")):
         text = d if isinstance(d, str) else json.dumps(d, sort_keys=True, default=str)
         out.append(log_entry("info", text, "compile"))

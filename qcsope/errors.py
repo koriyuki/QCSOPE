@@ -6,7 +6,10 @@ QCSOPE exception classes: every error carries an error code, a bilingual message
 
 from __future__ import annotations
 
+from collections.abc import Iterable
+
 __all__ = [
+    "CRITICAL",
     "BackendError",
     "CircuitError",
     "CompileError",
@@ -20,7 +23,24 @@ __all__ = [
     "QHDLError",
     "QHDLUnitError",
     "SimulationError",
+    "critical_first",
+    "is_critical",
 ]
+
+#: 嚴重警告的開頭：工作繼續，但結果可能不能用。manifest 的 ``warnings``、報告與命令列都帶著它，儀表板以紅色橫幅顯示 /
+#: how a critical warning begins: the work goes on, but its results may be unusable. The ``warnings`` of a
+#: manifest, the reports and the command line carry it, and the dashboard shows it in a red banner
+CRITICAL = "[CRITICAL]"
+
+
+def is_critical(warning: str) -> bool:
+    """是否為嚴重警告 / whether a warning is critical."""
+    return warning.startswith(CRITICAL)
+
+
+def critical_first(warnings: Iterable[str]) -> tuple[str, ...]:
+    """去除重複，嚴重警告排在最前面 / without repeats, the critical ones first."""
+    return tuple(sorted(dict.fromkeys(warnings), key=lambda w: not is_critical(w)))
 
 
 class QCSOPEError(Exception):

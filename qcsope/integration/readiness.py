@@ -313,7 +313,7 @@ devices:
         address: tcp://192.168.0.20:5025
         channels: {mzi_a.internal_phase: 1, mzi_a.external_phase: 2}   # 元件通道 → 儀器通道 / component → instrument
         options: {timeout_s: 5}
-        readback_tolerance: 0.01           # 讀回值可差安全範圍的 1 %，超過就提醒 / warn beyond 1 % of the safe range
+        readback_tolerance: 0.01           # 讀回值可差安全範圍的 1 %，超過為嚴重警告 / critical beyond 1 % of the range
       - {id: tagger, driver: scpi-tagger, address: "tcp://192.168.0.21:5025", channels: {det_a0: 1, det_a1: 2}}
       - {id: fpga, driver: scpi-fpga, address: "tcp://192.168.0.22:5025"}
 """

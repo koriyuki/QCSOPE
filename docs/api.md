@@ -821,6 +821,7 @@ QCSOPE exception classes: every error carries an error code, a bilingual message
 
 | 名稱 / name | 種類 / kind | 摘要 / summary |
 |---|---|---|
+| `CRITICAL` | constant | `str` |
 | `BackendError(…)` | exception | 後端執行錯誤（BACK-E0xx）/ backend execution error. |
 | `CircuitError(…)` | exception | 電路建構錯誤（qubit 索引、參數數目）/ circuit construction error (CIRC-E0xx). |
 | `CompileError(…)` | exception | 編譯錯誤（spec §10.9 的 COMP-E0xx）/ compile error (spec §10.9 COMP-E0xx codes). |
@@ -834,6 +835,8 @@ QCSOPE exception classes: every error carries an error code, a bilingual message
 | `QHDLError(…)` | exception | QHDL 解析或驗證錯誤（spec §6.6）。 QHDL parse or validation error (spec §6.6). |
 | `QHDLUnitError(message_zh: 'str', message_en: 'str', hint_zh: 'str' = '', hint_en: 'str' = '') -> 'None'` | exception | 單位錯誤：維度不符或無法解析（QHDL-E010，spec §6.2）。 Unit error: dimension mismatch or unparseable unit (QHDL-E010, spec §6.2). |
 | `SimulationError(…)` | exception | 模擬引擎錯誤（SIM-E0xx，附錄 B）/ simulation-engine error. |
+| `critical_first(warnings: 'Iterable[str]') -> 'tuple[str, ...]'` | function | 去除重複，嚴重警告排在最前面 / without repeats, the critical ones first. |
+| `is_critical(warning: 'str') -> 'bool'` | function | 是否為嚴重警告 / whether a warning is critical. |
 
 ## `qcsope.units`
 
