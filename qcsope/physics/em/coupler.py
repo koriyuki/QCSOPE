@@ -107,6 +107,10 @@ def coupler_theta(
                     "PHYS-E001",
                     "L1 耦合器需要擬合參數 kappa0/kappa_gap0/decay_length，或波導幾何以自動擬合",
                     "an L1 coupler needs kappa0/kappa_gap0/decay_length, or the waveguide geometry to fit them",
+                    "在 design 給這三個擬合值，或以 cross_section 指向 waveguide template；都沒有時使用 "
+                    "fidelity L0",
+                    "give the three fit values in design, or name a waveguide template in cross_section; "
+                    "without either use fidelity L0",
                 )
             # 擬合點取到 10 nm / 1 nm 網格，使製程抽樣共用同一擬合 / fit point snapped to a 10 nm / 1 nm
             # grid so fabrication samples share one fit
@@ -119,6 +123,10 @@ def coupler_theta(
                 "PHYS-E001",
                 f"{fidelity} 耦合器需要波導幾何（waveguide template）",
                 f"an {fidelity} coupler needs the waveguide geometry (waveguide template)",
+                "以 cross_section 指向含 width、height、core 的 waveguide template，或改用有 kappa0 擬合的"
+                " L1",
+                "name a waveguide template with width, height and core in cross_section, or use L1 with a "
+                "kappa0 fit",
             )
         solve = _kappa_l3 if fidelity == "L3" else _kappa_l2
         kappa = solve(geometry, gap_m, wavelength_m, temperature_k)

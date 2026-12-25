@@ -600,6 +600,9 @@ class QuantumDotSource(PhysicalComponent):
                     "PHYS-E001",
                     f"{self.id} 有 stark_voltage 但沒有 stark_tuning_coefficient",
                     f"{self.id} has stark_voltage but no stark_tuning_coefficient",
+                    "在 design 加上 stark_tuning_coefficient（Hz/V），或直接以 stark_tuning 給頻移",
+                    "add stark_tuning_coefficient (Hz/V) in design, or give the shift directly as "
+                    "stark_tuning",
                 )
             shift += k * volts
         return shift

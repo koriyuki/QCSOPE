@@ -52,6 +52,9 @@ def dilate(s: ComplexArray, tol: float = 1e-12) -> ComplexArray:
             "PHYS-E004",
             f"模式轉換矩陣不是收縮（σ_max = {smax:.6g} > 1），違反能量守恆",
             f"mode-transfer matrix is not a contraction (σ_max = {smax:.6g} > 1); violates energy conservation",
+            "被動元件的矩陣不能有增益；把它除以 σ_max，或檢查損耗是否以 e^(-αL/2) 乘在振幅上",
+            "a passive element has no gain; divide the matrix by σ_max, or check that the loss multiplies "
+            "the amplitude as e^(-αL/2)",
         )
     # 數值核心在 kernel（SVD 建構，近乎么正的 S 也得到機器精度的么正 U）/ the numerical core is the
     # dilate_lossy kernel (C++ when installed; the NumPy reference is SVD-based, so a nearly unitary S still gives a unitary U)

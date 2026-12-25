@@ -436,6 +436,11 @@ def _check_instrument(labels: Sequence[str], stack: ComplexArray) -> None:
             f"{worst:.6g}）",
             f"the instrument violates CP-TNI/TP (TP error {tp_err:.3g}, outcome {worst_label!r} effect max "
             f"eigenvalue {worst:.6g})",
+            "使每個結果的 effect E = Σ K†K 的特徵值 ≤ 1，且所有結果的 E 加總為單位矩陣（容許 "
+            f"{INSTRUMENT_TOL:g}）；少掉的機率請另設一個損失結果",
+            "give every outcome an effect E = Σ K†K with eigenvalues ≤ 1 and make the effects of all "
+            f"outcomes sum to the identity (within {INSTRUMENT_TOL:g}); put missing probability into a "
+            "loss outcome of its own",
         )
 
 

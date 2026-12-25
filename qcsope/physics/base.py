@@ -26,11 +26,12 @@ from typing import TYPE_CHECKING, ClassVar
 import numpy as np
 from numpy.typing import NDArray
 
-from qcsope.errors import PhysicsError, QHDLError
+from qcsope.errors import PhysicsError, QHDLError, choices
 from qcsope.hardware import Diagnostic, ResolvedParam
 from qcsope.hardware.registry import ValidityDomain, get_spec
 from qcsope.physics.environment import EnvironmentSample
 from qcsope.provenance.vocabulary import check_effects
+from qcsope.units import unit_example
 
 if TYPE_CHECKING:
     from qcsope.hardware.model import ComponentDecl
@@ -93,12 +94,18 @@ class ModeTransfer:
                 "PHYS-E004",
                 f"矩陣形狀 {self.matrix.shape} 與模式數 {shape} 不符",
                 f"matrix shape {self.matrix.shape} does not match mode counts {shape}",
+                "矩陣的列對應 modes_out、欄對應 modes_in；形狀相反時轉置它",
+                "rows belong to modes_out and columns to modes_in; transpose the matrix if they are swapped",
             )
         if self.group_delay_dispersion_s2 and len(self.group_delay_dispersion_s2) != shape[0]:
             raise PhysicsError(
                 "PHYS-E004",
                 "group_delay_dispersion_s2 的長度須等於輸出模式數",
                 "group_delay_dispersion_s2 needs one entry per output mode",
+                f"目前有 {len(self.group_delay_dispersion_s2)} 項、{shape[0]} 個輸出模式；沒有色散時給空的 "
+                "tuple",
+                f"it has {len(self.group_delay_dispersion_s2)} entries for {shape[0]} output modes; pass "
+                "an empty tuple when there is no dispersion",
             )
 
     def spectral_phase(self, dnu_hz: NDArray[np.float64]) -> NDArray[np.complex128]:
@@ -166,11 +173,18 @@ class SourceEmission:
                 "PHYS-E004",
                 f"光子數分布不合法（總和 {total:.12g} + 截斷 {self.truncated_weight:.3g} ≠ 1）",
                 f"invalid photon-number distribution (sum {total:.12g} + truncated {self.truncated_weight:.3g} != 1)",
+                "把分布除以總和，或把截掉的機率寫進 truncated_weight；機率不得為負",
+                "divide the distribution by its sum, or put the cut-off probability in truncated_weight; "
+                "no probability may be negative",
             )
         for occ in self.distribution:
             if len(occ) != len(self.modes_out):
                 raise PhysicsError(
-                    "PHYS-E004", "光子數向量長度與輸出埠不符", "occupation length != output ports"
+                    "PHYS-E004",
+                    "光子數向量長度與輸出埠不符",
+                    "occupation length != output ports",
+                    f"向量 {occ} 要有 {len(self.modes_out)} 項，每個輸出模式一項",
+                    f"the vector {occ} needs {len(self.modes_out)} entries, one per output mode",
                 )
 
     def mean_photon_number(self, mode: int = 0) -> float:
@@ -413,6 +427,8 @@ class EnvironmentAction:
                 f"{self.component_id} 的環境誤差 σ 必須非負、有限且有對應的值：{bad or sorted(self.spreads)}",
                 f"environment spreads of {self.component_id} must be finite, non-negative and keyed like "
                 f"values: {bad or sorted(self.spreads)}",
+                "spreads 的每個鍵都要在 values 中；只有誤差而沒有確定值時，在 values 給 0",
+                "every key of spreads must be in values; give 0 in values for a pure error",
             )
 
 
@@ -516,6 +532,8 @@ class PhysicalComponent(ABC):
                 "PHYS-E002",
                 f"{self.type_name} 模型不支援精度層級 {fidelity}（支援 {list(self.fidelity_levels)}）",
                 f"{self.type_name} model does not support fidelity {fidelity} (supports {list(self.fidelity_levels)})",
+                f"把 '{component_id}' 的 fidelity 改成 {' 或 '.join(self.fidelity_levels)}",
+                f"set the fidelity of '{component_id}' to {' or '.join(self.fidelity_levels)}",
             )
         self.id = component_id
         self.fidelity = fidelity
@@ -575,6 +593,9 @@ class PhysicalComponent(ABC):
                     f"{self.type_name} '{self.id}' 未綁定裝置參數；請用 build_component(rd, id) 建立",
                     f"{self.type_name} '{self.id}' has no bound device parameters; "
                     "build it with build_component(rd, id)",
+                    f"改用 build_component(realized_device, '{self.id}')，或把參數直接傳給 derive_dynamics",
+                    f"use build_component(realized_device, '{self.id}'), or pass the parameters to "
+                    "derive_dynamics yourself",
                 )
             self._params = dict(self._param_loader())
         return dict(self._params)
@@ -589,6 +610,9 @@ class PhysicalComponent(ABC):
                 "QHDL-E001",
                 f"型別 '{self.type_name}' 不在註冊表中",
                 f"type '{self.type_name}' is not in the registry",
+                "以 register_spec() 登錄此型別的 ComponentSpec，或安裝提供它的 plugin 套件",
+                "register a ComponentSpec for this type with register_spec(), or install the plug-in "
+                "package that provides it",
             )
         return sp
 
@@ -649,6 +673,8 @@ class PhysicalComponent(ABC):
                 f"{self.id}.{name} 不是 {self.type_name} 的 {layer} 數值欄位（可用：{sorted(by_param)}）",
                 f"{self.id}.{name} is not a numeric {layer} field of {self.type_name} "
                 f"(allowed: {sorted(by_param)})",
+                f"使用列出的名稱之一；最接近的是 {choices(by_param, name, 3)}",
+                f"use one of the listed names; the closest are {choices(by_param, name, 3)}",
             )
         v = float(value)
         if not math.isfinite(v) or (fs.physical is not None and not fs.physical[0] <= v <= fs.physical[1]):
@@ -656,6 +682,8 @@ class PhysicalComponent(ABC):
                 "QHDL-E006",
                 f"{self.id}.{name} = {v:.6g} 不是物理值（允許 {fs.physical}）",
                 f"{self.id}.{name} = {v:.6g} is not a physical value (allowed {fs.physical})",
+                f"值要用 SI 單位（{unit_example(fs.dimension)}）；例如 20 mW 寫 0.02",
+                f"give the value in SI units ({unit_example(fs.dimension)}); 20 mW, say, is 0.02",
             )
         return fs.param or name
 
@@ -697,6 +725,8 @@ class PhysicalComponent(ABC):
                     "QHDL-E006",
                     f"{self.id}.{n} 的不確定度 {u!r} 無效或沒有對應的量測值",
                     f"uncertainty {u!r} of {self.id}.{n} is invalid or has no matching value",
+                    f"給有限的非負 1σ（SI），鍵與 values 相同：{choices(checked)}",
+                    f"give a finite, non-negative 1σ in SI under a key of values: {choices(checked)}",
                 )
         params = dict(self.parameters())
         new: dict[str, ResolvedParam] = {}
@@ -766,6 +796,9 @@ class PhysicalComponent(ABC):
                         f"{self.id}.{key} = {value:.6g} 超出 {self.type_name} {self.fidelity} 模型適用範圍 [{lo:.6g}, {hi:.6g}]",
                         f"{self.id}.{key} = {value:.6g} is outside the {self.type_name} {self.fidelity} model domain [{lo:.6g}, {hi:.6g}]",
                         f"{self.id}",
+                        f"結果是模型的外插；把 {key} 移到範圍內，或只把受它影響的結果當成估計",
+                        f"the results extrapolate the model: move {key} into the domain, or treat what "
+                        "depends on it as an estimate",
                     )
                 )
         return out
@@ -804,6 +837,8 @@ class PhysicalComponent(ABC):
                 "PHYS-E001",
                 f"{self.type_name} '{self.id}' 需要設定 '{name}'（例如材料）",
                 f"{self.type_name} '{self.id}' needs setting '{name}' (e.g. a material)",
+                f"在 QHDL 的 design: 加上 {name}",
+                f"add {name} under design: in the QHDL file",
             )
         return val
 

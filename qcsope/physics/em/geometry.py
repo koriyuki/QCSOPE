@@ -150,7 +150,15 @@ def _supermodes_eim(
     profile = 1.0 / np.sqrt(inv_eps)
     modes = solve_modes_1d(lam, x, profile, pol="TM", n_modes=2)
     if len(modes) < 2:
-        raise PhysicsError("PHYS-E003", "耦合器沒有奇超模", "the coupler has no odd supermode")
+        raise PhysicsError(
+            "PHYS-E003",
+            "耦合器沒有奇超模",
+            "the coupler has no odd supermode",
+            f"gap {gap * 1e9:.4g} nm、核心寬 {width * 1e9:.4g} nm 時奇超模已截止；加寬核心、加大 gap 或縮短"
+            "波長",
+            f"it is cut off at a gap of {gap * 1e9:.4g} nm and a core width of {width * 1e9:.4g} nm; widen "
+            "the core or the gap, or shorten the wavelength",
+        )
     return modes[0].n_eff, modes[1].n_eff
 
 
@@ -164,7 +172,11 @@ def coupler_supermodes(
     """L2：EIM 加水平 1D 有限差分的偶、奇超模 n_eff / even and odd supermode indices (EIM + lateral FD)."""
     if gap_m <= 0.0:
         raise PhysicsError(
-            "PHYS-E004", f"耦合器 gap 必須為正（{gap_m}）", f"coupler gap must be positive ({gap_m})"
+            "PHYS-E004",
+            f"耦合器 gap 必須為正（{gap_m}）",
+            f"coupler gap must be positive ({gap_m})",
+            "給大於 0 的 gap，例如 200 nm（2e-7 m）",
+            "give a gap above 0, e.g. 200 nm (2e-7 m)",
         )
     n_core, n_clad = geom.indices(wavelength_m, temperature_k)
     return _supermodes_eim(
@@ -192,7 +204,13 @@ def _supermodes_fd(
         except PhysicsError as exc:
             if sym == "dirichlet":
                 raise PhysicsError(
-                    "PHYS-E003", "耦合器沒有奇超模", "the coupler has no odd supermode"
+                    "PHYS-E003",
+                    "耦合器沒有奇超模",
+                    "the coupler has no odd supermode",
+                    f"gap {gap * 1e9:.4g} nm、核心 {width * 1e9:.4g} × {height * 1e9:.4g} nm 時奇超模已截"
+                    "止；加大核心或 gap，或縮短波長",
+                    f"it is cut off at a gap of {gap * 1e9:.4g} nm and a core of {width * 1e9:.4g} × "
+                    f"{height * 1e9:.4g} nm; enlarge the core or the gap, or shorten the wavelength",
                 ) from exc
             raise
     return out[0], out[1]
@@ -214,7 +232,11 @@ def coupler_supermodes_fd(
     """
     if gap_m <= 0.0:
         raise PhysicsError(
-            "PHYS-E004", f"耦合器 gap 必須為正（{gap_m}）", f"coupler gap must be positive ({gap_m})"
+            "PHYS-E004",
+            f"耦合器 gap 必須為正（{gap_m}）",
+            f"coupler gap must be positive ({gap_m})",
+            "給大於 0 的 gap，例如 200 nm（2e-7 m）",
+            "give a gap above 0, e.g. 200 nm (2e-7 m)",
         )
     n_core, n_clad = geom.indices(wavelength_m, temperature_k)
     pad = padding_m if padding_m is not None else fd_padding(wavelength_m)
