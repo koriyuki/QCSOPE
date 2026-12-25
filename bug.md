@@ -5,7 +5,7 @@
 
 ## 統計 · Summary
 
-| 區域 Area | Critical | High | Medium | Low | 合計 | 已修 fixed | 待決定 needs decision |
+| 區域 Area | Critical | High | Medium | Low | 合計 | 已修 fixed | 維持現狀 kept as is |
 |---|---:|---:|---:|---:|---:|---:|---:|
 | 編譯器 Compiler | 1 | 2 | 7 | 8 | 18 | 18 | 0 |
 | 引擎、後端、結果 Engines, backends, results | 0 | 3 | 5 | 7 | 15 | 15 | 0 |
@@ -17,8 +17,8 @@
 | 指令列、儀表板、文件 CLI, dashboard, docs | 0 | 5 | 9 | 12 | 26 | 26 | 0 |
 | **合計 Total** | 1 | 27 | 64 | 79 | 171 | 170 | 1 |
 
-**[中]** INT-31…INT-39 與 UI-23…UI-26 是修復期間查證或發現的，不在最初的 158 筆內。待決定的只剩 PLUG-08，需要決定的事寫在索引的狀態欄。
-**[EN]** INT-31…INT-39 and UI-23…UI-26 were confirmed or found while fixing and are not among the original 158. Only PLUG-08 waits for a decision, which the status column of the index states.
+**[中]** INT-31…INT-39 與 UI-23…UI-26 是修復期間查證或發現的，不在最初的 158 筆內。PLUG-08 由使用者決定維持現狀（2026-12-25），其餘全部修好。
+**[EN]** INT-31…INT-39 and UI-23…UI-26 were confirmed or found while fixing and are not among the original 158. PLUG-08 is kept as it is by the user's decision (2026-12-25); everything else is fixed.
 
 **[中]** 共同根因：QEC-11 ⊂ ENG-08（override 沒驗證，PLUG-10 為外掛版）；QEC-07 與 ENG-14、ENG-02 同屬邏輯模型快取；HW-02 含 PHYS-16；HW-01 與 PHYS-08 都是快取 key 不完整；COMP-04／05／16／17 都缺共用的前端驗證；COMP-02／09／10 都在 M 搜尋；INT-10 含 `cli.main` 只接兩種例外。
 
@@ -93,7 +93,7 @@
 | PLUG-05 | Medium | 離子 L2 光頻移說有補償，其實沒有（每個 MS 閘 3.6 %） | fixed |
 | PLUG-06 | Medium | Stark 係數為負時 `source_tuning` 當掉 | fixed |
 | PLUG-07 | Medium | CZ 相位錯 1.5 rad 的外掛仍通過一致性測試 | fixed |
-| PLUG-08 | Medium | `energy_relaxation` 群組把 T1 衰減變成額外去相位，貢獻可為負 | needs decision: spec §5.5 寫明此群組「sets the transmon T1 to infinity」，現在的實作照做並固定 T2（1/T_φ = 1/T2 − 1/(2·T1)），所以理想化後純去相位變快。要決定的是固定 T2 還是固定 T_φ。literature_2026 的 `energy_relaxation` 貢獻：Bell P00+P11 為 +3.331e-3（固定 T2）或 +3.765e-3（固定 T_φ）；H·CZ⁶·H 的 P(00) 為 −4.773e-5（固定 T2）或 +2.074e-3（固定 T_φ）。未改程式 · spec §5.5 says "sets the transmon T1 to infinity"; the code does so at fixed T2. Decide whether T2 or T_φ is held (numbers above). No code change |
+| PLUG-08 | Medium | `energy_relaxation` 群組把 T1 衰減變成額外去相位，貢獻可為負 | kept as is（使用者決定，2026-12-25）: 理想化 T1 時維持固定 T2，與 spec §5.5 相同，不改程式。因為 1/T_φ = 1/T2 − 1/(2·T1)，拿掉 T1 衰減後純去相位變快，所以此群組的貢獻可能是小的負值，不代表 T1 衰減有幫助。literature_2026：Bell P00+P11 為 +3.331e-3（固定 T_φ 則為 +3.765e-3）；H·CZ⁶·H 的 P(00) 為 −4.773e-5（固定 T_φ 則為 +2.074e-3） · decided by the user: T1 is idealized at fixed T2, as spec §5.5 has it, and the code is unchanged. Pure dephasing then gets faster, so this group can show a small negative contribution; it does not mean that T1 decay helps |
 | INT-07 | Medium | 驅動程式把 numpy 數值送成 `np.float64(0.0005)` | fixed |
 | INT-08 | Medium | `typ` 是文字時被丟掉改用 min/max，還附錯誤說明 | fixed |
 | INT-09 | Medium | `data check` 放行其實載不進來或數值不可能的資料包 | fixed |

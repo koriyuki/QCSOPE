@@ -11,6 +11,7 @@ import os
 import shutil
 import threading
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -105,12 +106,40 @@ def test_bug_ui_02_readers_never_see_a_half_written_file(tmp_path: Path) -> None
 
     th = threading.Thread(target=read)
     th.start()
-    for _ in range(60):
-        write_text_atomic(f, text)
-    stop.set()
-    th.join()
+    try:
+        for _ in range(60):
+            write_text_atomic(f, text)
+    finally:
+        stop.set()
+        th.join()
     assert broken == []
     assert [p.name for p in tmp_path.iterdir()] == ["manifest.json"]  # 沒有留下暫存檔 / no temporary left
+
+
+@pytest.mark.parametrize("held_s", [5.0, 60.0])
+def test_bug_ui_02_a_file_held_open_on_windows_is_replaced_once_it_is_free(
+    held_s: float, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    f = tmp_path / "results.json"
+    f.write_text("old", encoding="utf-8")
+    now, replace = [0.0], os.replace
+
+    def busy(src: Path, dst: Path) -> None:
+        if now[0] < held_s:
+            raise PermissionError(13, "Access is denied")
+        replace(src, dst)
+
+    clock = SimpleNamespace(monotonic=lambda: now[0], sleep=lambda s: now.__setitem__(0, now[0] + s))
+    monkeypatch.setattr("qcsope.results.bundle.time", clock)
+    monkeypatch.setattr("qcsope.results.bundle.os.replace", busy)
+    if held_s < 10.0:
+        write_text_atomic(f, "new")
+        assert f.read_text("utf-8") == "new"
+    else:  # 一直沒有放開：說出錯誤，保留舊檔 / never let go: an error, and the old file stays
+        with pytest.raises(PermissionError):
+            write_text_atomic(f, "new")
+        assert f.read_text("utf-8") == "old"
+    assert [p.name for p in tmp_path.iterdir()] == ["results.json"]
 
 
 @pytest.mark.parametrize(

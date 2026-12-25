@@ -148,21 +148,33 @@ def _remove_stale(d: Path) -> None:
         (d / BUNDLE_LAYOUT["progress"]).unlink(missing_ok=True)
 
 
+#: 檔案正被別的程式開著時，重試取代多久 / how long a file that another program holds open is retried
+REPLACE_TIMEOUT_S = 10.0
+
+
 def write_text_atomic(path: Path, text: str) -> None:
-    """先寫暫存檔再改名：同時讀取的程式（儀表板）只看到舊的或新的完整檔案（UTF-8）。
+    """先寫暫存檔再改名：同時讀取的程式（儀表板）只看到舊的或新的完整檔案（UTF-8）。Windows 不能取代別的程式正
+    開著的檔案，所以會重試 :data:`REPLACE_TIMEOUT_S` 秒，長時間模擬的結果才不會因此寫不進去。
     Write a temporary file, then rename: a concurrent reader (the dashboard) sees either the old or the
-    new complete file (UTF-8)."""
+    new complete file (UTF-8). Windows cannot replace a file that another program holds open, so the rename
+    is repeated for :data:`REPLACE_TIMEOUT_S`; the results of a long simulation are not lost to a reader.
+
+    Raises:
+        PermissionError: 時限內一直無法取代 / the file could not be replaced in that time.
+    """
     tmp = path.with_name(f"{path.name}.{os.getpid()}-{threading.get_ident()}.tmp")
     try:
         tmp.write_text(text, encoding="utf-8")
-        for wait_s in (0.01, 0.03, 0.1, 0.3, None):
+        end, wait_s = time.monotonic() + REPLACE_TIMEOUT_S, 0.005
+        while True:
             try:
                 os.replace(tmp, path)
                 return
-            except PermissionError:  # Windows：讀取者正開著舊檔 / a reader holds the old file open
-                if wait_s is None:
+            except PermissionError:
+                if time.monotonic() >= end:
                     raise
                 time.sleep(wait_s)
+                wait_s = min(2.0 * wait_s, 0.1)
     finally:
         tmp.unlink(missing_ok=True)
 
