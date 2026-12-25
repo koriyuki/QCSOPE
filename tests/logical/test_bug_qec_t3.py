@@ -1,6 +1,7 @@
-"""QEC-01、04、09：T3 的 noise budget、邏輯模型的 run bundle 與引數檢查。
+"""QEC-01、04、09 與 UI-24、25：T3 的 noise budget、邏輯模型的 run bundle 與引數檢查。
 
-QEC-01, 04, 09: the noise budget at T3, the run bundles of a logical model and its argument checks.
+QEC-01, 04, 09 and UI-24, 25: the noise budget at T3, the run bundles of a logical model and its
+argument checks.
 """
 
 from __future__ import annotations
@@ -22,6 +23,7 @@ from qcsope.frontend import QuantumCircuit
 from qcsope.hardware import load_device
 from qcsope.logical import LogicalErrorModel, build_logical_error_model
 from qcsope.physics.env_model import EnvironmentModel
+from qcsope.qec.experiment import device_qec_model
 from qcsope.results import Result
 
 ABOVE = {"bf_d*.fidelity": "L1", "bf_d*.system_efficiency": 0.97}
@@ -139,3 +141,24 @@ def test_bug_qec_09_logical_model_arguments_are_checked(
 ) -> None:
     with pytest.raises(ValueError, match=match):
         build_logical_error_model(_above(), 2, **{"shots": 5, "run_dir": tmp_path, **kw})
+
+
+# ------------------------------------------------------------------------------------- UI-24, UI-25
+@pytest.mark.parametrize("epsilon", [-1e-3, 0.0, 1.0, float("nan")])
+def test_bug_ui_25_synthesis_epsilon_must_be_an_error_rate(epsilon: float, tmp_path: Path) -> None:
+    rd = load_device(P2, preset="ideal").realize(0)
+    with pytest.raises(ValueError, match="synthesis_epsilon"):
+        build_logical_error_model(rd, 2, shots=5, run_dir=tmp_path, synthesis_epsilon=epsilon)
+    qc = QuantumCircuit(1, 1).rz(0.3, 0).measure(0, 0)
+    opts = QECOptions(d=2, shots=5, run_dir=str(tmp_path), synthesis_epsilon=epsilon)
+    with pytest.raises(ValueError, match="epsilon"):
+        VirtualBackend(P2, preset="ideal", tier="T3", qec=opts).run(qc, 5)
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_bug_ui_24_unknown_fusion_kind_lists_the_modules(tmp_path: Path) -> None:
+    rd = load_device(P2, preset="ideal").realize(0)
+    with pytest.raises(ValueError, match=r"no fusion module .bogus. \(available: .*II_boosted"):
+        build_logical_error_model(rd, 2, shots=5, run_dir=tmp_path, fusion_kind="bogus")
+    with pytest.raises(ValueError, match="no fusion module 'bogus'"):
+        device_qec_model(rd, fusion_kind="bogus")

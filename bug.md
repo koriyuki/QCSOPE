@@ -112,6 +112,7 @@
 | UI-11 | Medium | 前一個 run 的 what-if 結果出現在新選的 run 底下 | fixed |
 | UI-12 | Medium | 對理想（L0）元件提供沒有作用的 what-if 滑桿 | fixed |
 | UI-13 | Medium | 程式庫寫出的 T2 bundle 沒有 QEC 頁，並顯示「shots undefined」 | fixed |
+| UI-23 | Medium | 低亮度預告光源的精確機率略過了決定結果的多光子組態，`compare_sources` 的多光子差異變成 0（查證時證實）· exact probabilities of dim heralded sources skip the configurations that decide the result, so the multi-photon effect of `compare_sources` becomes 0 (confirmed while checking) | fixed |
 | COMP-10 | Low | M 搜尋超過 64 會跳號，結果不是最小 M | fixed |
 | COMP-12 | Low | `detection_window_s` 在後選擇與 FBQC 路線被忽略 | fixed |
 | COMP-13 | Low | `max_resources["delay_lines"]` 從未生效 | fixed |
@@ -190,6 +191,9 @@
 | UI-20 | Low | 從 stdin 讀腳本且自動多工時可能永不結束 | fixed |
 | UI-21 | Low | Windows 上把範例輸出重導到檔案會當掉 | fixed |
 | UI-22 | Low | p_L 對 p 圖默默丟掉零失敗的點 | fixed |
+| UI-24 | Low | 不存在的 `fusion_kind` 噴原始 KeyError（查證時證實）· an unknown `fusion_kind` raises a bare KeyError (confirmed while checking) | fixed |
+| UI-25 | Low | 接受 ≤ 0 的 `synthesis_epsilon`，任意角度變成沒有錯誤也沒有成本（查證時證實）· a `synthesis_epsilon` ≤ 0 is accepted and makes arbitrary angles exact and free (confirmed while checking) | fixed |
+| UI-26 | Low | 儀表板的 job 從不刪除（由「未確認」證實）· dashboard jobs are never removed (confirmed from “Unconfirmed”) | fixed |
 
 ## 編譯器 Compiler
 
@@ -2395,6 +2399,40 @@ Paths below are relative to the repo. `P=devices/photonic`. Helper scripts and l
 - Actual: the legend lists d = 5 but nothing is drawn (p_L = 0 on a log axis), so the page never shows the d = 3 / d = 5 comparison it is for; a CLI `qec` run has no curve at all and shows empty axes without a message.
 - Fix: draw zero-failure points as upper limits (the interval is in the data) and show a note when `curve` is empty.
 
+### UI-23  低亮度預告光源的精確機率略過了決定結果的多光子組態
+
+**[EN]** Exact probabilities of dim heralded sources skip the source configurations that decide the result
+- Severity: Medium
+- Location: qcsope/backends/executor.py `batch_physics` (the engine's fixed `w_min` = 1e-7), qcsope/backends/virtual.py `exact`, qcsope/analysis/comparison.py `compare_sources`
+- Reproduce: `compare_sources({"bell": bell}, qd, spdc, pump_powers_w=[5e-5, 2e-4, 1e-3, 2e-3, 5e-3, 2e-2])` on p1_postselected_cz and p1_postselected_cz_spdc, preset `literature_2026`
+- Actual: the multi-photon effect is −0.0085 at 5 mW but −3e-9 at 2 and 1 mW. At 0.2 mW the single-pair configurations are skipped as well: acceptance 4.5e-22 and P(success | accepted) = 0.5000. Configurations below 1e-7 per trigger are skipped, but the results are conditioned on accepted shots, which are only about μ² of the triggers.
+- Expected: effect ∝ μ and acceptance ∝ μ². After the fix: −0.00345 at 2 mW, −0.00174 at 1 mW, −0.00035 at 0.2 mW, acceptance 3.2e-9 at 0.2 mW. Results at 5 mW and above do not change.
+- Fix: `VirtualBackend.exact` lowers `w_min` until the skipped weight is at most 1e-3 of the acceptance; `w_min` is a field of `ExecutionSettings` (the default of spec §8.1 stays).
+
+### UI-24  不存在的 `fusion_kind` 噴原始 KeyError
+
+**[EN]** An unknown `fusion_kind` raises a bare KeyError
+- Severity: Low
+- Location: qcsope/compiler/modules.py `fusion`, `fusion_at`, `fusion_family`; analytic_cost.py
+- Reproduce: `device_qec_model(rd, fusion_kind="bogus")` or `QECOptions(fusion_kind="bogus")` at T3
+- Actual: `KeyError: 'bogus'`. Fix: a ValueError that lists the fusion modules of the device.
+
+### UI-25  接受 ≤ 0 的 `synthesis_epsilon`
+
+**[EN]** A `synthesis_epsilon` ≤ 0 is accepted
+- Severity: Low
+- Location: qcsope/logical/model.py `build_logical_error_model`; lowering.py `op_cost` treats ε ≤ 0 as the ideal model
+- Reproduce: `build_logical_error_model(rd, 2, shots=5, synthesis_epsilon=-1e-3)`, then a circuit with `rz(0.3)`
+- Actual: the rotation has no T gates, no error and takes no time. Compiling to Clifford+T already refuses such values.
+- Fix: require 0 < ε < 1; `LogicalErrorModel.ideal` keeps its exact rotations.
+
+### UI-26  儀表板的 job 從不刪除
+
+**[EN]** Dashboard jobs are never removed
+- Severity: Low
+- Location: qcsope/dashboard/jobs.py `JobManager`
+- Actual: every slider move and preset run stays in memory, with its result, until the server stops. Fix: keep the last 200 finished jobs.
+
 ## 未確認 · Unconfirmed（先查證再修 check before fixing）
 
 ### 編譯器 Compiler
@@ -2461,5 +2499,7 @@ From reading, or observed but arguably by design:
 ### 指令列、儀表板、文件 CLI, dashboard, docs
 
 - E7 (cryo ε) with the `public` pack: M is 0.93994 at 0.5, 20 and 300 K because the pack's source filters the phonon sideband and has a temperature coefficient of 0; the preset still expects "decreasing". May be intended for the data; I did not check the 300 K physics.
+  Checked: the pack does this on purpose (`Prometheus.part.yaml`: the catalogue's HOM figure already contains phonons and dephasing, so `phonon.model: none` and coefficient 0). The catalogue states no temperature response, so with `public` the ε knob has no effect on the source and E7 shows its trend as ✗. Not changed: a response could only come from other data or from an assumption.
 - A fresh `data init` template has `origin: real`, so it is shown as "真實資料 real" with 0/30 real items (CLI and dashboard badge). Possibly intended.
-- `jobs` in JobManager are never removed, so a long-lived server grows; not measured.
+  Checked: intended. `origin: real` (spec §12.6) says what the pack is for; the count of real items stands next to it in the badge (`0/30`), `data use` and `data check`, and every part taken from the stand-in pack is labelled in the results.
+- `jobs` in JobManager are never removed: confirmed and fixed, now UI-26.

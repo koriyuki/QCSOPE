@@ -29,6 +29,8 @@ class DetectorOccupations:
         occupations: int64[K, n_det].
         probabilities: float64[K]，已正規化 / normalized.
         truncated_weight: 輸入組態缺少的權重（光源與引擎截斷）/ weight missing from the inputs.
+        below_w_min: 其中因低於引擎的 ``w_min`` 而略過的部分 / the part of it that the engine skipped for
+            being below its ``w_min``.
         mode_detector: 每個網路輸出模式所屬的探測器索引 / detector index of each network output mode.
     """
 
@@ -39,12 +41,14 @@ class DetectorOccupations:
         probabilities: NDArray[np.float64],
         truncated_weight: float,
         mode_detector: tuple[int, ...],
+        below_w_min: float = 0.0,
     ) -> None:
         self.detectors = detectors
         self.occupations = occupations
         self.probabilities = probabilities
         self.truncated_weight = truncated_weight
         self.mode_detector = mode_detector
+        self.below_w_min = below_w_min
 
 
 def detector_occupations(
@@ -71,8 +75,8 @@ def detector_occupations(
     if total <= 0.0:
         raise ValueError("network output has zero probability / 光路輸出機率為 0")
     occ_arr = np.array(keys, dtype=np.int64).reshape(len(keys), len(det_ids))
-    del trunc  # 已包含在 1 − total / included in 1 − total
-    return DetectorOccupations(det_ids, occ_arr, probs / total, max(0.0, 1.0 - total), col)
+    # trunc 已包含在 1 − total / trunc is included in 1 − total
+    return DetectorOccupations(det_ids, occ_arr, probs / total, max(0.0, 1.0 - total), col, trunc)
 
 
 def capture_probability(resp: DetectorPOVM, arrival_s: float, window: tuple[float, float]) -> float:

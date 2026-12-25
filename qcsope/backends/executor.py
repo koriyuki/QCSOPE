@@ -79,6 +79,9 @@ class ExecutionSettings:
         max_source_occupation: 每個光源輸出埠的光子數上限（None = 不限）；用於多光子 ablation，被丟棄
             的組態計入截斷權重並重新正規化 / cap on photons per source port (None = none), for
             multi-photon ablations; dropped configurations count as truncated and are renormalized.
+        w_min: 權重低於此值的光源組態不計算，計入截斷權重（spec §8.1）；:meth:`VirtualBackend.exact` 在接受率
+            很低時自動降低 / source configurations below this weight are skipped and count as truncated
+            (spec §8.1); :meth:`VirtualBackend.exact` lowers it when the acceptance is small.
         spectral_bins: None（預設）= 自動：光路在光源頻寬內有色散，或同一發射的光子走不同群延遲時用
             ``AUTO_SPECTRAL_BINS`` 個頻率格點（量子點的 Lorentzian 譜線則加密到收斂），否則單色（見
             :func:`auto_spectral_mode`）；0 = 單色光路
@@ -101,6 +104,7 @@ class ExecutionSettings:
     environment: EnvironmentSample | None = None
     max_photons: int = 8
     max_source_occupation: int | None = None
+    w_min: float = 1e-7
     spectral_bins: int | None = None
     ideal_fusion: bool = False
 
@@ -114,6 +118,7 @@ class BatchPhysics:
         occupations: int[K, n_det]，各探測器的光子數組態 / photon-number configurations.
         probabilities: float[K]，總和 1（已除去截斷權重）/ probabilities, normalized.
         truncated_weight: 光源截斷與引擎截斷的權重 / weight lost to truncation.
+        below_w_min: 其中低於 ``w_min`` 的光源組態 / the part of it from configurations below ``w_min``.
         responses: 探測器響應 / detector responses.
         arrival_s: 探測器 → 平均到達時間（相對於 shot 起點）/ mean arrival from shot start.
         windows: 探測器 → (起點, 寬度) / detector → (start, width).
@@ -127,6 +132,7 @@ class BatchPhysics:
     arrival_s: Mapping[str, float]
     windows: Mapping[str, tuple[float, float]]
     effects: tuple[str, ...] = ()
+    below_w_min: float = 0.0
 
 
 def pir_runtime(rd: RealizedDevice, pir: PhysicalIR) -> RuntimeState:
@@ -250,7 +256,7 @@ def batch_physics(
             inputs.extend(_distinguishable(inp, origin, emissions, t_arrive))
         else:
             inputs.append(inp)
-    occ = detector_occupations(net, inputs, FockEngine(opts.max_photons), tuple(windows))
+    occ = detector_occupations(net, inputs, FockEngine(opts.max_photons, w_min=opts.w_min), tuple(windows))
     det_ids = list(occ.detectors)
     col = occ.mode_detector
     trunc = occ.truncated_weight  # 光源 + 引擎截斷 / source + engine truncation
@@ -272,6 +278,7 @@ def batch_physics(
         arrival,
         {d: windows.get(d, (0.0, shot_period(pir))) for d in det_ids},
         tuple(effects),
+        occ.below_w_min,
     )
 
 

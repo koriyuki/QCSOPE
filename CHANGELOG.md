@@ -28,6 +28,9 @@
 - `.py` 電路檔可以 import 同資料夾的模組 · `.py` circuit files can import modules next to them (UI-19)
 - 從 stdin 讀入的腳本（`python - < file`）自動改為循序，不再無止盡地重啟 worker；明確要求多個 worker 時為 `ValueError` · scripts read from stdin (`python - < file`) run serially instead of restarting workers forever; asking for several workers there is a `ValueError` (UI-20)
 - Windows 上可以把範例與檢查工具的輸出重導到檔案；系統編碼沒有的字元印成「?」 · on Windows the output of the examples and check tools can be redirected to a file; characters the system encoding lacks are printed as "?" (UI-21)
+- **低亮度預告光源的精確機率**：`exact()` 在接受率很低時自動納入更多光源組態；以前 `compare_sources` 在泵浦 ≤ 2 mW 時多光子差異為 0，0.2 mW 時 P(success | accepted) 為 0.5。5 mW 以上的結果不變。`ExecutionSettings` 多了 `w_min` · **exact probabilities of dim heralded sources**: `exact()` includes more source configurations when few shots are accepted; `compare_sources` used to report no multi-photon effect at pump powers up to 2 mW, and P(success | accepted) = 0.5 at 0.2 mW. Results at 5 mW and above do not change. `ExecutionSettings` has a new field `w_min` (UI-23)
+- 裝置沒有的 `fusion_kind` 與不在 (0, 1) 的 `synthesis_epsilon` 為說明清楚的 `ValueError` · a `fusion_kind` the device lacks and a `synthesis_epsilon` outside (0, 1) raise a clear `ValueError` (UI-24, UI-25)
+- 儀表板只保留最近 200 個完成的 job · the dashboard keeps the last 200 finished jobs only (UI-26)
 
 ### 真實硬體整合修正 · Real-hardware integration fixes
 
