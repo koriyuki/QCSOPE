@@ -133,6 +133,16 @@ class SourceEmission:
         internal: 光子內部態的摘要（不可區分性、線寬、頻率偏移、純度…），供多光子引擎（CP5）使用 /
             summary of the photons' internal state (indistinguishability, linewidth, offset, purity…)
             for the multi-photon engine (CP5).
+            ``extra_photon_fraction``（量子點）：發射的光子中屬於額外光子（再激發、雷射洩漏）的比例；
+            額外光子與所有光子可區分 / (quantum dots) the share of extra photons (re-excitation, laser
+            leakage) among the emitted ones; an extra photon is distinguishable from every photon.
+            ``frequency_offset_hz``：光子中心頻率的偏移；``frequency_offset_hz.<埠>`` 為個別輸出埠的值
+            （SPDC 的閒置光子與信號反向，ω_s + ω_i = ω_p）/ shift of the photons' centre frequency;
+            ``frequency_offset_hz.<port>`` overrides it for one output port (an SPDC idler moves opposite
+            to the signal).
+            ``pair_exchange_overlap``（SPDC L2）：一對光子交換兩個頻率的重疊 E = ∬ f*(ω₁, ω₂) f(ω₂, ω₁)，
+            在 [−1, 1]；50:50 分束器後兩側各一個光子的機率為 (1 − E)/2 / the overlap of a pair with its two
+            frequencies exchanged, in [−1, 1]: behind a 50:50 splitter P(1,1) = (1 − E)/2.
     """
 
     modes_out: tuple[str, ...]
@@ -166,6 +176,50 @@ class SourceEmission:
     def mean_photon_number(self, mode: int = 0) -> float:
         """⟨n⟩ of one output port."""
         return float(sum(p * occ[mode] for occ, p in self.distribution.items()))
+
+    @property
+    def indistinguishability(self) -> float:
+        """M：一般光子（不是再激發或洩漏光子）的不可區分性，在 [0, 1] / M of a regular photon.
+
+        量子點為單光子重疊 M（不含 g2 的損失，spec §7.10）；SPDC 為頻譜純度。The single-photon overlap M
+        for a quantum dot (without the g2 loss), the spectral purity for SPDC.
+        """
+        m = float(self.internal.get("indistinguishability", self.internal.get("purity", 1.0)))
+        return max(min(m, 1.0), 0.0)
+
+    def frequency_offset_hz(self, mode: int = 0) -> float:
+        """輸出埠 ``mode`` 的光子中心頻率偏移（Hz）/ centre-frequency offset of the photons in one output port."""
+        common = self.internal.get("frequency_offset_hz", 0.0)
+        return float(self.internal.get(f"frequency_offset_hz.{self.modes_out[mode]}", common))
+
+    @property
+    def separate_extra_photons(self) -> bool:
+        """同一發射的第二個光子是否與其他光子可區分（量子點：再激發、雷射洩漏）/ whether the second photon
+        of one emission is distinguishable from every photon (a quantum dot's re-excitation or leakage)."""
+        return "extra_photon_fraction" in self.internal
+
+    def lone_photon_purity(self) -> float:
+        """只有一個光子的發射中，該光子處於光源波包的機率 √M (1 − q) / the probability that the photon of
+        a one-photon emission is in the source's wavepacket.
+
+        q 是該光子其實是額外光子（一般光子已在光源的收集鏈中損失）的機率。每個有光的脈衝（機率 L = P(n ≥ 1)）
+        平均送出 L 個一般光子與 r L 個額外光子（r 為 ``extra_photon_fraction``），其中 P₂ 對同時到達，所以
+        q = (r L − P₂) / (L + r L − 2 P₂)；沒有損失也沒有洩漏時 q = 0。
+        q is the probability that this photon is the extra one, the regular photon having been lost in the
+        source's collection chain. The pulses with light (probability L = P(n ≥ 1)) deliver L regular photons
+        and r L extra ones on average (r is ``extra_photon_fraction``), P₂ of them in pairs, so
+        q = (r L − P₂) / (L + r L − 2 P₂); q = 0 without loss or leakage.
+        """
+        x = math.sqrt(self.indistinguishability)
+        if not self.separate_extra_photons:
+            return x
+        r = float(self.internal["extra_photon_fraction"])
+        lit = sum(p for occ, p in self.distribution.items() if sum(occ) >= 1)
+        paired = sum(p * (sum(occ) - 1) for occ, p in self.distribution.items() if sum(occ) >= 2)
+        lone = lit * (1.0 + r) - 2.0 * paired
+        if lone <= 0.0:
+            return x
+        return x * (1.0 - max(min((r * lit - paired) / lone, 1.0), 0.0))
 
 
 @dataclass(frozen=True, slots=True)

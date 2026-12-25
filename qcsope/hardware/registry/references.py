@@ -64,7 +64,19 @@ BIBLIOGRAPHY: Mapping[str, Reference] = {
     "WangH2017": _r("Wang (H.) et al., Nat. Photon. 11, 361 (2017)", needs_verify=True),
     "Zelmon1997": _r("Zelmon, Small & Jundt, J. Opt. Soc. Am. B 14, 3319 (1997)", needs_verify=True),
     "Zhai2022": _r("Zhai et al., Nat. Nanotechnol. 17, 829 (2022)"),  # data/literature/zhai2022.yaml
-    # --- 非 spec 條目（皆標為待核對）/ not in the spec (all marked needs_verify) ---
+    # --- 非 spec 條目（未核對者標為 needs_verify）/ not in the spec (needs_verify unless checked) ---
+    # 2026-12-25 對照 arXiv 全文與 Crossref 書目 / checked against the arXiv full text and Crossref:
+    # 0802.0136（晶片上不同耦合長度的定向耦合器）, 2212.11600（步進馬達旋轉半波片，解析度 0.45°）
+    "Politi2008": _r(
+        "Politi, Cryan, Rarity, Yu & O'Brien, Silica-on-silicon waveguide quantum circuits, "
+        "Science 320, 646 (2008)",
+        in_spec=False,
+    ),
+    "Raghuram2023": _r(
+        "Raghuram, Mortlock, Bromley & Cornish, A motorized rotation mount for the switching of an "
+        "optical beam path in under 20 ms using polarization control, Rev. Sci. Instrum. 94, 063201 (2023)",
+        in_spec=False,
+    ),
     "Keller2003": _r(
         "Keller, Recent developments in compact ultrafast lasers, Nature 424, 831 (2003)",
         in_spec=False,

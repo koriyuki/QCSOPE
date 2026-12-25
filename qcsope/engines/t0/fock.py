@@ -149,6 +149,11 @@ class MixedInput:
     ``LinearOpticalNetwork.internal_phase``，且 :meth:`FockEngine.conditional_state` 可以混合不同
     組態 / column j is photon j's internal state on a shared orthonormal basis; the network's
     ``internal_phase`` applies and configurations can be mixed in ``conditional_state``.
+
+    求輸出分布時 ``weight`` 可以為負：交換重疊 E < 0 的光子對是「可區分」與「相同」以 1 − E 與 E 為權重的組合，
+    總和仍是合法的機率分布 / for an output distribution ``weight`` may be negative: a pair whose exchange
+    overlap E is negative is the combination of "distinguishable" and "identical" with weights 1 − E and E,
+    which still sums to a probability distribution.
     """
 
     weight: float
@@ -515,12 +520,12 @@ class FockEngine:
         total: dict[tuple[int, ...], float] = {}
         truncated = 0.0
         for inp in inputs:
-            if inp.weight < self.w_min:
+            if abs(inp.weight) < self.w_min:
                 truncated += inp.weight
                 continue
             for occ, p in self._configuration_output(net, inp.photons, inp.gram, inp.internal).items():
                 total[occ] = total.get(occ, 0.0) + inp.weight * p
-        return total, truncated
+        return {occ: max(p, 0.0) for occ, p in total.items()}, truncated
 
     def conditional_state(
         self,
@@ -570,6 +575,8 @@ class FockEngine:
         if any(not 0 <= x < m_out for x in herald + outs):
             raise ValueError("mode index out of range / 模式索引超出範圍")
         _check_mixture(inputs)
+        if any(inp.weight < 0.0 for inp in inputs):
+            raise ValueError("a conditional state needs non-negative weights / 條件態的權重不可為負")
         kept = [inp for inp in inputs if inp.weight >= self.w_min]
         k_common, q = _common_internal_basis(net, kept)
         dim_cache: dict[tuple[int, ...], int] = {}

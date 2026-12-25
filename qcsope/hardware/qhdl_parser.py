@@ -14,6 +14,7 @@ import copy
 import datetime as _dt
 import fnmatch
 import json
+import math
 import os
 from collections.abc import Mapping, MutableMapping
 from dataclasses import replace
@@ -31,7 +32,7 @@ from qcsope.hardware.environment import check_environment
 from qcsope.hardware.fieldparse import parse_layer, parse_layer_into
 from qcsope.hardware.model import ComponentDecl, Connection, FieldValue, OpticalGraph, TemplateDecl
 from qcsope.hardware.overlays import Overlay, overlay_from_mapping
-from qcsope.hardware.registry import LAYERS, REGISTRY, Layer, PortSpec, get_spec
+from qcsope.hardware.registry import LAYERS, REGISTRY, ComponentSpec, Layer, PortSpec, get_spec
 from qcsope.hardware.thermal import parse_crosstalk
 from qcsope.hardware.yamlio import load_file
 from qcsope.units import parse_quantity
@@ -240,6 +241,20 @@ def set_dotted(mapping: MutableMapping[str, Any], dotted: str, value: Any) -> No
         sub = {}
         mapping[head] = sub
     set_dotted(sub, rest, value)
+
+
+def _positive(raw: Any, dimension: str, location: str, diags: DiagnosticList) -> float | None:
+    """有限的正數（SI）；不是時回報並回傳 None / a finite positive SI value, or None after a diagnostic."""
+    try:
+        value = parse_quantity(raw, dimension)
+    except QHDLUnitError as exc:
+        diags.add("QHDL-E010", exc.message_zh, exc.message_en, location)
+        return None
+    if not 0.0 < value < math.inf:
+        name = location.rpartition(".")[2]
+        diags.add("QHDL-E006", f"{name} 必須是有限的正值", f"{name} must be finite and positive", location)
+        return None
+    return value
 
 
 def apply_overrides(
@@ -515,6 +530,202 @@ def _check_refs(pd: ParsedDocument, diags: DiagnosticList) -> None:
                 )
 
 
+def _check_companions(pd: ParsedDocument, diags: DiagnosticList) -> None:
+    """每個 ``FieldSpec.needs``：不為 0 的值所需的其他參數也要有，可以來自元件本身或它的 template。
+    Every ``FieldSpec.needs``: the parameters a non-zero value needs must be given too, by the component
+    itself or by its template."""
+
+    def check(spec: ComponentSpec, values: list[tuple[str, FieldValue]]) -> None:
+        given = {fv.param for _, fv in values}
+        for location, fv in values:
+            field = spec.design_fields.get(fv.param)
+            missing = [p for p in field.needs if p not in given] if field is not None else []
+            if missing and fv.value_si != 0.0 and (location, fv.param) not in seen:
+                seen.add((location, fv.param))
+                diags.add(
+                    "QHDL-E011",
+                    f"'{fv.param}' 需要 {missing}，單獨給不會有作用",
+                    f"'{fv.param}' has no effect without {missing}",
+                    location,
+                    f"加上 {missing}，或移除 '{fv.param}'",
+                    f"add {missing}, or remove '{fv.param}'",
+                )
+
+    def walk(spec: ComponentSpec, values: list[tuple[str, FieldValue]], active: tuple[str, ...]) -> None:
+        values = list(values)
+        for _, fv in tuple(values):
+            tmpl = pd.templates.get(fv.text or "") if fv.kind == "ref" else None
+            inner = get_spec(tmpl.type) if tmpl is not None else None
+            if tmpl is None or inner is None or tmpl.id in active:
+                continue
+            block = [(f"{tmpl.source}:templates[{tmpl.id}].{tv.field}", tv) for tv in tmpl.values.values()]
+            if tmpl.type == spec.type_name:  # 例如波導的 cross_section / a waveguide's cross_section, say
+                values += block
+            else:
+                walk(inner, block, (*active, tmpl.id))
+        check(spec, values)
+
+    seen: set[tuple[str, str]] = set()
+    for comp in pd.components.values():
+        root = f"{comp.source}:components[{comp.id}]"
+        layers: tuple[Layer, ...] = ("design", "fabrication")
+        walk(comp.spec, [(f"{root}.{ly}.{v.field}", v) for ly in layers for v in comp.layer(ly).values()], ())
+
+
+#: ``fbqc`` 可用的基元名稱（即 ``qcsope.channels.primitives`` 中適用者）/ the primitive names an ``fbqc``
+#: block may use (those of ``qcsope.channels.primitives`` that fit)
+FBQC_PRIMITIVES: Mapping[str, tuple[str, ...]] = {
+    "generators": ("bell_pair_heralded", "ghz3_heralded", "ghz3h_heralded"),
+    "fusion": ("fusion_II", "fusion_II_boosted", "fusion_II_boosted1", "fusion_II_boosted_evl"),
+}
+#: 量測模組的光路零件 ``<原型>_<字尾>`` / the optical parts ``<prototype>_<suffix>`` of a measurement module
+_MODULE_PARTS: Mapping[str, tuple[str, ...]] = {
+    "mx_static": ("mzi", "ps"),
+    "mx_eo": ("mzi", "pm"),
+    "mz": ("w0", "w1"),
+}
+
+
+def _component_ref(target: Any, pd: ParsedDocument, loc: str, diags: DiagnosticList) -> None:
+    if not isinstance(target, str) or target not in pd.components:
+        diags.add(
+            "QHDL-E009",
+            f"參照不存在的元件 '{target}'",
+            f"references missing component '{target}'",
+            loc,
+        )
+
+
+def _check_fbqc(raw: Any, pd: ParsedDocument, loc: str, diags: DiagnosticList) -> None:
+    """``fbqc`` 區塊的每個名稱都要存在；缺探測器的原型由編譯器回報 COMP-E030。
+    Every name in the ``fbqc`` block must exist; prototypes without detectors are reported by the
+    compiler (COMP-E030)."""
+    if not isinstance(raw, Mapping):
+        return  # 沒有這個區塊，或結構錯誤已由 schema 回報 / absent, or already reported by the schema
+
+    def entries(key: str) -> list[tuple[str, Mapping[str, Any]]]:
+        block = raw.get(key)
+        if key == "switch":
+            block = {} if block is None else {"": block}
+        items = enumerate(block) if isinstance(block, list) else (block or {}).items()
+        return [
+            (f"{loc}.{key}" + (f"[{k}]" if isinstance(k, int) else f".{k}" if k else ""), v)
+            for k, v in items
+            if isinstance(v, Mapping)
+        ]
+
+    def needs(entry: Mapping[str, Any], at: str, *keys: str) -> bool:
+        if any(k in entry for k in keys):
+            return True
+        names = " / ".join(f"'{k}'" for k in keys)
+        diags.add("QHDL-E011", f"缺少 {names}", f"needs {names}", at)
+        return False
+
+    for group, known in FBQC_PRIMITIVES.items():
+        for at, entry in entries(group):
+            keys = ("primitive", "plugin") if group == "generators" else ("primitive",)
+            if not needs(entry, at, *keys):
+                continue
+            if "primitive" in entry and entry["primitive"] not in known:
+                diags.add(
+                    "QHDL-E009",
+                    f"沒有名為 '{entry['primitive']}' 的基元",
+                    f"there is no primitive '{entry['primitive']}'",
+                    f"{at}.primitive",
+                    f"可用：{', '.join(known)}",
+                    f"available: {', '.join(known)}",
+                )
+            config = entry.get("config")
+            if "primitive" not in entry and isinstance(config, Mapping) and config.get("source") is not None:
+                _component_ref(config["source"], pd, f"{at}.config.source", diags)
+    for at, entry in entries("measurement"):
+        if needs(entry, at, "modules") and isinstance(entry["modules"], list):
+            for proto in entry["modules"]:
+                for part in _MODULE_PARTS.get(at.rsplit(".", 1)[-1], ()):
+                    _component_ref(f"{proto}_{part}", pd, f"{at}.modules", diags)
+    for key in ("switch", "delay_lines"):
+        for at, entry in entries(key):
+            if needs(entry, at, "component"):
+                _component_ref(entry["component"], pd, f"{at}.component", diags)
+    for at, entry in entries("feedforward"):
+        for k in ("tagger", "controller"):
+            if k in entry:  # 缺少時 schema 已回報 / the schema reports a missing key
+                _component_ref(entry[k], pd, f"{at}.{k}", diags)
+
+
+def _check_gate_model(raw: Any, pd: ParsedDocument, loc: str, diags: DiagnosticList) -> None:
+    """``gate_model`` 的每個元件與 qubit 編號都要存在 / every component and qubit index of the ``gate_model``
+    block must exist."""
+    if not isinstance(raw, Mapping):
+        return
+    qubits = [q for q in raw.get("qubits") or [] if isinstance(q, Mapping)]
+    for i, q in enumerate(qubits):
+        at = f"{loc}.qubits[{i}]"
+        dets = q.get("detectors")
+        for key, target in (
+            ("source", q.get("source")),
+            ("herald", q.get("herald")),
+            *(("detectors", d) for d in (dets if isinstance(dets, list) else [])),
+        ):
+            if target is not None:
+                _component_ref(target, pd, f"{at}.{key}", diags)
+    for j, layer in enumerate(raw.get("layers") or []):
+        cells = layer.get("cells") if isinstance(layer, Mapping) else None
+        for k, cell in enumerate(cells if isinstance(cells, list) else []):
+            for key, target in cell.items() if isinstance(cell, Mapping) else ():
+                at = f"{loc}.layers[{j}].cells[{k}].{key}"
+                if key not in ("control", "target"):
+                    _component_ref(target, pd, at, diags)
+                elif not isinstance(target, int) or not 0 <= target < len(qubits):
+                    diags.add(
+                        "QHDL-E009",
+                        f"參照不存在的 qubit {target!r}（共 {len(qubits)} 個）",
+                        f"references missing qubit {target!r} (there are {len(qubits)})",
+                        at,
+                    )
+
+
+def _parse_medium(
+    raw: Any, optical: bool, loc: str, diags: DiagnosticList
+) -> tuple[str | None, float | None]:
+    """連線的 ``medium: {type, length}`` / a connection's ``medium: {type, length}``."""
+    if raw is None:
+        return None, None
+    if not isinstance(raw, Mapping):
+        diags.add("QHDL-E011", "medium 必須是對應表", "medium must be a mapping", loc)
+        return None, None
+    extra = sorted(str(k) for k in set(raw) - {"type", "length"})
+    if extra:
+        diags.add("QHDL-E013", f"medium 含未知鍵 {extra}", f"medium has unknown keys {extra}", loc)
+    allowed = ("fiber", "free_space") if optical else ("electrical",)
+    mtype = raw.get("type")
+    if mtype not in allowed:
+        kind_zh, kind_en = ("光學", "optical") if optical else ("非光學", "non-optical")
+        diags.add(
+            "QHDL-E011",
+            f"{kind_zh}連線的 medium type 必須是 {' 或 '.join(allowed)}，不是 {mtype!r}",
+            f"{kind_en} connections need the medium type {' or '.join(allowed)}, not {mtype!r}",
+            loc,
+            "晶片上的波導請用 waveguide 元件（連線沒有損耗與折射率參數）",
+            "use a waveguide component for an on-chip guide (a connection has no loss or index parameters)",
+        )
+        mtype = None
+    length: float | None = None
+    if "length" in raw:
+        try:
+            length = parse_quantity(raw["length"], "length")
+        except QHDLUnitError as exc:
+            diags.add("QHDL-E010", exc.message_zh, exc.message_en, loc)
+        if length is not None and not 0.0 <= length < math.inf:
+            diags.add(
+                "QHDL-E006",
+                "介質長度必須是有限的非負值",
+                "the medium length must be finite and not negative",
+                loc,
+            )
+    return mtype, length
+
+
 def _parse_connections(pd: ParsedDocument, raw_list: Any, source: str, diags: DiagnosticList) -> None:
     inputs_used: dict[str, int] = {}
     outputs_used: dict[str, str] = {}
@@ -578,20 +789,7 @@ def _parse_connections(pd: ParsedDocument, raw_list: Any, source: str, diags: Di
                 "分光請使用耦合器或分束器元件",
                 "split light with a coupler or beam-splitter component",
             )
-        medium = raw.get("medium")
-        mtype: str | None = None
-        length: float | None = None
-        if isinstance(medium, Mapping):
-            mtype = str(medium.get("type")) if medium.get("type") is not None else None
-            if "length" in medium:
-                try:
-                    length = parse_quantity(medium["length"], "length")
-                except QHDLUnitError as exc:
-                    diags.add("QHDL-E010", exc.message_zh, exc.message_en, loc)
-                if length is not None and length < 0:
-                    diags.add("QHDL-E006", "介質長度為負", "negative medium length", loc)
-        elif medium is not None:
-            diags.add("QHDL-E011", "medium 必須是對應表", "medium must be a mapping", loc)
+        mtype, length = _parse_medium(raw.get("medium"), s_family == "optical", f"{loc}.medium", diags)
         pd.connections.append(Connection(raw["from"], raw["to"], mtype, length))
     nodes = sorted(f"{c.id}.{p.name}" for c in pd.components.values() for p in c.ports)
     pd.graph = OpticalGraph(tuple(nodes), tuple(pd.connections))
@@ -710,18 +908,13 @@ def parse_document(
     pd.device_id = str(device.get("id", ""))
     pd.architecture = str(device.get("architecture", ""))
     if "calibration_validity" in device:
-        try:
-            pd.calibration_validity_s = parse_quantity(device["calibration_validity"], "time")
-        except QHDLUnitError as exc:
-            diags.add("QHDL-E010", exc.message_zh, exc.message_en, f"{source}:device.calibration_validity")
+        validity = _positive(
+            device["calibration_validity"], "time", f"{source}:device.calibration_validity", diags
+        )
+        pd.calibration_validity_s = validity if validity is not None else DEFAULT_CALIBRATION_VALIDITY_S
     timing = doc.get("timing") or {}
     if "f_rep" in timing:
-        try:
-            pd.f_rep_hz = parse_quantity(timing["f_rep"], "frequency")
-        except QHDLUnitError as exc:
-            diags.add("QHDL-E010", exc.message_zh, exc.message_en, f"{source}:timing.f_rep")
-        if pd.f_rep_hz is not None and pd.f_rep_hz <= 0:
-            diags.add("QHDL-E006", "f_rep 必須為正", "f_rep must be positive", f"{source}:timing.f_rep")
+        pd.f_rep_hz = _positive(timing["f_rep"], "frequency", f"{source}:timing.f_rep", diags)
     check_environment(doc.get("environment"), source, diags)
 
     # overlays 檔 / overlay files
@@ -776,6 +969,8 @@ def parse_document(
         if tmpl is not None:
             pd.templates[tmpl.id] = tmpl
     _check_refs(pd, diags)
+    _check_fbqc(doc.get("fbqc"), pd, f"{source}:fbqc", diags)
+    _check_gate_model(doc.get("gate_model"), pd, f"{source}:gate_model", diags)
     _parse_connections(pd, doc.get("connections"), source, diags)
 
     try:
@@ -801,6 +996,7 @@ def parse_document(
             pd.components[cid] = ComponentDecl(
                 comp.id, comp.type, comp.fidelity, comp.spec, new_values, comp.ports, comp.source
             )
+    _check_companions(pd, diags)
     if now is not None:
         for comp in pd.components.values():
             check_calibration_staleness(

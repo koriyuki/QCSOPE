@@ -2,7 +2,7 @@
 # A second chip of the same design, chip_0043 (AC-01.8).
 layer: instance
 instance_id: chip_0043
-applies_to: {design_hash: "sha256:404424963dbcd05ee4a1a9979f0bd928a42b6c12b23cf37f5f02ad27311e4807"}
+applies_to: {design_hash: "sha256:7636bdb7c020f76466b8c4a966bf17358d43da0b0fa42faab7e1900a28b24ca7"}
 attestation: {origin: example}   # 示意值；使用真實資料包時略過 / illustrative; skipped with a real data pack
 entries:
   wg_003.measured_length: {value: 9.991, unit: mm, uncertainty: 0.001}

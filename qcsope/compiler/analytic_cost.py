@@ -166,7 +166,7 @@ class AnalyticCostModel:
             if not isinstance(em, SourceEmission):
                 raise TypeError(f"{prim.source} is not a source / 不是光源")
             p1 = float(sum(p for occ, p in em.distribution.items() if sum(occ) >= 1))
-            m = float(em.internal.get("indistinguishability", em.internal.get("purity", 1.0)))
+            m = em.lone_photon_purity() ** 2
         effs = []
         for d in prim.detectors:
             act = nb.action(d)

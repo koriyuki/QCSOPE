@@ -221,8 +221,8 @@ def batch_physics(
         net = replace(centre, internal_phase=_delay_phases(centre.input_delays_s, grid - C_LIGHT / lam))
     else:
         net = nb.spectral_network(starts, [float(x) for x in C_LIGHT / grid])
-    if grid is not None and len(emissions) > 1:
-        net = _with_private_copies(net, len(emissions))
+    if grid is not None and _private_slots(emissions):
+        net = _with_private_copies(net, _private_slots(emissions))
     responses: dict[str, DetectorPOVM] = {}
     for d in sorted({lab.split(":", 1)[0] for lab in net.modes_out} | set(windows)):
         r = nb.action(d)
@@ -245,15 +245,17 @@ def batch_physics(
             continue  # 權重計入截斷 / the weight counts as truncated
         photons = []
         origin: list[int] = []
+        ports: list[int] = []
         for k, (config, _) in enumerate(combo):
             for j, n_j in enumerate(config):
                 photons.extend([eye[offsets[k] + j]] * n_j)
                 origin.extend([k] * n_j)
+                ports.extend([j] * n_j)
         inp = MixedInput(w, tuple(photons))
         if grid is not None and photons:
-            inputs.extend(_spectral_input(inp, origin, emissions, grid, weights))
-        elif len(set(origin)) >= 2:
-            inputs.extend(_distinguishable(inp, origin, emissions, t_arrive))
+            inputs.extend(_spectral_input(inp, origin, emissions, grid, weights, ports))
+        elif len(set(zip(origin, ports, strict=True))) >= 2:
+            inputs.extend(_distinguishable(inp, origin, emissions, t_arrive, ports))
         else:
             inputs.append(inp)
     occ = detector_occupations(net, inputs, FockEngine(opts.max_photons, w_min=opts.w_min), tuple(windows))
@@ -290,11 +292,16 @@ def batch_physics(
 
 
 def _source_spectrum(
-    em: SourceEmission, nu: NDArray[np.float64], weights: NDArray[np.float64] | None = None
+    em: SourceEmission,
+    nu: NDArray[np.float64],
+    weights: NDArray[np.float64] | None = None,
+    port: int = 0,
 ) -> NDArray[np.complex128]:
     """光源單光子頻譜振幅 f(ν)（格點上正規化）/ the source's single-photon spectral amplitude.
 
     ``weights``：不等距格點的求積權重（振幅乘 √w）/ quadrature weights of an uneven grid (amplitude × √w).
+    ``port``：光子的輸出埠（SPDC 的信號與閒置頻移相反）/ the photon's output port (the shifts of an SPDC
+    signal and idler are opposite).
 
     SPDC：濾波後的高斯（``bandwidth_hz`` = 強度 FWHM）；量子點：Lorentzian（``linewidth_hz`` = FWHM，
     中心 ``center_frequency_hz``）。SPDC: filtered Gaussian; QD: Lorentzian line.
@@ -302,13 +309,11 @@ def _source_spectrum(
     nu0 = C_LIGHT / em.wavelength_m
     if "linewidth_hz" in em.internal:
         gam = 0.5 * float(em.internal["linewidth_hz"])
-        c = float(em.internal.get("center_frequency_hz", nu0)) + float(
-            em.internal.get("frequency_offset_hz", 0.0)
-        )
+        c = float(em.internal.get("center_frequency_hz", nu0)) + em.frequency_offset_hz(port)
         amp = 1.0 / (gam + 1j * (nu - c))  # 指數衰減波包的頻譜 / spectrum of an exponential wavepacket
     elif "bandwidth_hz" in em.internal:
         sig = float(em.internal["bandwidth_hz"]) / (2.0 * math.sqrt(2.0 * math.log(2.0)))
-        c = nu0 + float(em.internal.get("frequency_offset_hz", 0.0))  # 如溫度造成的失諧 / e.g. temperature
+        c = nu0 + em.frequency_offset_hz(port)  # 如溫度造成的失諧 / e.g. temperature
         amp = np.exp(-0.25 * ((nu - c) / sig) ** 2).astype(np.complex128)
     else:
         raise BackendError(
@@ -344,8 +349,9 @@ def _adaptive_network(
     nu0 = C_LIGHT / lam
     lines = [e for e in emissions if "linewidth_hz" in e.internal]
     centres = [
-        float(e.internal.get("center_frequency_hz", nu0)) + float(e.internal.get("frequency_offset_hz", 0.0))
+        float(e.internal.get("center_frequency_hz", nu0)) + e.frequency_offset_hz(j)
         for e in lines
+        for j in range(len(e.modes_out))
     ]
     c = 0.5 * (min(centres) + max(centres))
     gam = 0.5 * max(float(e.internal["linewidth_hz"]) for e in lines)
@@ -365,11 +371,11 @@ def _adaptive_network(
     last: NDArray[np.complex128] | None = None
     while True:
         nu, w = c + gam * np.sinh(t), np.cosh(t)
-        f = np.stack([_source_spectrum(e, nu, w) for e in emissions])
+        f = np.stack([_source_spectrum(e, nu, w, j) for e in emissions for j in range(len(e.modes_out))])
         figures = [np.conj(f) @ f.T]
         for k in range(len(emissions)):
-            a = s[:, :, offsets[k] : offsets[k + 1]]
-            figures.append(np.einsum("k,kmi,kmj->mij", np.abs(f[k]) ** 2, np.conj(a), a))
+            a = s[:, :, offsets[k] : offsets[k + 1]] * f[offsets[k] : offsets[k + 1]].T[:, None, :]
+            figures.append(np.einsum("kmi,kmj->mij", np.conj(a), a))
         now = np.concatenate([np.ravel(x) for x in figures])
         done = last is not None and float(np.max(np.abs(now - last))) < _SPECTRAL_CONVERGED
         if done or 2 * n - 1 > _SPECTRAL_MAX_POINTS:
@@ -398,15 +404,13 @@ def _spectral_grid(
     if bins <= 0:
         return None
     lo, hi, finest = math.inf, -math.inf, math.inf
-    for em in emissions:
+    for em, port in ((e, j) for e in emissions for j in range(len(e.modes_out))):
         c = C_LIGHT / em.wavelength_m
         if "linewidth_hz" in em.internal:
-            c = float(em.internal.get("center_frequency_hz", c)) + float(
-                em.internal.get("frequency_offset_hz", 0.0)
-            )
+            c = float(em.internal.get("center_frequency_hz", c)) + em.frequency_offset_hz(port)
             half = 16.0 * float(em.internal["linewidth_hz"])  # Lorentzian 的翼 / Lorentzian wings
         elif "bandwidth_hz" in em.internal:
-            c += float(em.internal.get("frequency_offset_hz", 0.0))
+            c += em.frequency_offset_hz(port)
             half = 4.0 * float(em.internal["bandwidth_hz"]) / (2.0 * math.sqrt(2.0 * math.log(2.0)))
             finest = min(finest, half)
         else:
@@ -426,26 +430,42 @@ def _spectral_input(
     emissions: Sequence[SourceEmission],
     nu: NDArray[np.float64],
     weights: NDArray[np.float64] | None = None,
+    ports: Sequence[int] | None = None,
 ) -> list[MixedInput]:
     """頻譜模式的輸入組態：每個光子帶其光源的頻譜振幅 / photons carry their source's spectrum.
 
-    多個發射時內部基底是 1 + E 份頻率格點（:func:`_with_private_copies`）：第 0 份是共同的頻譜模式，
-    第 k + 1 份是發射 k 的私有（雜質）模式。發射 k 以機率 x_k = √M_k 處於其頻譜，否則整個發射移到私有
-    份，與其他發射正交（與 Gram 模型 :func:`_distinguishable` 相同的分支）。
-    With several emissions the internal basis is 1 + E copies of the frequency grid: copy 0 is the
-    shared spectral mode, copy k + 1 emission k's private (impurity) mode. Emission k is in its
-    spectrum with probability x_k = √M_k, otherwise the whole emission moves to its private copy,
-    orthogonal to every other emission (the same branches as the Gram model).
+    多個發射時內部基底是多份頻率格點（:func:`_with_private_copies`）：第 0 份是共同的頻譜模式，其餘各份
+    是私有模式，與其他各份正交。發射 k 以 :func:`_purity` 的機率處於其頻譜，否則移到一份私有模式；量子點
+    的額外光子一律各用一份（與 Gram 模型 :func:`_distinguishable` 相同的分支）。
+    With several emissions the internal basis is a number of copies of the frequency grid: copy 0 is the
+    shared spectral mode, the others are private modes orthogonal to every other copy. Emission k is in its
+    spectrum with the probability of :func:`_purity`, otherwise it moves to a private copy; every extra
+    photon of a quantum dot has a private copy of its own (the same branches as the Gram model).
+    單獨一對 SPDC 光子見 :func:`_lone_pair_exchange` / for a lone SPDC pair see :func:`_lone_pair_exchange`.
     """
     kinds = sorted(set(origin))
+    ports = [0] * len(origin) if ports is None else ports
     k_bins = len(nu)
-    if len(emissions) == 1:
-        xi = _source_spectrum(emissions[0], nu, weights)
-        internal = np.repeat(xi[:, None], len(inp.photons), axis=1)
-        return [MixedInput(inp.weight, inp.photons, internal=internal)]
-    dim = k_bins * (1 + len(emissions))
-    spectra = {k: _source_spectrum(emissions[k], nu, weights) for k in kinds}
-    purity = {k: math.sqrt(max(min(_indistinguishability(emissions[k]), 1.0), 0.0)) for k in kinds}
+    dim = k_bins * (1 + _private_slots(emissions))
+    spectra = {
+        c: _source_spectrum(emissions[c[0]], nu, weights, c[1]) for c in zip(origin, ports, strict=True)
+    }
+    e = _lone_pair_exchange(origin, ports, emissions)
+    if e is not None:
+        k = kinds[0]
+        same, apart = np.zeros((2, dim, 2), dtype=np.complex128)
+        centred = replace(emissions[k], internal={**emissions[k].internal, **_no_offsets(emissions[k])})
+        same[:k_bins] = _source_spectrum(centred, nu, weights)[:, None]
+        for col, port in enumerate(ports):
+            apart[col * k_bins : (col + 1) * k_bins, col] = spectra[k, port]
+        return [
+            MixedInput(inp.weight * x, inp.photons, internal=internal)
+            for x, internal in ((e, same), (1.0 - e, apart))
+            if x != 0.0
+        ]
+    purity = {k: _purity(emissions[k], list(origin).count(k)) for k in kinds}
+    # 只有一個發射時沒有可干涉的對象，內部態不影響結果 / a single emission has nothing to interfere with
+    extra = _extra_photons(origin, emissions) if len(kinds) > 1 else [False] * len(origin)
     impure = [k for k in kinds if purity[k] < 1.0] if len(kinds) > 1 else []
     out: list[MixedInput] = []
     for mask in itertools.product((True, False), repeat=len(impure)):
@@ -454,21 +474,81 @@ def _spectral_input(
         if w <= 0.0:
             continue
         internal = np.zeros((dim, len(inp.photons)), dtype=np.complex128)
+        slot = {k: 1 + i for i, k in enumerate(sorted(private))}
+        used = len(slot)
         for col, k in enumerate(origin):
-            start = (k + 1) * k_bins if k in private else 0
-            internal[start : start + k_bins, col] = spectra[k]
+            if extra[col]:
+                used += 1
+            start = (used if extra[col] else slot.get(k, 0)) * k_bins
+            internal[start : start + k_bins, col] = spectra[k, ports[col]]
         out.append(MixedInput(w, inp.photons, internal=internal))
     return out
 
 
-def _indistinguishability(em: SourceEmission) -> float:
-    return float(em.internal.get("indistinguishability", em.internal.get("purity", 1.0)))
+def _purity(em: SourceEmission, n_photons: int) -> float:
+    """有 ``n_photons`` 個光子的發射處於其波包的機率 / the probability that an emission of ``n_photons``
+    is in its wavepacket.
+
+    兩個以上光子時是 √M；只有一個時，它也可能是額外光子
+    （:meth:`~qcsope.physics.base.SourceEmission.lone_photon_purity`）。
+    √M for two photons or more; a lone photon may also be the extra one.
+    """
+    return em.lone_photon_purity() if n_photons == 1 else math.sqrt(em.indistinguishability)
 
 
-def _with_private_copies(net: LinearOpticalNetwork, n_emissions: int) -> LinearOpticalNetwork:
-    """把內部基底擴成 1 + E 份頻率格點：每份上的光路作用相同 / the internal basis as 1 + E copies of the
-    frequency grid, with the same network action on every copy."""
-    reps = 1 + int(n_emissions)
+def _extra_photons(origin: Sequence[int], emissions: Sequence[SourceEmission]) -> list[bool]:
+    """每個光子是否為量子點的額外光子（再激發、雷射洩漏），與所有光子可區分（spec §7.10）。
+    Whether each photon is a quantum dot's extra photon (re-excitation, laser leakage), which is
+    distinguishable from every photon. Two pairs of one SPDC emission share their states."""
+    seen: set[int] = set()
+    out = []
+    for k in origin:
+        out.append(k in seen and emissions[k].separate_extra_photons)
+        seen.add(k)
+    return out
+
+
+def _lone_pair_exchange(
+    origin: Sequence[int], ports: Sequence[int], emissions: Sequence[SourceEmission]
+) -> float | None:
+    """組態只有同一發射的一對 SPDC 光子時，其交換重疊 E（JSA，spec §7.11）；否則 None。
+    The exchange overlap E (JSA) when the configuration is one SPDC pair and nothing else, otherwise None.
+
+    這對光子頻率相關，不是兩個獨立波包：分束器後的分布恰為 E × 相同 + (1 − E) × 可區分（E 可為負，頻譜的
+    反對稱部分使兩光子分開）。與其他光子共存時，每個光子以自己的波包表示（不含對內的頻率相關）。
+    The pair is correlated in frequency and is not two separate wavepackets: behind any network its
+    distribution is exactly E × identical + (1 − E) × distinguishable (E may be negative: the antisymmetric
+    part of the spectrum keeps the photons apart). Next to other photons each photon is represented by its
+    own wavepacket, without the correlation inside the pair.
+    """
+    if len(origin) != 2 or origin[0] != origin[1] or ports[0] == ports[1]:
+        return None
+    e = emissions[origin[0]].internal.get("pair_exchange_overlap")
+    return None if e is None else float(e)
+
+
+def _no_offsets(em: SourceEmission) -> dict[str, float]:
+    """把所有頻移設為 0 的 ``internal`` 項 / the ``internal`` entries that remove every frequency shift."""
+    return {key: 0.0 for key in em.internal if key.startswith("frequency_offset_hz")}
+
+
+def _private_slots(emissions: Sequence[SourceEmission]) -> int:
+    """一個組態最多需要幾份私有模式：每個發射一份，每個額外光子再一份 / private copies that a
+    configuration can need: one per emission, plus one per extra photon.
+
+    只有一個發射時沒有可干涉的對象，不需要私有模式；SPDC 對的可區分分支需要一份 / a single emission has
+    nothing to interfere with and needs none, except one for the distinguishable branch of an SPDC pair."""
+    if len(emissions) == 1:
+        return int("pair_exchange_overlap" in emissions[0].internal)
+    return sum(
+        max([1, *(sum(occ) for occ in e.distribution)]) if e.separate_extra_photons else 1 for e in emissions
+    )
+
+
+def _with_private_copies(net: LinearOpticalNetwork, n_private: int) -> LinearOpticalNetwork:
+    """把內部基底擴成 1 + ``n_private`` 份頻率格點：每份上的光路作用相同 / the internal basis as
+    1 + ``n_private`` copies of the frequency grid, with the same network action on every copy."""
+    reps = 1 + int(n_private)
     if net.spectral is not None:
         return replace(net, spectral=np.tile(np.asarray(net.spectral), (reps, 1, 1)))
     if net.internal_phase is not None:
@@ -522,7 +602,7 @@ def auto_spectral_mode(
             half.append(float(em.internal["linewidth_hz"]))
         elif "bandwidth_hz" in em.internal:
             sigma = float(em.internal["bandwidth_hz"]) / (2.0 * math.sqrt(2.0 * math.log(2.0)))
-            half.append(2.0 * sigma + abs(float(em.internal.get("frequency_offset_hz", 0.0))))
+            half.append(2.0 * sigma + max(abs(em.frequency_offset_hz(j)) for j in range(len(em.modes_out))))
         else:
             return "monochromatic"
     centre = nb.network(starts)
@@ -556,36 +636,45 @@ def _distinguishable(
     origin: Sequence[int],
     emissions: Sequence[SourceEmission],
     arrival_s: Sequence[float] | None = None,
+    ports: Sequence[int] | None = None,
 ) -> list[MixedInput]:
     """不同光源的光子：波包 Gram 矩陣 + 正交雜質（x = √M）/ photons from different sources.
 
-    同一次發射的光子共享內部態與雜質分支；量子點以指數波包（γ = 1/τ）、SPDC 以高斯波包（濾波頻寬）表示，
-    皆含中心頻率差與到達時間差。
-    每個發射以機率 x_k = √M_k 處於其波包，否則處於與其他發射正交的私有模式。
-    Photons of one emission share the internal state and the impurity branch; QDs use exponential
-    wavepackets (γ = 1/τ), SPDC Gaussian ones (filter bandwidth), both with the centre-frequency and
-    arrival-time differences. Emission k is in its
-    wavepacket with probability √M_k, otherwise private.
+    SPDC 同一次發射的光子共享雜質分支，信號與閒置的中心頻率反向偏移（單獨一對見
+    :func:`_lone_pair_exchange`）；量子點雙光子發射的額外光子與所有光子可區分（:func:`_extra_photons`）；
+    量子點以指數波包（γ = 1/τ）、SPDC 以高斯波包（濾波頻寬）表示，皆含中心頻率差與到達時間差。
+    每個發射以 :func:`_purity` 的機率處於其波包，否則處於與其他發射正交的私有模式。
+    Photons of one SPDC emission share the impurity branch, and the centre frequencies of signal and idler
+    shift in opposite directions (a lone pair: :func:`_lone_pair_exchange`); the extra photon of a
+    quantum dot's two-photon emission is distinguishable from every photon (:func:`_extra_photons`). QDs
+    use exponential wavepackets (γ = 1/τ), SPDC Gaussian ones (filter bandwidth), both with the
+    centre-frequency and arrival-time differences. Emission k is in its wavepacket with the probability
+    of :func:`_purity`, otherwise private.
 
     Args:
         arrival_s: 每個發射到達輸出的平均群延遲（波包起點）/ mean group delay of each emission to the
             outputs (wavepacket onset); None 為全部同時 / None = simultaneous.
+        ports: 每個光子的輸出埠索引 / each photon's output-port index; None 為全部是第一個埠 / None = the first.
     """
-    kinds = sorted(set(origin))
-    packets: dict[int, Wavepacket | None] = {}
-    purity: dict[int, float] = {}
-    nu_ref = float(emissions[kinds[0]].internal.get("center_frequency_hz", 0.0))
-    for k in kinds:
-        em = emissions[k]
-        tau = em.emission_delay_s
-        nu = float(em.internal.get("center_frequency_hz", nu_ref)) - nu_ref
-        omega = 2.0 * math.pi * (nu + float(em.internal.get("frequency_offset_hz", 0.0)))
-        t0 = float(arrival_s[k]) if arrival_s is not None else 0.0
-        packets[k] = _packet(em, tau, t0, omega)
-        m = float(em.internal.get("indistinguishability", em.internal.get("purity", 1.0)))
-        purity[k] = math.sqrt(max(min(m, 1.0), 0.0))
-    impure = [k for k in kinds if purity[k] < 1.0]
     n = len(origin)
+    ports = [0] * n if ports is None else ports
+    e = _lone_pair_exchange(origin, ports, emissions)
+    if e is not None:
+        branches = ((e, np.ones((2, 2), dtype=np.complex128)), (1.0 - e, np.eye(2, dtype=np.complex128)))
+        return [MixedInput(inp.weight * x, inp.photons, gram) for x, gram in branches if x != 0.0]
+    kinds = sorted(set(origin))
+    packets: dict[tuple[int, int], Wavepacket | None] = {}
+    nu_ref = float(emissions[kinds[0]].internal.get("center_frequency_hz", 0.0))
+    for k, port in zip(origin, ports, strict=True):
+        em = emissions[k]
+        nu = float(em.internal.get("center_frequency_hz", nu_ref)) - nu_ref
+        omega = 2.0 * math.pi * (nu + em.frequency_offset_hz(port))
+        t0 = float(arrival_s[k]) if arrival_s is not None else 0.0
+        packets[k, port] = _packet(em, em.emission_delay_s, t0, omega)
+    purity = {k: _purity(emissions[k], list(origin).count(k)) for k in kinds}
+    extra = _extra_photons(origin, emissions)
+    # 只有一個發射時雜質沒有干涉對象 / the impurity of a single emission has nothing to interfere with
+    impure = [k for k in kinds if purity[k] < 1.0] if len(kinds) > 1 else []
     out: list[MixedInput] = []
     for mask in itertools.product((True, False), repeat=len(impure)):
         private = {k for k, good in zip(impure, mask, strict=True) if not good}
@@ -596,12 +685,12 @@ def _distinguishable(
         for i in range(n):
             for j in range(i + 1, n):
                 ki, kj = origin[i], origin[j]
-                if ki == kj:
-                    gram[i, j] = 1.0
-                elif ki in private or kj in private:
+                if extra[i] or extra[j] or (ki != kj and (ki in private or kj in private)):
                     gram[i, j] = 0.0
+                elif (ki, ports[i]) == (kj, ports[j]):
+                    gram[i, j] = 1.0
                 else:
-                    pa, pb = packets[ki], packets[kj]
+                    pa, pb = packets[ki, ports[i]], packets[kj, ports[j]]
                     gram[i, j] = overlap(pa, pb) if pa is not None and pb is not None else 1.0
                 gram[j, i] = np.conj(gram[i, j])
         out.append(MixedInput(w, inp.photons, gram))

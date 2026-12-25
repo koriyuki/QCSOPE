@@ -31,6 +31,8 @@ import copy
 from collections.abc import Callable, Mapping, MutableMapping
 from typing import Any
 
+import numpy as np
+
 from qcsope.errors import QCSOPEError
 from qcsope.hardware.diagnostics import DiagnosticList
 from qcsope.jsontypes import JSONObject, as_list, as_object, as_str
@@ -68,13 +70,16 @@ def register_binding_resolver(fn: BindingResolver) -> None:
 
 
 def unshare(x: Any) -> Any:
-    """深層複製並拆開 YAML anchor 共用的物件，讓修改一個元件不會影響引用同一個 anchor 的其他元件。
+    """深層複製並拆開 YAML anchor 共用的物件，讓修改一個元件不會影響引用同一個 anchor 的其他元件；NumPy 純量
+    轉為 Python 的數字。
     Deep copy that also separates objects shared through YAML anchors, so that changing one component
-    does not change the others written with the same anchor."""
+    does not change the others written with the same anchor; NumPy scalars become Python numbers."""
     if isinstance(x, Mapping):
         return {k: unshare(v) for k, v in x.items()}
     if isinstance(x, list):
         return [unshare(v) for v in x]
+    if isinstance(x, np.generic):
+        return x.item()
     return copy.copy(x)
 
 

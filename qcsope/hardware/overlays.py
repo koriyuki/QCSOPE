@@ -28,6 +28,7 @@ QHDL file.
 
 from __future__ import annotations
 
+import re
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -166,7 +167,9 @@ def _attested_origin(att: Any, source: str, diags: DiagnosticList) -> str:
         )
     sha = att.get("dataset_sha256") if isinstance(att, Mapping) else None
     origin = att.get("origin") if isinstance(att, Mapping) else None
-    if origin not in ("hardware", "simulation", "mocklab") or not (isinstance(sha, str) and len(sha) == 64):
+    if origin not in ("hardware", "simulation", "mocklab") or not (
+        isinstance(sha, str) and re.fullmatch(r"[0-9A-Fa-f]{64}", sha)
+    ):
         diags.add(
             "QHDL-E011",
             "attestation 需要 origin（hardware／simulation／mocklab）與 dataset_sha256（64 位十六進位）",

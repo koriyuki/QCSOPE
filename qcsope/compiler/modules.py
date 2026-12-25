@@ -51,7 +51,13 @@ from qcsope.physics import NOMINAL_ENVIRONMENT, EnvironmentSample, build_compone
 from qcsope.physics.base import ModeTransfer
 from qcsope.physics.electronics import FeedForwardTiming, device_feedforward
 from qcsope.physics.env_model import EnvironmentModel, with_crosstalk
-from qcsope.physics.environment import OneOverFProcess, OUProcess, StaticGaussianProcess, TelegraphProcess
+from qcsope.physics.environment import (
+    OneOverFProcess,
+    OUProcess,
+    StaticGaussianProcess,
+    TabulatedPSDProcess,
+    TelegraphProcess,
+)
 
 __all__ = ["DEFAULT_WAVELENGTH_M", "FBQCInventory", "ModuleInstruments", "inventory"]
 
@@ -557,7 +563,7 @@ class ModuleInstruments:
                 continue
             if isinstance(proc, OUProcess | StaticGaussianProcess):
                 mu, sd = float(proc.mean), float(proc.std)
-            elif isinstance(proc, OneOverFProcess):
+            elif isinstance(proc, OneOverFProcess | TabulatedPSDProcess):
                 mu, sd = 0.0, float(proc.rms)
             else:
                 continue

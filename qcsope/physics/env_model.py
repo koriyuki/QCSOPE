@@ -16,7 +16,9 @@ one shot per trajectory through :meth:`EnvironmentModel.stream` (§7.16 rule 3).
   桌上型（B1）取室溫 / tabletop devices use the room temperature.
 * ``air_temperature``：OU（σ = ``fluctuation_std``，τ = ``correlation_time``）。
 * ``vibration_displacement``：頻帶 ``band`` 內 1/f PSD（``psd_model: one_over_f``）或頻帶白雜訊
-  （``white``，以轉角 f_max 的 OU 近似）、rms = ``amplitude_rms``；同一光學桌所有自由空間／光纖元件共用
+  （``white``，以轉角 f_max 的 OU 近似）、rms = ``amplitude_rms``；``table`` 為 ``psd_table`` 的內插 PSD
+  （單邊，m²/Hz），另給 ``amplitude_rms`` 時縮放到該 rms / ``table`` interpolates the one-sided PSD of
+  ``psd_table`` and rescales it to ``amplitude_rms`` when that is given；同一光學桌所有自由空間／光纖元件共用
   （寫到 ``<元件>.vibration_displacement``）/ shared by every free-space / fiber part on the table.
 * ``<qd>.tuning_offset``：Stark 調諧殘差（準靜態高斯）/ Stark-tuning residual (quasi-static);
 * ``<qd>.frequency_offset``：頻譜擴散 OU；``<qd>.blink_state``：閃爍 telegraph；
@@ -44,9 +46,10 @@ from qcsope.hardware import RealizedDevice, ResolvedParam, RuntimeState
 from qcsope.hardware.environment import (
     DEFAULT_CORRELATION_TIME_S,
     VIBRATION_BAND_HZ,
-    environment_assumptions,
     environment_quantity,
+    psd_integral,
     temperature_drifts,
+    vibration_psd_table,
 )
 from qcsope.hardware.thermal import crosstalk_environment
 from qcsope.physics.base import T_REF_K, EnvironmentAction, ParamMap, PhysicalComponent
@@ -57,6 +60,7 @@ from qcsope.physics.environment import (
     OneOverFProcess,
     OUProcess,
     StaticGaussianProcess,
+    TabulatedPSDProcess,
     TelegraphProcess,
 )
 from qcsope.physics.models import build_component
@@ -136,7 +140,10 @@ class EnvironmentModel:
         if vib is not None:
             procs.append(vib)
         procs.extend(_processes(rd, env))
-        return cls(means, {}, stages, aliases, tuple(procs), environment_assumptions(env))
+        # 常數，名義環境也看得到 / a constant, seen by the nominal environment too
+        for cid in _always_dark(rd):
+            means[f"{cid}.blink_state"] = 0.0
+        return cls(means, {}, stages, aliases, tuple(procs), rd.environment_assumptions())
 
     @property
     def stochastic(self) -> bool:
@@ -154,12 +161,12 @@ class EnvironmentModel:
         }
 
     def std(self, key: str) -> float:
-        """鍵的平穩標準差（OU 的 σ、1/f 的 rms；沒有隨機性時為 0）/ stationary std of a key."""
+        """鍵的平穩標準差（OU 的 σ、1/f 與表列 PSD 的 rms；沒有隨機性時為 0）/ stationary std of a key."""
         for p in self.processes:
             if p.name == key:
                 if isinstance(p, OUProcess | StaticGaussianProcess):
                     return p.std
-                if isinstance(p, OneOverFProcess):
+                if isinstance(p, OneOverFProcess | TabulatedPSDProcess):
                     return p.rms
         return float(self.stds.get(key, 0.0))
 
@@ -217,17 +224,22 @@ def _vibration(
     Vibration: one path-displacement process shared by every free-space / fiber part on the table.
 
     Raises:
-        PhysicsError: PHYS-E001，``psd_model`` 不是 ``one_over_f`` 或 ``white``，或頻帶無效。
+        PhysicsError: PHYS-E001，頻帶無效 / invalid band.
     """
     node = env.get("vibration")
     amp: float | None = None
     model = "one_over_f"
+    table: tuple[tuple[float, float], ...] = ()
     f_lo, f_hi = VIBRATION_BAND_HZ
     if isinstance(node, Mapping) and node.get("enabled", True):
         amp = environment_quantity(env, "vibration.amplitude_rms")
         model = str(node.get("psd_model", "one_over_f"))
         f_lo = environment_quantity(env, "vibration.band.min") or f_lo
         f_hi = environment_quantity(env, "vibration.band.max") or f_hi
+        if model == "table":
+            table = vibration_psd_table(env)
+            if amp is None:
+                amp = math.sqrt(sum(psd_integral(table)))
     if "vibration_amplitude" in rd.environment_injections:
         amp = rd.environment_injections["vibration_amplitude"]
     ids = tuple(
@@ -245,17 +257,14 @@ def _vibration(
         )
     for cid in ids:
         means[f"{cid}.vibration_displacement"] = 0.0
-    if model == "one_over_f":
-        return OneOverFProcess("vibration_displacement", ids, float(amp), f_lo, f_hi)
+    if model == "table":
+        scale = amp * amp / sum(psd_integral(table))
+        return TabulatedPSDProcess("vibration_displacement", ids, tuple((f, s * scale) for f, s in table))
     if model == "white":
         # 頻帶白雜訊：以轉角 f_max 的 OU 近似（f_max 以下平坦）/ band-limited white noise as an OU
         # process with corner f_max (flat below f_max)
         return OUProcess("vibration_displacement", ids, 0.0, float(amp), 1.0 / (2.0 * math.pi * f_hi))
-    raise PhysicsError(
-        "PHYS-E001",
-        f"振動 psd_model '{model}' 尚未支援（one_over_f、white）",
-        f"vibration psd_model '{model}' is not supported (one_over_f, white)",
-    )
+    return OneOverFProcess("vibration_displacement", ids, float(amp), f_lo, f_hi)
 
 
 def _shifters(rd: RealizedDevice) -> tuple[str, ...]:
@@ -319,6 +328,19 @@ def _processes(rd: RealizedDevice, env: Mapping[str, Any]) -> tuple[EnvironmentP
         # 一條軌跡、多個鍵：以第一個量子點的鍵為名，其餘為別名 / one trajectory, aliased keys
         procs.append(OUProcess("pump_power_factor", tuple(qds), 1.0, sd, tau))
     return tuple(procs)
+
+
+def _always_dark(rd: RealizedDevice) -> tuple[str, ...]:
+    """會變暗（off_rate > 0）但不會再亮（on_rate = 0）的量子點；off_rate = 0 則永遠亮，與沒有閃爍相同。
+    Dots that turn dark (off_rate > 0) and never on again (on_rate = 0); with off_rate = 0 a dot is always
+    on, the same as without blinking."""
+    return tuple(
+        cid
+        for cid, c in sorted(rd.device.components.items())
+        if c.type == "qd_single_photon_source"
+        and _param(rd, f"{cid}.blinking.on_rate") == 0.0
+        and _param(rd, f"{cid}.blinking.off_rate")
+    )
 
 
 def _param(rd: RealizedDevice, path: str) -> float | None:

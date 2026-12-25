@@ -23,7 +23,7 @@ from qcsope.compiler.mbqc import compile_mbqc
 from qcsope.compiler.modules import ModuleInstruments
 from qcsope.errors import CompileError
 from qcsope.frontend import QuantumCircuit
-from qcsope.hardware import device_from_mapping, load_device
+from qcsope.hardware import QHDLValidationError, device_from_mapping, load_device
 from qcsope.hardware.yamlio import safe_load
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -75,7 +75,10 @@ def test_spec_eng_018_gate_model_errors_are_not_e060() -> None:
     def missing_part(d: dict[str, Any]) -> None:
         d["gate_model"]["qubits"][0]["source"] = "no_such_source"
 
-    assert _code(lambda: gate_model_layout(_cz_device(missing_part))) == "COMP-E020"
+    # 稽核 A-05：載入時就報 E009，不必等到編譯 / audit A-05: reported at load, not only when compiling
+    with pytest.raises(QHDLValidationError) as err:
+        _cz_device(missing_part)
+    assert [d.code for d in err.value.diagnostics if d.severity == "error"] == ["QHDL-E009"]
     known = load_device(CZ, preset="ideal").realize(1).known()
     qc3 = QuantumCircuit(3, 3)
     qc3.h(2)

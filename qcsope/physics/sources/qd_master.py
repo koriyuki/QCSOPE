@@ -10,6 +10,11 @@ Quantum-dot L2: Lindblad master equation of a pulsed two-level system (spec §7.
     g2  = 2 ∫∫_{τ>0} γ² ⟨σ⁺(t)σ⁺σ⁻(t+τ)σ⁻(t)⟩ dt dτ / N²   （量子迴歸定理 / quantum regression）
     M   = 2 ∫∫_{τ>0} γ² |⟨σ⁺(t+τ)σ⁻(t)⟩|² dt dτ / N²        （波包不可區分性 / wavepacket indistinguishability）
 
+M 是所有發射光子的 M_tot（HOM 可見度 = M_tot − g2），已含再激發光子的損失；單光子重疊見
+:meth:`qcsope.physics.sources.qd.QuantumDotSource.properties`。
+M is M_tot of all emitted photons (HOM visibility = M_tot − g2) and already contains the loss by the
+re-excitation photon; for the single-photon overlap see ``QuantumDotSource.properties``.
+
 雙時間關聯以量子迴歸定理計算（Kiraz, Atatüre & Imamoğlu, PRA 69, 032305 (2004)；
 Fischer et al., New J. Phys. 18, 113053 (2016)）：在每個起點 t 把 σ⁻ρ(t)（或 σ⁻ρ(t)σ⁺）
 以同一個時變 Liouvillian 向前傳播。時間網格在脈衝附近加密，之後 Liouvillian 為常數，
@@ -64,7 +69,8 @@ class QDMasterResult:
     Attributes:
         emission_probability: N = ∫γρ_ee dt（可大於 1，因為再激發）/ may exceed 1 by re-excitation.
         g2: 脈衝 g2(0) / pulsed g2(0).
-        indistinguishability: 波包不可區分性 M / wavepacket indistinguishability M.
+        indistinguishability: 所有發射光子的 M_tot（含再激發光子的損失）/ M_tot of all emitted photons
+            (including the loss by the re-excitation photon).
         n_steps: 時間步數 / number of time steps.
         times_s: 時間網格（``return_states`` 時）/ time grid when ``return_states``.
         states: ρ(t)，形狀 (n+1, 2, 2)（``return_states`` 時）/ density matrices on the grid.

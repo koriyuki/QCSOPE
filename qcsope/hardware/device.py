@@ -28,7 +28,7 @@ import datetime as _dt
 import hashlib
 import math
 from collections.abc import Mapping
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any, Literal
 
@@ -119,6 +119,9 @@ class ResolvedParam:
     uncertainty_si: float | None
     source_layer: SourceLayer
     source_ref: str
+    # 校正值的 calibrated_at、routine 與校正時的 runtime 條件（spec §6.3 規則 3）/ a calibration value's
+    # calibrated_at, routine and runtime conditions (spec §6.3 rule 3)
+    calibration: Mapping[str, str] = field(default_factory=dict, compare=False)
 
 
 def _utcnow() -> _dt.datetime:
@@ -250,7 +253,9 @@ class Device:
 
     def with_overrides(self, overrides: Mapping[str, Any]) -> Device:
         """回傳套用額外 overrides 的新裝置 / new device with extra overrides."""
-        merged = dict(self.overrides)
+        # 依序套用，所以重複的路徑要移到最後，最後一次呼叫才會生效 / overrides apply in order, so a repeated
+        # path moves to the end: the last call wins over any glob given in between
+        merged = {k: v for k, v in self.overrides.items() if k not in overrides}
         merged.update(overrides)
         return _build(
             copy.deepcopy(self._base_doc), self.path, self.preset, merged, self.reference_time, bind="none"
@@ -308,11 +313,14 @@ class Device:
             now: 判斷校正過期的時間；預設為載入時的 ``now``，否則為現在 / time for staleness checks;
                 defaults to the ``now`` given at load time, else the current time.
         Raises:
-            QHDLValidationError: overlay 與裝置不符（E012、E013、E014）/ overlay mismatch.
+            QHDLValidationError: overlay 與裝置不符（E012、E013、E014），包含沒有指定 ``instance`` 時，列出的
+                calibration 屬於 QHDL 沒有列出的實體 / overlay mismatch, including, without ``instance``, a
+                listed calibration for an instance the QHDL file does not list.
         """
         diags = DiagnosticList()
-        if instance is None and self.instance_overlays:
-            instance = self.instance_overlays[0]
+        if instance is None:
+            instance = self.instance_overlays[0] if self.instance_overlays else None
+            _check_calibration_targets(self, diags)
         rd = _realize(self, seed, instance, diags)
         for cal in self.calibration_overlays:
             # 只套用屬於此實體（或未指定實體）的校正 / only calibrations for this instance (or unspecified)
@@ -473,9 +481,7 @@ class RealizedDevice:
             check_calibration_staleness(values, dev.calibration_validity_s, now, cal.source, diags)
             for fv in values.values():
                 if fv.value_si is not None:
-                    new_cal.setdefault(cid, {})[fv.param] = ResolvedParam(
-                        f"{cid}.{fv.param}", fv.value_si, fv.uncertainty_si, "calibration", fv.source_ref
-                    )
+                    new_cal.setdefault(cid, {})[fv.param] = _calibrated(cid, fv)
         thermal = {(ln.heater, ln.target): ln for ln in self.thermal_calibration}
         if "thermal" in cal.extra:
             try:
@@ -782,12 +788,25 @@ class RealizedDevice:
                         "uncertainty_si": r.uncertainty_si,
                         "source_layer": r.source_layer,
                         "source_ref": r.source_ref,
+                        **({"calibration": dict(sorted(r.calibration.items()))} if r.calibration else {}),
                     }
                     for name, r in self.params(cid).items()
                 }
                 for cid in sorted(self.device.components)
             },
         }
+
+    def environment_assumptions(self) -> tuple[str, ...]:
+        """環境模型用到的預設值與沒有算進去的雷射功率起伏（spec §7.14 規則 1）/ the defaults the environment
+        model uses and the laser power noise it leaves out (spec §7.14 rule 1)."""
+        lasers = [
+            cid
+            for cid, c in sorted(self.device.components.items())
+            if c.type == "pulsed_laser"
+            and _design_numeric(c).get("power_rms_fraction") is not None
+            and self.resolve(f"{cid}.power_rms_fraction").value_si > 0.0
+        ]
+        return environment_assumptions(self.device.raw.get("environment") or {}, lasers)
 
     def manifest_fields(self) -> dict[str, Any]:
         """寫入 run manifest 的裝置欄位（spec §21.1，含 ``twin_level``）。
@@ -814,9 +833,7 @@ class RealizedDevice:
             "fidelity_levels": dict(self.device.fidelity_levels()),
             "calibration_sources": list(self.calibration_sources),
             "model_validity_warnings": [d.code for d in self.diagnostics if d.code == "QHDL-W004"],
-            "environment_assumptions": list(
-                environment_assumptions(self.device.raw.get("environment") or {})
-            ),
+            "environment_assumptions": list(self.environment_assumptions()),
             **(
                 {
                     # spec §18：manifest["device"]["injections"]（SPEC-API-009）
@@ -838,8 +855,20 @@ class RealizedDevice:
 
 
 # ---------------------------------------------------------------------------- helpers
+_SAMPLED = "sampled-seed"  # 由 seed 抽樣的實體 id 前綴 / id prefix of an instance sampled from a seed
+
+
 def _design_numeric(comp: ComponentDecl) -> dict[str, FieldValue]:
     return {fv.param: fv for fv in comp.layer("design").values() if fv.value_si is not None}
+
+
+def _calibrated(cid: str, fv: FieldValue) -> ResolvedParam:
+    """calibration 層的有效值，帶著校正時間、流程與條件 / a calibration-layer value with its time, routine
+    and conditions."""
+    assert fv.value_si is not None
+    return ResolvedParam(
+        f"{cid}.{fv.param}", fv.value_si, fv.uncertainty_si, "calibration", fv.source_ref, fv.meta
+    )
 
 
 def _check_design_hash(dev: Device, ov: Overlay, diags: DiagnosticList) -> None:
@@ -852,6 +881,25 @@ def _check_design_hash(dev: Device, ov: Overlay, diags: DiagnosticList) -> None:
             f"目前的 design hash 為 {dev.design_hash()}",
             f"the current design hash is {dev.design_hash()}",
         )
+
+
+def _check_calibration_targets(dev: Device, diags: DiagnosticList) -> None:
+    """列出的 calibration 指定的實體必須也列在 QHDL，否則永遠不會套用；抽樣實體（``sampled-seed<k>``）由
+    ``realize(k)`` 產生，不必列出。
+    A listed calibration must name a listed instance, or it would never be applied; sampled instances
+    (``sampled-seed<k>``) come from ``realize(k)`` and are not listed."""
+    listed = sorted(o.instance_id for o in dev.instance_overlays if o.instance_id is not None)
+    for cal in dev.calibration_overlays:
+        target = cal.applies_to_instance
+        if target is not None and target not in listed and not target.startswith(_SAMPLED):
+            diags.add(
+                "QHDL-E014",
+                f"calibration 適用於實體 '{target}'，但 QHDL 列出的 instance overlay 是 {listed}",
+                f"calibration applies to instance '{target}', but the listed instance overlays are {listed}",
+                cal.source,
+                "列出該實體的 instance overlay，或修正 applies_to.instance_id",
+                "list that instance's overlay or correct applies_to.instance_id",
+            )
 
 
 def _sample(dist: Distribution, nominal: float, z: float) -> float:
@@ -894,6 +942,26 @@ def _physical_range(comp: ComponentDecl, name: str, param: str) -> tuple[float, 
     return next((fs.physical for n, fs in fields.items() if (fs.param or n) == param), None)
 
 
+def _nominal(dev: Device, comp: ComponentDecl, name: str, param: str) -> float | None:
+    """fabrication 偏差所加上的名義值：元件自己的 design 值，否則是同型別 template（如波導的
+    ``cross_section``）提供的值；兩者都沒有時為 None。獨立的偏差參數（沒有對應的 design 欄位）名義值為 0。
+    The nominal a fabrication deviation is added to: the component's own design value, else the one its
+    template of the same type (a waveguide's ``cross_section``) supplies; None when neither has one. A
+    standalone offset, which modifies no design field, has nominal 0."""
+    own = _design_numeric(comp).get(param)
+    if own is not None:
+        return own.value_si
+    if comp.spec.layer_fields("fabrication")[name].param is None:
+        return 0.0
+    for fname, fv in comp.layer("design").items():
+        fs = comp.spec.design_fields[fname]
+        tmpl = dev.templates.get(fv.text or "") if fv.kind == "ref" and fs.ref_type == comp.type else None
+        for tv in tmpl.values.values() if tmpl is not None else ():
+            if tv.param == param and tv.value_si is not None:
+                return tv.value_si
+    return None
+
+
 #: 抽到範圍外時的重抽次數上限 / redraws of a sample outside the physical range
 _MAX_REDRAWS = 100
 
@@ -912,7 +980,7 @@ def _realize(dev: Device, seed: int, instance: Overlay | None, diags: Diagnostic
                     "instance_measured",
                     fv.source_ref,
                 )
-    instance_id = f"sampled-seed{seed}"
+    instance_id = f"{_SAMPLED}{seed}"
     if instance is not None:
         if instance.layer != "instance":
             diags.add(
@@ -941,17 +1009,26 @@ def _realize(dev: Device, seed: int, instance: Overlay | None, diags: Diagnostic
     realized: dict[str, dict[str, ResolvedParam]] = {cid: dict(v) for cid, v in measured.items()}
     group_z: dict[str, float] = {}
     for comp in dev.components.values():
-        design = _design_numeric(comp)
         for name, fv in sorted(comp.layer("fabrication").items()):
             dist = fv.distribution
             if dist is None or fv.param in measured.get(comp.id, {}):
+                continue
+            nominal = _nominal(dev, comp, name, fv.param) if dist.mode == "deviation" else 0.0
+            if nominal is None:
+                diags.add(
+                    "QHDL-E011",
+                    f"偏差 '{comp.id}.{name}' 沒有名義值：design 與 template 都沒有 '{fv.param}'",
+                    f"deviation '{comp.id}.{name}' has no nominal: neither design nor a template gives "
+                    f"'{fv.param}'",
+                    fv.source_ref,
+                    f"在 design 加上 '{fv.param}'",
+                    f"add '{fv.param}' to design",
+                )
                 continue
             rng = make_generator(seed, (_stable_key("fab", comp.id, name),))
             g = dist.correlation_group
             if g is not None and g not in group_z:
                 group_z[g] = float(make_generator(seed, (_stable_key("corr", g),)).standard_normal())
-            nom_fv = design.get(fv.param)
-            nominal = nom_fv.value_si if nom_fv is not None and nom_fv.value_si is not None else 0.0
             low, high = _physical_range(comp, name, fv.param) or (-math.inf, math.inf)
             # 分布的尾端可能落在物理範圍外（效率 > 1、負損耗）：從同一個亂數流重抽，等同截斷的分布；群組的
             # 共同分量不變 / a tail may leave the physical range (efficiency > 1, negative loss): redraw
@@ -971,9 +1048,7 @@ def _realize(dev: Device, seed: int, instance: Overlay | None, diags: Diagnostic
     for comp in dev.components.values():
         for fv in comp.layer("calibration").values():
             if fv.value_si is not None:
-                calibration.setdefault(comp.id, {})[fv.param] = ResolvedParam(
-                    f"{comp.id}.{fv.param}", fv.value_si, fv.uncertainty_si, "calibration", fv.source_ref
-                )
+                calibration.setdefault(comp.id, {})[fv.param] = _calibrated(comp.id, fv)
     # overlay 檔沒有實測證明，最多 V2（spec §4.5：V3 需要實際製造元件的量測，CP18/CP19 的匯入或
     # 真實硬體上的校正）/ overlay files carry no attestation of measurement, so at most V2 (spec §4.5:
     # V3 needs measurements of manufactured parts, imported by CP18/CP19 or calibrated on hardware)
@@ -1027,6 +1102,7 @@ def _build(
     d = diags if diags is not None else DiagnosticList()
     source = str(path) if path is not None else "<memory>"
     base_doc = unshare(base_doc)
+    overrides = None if overrides is None else unshare(overrides)
     if bind != "none":
         schema_diagnostics(base_doc, source, d)  # 格式錯的文件不進行綁定 / never bind a malformed document
         d.raise_if_errors()
@@ -1115,6 +1191,7 @@ def validate_qhdl(path: str | Path, *, now: _dt.datetime | None = None) -> list[
     except QHDLValidationError:
         return _dedupe(diags.items)
     inst = dev.instance_overlays[0] if dev.instance_overlays else None
+    _check_calibration_targets(dev, diags)
     rd = _realize(dev, 0, inst, diags)
     for cal in dev.calibration_overlays:
         if cal.applies_to_instance in (None, rd.instance_id):

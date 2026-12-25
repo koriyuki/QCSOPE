@@ -95,8 +95,14 @@ def string() -> FieldSpec:
 
 
 def control() -> FieldSpec:
-    """致動器宣告 / actuator declaration."""
-    return FieldSpec("control")
+    """致動器宣告；``range`` 限制的是 runtime 的 ``<相位>.power`` / actuator declaration; its ``range`` bounds
+    the runtime field ``<phase>.power``."""
+    return FieldSpec("control", "power", physical=NON_NEG)
+
+
+def needs(spec: FieldSpec, *params: str) -> FieldSpec:
+    """``spec`` 只有和 ``params`` 一起給時才有作用 / ``spec`` takes effect only together with ``params``."""
+    return replace(spec, needs=params)
 
 
 def comp_ref() -> FieldSpec:
@@ -186,6 +192,7 @@ _SPECS: list[ComponentSpec] = [
         references=("Keller2003",),
         limitations=(
             "Pulse shape modelled as transform-limited; timing jitter of the oscillator not modelled.",
+            "power_rms_fraction is recorded only; environment.pump_drift gives the power fluctuation.",
         ),
         model_factory="qcsope.physics.sources.laser:PulsedLaser",
         validity=ValidityDomain(
@@ -207,12 +214,14 @@ _SPECS: list[ComponentSpec] = [
             "pure_dephasing_temperature_coefficient": q("Hz/K", phys=NON_NEG, typ=(0.0, 1e9)),
             "pure_dephasing_temperature_exponent": num(phys=(0.0, 10.0)),
             "phonon.model": enum("super_ohmic", "none"),
-            "phonon.alpha": q("s^2", phys=NON_NEG, typ=(0.0, 1e-25)),
-            "phonon.omega_c": q("rate", phys=POS, typ=(1e11, 1e13)),
+            "phonon.alpha": needs(q("s^2", phys=NON_NEG, typ=(0.0, 1e-25)), "phonon.omega_c"),
+            "phonon.omega_c": needs(q("rate", phys=POS, typ=(1e11, 1e13)), "phonon.alpha"),
             "spectral_diffusion_std": q("frequency", phys=NON_NEG, typ=(0.0, 10e9)),
             "spectral_diffusion_correlation_time": q("time", phys=POS),
-            "blinking.on_rate": q("rate", phys=NON_NEG),
-            "blinking.off_rate": q("rate", phys=NON_NEG),
+            # 暗 → 亮與亮 → 暗的速率；0 是合法值（on_rate = 0：永遠暗）/ the off → on and on → off rates; 0 is a
+            # legal value (on_rate = 0: always dark)
+            "blinking.on_rate": needs(q("rate", phys=NON_NEG), "blinking.off_rate"),
+            "blinking.off_rate": needs(q("rate", phys=NON_NEG), "blinking.on_rate"),
             # 濾掉聲子邊帶（η × B²）/ filter out the phonon sideband
             "psb_filter": boolean(),
             # 漏進偵測路徑的雷射光比例（g2 += 2 f）/ laser light leaking into detection
@@ -372,8 +381,8 @@ _SPECS: list[ComponentSpec] = [
             "absorption": q("attenuation", phys=NON_NEG, typ=(0.0, 1000.0)),
             # L1 n_eff(λ) = n_eff + slope (λ − λ0) + curvature (λ − λ0)²
             "n_eff": num(phys=(1.0, 5.0)),
-            "n_eff_slope": q("1/m"),
-            "n_eff_curvature": q("1/m^2"),
+            "n_eff_slope": needs(q("1/m"), "n_eff", "reference_wavelength"),
+            "n_eff_curvature": needs(q("1/m^2"), "n_eff", "reference_wavelength"),
             "reference_wavelength": q("length", phys=POS),
         },
         fabrication={
@@ -414,11 +423,11 @@ _SPECS: list[ComponentSpec] = [
             "waveguide": ref("waveguide"),
             "excess_loss": q("decibel", phys=NON_NEG, typ=(0.0, 1.0)),
             # L1 κ = kappa0 exp(−(gap − kappa_gap0)/decay_length) (λ/kappa_wavelength0)^wavelength_exponent
-            "kappa0": q("1/m", phys=NON_NEG),
-            "kappa_gap0": q("length", phys=POS),
-            "decay_length": q("length", phys=POS),
+            "kappa0": needs(q("1/m", phys=NON_NEG), "kappa_gap0", "decay_length"),
+            "kappa_gap0": needs(q("length", phys=POS), "kappa0"),
+            "decay_length": needs(q("length", phys=POS), "kappa0"),
             "kappa_wavelength0": q("length", phys=POS),
-            "wavelength_exponent": num(),
+            "wavelength_exponent": needs(num(), "kappa0", "kappa_wavelength0"),
             "bend_angle": q("angle"),
         },
         fabrication={"gap_deviation": dev("length", "gap"), "length_deviation": dev("length", "length")},
@@ -430,7 +439,7 @@ _SPECS: list[ComponentSpec] = [
             "Directional coupler: evanescent coupling between two parallel waveguides; the coupling "
             "angle θ = κ L sets the splitting ratio (coupled-mode theory)."
         ),
-        references=("Yariv1973",),
+        references=("Yariv1973", "Politi2008"),
         limitations=("Weak-coupling CMT; wavelength dependence of κ by fitted power law at L1.",),
         model_factory="qcsope.physics.em.coupler:DirectionalCoupler",
         validity=ValidityDomain(
@@ -491,7 +500,7 @@ _SPECS: list[ComponentSpec] = [
             "internal_phase.power_per_pi": q("power", phys=POS),
             "external_phase.offset": q("angle"),
             "external_phase.power_per_pi": q("power", phys=POS),
-            "visibility": frac(),
+            "visibility": frac(),  # 只記錄 / recorded only
             # 條紋擬合得到的耦合角（取代 CMT 推導）/ coupling angles from a fringe fit (replace CMT)
             "coupler_a.coupling_angle": q("angle"),
             "coupler_b.coupling_angle": q("angle"),
@@ -509,7 +518,10 @@ _SPECS: list[ComponentSpec] = [
             "realizing an arbitrary SU(2) mode transformation."
         ),
         references=("Yariv1973", "Arbabi2013"),
-        limitations=("Extinction ratio limited by coupler imbalance; heater crosstalk via R_th only.",),
+        limitations=(
+            "Extinction ratio limited by coupler imbalance; heater crosstalk via R_th only.",
+            "A calibrated visibility is recorded only; the coupling angles set the simulated extinction.",
+        ),
         model_factory="qcsope.physics.components.mzi:MZI",
         validity=ValidityDomain(
             assumptions_zh=("兩臂為相同單模波導",),
@@ -662,7 +674,7 @@ _SPECS: list[ComponentSpec] = [
             "Polarizing beam splitter: a dielectric multilayer transmits p and reflects s polarization "
             "near Brewster's condition; finite extinction."
         ),
-        references=("BornWolf1999",),
+        references=("BornWolf1999", "Prevedel2007"),
         limitations=("Wavelength-independent extinction at L1.",),
         model_factory="qcsope.physics.components.pbs:PolarizingBeamSplitter",
     ),
@@ -675,8 +687,8 @@ _SPECS: list[ComponentSpec] = [
             "dark_count_rate": q("rate", phys=NON_NEG, typ=(0.0, 1e4)),
             "reset_time": q("time", phys=NON_NEG, typ=(1e-10, 1e-6)),
             "timing_jitter_fwhm": q("time", phys=NON_NEG, typ=(1e-12, 1e-9)),
-            "jitter_tail_weight": frac(),
-            "jitter_tail_time": q("time", phys=NON_NEG),
+            "jitter_tail_weight": needs(frac(), "jitter_tail_time"),
+            "jitter_tail_time": needs(q("time", phys=NON_NEG), "jitter_tail_weight"),
             "pnr": boolean(),
             "pnr_levels": integer(phys=(1, 64)),
             # 低溫暗計數旋鈕 R_dc = R_dc0 exp((ε − ε0)/T_s)（預設關閉）[verify] / cryo dark-count knob
@@ -685,18 +697,21 @@ _SPECS: list[ComponentSpec] = [
             "dark_count_temperature_scale": q("temperature", phys=POS),
             "dark_count_reference_temperature": q("temperature", phys=NON_NEG),
             # 低溫效率旋鈕 η(ε) = η0 L(ε)/L(ε0)（預設關閉）[verify] / cryo efficiency knob
-            "efficiency_half_temperature": q("temperature", phys=POS),
-            "efficiency_temperature_width": q("temperature", phys=POS),
+            "efficiency_half_temperature": needs(q("temperature", phys=POS), "efficiency_temperature_width"),
+            "efficiency_temperature_width": needs(q("temperature", phys=POS), "efficiency_half_temperature"),
         },
         calibration={"system_efficiency": frac(), "dark_count_rate": q("rate", phys=NON_NEG)},
-        runtime={"bias_fraction": frac(), **_RT_TEMP},
+        runtime={"bias_fraction": frac(), **_RT_TEMP},  # bias_fraction 只記錄 / recorded only
         principle_zh="超導奈米線單光子探測器：吸收光子形成熱點使奈米線轉為電阻態，產生電壓脈衝。",
         principle_en=(
             "Superconducting nanowire single-photon detector: an absorbed photon creates a hotspot that "
             "drives the biased nanowire resistive, producing a voltage pulse."
         ),
         references=("Reddy2020", "Korzh2020", "Hadfield2009"),
-        limitations=("Threshold (non-PNR) by default; latching not modelled.",),
+        limitations=(
+            "Threshold (non-PNR) by default; latching not modelled.",
+            "bias_fraction is recorded only; efficiency and dark counts hold at their calibration bias.",
+        ),
         model_factory="qcsope.physics.detectors.snspd:SNSPD",
         validity=ValidityDomain(
             ranges={"temperature": (0.0, 4.0)},
@@ -717,8 +732,8 @@ _SPECS: list[ComponentSpec] = [
             "afterpulse_probability": frac(typ=(0.0, 0.1)),
             "afterpulse_time_constant": q("time", phys=POS),
             "dead_time_model": enum("non_paralyzable", "paralyzable"),
-            "jitter_tail_weight": frac(),
-            "jitter_tail_time": q("time", phys=NON_NEG),
+            "jitter_tail_weight": needs(frac(), "jitter_tail_time"),
+            "jitter_tail_time": needs(q("time", phys=NON_NEG), "jitter_tail_weight"),
         },
         calibration={"system_efficiency": frac(), "dark_count_rate": q("rate", phys=NON_NEG)},
         runtime=dict(_RT_TEMP),
@@ -819,7 +834,7 @@ _SPECS: list[ComponentSpec] = [
             "Stepper/servo rotation stage turning a waveplate; actual angle = command + calibration "
             "offset + repeatability error."
         ),
-        references=("BornWolf1999",),
+        references=("BornWolf1999", "Raghuram2023"),
         limitations=("Gaussian repeatability; backlash not modelled.",),
         model_factory="qcsope.physics.stages:RotationStage",
         architecture="classical",
@@ -841,7 +856,7 @@ _SPECS: list[ComponentSpec] = [
         principle_en=(
             "Free-space propagation: phase 2π n_air L/λ with n_air from Ciddor; vibration adds phase noise."
         ),
-        references=("Ciddor1996",),
+        references=("Ciddor1996", "Somaschi2016"),
         limitations=("Paraxial; beam divergence and clipping not modelled.",),
         model_factory="qcsope.physics.components.free_space:FreeSpacePath",
     ),
@@ -853,7 +868,7 @@ _SPECS: list[ComponentSpec] = [
         calibration={"mode_overlap_efficiency": frac()},
         principle_zh="光纖耦合：自由空間或晶片模場與光纖模場的重疊積分決定耦合效率。",
         principle_en="Fiber coupling: overlap integral of the incoming and fiber mode fields sets efficiency.",
-        references=("SnyderLove1983",),
+        references=("SnyderLove1983", "Tomm2021"),
         limitations=("Efficiency only; mode mismatch phase not modelled at L1.",),
         model_factory="qcsope.physics.components.fiber:FiberCoupler",
     ),
