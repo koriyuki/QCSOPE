@@ -9,8 +9,9 @@ consumer reads the block through :func:`environment_quantity`, which never swall
 
 from __future__ import annotations
 
+import itertools
 import math
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
 
@@ -25,7 +26,9 @@ __all__ = [
     "check_environment",
     "environment_assumptions",
     "environment_quantity",
+    "psd_integral",
     "temperature_drifts",
+    "vibration_psd_table",
 ]
 
 #: QHDL 未給 ``correlation_time`` 時的 OU 相關時間（spec §7.14 規則 1、§27.E）；鍵為環境模型的
@@ -93,10 +96,12 @@ _NODE_KEYS: Mapping[str, tuple[str, ...]] = {
     "room_temperature": ("value", "nominal", "unit", "uncertainty", "stabilization", "source", "note"),
     "cryostat": (),
     "air": (),
-    "vibration": ("enabled", "psd_model"),
+    "vibration": ("enabled", "psd_model", "psd_table"),
     "vibration.band": (),
     "pump_drift": (),
 }
+#: ``vibration.psd_table`` 每一點的欄位 → 維度 / fields of a ``vibration.psd_table`` point → dimension
+_PSD_POINT: Mapping[str, str] = {"frequency": "frequency", "psd": "m^2/Hz"}
 #: 振動頻帶的預設值（Hz）/ default vibration band (Hz)
 VIBRATION_BAND_HZ = (1.0, 1e3)
 
@@ -118,6 +123,34 @@ def environment_quantity(env: Mapping[str, Any], path: str) -> float | None:
     """
     node = _node(env, path)
     return None if node is None else parse_quantity(_core(node), _NUMBERS[path].dimension)
+
+
+def vibration_psd_table(env: Mapping[str, Any]) -> tuple[tuple[float, float], ...]:
+    """``vibration.psd_table``：(頻率 Hz, 單邊位移 PSD m²/Hz) 的點；沒寫時為空。
+    ``vibration.psd_table`` as points (frequency in Hz, one-sided displacement PSD in m²/Hz); empty if absent.
+
+    Raises:
+        QHDLUnitError: QHDL-E010，單位錯誤或缺單位 / wrong or missing unit.
+    """
+    points = _node(env, "vibration.psd_table") or ()
+    return tuple(
+        (parse_quantity(_core(p["frequency"]), "frequency"), parse_quantity(_core(p["psd"]), "m^2/Hz"))
+        for p in points
+    )
+
+
+def psd_integral(points: Sequence[tuple[float, float]]) -> tuple[float, ...]:
+    """相鄰兩點間 PSD 的積分（變異數）/ the integral of a PSD between neighbouring points (variances).
+
+    兩點間在雙對數座標內插，即冪次律 S = S₁ (f/f₁)^p / between two points the PSD is interpolated on a
+    log–log scale, i.e. as a power law.
+    """
+    out = []
+    for (f1, s1), (f2, s2) in itertools.pairwise(points):
+        lf = math.log(f2 / f1)
+        a = (math.log(s2 / s1) / lf + 1.0) * lf  # ∫ = S₁ f₁ ln(f₂/f₁) · (e^a − 1)/a
+        out.append(s1 * f1 * lf * (math.expm1(a) / a if abs(a) > 1e-12 else 1.0))
+    return tuple(out)
 
 
 def _core(node: Any) -> Any:
@@ -229,6 +262,68 @@ def _check_number(val: Any, path: str, loc: str, diags: DiagnosticList) -> None:
         )
 
 
+def _check_psd_table(vib: Mapping[str, Any], used: bool, base: str, diags: DiagnosticList) -> None:
+    """``psd_table`` 的結構：至少兩點、頻率嚴格遞增、PSD 為正；只能與 ``psd_model: table`` 並用。
+    The structure of ``psd_table``: two points or more, strictly increasing frequencies, positive PSD; it goes
+    with ``psd_model: table`` only."""
+    loc = f"{base}.psd_table"
+    points = vib.get("psd_table")
+    if not used:
+        if points is not None:
+            diags.add(
+                "QHDL-E011",
+                "psd_table 只能與 psd_model: table 並用",
+                "psd_table is only used with psd_model: table",
+                loc,
+            )
+        return
+    if "band" in vib:
+        diags.add(
+            "QHDL-E011",
+            "psd_model: table 的頻帶由 psd_table 的頻率範圍決定，不可另給 band",
+            "with psd_model: table the band is the frequency range of psd_table; do not give band",
+            f"{base}.band",
+        )
+    if not isinstance(points, list | tuple) or len(points) < 2:
+        diags.add(
+            "QHDL-E011",
+            "psd_model: table 需要 psd_table：至少兩個 {frequency, psd} 點",
+            "psd_model: table needs psd_table: a list of two or more {frequency, psd} points",
+            loc,
+            "例如 [{frequency: {value: 1, unit: Hz}, psd: {value: 1.0e-2, unit: nm^2/Hz}}, …]",
+            "for example [{frequency: {value: 1, unit: Hz}, psd: {value: 1.0e-2, unit: nm^2/Hz}}, ...]",
+        )
+        return
+    last = 0.0
+    for i, point in enumerate(points):
+        if not isinstance(point, Mapping) or set(point) != set(_PSD_POINT):
+            diags.add(
+                "QHDL-E011",
+                "psd_table 的每一點必須恰有 frequency 與 psd",
+                "every psd_table point needs exactly the keys frequency and psd",
+                f"{loc}[{i}]",
+            )
+            continue
+        for key, dimension in _PSD_POINT.items():
+            try:
+                x = parse_quantity(_core(point[key]), dimension)
+            except QHDLUnitError as exc:
+                diags.add("QHDL-E010", exc.message_zh, exc.message_en, f"{loc}[{i}].{key}")
+                continue
+            low = last if key == "frequency" else 0.0
+            if not (math.isfinite(x) and x > low):
+                diags.add(
+                    "QHDL-E006",
+                    f"{key} = {x:g}（SI）必須有限且大於 {low:g}"
+                    + ("（頻率須嚴格遞增）" if key == "frequency" else ""),
+                    f"{key} = {x:g} (SI) must be finite and above {low:g}"
+                    + (" (frequencies must increase)" if key == "frequency" else ""),
+                    f"{loc}[{i}].{key}",
+                )
+            elif key == "frequency":
+                last = x
+
+
 def _check_vibration_and_drift(env: Mapping[str, Any], base: str, diags: DiagnosticList) -> None:
     vib = env.get("vibration")
     if isinstance(vib, Mapping):
@@ -243,6 +338,8 @@ def _check_vibration_and_drift(env: Mapping[str, Any], base: str, diags: Diagnos
                 f"psd_model {model!r} is not one of {list(_PSD_MODELS)}",
                 f"{base}.vibration.psd_model",
             )
+        else:
+            _check_psd_table(vib, model == "table", f"{base}.vibration", diags)
     drift = env.get("pump_drift")
     if isinstance(drift, Mapping) and "std" in drift and "correlation_time" not in drift:
         diags.add(

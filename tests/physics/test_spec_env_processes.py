@@ -227,16 +227,18 @@ def test_spec_env_001_vibration_is_shared_by_the_table() -> None:
     assert a == b  # 同一條軌跡 / one shared trajectory
 
 
-def test_spec_env_001_unsupported_psd_model_errors() -> None:
+def test_spec_env_001_table_psd_without_a_table_errors() -> None:
+    """``psd_model: table`` 已支援（R2 A-10），但沒有 ``psd_table`` 仍是錯誤 / the table model is supported
+    (R2 A-10); without a table it is still an error, now at load."""
     doc = _doc("p1_calibration_bench")
     doc["environment"] = {
         **doc["environment"],
         "vibration": {"psd_model": "table", "amplitude_rms": {"value": 1, "unit": "nm"}},
     }
-    from qcsope.errors import PhysicsError
+    from qcsope.hardware.diagnostics import QHDLValidationError
 
-    with pytest.raises(PhysicsError, match="table"):
-        EnvironmentModel.from_device(_realize(doc, "p1_calibration_bench"))
+    with pytest.raises(QHDLValidationError, match="psd_table"):
+        _realize(doc, "p1_calibration_bench")
 
 
 def test_spec_env_001_t1_stream_keeps_drift_between_shots() -> None:

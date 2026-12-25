@@ -21,6 +21,8 @@ component listed in ``affects``.
 
       x(t) = Σ_i x_i(t),  x_i ~ OU(0, σ²/M, τ_i = 1/(2π f_i)),  Cov(Δt) = (σ²/M) Σ_i e^{−|Δt|/τ_i}
 
+* :class:`TabulatedPSDProcess`：``psd_model: table`` 的振動，任意 PSD 的諧波疊加 / vibration with a tabulated
+  PSD, a sum of harmonics.
 * 低溫平台 T = 0 K + ε 由 :class:`qcsope.physics.stages.CryostatStage` 的 ``EnvironmentAction`` 提供（spec §6.5、§7.13）/ the cryostat temperature comes from the cryostat-stage model.
 
 每個過程都可逐步推進（``initial`` / ``advance``），供「每條軌跡一個樣本」的串流使用（§7.16 規則 3）。
@@ -40,6 +42,7 @@ Every process can be stepped (``initial`` / ``advance``) for per-trajectory stre
 from __future__ import annotations
 
 import fnmatch
+import itertools
 import math
 from abc import ABC, abstractmethod
 from collections.abc import Mapping
@@ -48,6 +51,8 @@ from dataclasses import dataclass, field
 import numpy as np
 from numpy.typing import NDArray
 
+from qcsope.hardware.environment import psd_integral
+
 __all__ = [
     "NOMINAL_ENVIRONMENT",
     "EnvironmentProcess",
@@ -55,6 +60,7 @@ __all__ = [
     "OUProcess",
     "OneOverFProcess",
     "StaticGaussianProcess",
+    "TabulatedPSDProcess",
     "TelegraphProcess",
     "telegraph_correlation",
 ]
@@ -232,6 +238,84 @@ class OneOverFProcess(EnvironmentProcess):
 
     def value(self, state: NDArray[np.float64]) -> float:
         return float(np.sum(state))
+
+
+@dataclass(frozen=True, slots=True)
+class TabulatedPSDProcess(EnvironmentProcess):
+    """單邊 PSD 由表給定的平穩高斯過程 / a stationary Gaussian process with a tabulated one-sided PSD.
+
+    兩點間以冪次律（雙對數直線）內插，表的頻率範圍外為 0。過程是諧波的和 x(t) = Σ_i A_i cos(2π f_i t) +
+    B_i sin(2π f_i t)：頻帶切成窄區間，每條軌跡在各區間依 PSD 抽一個 f_i，A_i、B_i 為變異數等於該區間積分的
+    高斯數，所以系綜自相關恰為 ∫ S(f) cos(2π f Δt) df，任意 Δt 都能精確推進。
+    Between points the PSD is a power law (a straight line on log–log axes); outside the table it is 0. The
+    process is a sum of harmonics: the band is cut into narrow bins, each trajectory draws one f_i per bin from
+    the PSD, and A_i, B_i are Gaussian with the bin's integral as variance. The ensemble autocorrelation is
+    exactly ∫ S(f) cos(2π f Δt) df, and any Δt can be stepped exactly.
+
+    Attributes:
+        points: (頻率 Hz, PSD) 的點，頻率嚴格遞增 / (frequency in Hz, PSD) points, increasing in frequency.
+        bins_per_decade: 每十倍頻的區間數（每段至少 4 個）/ bins per decade (at least four per segment).
+    """
+
+    points: tuple[tuple[float, float], ...] = ((1.0, 1.0), (2.0, 1.0))
+    bins_per_decade: int = 16
+
+    @property
+    def rms(self) -> float:
+        """總 rms = √∫S df / total rms."""
+        return math.sqrt(sum(psd_integral(self.points)))
+
+    def psd(self, f_hz: NDArray[np.float64]) -> NDArray[np.float64]:
+        """內插的單邊 PSD / the interpolated one-sided PSD."""
+        f = np.asarray(f_hz, dtype=float)
+        lf, ls = np.log(np.asarray(self.points, dtype=float)).T
+        inside = (f >= self.points[0][0]) & (f <= self.points[-1][0])
+        return np.where(inside, np.exp(np.interp(np.log(np.where(inside, f, 1.0)), lf, ls)), 0.0)
+
+    def _bins(self) -> tuple[NDArray[np.float64], NDArray[np.float64], NDArray[np.float64]]:
+        """(邊界 [n + 1], 區間 PSD 冪次 + 1 [n], 區間變異數 [n]) / (edges, PSD exponent + 1, variances)."""
+        edges = [self.points[0][0]]
+        power: list[float] = []
+        for (f1, s1), (f2, s2) in itertools.pairwise(self.points):
+            n = max(4, math.ceil(self.bins_per_decade * math.log10(f2 / f1)))
+            edges.extend(float(x) for x in np.geomspace(f1, f2, n + 1)[1:])
+            power.extend([math.log(s2 / s1) / math.log(f2 / f1) + 1.0] * n)
+        s = self.psd(np.clip(np.array(edges), self.points[0][0], self.points[-1][0]))
+        var = psd_integral(list(zip(edges, s.tolist(), strict=True)))
+        return np.array(edges), np.array(power), np.array(var)
+
+    def sample_path(self, t_s: NDArray[np.float64], rng: np.random.Generator) -> NDArray[np.float64]:
+        t = np.asarray(t_s, dtype=float)
+        if t.size == 0:
+            return np.empty(t.shape)
+        a, b, f = np.split(self.initial(rng), 3)
+        phase = 2.0 * math.pi * np.outer(t - t[0], f)
+        return np.asarray(np.cos(phase) @ a + np.sin(phase) @ b)
+
+    def initial(self, rng: np.random.Generator) -> NDArray[np.float64]:
+        edges, power, var = self._bins()
+        u = rng.random(var.size)
+        # 區間內機率密度 ∝ f^(p) 的反函數；q = p + 1 → 0 時為對數均勻 / the inverse distribution of f^p in a
+        # bin; log-uniform as q = p + 1 → 0
+        lr = np.log(edges[1:] / edges[:-1])
+        q = power * lr
+        small = np.abs(q) < 1e-9
+        x = np.where(small, u * lr, np.log1p(u * np.expm1(q)) / np.where(small, 1.0, power))
+        amp = np.sqrt(var)
+        return np.concatenate(
+            [amp * rng.standard_normal(var.size), amp * rng.standard_normal(var.size), edges[:-1] * np.exp(x)]
+        )
+
+    def advance(
+        self, state: NDArray[np.float64], dt_s: float, rng: np.random.Generator
+    ) -> NDArray[np.float64]:
+        del rng  # 諧波的推進是確定的 / harmonics advance deterministically
+        a, b, f = np.split(np.asarray(state, dtype=float), 3)
+        c, s = np.cos(2.0 * math.pi * f * dt_s), np.sin(2.0 * math.pi * f * dt_s)
+        return np.concatenate([a * c + b * s, b * c - a * s, f])
+
+    def value(self, state: NDArray[np.float64]) -> float:
+        return float(np.sum(state[: state.size // 3]))
 
 
 def telegraph_correlation(rate_on: float, rate_off: float, dt_s: float) -> float:

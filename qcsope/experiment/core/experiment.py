@@ -33,6 +33,7 @@ from qcsope.experiment.core.effects import (
     ExperimentError,
 )
 from qcsope.hardware import RealizedDevice
+from qcsope.hardware.environment import psd_integral, vibration_psd_table
 from qcsope.hardware.registry import get_spec
 from qcsope.jsontypes import JSONValue
 from qcsope.physics.env_model import EnvironmentModel
@@ -472,7 +473,10 @@ def _combine(current: float, inj: Injection) -> float:
 def _environment_default(rd: RealizedDevice, key: str) -> float:
     if key == "vibration_amplitude":
         node = (rd.device.raw.get("environment") or {}).get("vibration")
-        if isinstance(node, Mapping) and node.get("enabled", True) and node.get("amplitude_rms") is not None:
-            return float(parse_quantity(node["amplitude_rms"], "length"))
+        if isinstance(node, Mapping) and node.get("enabled", True):
+            if node.get("amplitude_rms") is not None:
+                return float(parse_quantity(node["amplitude_rms"], "length"))
+            if node.get("psd_model") == "table":
+                return math.sqrt(sum(psd_integral(vibration_psd_table(rd.device.raw["environment"]))))
         return 0.0
     return float(EnvironmentModel.from_device(rd).nominal().scalar(key, 0.0))
