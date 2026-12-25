@@ -50,7 +50,7 @@ from qcsope.hardware.overlays import Overlay
 from qcsope.jsontypes import JSONValue
 from qcsope.physics.environment import EnvironmentSample
 from qcsope.results import Result
-from qcsope.results.bundle import save_result, write_text_atomic
+from qcsope.results.bundle import check_target, record_files, save_result, write_text_atomic
 from qcsope.results.result import RunOrigin
 from qcsope.rng import make_generator
 
@@ -421,6 +421,7 @@ def _run_chunks(
         "chunks": n_chunks,
         "seed_sequence_spawn_key": list(_SPAWN),
         "resumed": bool(progress.get("resumed", False)),
+        "pir_sha256": str(job["pir_sha256"]),
     }
     if where:
         extra["checkpoint_bundle"] = str(where[0])
@@ -443,6 +444,7 @@ def _run_chunks(
         # 檢查點目錄完成時即是完整的 §21.1 Run Bundle（job.json、progress.json 之外）
         # (SPEC-API-004) / a finished checkpoint directory is a complete §21.1 run bundle
         save_result(final, where[0], log=({"event": "resumable_run_done", "chunks": n_chunks},))
+        record_files(where[0], ("job.json", "progress.json"))
     return final  # type: ignore[no-any-return]
 
 
@@ -496,6 +498,7 @@ def run_resumable(
             "使用新的資料夾",
             "use a new folder",
         )
+    check_target(out)  # 使用者的同名檔案 / files of the user's with the same names
     opts = options or CompileOptions()
     prog = backend.compile(circuit, opts)
     if not isinstance(prog, MBQCProgram):

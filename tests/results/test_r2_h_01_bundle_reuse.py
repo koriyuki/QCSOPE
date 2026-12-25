@@ -26,7 +26,7 @@ from qcsope.experiment.presets import device_path
 from qcsope.frontend import QuantumCircuit
 from qcsope.hardware import load_device
 from qcsope.results import Result
-from qcsope.results.bundle import RUN_FILES, save_document_run
+from qcsope.results.bundle import RUN_FILES, record_files, save_document_run
 
 P1 = device_path("p1_single_qubit")
 H = QuantumCircuit(1, 1, name="h").h(0).measure(0, 0)
@@ -49,6 +49,9 @@ def _full(root: Path, run_id: str = "r") -> Path:
     (d / "qec").mkdir()
     (d / "qec" / "memory.json").write_text("{}", encoding="utf-8")
     (d / "calibration.qhdl-cal.yaml").write_text("old: 1\n", encoding="utf-8")
+    # 寫出這兩個檔案的程式會記下它們；沒有記錄的檔案屬於使用者，不會刪除（R2-V-03）/ the programs that write
+    # these two record them; a file without a record is the user's and is never deleted (R2-V-03)
+    record_files(d, ("qec/memory.json", "calibration.qhdl-cal.yaml"))
     return d
 
 

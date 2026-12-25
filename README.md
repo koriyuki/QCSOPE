@@ -222,8 +222,8 @@ qcsope qec --device devices/photonic/p2_fbqc_small.qhdl.yaml --d 3 --rounds 3 --
 qcsope calibrate --device devices/photonic/b1_polarization.qhdl.yaml --mocklab --routines all --out runs/cal
 ```
 
-**[中]** 電路檔可以是 `.qasm`（OpenQASM 3 子集：`qubit`、`bit`、stdgates.inc、`measure`、`reset`、`if`，其餘拋出 `QASMUnsupported`）或 `.py`（模組層級的 `QuantumCircuit`，名為 `circuit`／`qc` 者優先）。`run` 的 bundle 含 `circuit.json` 與套用 preset 後的 `device.qhdl.yaml`，`budget` 由它們重跑。
-**[EN]** Circuit files are `.qasm` (OpenQASM 3 subset: `qubit`, `bit`, stdgates.inc, `measure`, `reset`, `if`; anything else raises `QASMUnsupported`) or `.py` (a module-level `QuantumCircuit`, `circuit` / `qc` first). A `run` bundle holds `circuit.json` and the preset-applied `device.qhdl.yaml`, from which `budget` re-runs.
+**[中]** 電路檔可以是 `.qasm`（OpenQASM 3 子集：`qubit`、`bit`、stdgates.inc、`measure`、`reset`、`if`，其餘拋出 `QASMUnsupported`）或 `.py`（模組層級的 `QuantumCircuit`，名為 `circuit`／`qc` 者優先）。`run` 的 bundle 含 `circuit.json` 與套用 preset 後的 `device.qhdl.yaml`，`budget` 由它們重跑。`--out` 可以重複使用：前一次執行的檔案會被取代，你自己加入或改過的檔案不會；它們會被當成新執行的文件時，指令以 BACK-E003 結束，不寫入任何東西。
+**[EN]** Circuit files are `.qasm` (OpenQASM 3 subset: `qubit`, `bit`, stdgates.inc, `measure`, `reset`, `if`; anything else raises `QASMUnsupported`) or `.py` (a module-level `QuantumCircuit`, `circuit` / `qc` first). A `run` bundle holds `circuit.json` and the preset-applied `device.qhdl.yaml`, from which `budget` re-runs. `--out` may be used again: the files of the earlier run are replaced, files that you added or changed are not; when one of them would pass for a document of the new run, the command stops with BACK-E003 and writes nothing.
 
 ```python
 from qcsope.hardware import load_device

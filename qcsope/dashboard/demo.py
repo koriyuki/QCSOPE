@@ -26,11 +26,18 @@ _BELOW = {"bf_d*.fidelity": "L1", "bf_d*.system_efficiency": 0.995}
 _CURVE = (0.96, 0.97, 0.975, 0.98, 0.985, 0.99, 0.995)
 
 
+#: 示範 run 的 id / the ids of the demo runs
+_RUN_IDS = ("h-p1", "bell-p2", "qec-p2", "cal-b1", "experiments", "device-p2")
+
+
 def write_demo_runs(root: str | Path, progress: Callable[[str], None] | None = None) -> Path:
     """在 ``root`` 寫入示範 bundle / write the demo bundles under ``root``.
 
     Returns:
         ``root``（已建立）/ ``root`` (created).
+    Raises:
+        BackendError: BACK-E003，``root`` 中同名的 run 不能取代；在開始計算之前 / a run of the same name in
+            ``root`` may not be replaced; raised before anything is computed.
     """
     from qcsope.analysis import noise_budget
     from qcsope.analysis.fbqc import fbqc_failure_rates
@@ -44,10 +51,13 @@ def write_demo_runs(root: str | Path, progress: Callable[[str], None] | None = N
     from qcsope.frontend import QuantumCircuit
     from qcsope.hardware import load_device
     from qcsope.physics.literature import literature_manifest_fields
+    from qcsope.results.bundle import check_target
     from qcsope.validation.ideal import ideal_distribution
 
     say = progress or (lambda _m: None)
     out = Path(root)
+    for run_id in _RUN_IDS:
+        check_target(out / run_id)
     out.mkdir(parents=True, exist_ok=True)
 
     say("h-p1: 單光子 H 閘 + noise budget / single-photon H gate + noise budget")

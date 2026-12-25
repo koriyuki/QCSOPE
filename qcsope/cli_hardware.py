@@ -387,7 +387,7 @@ def _cmd_assemble(args: argparse.Namespace) -> int:
 def calibrate_with_lab(args: argparse.Namespace, dev: Device, root: Path, rid: str) -> int:
     """在資料包的儀器上校正 / calibrate on the data pack's instruments."""
     from qcsope.calibration import run_calibration
-    from qcsope.dashboard.bundle import CALIBRATION_OVERLAY, write_document_bundle
+    from qcsope.dashboard.bundle import write_calibration_overlay, write_document_bundle
     from qcsope.dashboard.reports import calibration_report
     from qcsope.integration.dataset import MeasurementDataset, Recorder
     from qcsope.integration.drivers import open_lab
@@ -434,7 +434,7 @@ def calibrate_with_lab(args: argparse.Namespace, dev: Device, root: Path, rid: s
         {"calibration": calibration_report(cal, model, None, lab.source)},
         name=f"Calibration {dev.id} ({lab.source})",
     )
-    cal.to_yaml(model, path / CALIBRATION_OVERLAY)
+    write_calibration_overlay(path, cal, model)
     n = len(cal.results)
     print(f"✓ {path}: {n} routine(s), {len(cal.entries())} parameter(s), {lab.source}, {after.twin_level}")
     if lab.missing:

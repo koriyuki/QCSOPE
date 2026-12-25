@@ -26,8 +26,9 @@ import json
 import math
 import re
 from collections.abc import Callable, Iterable, Mapping
+from functools import partial
 from pathlib import Path
-from typing import Any, Protocol, runtime_checkable
+from typing import TYPE_CHECKING, Any, Protocol, runtime_checkable
 
 import numpy as np
 
@@ -35,7 +36,17 @@ from qcsope.analysis.noise_budget import NoiseBudget
 from qcsope.compiler.mbqc import MBQCProgram
 from qcsope.provenance.manifest import run_manifest
 from qcsope.results import Result
-from qcsope.results.bundle import check_schema, clear_other_run, write_text_atomic
+from qcsope.results.bundle import (
+    check_replaceable,
+    check_schema,
+    record_files,
+    write_run_files,
+    write_text_atomic,
+)
+
+if TYPE_CHECKING:
+    from qcsope.calibration import CalibrationSet
+    from qcsope.hardware import RealizedDevice
 
 __all__ = [
     "BUNDLE_FILES",
@@ -50,6 +61,7 @@ __all__ = [
     "valid_run_id",
     "with_schema",
     "write_bundle_document",
+    "write_calibration_overlay",
     "write_document_bundle",
     "write_run_bundle",
 ]
@@ -120,7 +132,7 @@ def jsonable(x: Any) -> Any:
     return str(x)
 
 
-def _write(path: Path, schema: str, doc: Mapping[str, Any]) -> None:
+def _write(path: Path, *, schema: str, doc: Mapping[str, Any]) -> None:
     body = {"schema": schema, **{k: v for k, v in doc.items() if k != "schema"}}
     write_text_atomic(path, json.dumps(jsonable(body), ensure_ascii=False, indent=1, allow_nan=False))
 
@@ -264,13 +276,14 @@ def write_run_bundle(
         },
         results_extra=jsonable(_results_doc(result, ideal, success_keys, model_uncertainty)),
     )
+    docs: dict[str, Mapping[str, Any]] = {}
     if noise_budget is not None:
-        nb = noise_budget.to_json() if isinstance(noise_budget, NoiseBudget) else dict(noise_budget)
-        _write(out / BUNDLE_FILES["noise_budget"], SCHEMAS["noise_budget"], nb)
+        docs["noise_budget"] = (
+            noise_budget.to_json() if isinstance(noise_budget, NoiseBudget) else dict(noise_budget)
+        )
     if failure_rates is not None:
-        fr = {**failure_rates, "abort_budget": result.manifest.get("abort_budget", {})}
-        _write(out / BUNDLE_FILES["failure_rates"], SCHEMAS["failure_rates"], fr)
-    docs = dict(extra or {})
+        docs["failure_rates"] = {**failure_rates, "abort_budget": result.manifest.get("abort_budget", {})}
+    docs.update(extra or {})
     ir = ir_views_doc(program) if program is not None else None
     if ir is not None and "ir" not in docs:
         docs["ir"] = ir
@@ -307,9 +320,15 @@ def _check_kinds(docs: Iterable[str]) -> None:
 
 
 def _write_extra(out: Path, docs: Mapping[str, Mapping[str, Any]]) -> None:
+    """在 bundle 加入或取代它自己的文件 / add documents to a bundle, or replace its own."""
     _check_kinds(docs)
+    if not docs:
+        return
+    names = [BUNDLE_FILES[k] for k in docs]
+    check_replaceable(out, names)
     for kind, doc in docs.items():
-        _write(out / BUNDLE_FILES[kind], SCHEMAS[kind], doc)
+        _write(out / BUNDLE_FILES[kind], schema=SCHEMAS[kind], doc=doc)
+    record_files(out, names)
 
 
 def write_bundle_document(bundle: str | Path, kind: str, doc: Mapping[str, Any]) -> Path:
@@ -318,12 +337,27 @@ def write_bundle_document(bundle: str | Path, kind: str, doc: Mapping[str, Any])
 
     Raises:
         ValueError: 文件種類不合法，或不是 bundle 目錄 / invalid kind or not a bundle directory.
+        BackendError: BACK-E003，同名的檔案不是 QCSOPE 寫的，或之後改過 / the file there was not written by
+            QCSOPE, or was changed since.
     """
     out = Path(bundle)
     if not (out / BUNDLE_FILES["manifest"]).is_file():
         raise ValueError(f"{out} 不是 run bundle（缺 manifest.json）/ is not a run bundle (no manifest.json)")
     _write_extra(out, {kind: doc})
     return out / BUNDLE_FILES[kind]
+
+
+def write_calibration_overlay(bundle: str | Path, cal: CalibrationSet, model: RealizedDevice) -> Path:
+    """把校正結果寫成 bundle 的 :data:`CALIBRATION_OVERLAY` / write a calibration as the bundle's
+    :data:`CALIBRATION_OVERLAY`.
+
+    Raises:
+        BackendError: BACK-E003，見 :func:`write_bundle_document` / see :func:`write_bundle_document`.
+    """
+    check_replaceable(bundle, [CALIBRATION_OVERLAY])
+    path = cal.to_yaml(model, Path(bundle) / CALIBRATION_OVERLAY)
+    record_files(bundle, [CALIBRATION_OVERLAY])
+    return path
 
 
 def write_document_bundle(
@@ -350,7 +384,6 @@ def write_document_bundle(
     _check_kinds(docs)
     created = (now or (lambda: _dt.datetime.now(_dt.UTC)))()
     out = Path(root) / run_id
-    out.mkdir(parents=True, exist_ok=True)
     # 完整的 §21.1 RunManifest（git_commit、python、numpy、platform…；SPEC-API-009）/ the full manifest
     man = {
         **run_manifest(manifest, strict=False),
@@ -361,7 +394,9 @@ def write_document_bundle(
         "status": "done",
         "source": manifest.get("source", "simulation"),
     }
-    clear_other_run(out, jsonable(man), [BUNDLE_FILES[k] for k in docs])
-    _write(out / BUNDLE_FILES["manifest"], SCHEMAS["manifest"], man)
-    _write_extra(out, docs)
+    write_run_files(
+        out,
+        jsonable(man),
+        {BUNDLE_FILES[k]: partial(_write, schema=SCHEMAS[k], doc=doc) for k, doc in docs.items()},
+    )
     return out

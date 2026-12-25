@@ -793,8 +793,16 @@ class Result:
         manifest_extra: Mapping[str, Any] | None = None,
         results_extra: Mapping[str, Any] | None = None,
     ) -> Path:
-        """存成 spec §21.1 的 run bundle 目錄（見 :mod:`qcsope.results.bundle`）。
-        Save as a §21.1 run-bundle directory (see :mod:`qcsope.results.bundle`)."""
+        """存成 spec §21.1 的 run bundle 目錄（見 :mod:`qcsope.results.bundle`）。目錄中另一次執行的檔案會移除，使用者
+        自己的檔案不動。
+        Save as a §21.1 run-bundle directory (see :mod:`qcsope.results.bundle`). The files of another run in
+        it are removed; files of the user's own are left alone.
+
+        Raises:
+            BackendError: BACK-E003，目錄不屬於 QCSOPE 的執行，或其中有會被當成這次執行的文件、但不是 QCSOPE 寫的或
+                之後改過的檔案 / the directory is not of a QCSOPE run, or it holds files that would pass for
+                documents of this run but that QCSOPE did not write or that were changed since.
+        """
         from qcsope.results.bundle import save_result
 
         return save_result(

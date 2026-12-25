@@ -26,13 +26,9 @@ from qcsope.dashboard.bundle import (
 from qcsope.errors import QCSOPEError
 from qcsope.hardware.overlays import Overlay, load_overlay
 from qcsope.results import platform_label_for
+from qcsope.results.bundle import QEC_DOCUMENTS
 
 __all__ = ["RunNotFoundError", "RunStore"]
-
-
-#: 程式庫寫出的 T2 bundle（``QECOptions(run_dir=…)``）的 QEC 文件（spec §21.1 ``qec/``）/ the QEC document
-#: of T2 bundles written by the library (spec §21.1 ``qec/``)
-_LIBRARY_QEC = ("qec/memory.json", "qec/block.json")
 
 
 class RunNotFoundError(LookupError):
@@ -121,7 +117,7 @@ class RunStore:
         prov = d / BUNDLE_FILES["provenance"]
         if (prov.is_file() and prov.stat().st_size > 0) or "qec" in has:
             has.add("provenance")
-        if any((d / fn).is_file() for fn in _LIBRARY_QEC):
+        if any((d / fn).is_file() for fn in QEC_DOCUMENTS):
             has.add("qec")
         if (d / "events" / "part-0000.npz").is_file():
             has.add("events")  # GET /api/runs/{id}/events
@@ -145,7 +141,7 @@ class RunStore:
         if kind == "qec":
             from qcsope.dashboard.reports import library_qec_doc
 
-            for fn in _LIBRARY_QEC:
+            for fn in QEC_DOCUMENTS:
                 if (d / fn).is_file():
                     man = read_json(d / BUNDLE_FILES["manifest"], SCHEMAS["manifest"])
                     with _reading(d / fn):

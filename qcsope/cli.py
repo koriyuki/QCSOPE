@@ -466,13 +466,15 @@ def _fractions(text: str | None) -> tuple[float, ...]:
 def _cmd_budget(args: argparse.Namespace) -> int:
     from qcsope.analysis import noise_budget
     from qcsope.analysis.what_if import load_bundle_run, result_key
-    from qcsope.dashboard.bundle import write_bundle_document
+    from qcsope.dashboard.bundle import BUNDLE_FILES, write_bundle_document
+    from qcsope.results.bundle import check_replaceable
 
     bundle = Path(args.bundle)
     try:
         run = load_bundle_run(bundle)
     except FileNotFoundError as exc:
         raise _UsageError(str(exc)) from exc
+    check_replaceable(bundle, [BUNDLE_FILES["noise_budget"]])  # 先於計算 / before the computation
     man, qc, backend = run.manifest, run.program, run.backend
     try:
         key = result_key(run, args.metric)
@@ -514,7 +516,7 @@ def _cmd_calibrate(args: argparse.Namespace) -> int:
     from qcsope.backends.mocklab import MockLab, reveal
     from qcsope.calibration import run_calibration
     from qcsope.cli_hardware import calibrate_with_lab
-    from qcsope.dashboard.bundle import CALIBRATION_OVERLAY, write_document_bundle
+    from qcsope.dashboard.bundle import write_calibration_overlay, write_document_bundle
     from qcsope.dashboard.reports import calibration_report
 
     if args.mocklab and (args.dry_run or args.save_data):
@@ -523,6 +525,11 @@ def _cmd_calibrate(args: argparse.Namespace) -> int:
             "belong to the data pack's lab and cannot be combined with --mocklab"
         )
     root, rid = _bundle_target(args.out)
+    # 量測資料也有自己的 manifest.json / the measurements have a manifest.json of their own
+    if args.save_data and Path(args.save_data).resolve() == (root / rid).resolve():
+        raise _UsageError(
+            f"--save-data 與 --out 必須是不同的資料夾 / --save-data and --out need different folders: {args.out}"
+        )
     dev = _device(args.device, args.preset)
     if not args.mocklab:
         return calibrate_with_lab(args, dev, root, rid)
@@ -545,7 +552,7 @@ def _cmd_calibrate(args: argparse.Namespace) -> int:
         {"calibration": calibration_report(cal, model, reveal(lab).realized)},
         name=f"MockLab calibration {dev.id}",
     )
-    overlay = cal.to_yaml(model, path / CALIBRATION_OVERLAY)
+    overlay = write_calibration_overlay(path, cal, model)
     print(f"✓ {path}: {len(cal.results)} routine(s), {len(cal.entries())} parameter(s) → {overlay.name}")
     for w in cal.warnings():
         print(f"  ⚠ {w}")
