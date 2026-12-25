@@ -63,8 +63,15 @@ model:
       eid_coefficient: {value: 32, unit: fs/K}            # A, Suppl. VIII
       temperature: {value: 4.2, unit: K}                  # Suppl. (cryostat at 4.2 K)
       laser_leakage_fraction: 0.003
-    # 工作點 = 第一個 Rabi 峰（論文）；無擬合參數 / working point = first Rabi peak (as the paper); no fit.
+    # 工作點 = 第一個 Rabi 峰（論文）；g2（C2）無擬合 / working point = first Rabi peak (as the paper); g2
+    # (C2) has no fit.
     # 註：論文自己的模型（不含 γ）在第一個 Rabi 峰給 96.3 % 發射；本模型（同樣 γ = 0）給 0.90，
     # 差異記錄於 PR，不影響 g2（C2）/ note: the paper's own model (γ omitted) gives 96.3 % emission at
     # the first Rabi peak; ours gives 0.90 with γ = 0 too. Recorded in the PR; it does not enter C2.
-    fitted: {}
+    fitted:
+      # 論文的 V 已乘 (1 + 2 g2)（Suppl. IV，式 (2)），是一般光子的重疊 M，不含 g2 的損失。只用論文參數時
+      # M = 0.989；其餘 1.4 % 為論文未給數值的去相位，擬合使 M = 0.975，g2 只變 5e-5 / the paper's V contains the
+      # factor (1 + 2 g2) (Suppl. IV, Eq. (2)): it is the overlap M of regular photons, without the g2 loss.
+      # The paper's parameters alone give M = 0.989; the remaining 1.4 % is dephasing that the paper does not
+      # quantify, fitted to M = 0.975. It moves g2 by 5e-5 only.
+      pure_dephasing_rate_0K: {value: 0.1689, unit: 1/ns}
