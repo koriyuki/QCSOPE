@@ -261,6 +261,7 @@ qcsope data use my_lab                       # 一次切換；或用儀表板右
 ruff check . && ruff format --check .   # 風格 style
 mypy                                    # --strict on qcsope/
 lint-imports                            # 架構合約 architecture contracts (spec §23.4)
+lint-imports plugins/importlinter.toml  # 同上，架構 plug-ins（需先安裝）/ same for the architecture plug-ins (installed)
 pytest -m "not slow" -n auto            # 測試 tests；pytest -k ac_01 只跑 CP1 驗收 / CP1 acceptance only
 ```
 

@@ -6,8 +6,8 @@
 
 ## 規則 · Rules
 
-1. **[中]** 理想閘矩陣只放在 `qcsope.gatedefs`，物理層（physics、T0、T1、channels.extraction、compiler、backends、results）不得匯入；由 `lint-imports` 強制。
-   **[EN]** Ideal gate matrices live only in `qcsope.gatedefs`; physical tiers must not import them, enforced by `lint-imports`.
+1. **[中]** 理想閘矩陣只放在 `qcsope.gatedefs`，物理層（physics、T0、T1、channels、compiler、backends、results）與架構 plug-in 不得匯入；由 `lint-imports` 強制。
+   **[EN]** Ideal gate matrices live only in `qcsope.gatedefs`; physical tiers and architecture plug-ins must not import them, enforced by `lint-imports`.
 2. **[中]** 核心內一律使用 SI float64；單位只在邊界透過 `qcsope.units` 處理。
    **[EN]** The core uses SI float64 only; units are handled at the boundary via `qcsope.units`.
 3. **[中]** 所有亂數來自 `qcsope.rng.RandomStreams`；kernel 不自行產生亂數。

@@ -31,12 +31,14 @@ def _lint_imports_exe() -> str:
     return found
 
 
-def _run_lint(root: Path) -> subprocess.CompletedProcess[str]:
+def _run_lint(
+    root: Path, config: str = "pyproject.toml", path: tuple[Path, ...] = ()
+) -> subprocess.CompletedProcess[str]:
     env = dict(os.environ)
-    env["PYTHONPATH"] = str(root)
+    env["PYTHONPATH"] = os.pathsep.join(str(p) for p in (root, *path))
     env["PYTHONIOENCODING"] = "utf-8"
     return subprocess.run(
-        [_lint_imports_exe(), str(root / "pyproject.toml"), "--no-cache"],
+        [_lint_imports_exe(), str(root / config), "--no-cache"],
         cwd=root,
         env=env,
         capture_output=True,
@@ -134,3 +136,27 @@ def test_ac_00_5_violation_fails_lint(package_copy: Path, path: str, source: str
     out = _run_lint(package_copy)
     assert out.returncode != 0, out.stdout
     assert f"{contract} BROKEN" in out.stdout, out.stdout
+
+
+def test_r2_i_06_plugins_may_not_import_ideal_gates(package_copy: Path, repo_root: Path) -> None:
+    """架構 plugin 有自己的合約；直接或經由 validation 匯入理想閘都會失敗。
+    The architecture plug-ins have a contract of their own: importing ideal gates fails, directly or
+    through validation."""
+    shutil.copytree(
+        repo_root / "plugins",
+        package_copy / "plugins",
+        ignore=shutil.ignore_patterns("__pycache__", "*.egg-info"),
+    )
+    src = tuple(sorted((package_copy / "plugins").glob("*/src")))
+    assert len(src) == 2
+    out = _run_lint(package_copy, "plugins/importlinter.toml", src)
+    assert out.returncode == 0, out.stdout + out.stderr
+    assert "1 kept, 0 broken" in out.stdout
+    for d in src:
+        package = next(p for p in d.iterdir() if (p / "__init__.py").exists())
+        bad = package / "_bad.py"
+        bad.write_text("from qcsope.validation import circuit_unitary\n", encoding="utf-8")
+        out = _run_lint(package_copy, "plugins/importlinter.toml", src)
+        assert out.returncode != 0, out.stdout
+        assert "never import ideal gate matrices BROKEN" in out.stdout, out.stdout
+        bad.unlink()

@@ -14,7 +14,7 @@ from numpy.typing import NDArray
 from qcsope.frontend.conditions import has_conditions, lower_conditions
 from qcsope.frontend.ir import LogicalIR
 from qcsope.frontend.prepare import with_measurements
-from qcsope.gatedefs import gate_matrix
+from qcsope.gatedefs import gate_matrix, guarded
 
 __all__ = [
     "basis_state",
@@ -31,23 +31,6 @@ __all__ = [
 ]
 
 ComplexMatrix = NDArray[np.complex128]
-
-_TWO_QUBIT: dict[str, ComplexMatrix] = {
-    "cx": np.array([[1, 0, 0, 0], [0, 1, 0, 0], [0, 0, 0, 1], [0, 0, 1, 0]], dtype=np.complex128),
-    "cz": np.diag([1, 1, 1, -1]).astype(np.complex128),
-    "swap": np.array([[1, 0, 0, 0], [0, 0, 1, 0], [0, 1, 0, 0], [0, 0, 0, 1]], dtype=np.complex128),
-}
-
-
-def _three_qubit() -> dict[str, ComplexMatrix]:
-    ccx = np.eye(8, dtype=np.complex128)
-    ccx[[6, 7]] = ccx[[7, 6]]
-    cswap = np.eye(8, dtype=np.complex128)
-    cswap[[5, 6]] = cswap[[6, 5]]
-    return {"ccx": ccx, "ccz": np.diag([1, 1, 1, 1, 1, 1, 1, -1]).astype(np.complex128), "cswap": cswap}
-
-
-_TWO_QUBIT.update(_three_qubit())
 
 
 def _embed(op: ComplexMatrix, qubits: tuple[int, ...], n: int) -> ComplexMatrix:
@@ -73,6 +56,7 @@ def _embed(op: ComplexMatrix, qubits: tuple[int, ...], n: int) -> ComplexMatrix:
     return full
 
 
+@guarded
 def circuit_unitary(ir: LogicalIR) -> ComplexMatrix:
     """量測與 barrier 之外所有閘的乘積（qubit 0 為最高位）/ product of all gates (qubit 0 = MSB)."""
     if has_conditions(ir):
@@ -82,8 +66,7 @@ def circuit_unitary(ir: LogicalIR) -> ComplexMatrix:
     for op in ir.ops:
         if op.name in ("measure", "barrier", "reset"):
             continue
-        g = _TWO_QUBIT[op.name] if op.name in _TWO_QUBIT else gate_matrix(op.name, op.params)
-        u = _embed(g, op.qubits, n) @ u
+        u = _embed(gate_matrix(op.name, op.params), op.qubits, n) @ u
     return u
 
 
@@ -94,6 +77,7 @@ def basis_state(bits: str) -> NDArray[np.complex128]:
     return v
 
 
+@guarded
 def ideal_output_state(ir: LogicalIR) -> NDArray[np.complex128]:
     """U|0…0⟩."""
     out: NDArray[np.complex128] = circuit_unitary(ir) @ basis_state("0" * ir.n_qubits)
@@ -142,8 +126,6 @@ def _branching_distribution(ir: LogicalIR) -> dict[str, float]:
                     raise ValueError(f"rz_if 讀取尚未量測的 clbit {op.clbits[0]} / unmeasured clbit")
                 theta = op.params[0] * bits[op.clbits[0]]
                 g = gate_matrix("rz", (theta,))
-            elif op.name in _TWO_QUBIT:
-                g = _TWO_QUBIT[op.name]
             else:
                 g = gate_matrix(op.name, op.params)
             nxt.append((p, _embed(g, op.qubits, n) @ psi, bits))
@@ -155,6 +137,7 @@ def _branching_distribution(ir: LogicalIR) -> dict[str, float]:
     return out
 
 
+@guarded
 def ideal_distribution(ir: LogicalIR) -> dict[str, float]:
     """量測位元串的理想分布（clbit 0 在左）/ ideal bitstring distribution (clbit 0 on the left).
 
@@ -185,6 +168,7 @@ def ideal_distribution(ir: LogicalIR) -> dict[str, float]:
     return out
 
 
+@guarded
 def ideal_measurement_effects(theta: float, phi: float) -> dict[str, ComplexMatrix]:
     """在 Bloch 方向 (θ, φ) 的理想投影量測：E_0 = |ψ⟩⟨ψ|、E_1 = I − E_0、erasure 與 invalid 為 0。
     Ideal projective measurement along Bloch direction (θ, φ); erasure and invalid effects vanish."""
@@ -194,6 +178,7 @@ def ideal_measurement_effects(theta: float, phi: float) -> dict[str, ComplexMatr
     return {"0": e0, "1": np.eye(2, dtype=np.complex128) - e0, "erased": zero, "invalid": zero.copy()}
 
 
+@guarded
 def ideal_mzi_unitary(phi_int: float, phi_ext: float) -> ComplexMatrix:
     """理想 MZI（兩個 50:50 耦合器 B = [[1, i], [i, 1]]/√2）：diag(e^{iφ_ext}, 1)·B·diag(e^{iφ_int}, 1)·B。
     Ideal MZI with two 50:50 couplers: diag(e^{iφ_ext}, 1)·B·diag(e^{iφ_int}, 1)·B."""
@@ -204,6 +189,7 @@ def ideal_mzi_unitary(phi_int: float, phi_ext: float) -> ComplexMatrix:
     return out
 
 
+@guarded
 def bell_state(xx: int, zz: int) -> NDArray[np.complex128]:
     """Bell 態：XX = (−1)^xx、ZZ = (−1)^zz（Φ± 為 zz = 0、Ψ± 為 zz = 1）/ Bell state by stabilizer bits."""
     s = 2**-0.5
@@ -213,6 +199,7 @@ def bell_state(xx: int, zz: int) -> NDArray[np.complex128]:
     return np.array([0, s, sign * s, 0], dtype=np.complex128)
 
 
+@guarded
 def ghz_state(n: int) -> NDArray[np.complex128]:
     """(|0…0⟩ + |1…1⟩)/√2."""
     v = np.zeros(2**n, dtype=np.complex128)
@@ -220,11 +207,13 @@ def ghz_state(n: int) -> NDArray[np.complex128]:
     return v
 
 
+@guarded
 def ideal_cz() -> ComplexMatrix:
     """diag(1, 1, 1, −1)."""
-    return _TWO_QUBIT["cz"].copy()
+    return gate_matrix("cz")
 
 
+@guarded
 def ideal_bell_measurement_effects(weights: dict[tuple[int, int], float]) -> dict[str, ComplexMatrix]:
     """部分 Bell 量測：outcome ``success_xx{a}_zz{b}`` 的 effect = w_ab |B_ab⟩⟨B_ab|。
     Partial Bell measurement: each success effect is w_ab times the Bell projector."""
@@ -234,6 +223,7 @@ def ideal_bell_measurement_effects(weights: dict[tuple[int, int], float]) -> dic
     }
 
 
+@guarded
 def ideal_type_ii_fusion_effects() -> dict[str, ComplexMatrix]:
     """理想 type-II fusion：成功時投影到 Φ±；失敗時測得 Z_A、Z_B（|01⟩ 或 |10⟩）。
     Ideal type-II fusion: success projects onto Φ±, failure measures Z_A and Z_B."""

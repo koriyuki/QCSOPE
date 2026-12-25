@@ -45,13 +45,7 @@ _PAULI_M = np.array(
 MAX_AMPLITUDES = 1 << 23
 #: 合併單 qubit 區段時每塊的 [元素 × shot] 上限（記憶體界限）/ cap on [items × shots] per folded block
 _FOLD_BLOCK = 1 << 18
-#: 2-qubit 閘的 4×4 矩陣，基底 |b_q0 b_q1⟩（q0 為 qubits[0]，高位）/ 4×4 matrices in the basis
-#: |b_q0 b_q1⟩ with q0 = qubits[0] the high bit
-_TWO_QUBIT: dict[str, NDArray[np.complex128]] = {
-    "cx": np.array([[1, 0, 0, 0], [0, 1, 0, 0], [0, 0, 0, 1], [0, 0, 1, 0]], dtype=np.complex128),
-    "cz": np.diag([1, 1, 1, -1]).astype(np.complex128),
-    "swap": np.array([[1, 0, 0, 0], [0, 0, 1, 0], [0, 1, 0, 0], [0, 0, 0, 1]], dtype=np.complex128),
-}
+_TWO_QUBIT = {"cx", "cz", "swap"}
 
 
 @dataclass(frozen=True, slots=True)
@@ -339,7 +333,7 @@ class T3Engine:
                     sub = self._apply_1q(psi[on], op.qubits[0], gate_matrix("rz", (float(op.params[0]),)))
                     psi[on] = sub
             elif name in _TWO_QUBIT:
-                psi = self._apply_2q(psi, op.qubits[0], op.qubits[1], _TWO_QUBIT[name])
+                psi = self._apply_2q(psi, op.qubits[0], op.qubits[1], gate_matrix(name))
             elif name == "ccx":
                 self._controlled_x(psi, op.qubits[:-1], op.qubits[-1])
             elif name == "ccz":

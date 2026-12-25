@@ -7,6 +7,7 @@ QCSOPE exception classes: every error carries an error code, a bilingual message
 from __future__ import annotations
 
 from collections.abc import Iterable
+from typing import Any
 
 __all__ = [
     "CRITICAL",
@@ -70,11 +71,23 @@ class QCSOPEError(Exception):
         self.hint_en = hint_en
         super().__init__(self._render())
 
+    def __reduce__(self) -> tuple[Any, ...]:
+        """讓錯誤能由工作行程傳回；預設做法以訊息重新呼叫 ``__init__``，會失敗，而 ``multiprocessing.Pool`` 就永遠
+        等待 / lets an error travel back from a worker process: the default calls ``__init__`` with the
+        rendered message, which fails and leaves a ``multiprocessing.Pool`` waiting for ever."""
+        return _blank, (type(self), self.args), *super().__reduce__()[2:]
+
     def _render(self) -> str:
         text = f"[{self.code}] {self.message_zh} / {self.message_en}"
         if self.hint_zh or self.hint_en:
             text += f" (修正建議 Hint: {self.hint_zh} / {self.hint_en})"
         return text
+
+
+def _blank(cls: type[QCSOPEError], args: tuple[Any, ...]) -> QCSOPEError:
+    """還原用：不呼叫 ``__init__`` 的錯誤，屬性由 pickle 補上 / for unpickling: an error made without
+    ``__init__``; pickle then restores its attributes."""
+    return cls.__new__(cls, *args)
 
 
 class QHDLError(QCSOPEError):

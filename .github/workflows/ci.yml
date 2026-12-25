@@ -45,7 +45,9 @@ jobs:
       - name: mypy --strict (CP15 plug-ins and tools)
         run: mypy plugins/qcsope-superconducting/src plugins/qcsope-trapped-ion/src tools/lint_shared_interfaces.py
       - name: lint-imports
-        run: lint-imports
+        run: |
+          lint-imports
+          lint-imports plugins/importlinter.toml
       - name: shared interfaces are architecture-neutral (AC-15.4)
         run: python tools/lint_shared_interfaces.py
       - name: mypy --strict (CP16 tools)
