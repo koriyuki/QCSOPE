@@ -322,7 +322,11 @@ class TwinBuilder:
             ]
         except QCSOPEError as exc:
             raise dataset_error(
-                scan.key, f"模型無法預測這個掃描：{exc}", f"the model cannot predict this scan: {exc}"
+                scan.key,
+                f"模型無法預測這個掃描：{exc}",
+                f"the model cannot predict this scan: {exc}",
+                "先解決引號中的錯誤，或從資料集移除這個掃描",
+                "solve the quoted error first, or remove this scan from the dataset",
             ) from exc
         k = np.array(
             [

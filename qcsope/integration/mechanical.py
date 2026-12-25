@@ -113,6 +113,8 @@ def parse_vector(raw: Any, where: str) -> Vec3:
             "HW-E006",
             f"{where} 必須寫成 {{value: [x, y, z], unit: mm}}",
             f"{where} must be written as {{value: [x, y, z], unit: mm}}",
+            "給三個數字與長度單位，例如 {value: [100, 50, 30], unit: mm}",
+            "give three numbers and a unit of length, e.g. {value: [100, 50, 30], unit: mm}",
         ) from exc
     return (x, y, z)
 
@@ -139,23 +141,38 @@ def cavity_flaw(cav: Cavity, size: Vec3) -> tuple[str, str] | None:
 def parse_mechanical(raw: Mapping[str, Any], where: str) -> MechanicalSpec:
     """解析 ``mechanical`` 區塊 / parse a ``mechanical`` block. Raises: HardwareError (HW-E006)."""
 
-    def bad(zh: str, en: str) -> HardwareError:
-        return HardwareError("HW-E006", f"{where}：{zh}", f"{where}: {en}")
+    def bad(zh: str, en: str, hint_zh: str, hint_en: str) -> HardwareError:
+        return HardwareError("HW-E006", f"{where}：{zh}", f"{where}: {en}", hint_zh, hint_en)
 
     raw = as_mapping(raw, where, "HW-E006")
     extra = sorted(set(raw) - _KEYS)
     if extra:
-        raise bad(f"mechanical 含未知鍵 {extra}", f"unknown mechanical keys {extra}")
+        raise bad(
+            f"mechanical 含未知鍵 {extra}",
+            f"unknown mechanical keys {extra}",
+            f"可用的鍵：{', '.join(sorted(_KEYS))}",
+            f"available keys: {', '.join(sorted(_KEYS))}",
+        )
     m = raw.get("mount")
     mounts = tuple(str(x) for x in m) if isinstance(m, list) else (str(m),)
     if not mounts or any(x not in MOUNTS for x in mounts):
-        raise bad(f"mount 必須是 {MOUNTS}", f"mount must be one of {MOUNTS}")
+        raise bad(
+            f"mount 必須是 {MOUNTS}",
+            f"mount must be one of {MOUNTS}",
+            f"目前為 {m!r}；選零件裝設的位置，可以是清單，例如 mount: [table]",
+            f"got {m!r}; name where the part is mounted, as a list if there are several, e.g. mount: [table]",
+        )
     if raw.get("size") is None and mounts == ("chip",):
         # 晶片上的元件由版圖決定大小 / on-chip parts take their size from the layout
         return MechanicalSpec(mounts, (0.0, 0.0, 0.0), str(raw.get("shape", "chip")))
     size = parse_vector(raw.get("size"), f"{where}.size")
     if min(size) <= 0:
-        raise bad("size 必須為正", "size must be positive")
+        raise bad(
+            "size 必須為正",
+            "size must be positive",
+            "寫出資料表的外尺寸 [寬, 深, 高]",
+            "give the outer dimensions of the datasheet as [width, depth, height]",
+        )
     cavity = None
     if raw.get("cavity") is not None:
         c = raw["cavity"]
@@ -163,24 +180,53 @@ def parse_mechanical(raw: Mapping[str, Any], where: str) -> MechanicalSpec:
         try:
             base = parse_quantity({"value": c.get("base", 0), "unit": c["unit"]}, "length")
         except QHDLUnitError as exc:
-            raise bad(f"cavity.base：{exc.message_zh}", f"cavity.base: {exc.message_en}") from exc
+            raise bad(
+                f"cavity.base：{exc.message_zh}",
+                f"cavity.base: {exc.message_en}",
+                "base 與 cavity 使用同一個 unit，寫成單一數字，例如 base: 5",
+                "base shares the unit of the cavity: write one number, e.g. base: 5",
+            ) from exc
         cavity = Cavity(room, base, raw.get("cavity_shape", "box") == "cylinder")
         flaw = cavity_flaw(cavity, size)
         if flaw is not None:
-            raise bad(*flaw)
+            raise bad(
+                *flaw,
+                hint_zh="cavity 是內部可用空間，size 是外尺寸；改正其中之一",
+                hint_en="the cavity is the usable room inside and size the outer dimensions; correct one of them",
+            )
     capacity = raw.get("capacity", 1)
     if not isinstance(capacity, int) or isinstance(capacity, bool) or capacity < 1:
-        raise bad("capacity 必須是正整數", "capacity must be a positive integer")
+        raise bad(
+            "capacity 必須是正整數",
+            "capacity must be a positive integer",
+            f"目前為 {capacity!r}；填此零件能裝的元件數，例如 capacity: 8",
+            f"got {capacity!r}; give the number of components it holds, e.g. capacity: 8",
+        )
     model = raw.get("model")
     suffix = Path(str(model)).suffix.lower() if model else ""
     if model and suffix not in (".glb", ".stl", ".step", ".stp"):
-        raise bad("model 支援 .glb、.stl、.step", "model may be .glb, .stl or .step")
+        raise bad(
+            "model 支援 .glb、.stl、.step",
+            "model may be .glb, .stl or .step",
+            f"目前為 '{suffix}'；由 CAD 軟體匯出成其中一種",
+            f"got '{suffix}'; export the model from the CAD program in one of these formats",
+        )
     if suffix == ".stl" and "model_unit" not in raw:
-        raise bad("STL 沒有單位，請填 model_unit", "STL files carry no unit: state model_unit")
+        raise bad(
+            "STL 沒有單位，請填 model_unit",
+            "STL files carry no unit: state model_unit",
+            "加上 CAD 檔繪圖的單位，例如 model_unit: mm",
+            "add the unit the CAD file was drawn in, e.g. model_unit: mm",
+        )
     anchors = as_mapping(raw.get("anchors"), f"{where}.anchors", "HW-E006")
     up = str(raw.get("model_up", "y" if suffix in (".glb", ".gltf") else "z"))
     if up not in ("y", "z"):
-        raise bad("model_up 必須是 y 或 z", "model_up must be y or z")
+        raise bad(
+            "model_up 必須是 y 或 z",
+            "model_up must be y or z",
+            f"目前為 {up!r}；GLB 通常是 y，STL 與 STEP 通常是 z",
+            f"got {up!r}; GLB files usually have y up, STL and STEP files z",
+        )
     return MechanicalSpec(
         mounts,
         size,
@@ -225,7 +271,14 @@ def load_cad(path: Path, spec: MechanicalSpec) -> CadModel:
                 glb = data
             lo, hi = _glb_bounds(glb)
         except (ValueError, KeyError, IndexError, TypeError, struct.error, QHDLUnitError) as exc:
-            raise _cad_error(path, f"無法讀取 CAD：{exc}", f"cannot read the CAD file: {exc}") from exc
+            raise _cad_error(
+                path,
+                f"無法讀取 CAD：{exc}",
+                f"cannot read the CAD file: {exc}",
+                "確認副檔名與內容相符，並由 CAD 軟體重新匯出成 .glb 或二進位 .stl",
+                "make sure that the suffix fits the content, and export the model again as .glb or binary "
+                ".stl",
+            ) from exc
         if spec.model_up == "y":  # (x, y, z) → (x, −z, y)
             lo, hi = (lo[0], -hi[2], lo[1]), (hi[0], -lo[2], hi[1])
         cad = CadModel(glb, hashlib.sha256(glb).hexdigest(), spec.model_up, lo, hi)

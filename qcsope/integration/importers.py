@@ -33,7 +33,13 @@ def import_csv(path: Path) -> Iterable[Mapping[str, Any]]:
         rows = csv.DictReader(fh)
         missing = [c for c in _COLUMNS if c not in (rows.fieldnames or ())]
         if missing:
-            raise HardwareError("HW-E006", f"{path} 缺少欄位 {missing}", f"{path} lacks columns {missing}")
+            raise HardwareError(
+                "HW-E006",
+                f"{path} 缺少欄位 {missing}",
+                f"{path} lacks columns {missing}",
+                f"標題列需要：{', '.join(_COLUMNS)}（大小寫與底線相同）",
+                f"the header row needs {', '.join(_COLUMNS)}, spelled exactly like this",
+            )
         for row in rows:
             n = rows.line_num
             if not any((v or "").strip() for v in row.values() if not isinstance(v, list)):
@@ -41,7 +47,11 @@ def import_csv(path: Path) -> Iterable[Mapping[str, Any]]:
             blank = [c for c in _COLUMNS if not (row[c] or "").strip()]
             if blank:
                 raise HardwareError(
-                    "HW-E006", f"{path} 第 {n} 列缺少 {blank}", f"{path} row {n} lacks {blank}"
+                    "HW-E006",
+                    f"{path} 第 {n} 列缺少 {blank}",
+                    f"{path} row {n} lacks {blank}",
+                    f"每一列都要填 {', '.join(_COLUMNS)}，即使與上一列相同",
+                    f"fill in {', '.join(_COLUMNS)} on every row, even where they repeat the row above",
                 )
             key = (row["manufacturer"], row["part_number"], row["revision"])
             said = about.setdefault(key, {})
@@ -81,6 +91,9 @@ def import_csv(path: Path) -> Iterable[Mapping[str, Any]]:
                             "HW-E006",
                             f"{path} 第 {n} 列的 {col} 不是數字：{text!r}",
                             f"{path} row {n}: {col} is not a number: {text!r}",
+                            "只寫數字，小數點用 '.'；資料表寫「< 100」時把 100 填在 max 欄",
+                            "write a bare number with '.' as the decimal point; for a datasheet's '< 100' "
+                            "put 100 into the max column",
                         ) from None
                     spec[col] = {"true": True, "false": False}.get(text.lower(), text)
             if (row.get("unit") or "").strip():
@@ -107,5 +120,12 @@ def import_json(path: Path) -> Iterable[Mapping[str, Any]]:
     try:
         doc = json.loads(path.read_text(encoding="utf-8-sig"))
     except json.JSONDecodeError as exc:
-        raise HardwareError("HW-E006", f"{path} 不是 JSON：{exc}", f"{path} is not JSON: {exc}") from exc
+        raise HardwareError(
+            "HW-E006",
+            f"{path} 不是 JSON：{exc}",
+            f"{path} is not JSON: {exc}",
+            "修正訊息所指的行與欄；JSON 的文字用雙引號，最後一項之後沒有逗號",
+            "fix the line and column named in the message; JSON text needs double quotes, and no comma "
+            "follows the last item",
+        ) from exc
     return doc if isinstance(doc, list) else [doc]

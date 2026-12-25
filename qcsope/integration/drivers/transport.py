@@ -46,19 +46,25 @@ _TERM = b"\n"
 _QUIET_S = 0.2
 
 
-def transport_error(address: str, zh: str, en: str) -> HardwareError:
-    """HW-E003。"""
-    return HardwareError(
-        "HW-E003",
-        f"{address}：{zh}",
-        f"{address}: {en}",
-        "檢查電源、接線與位址",
-        "check power, cabling and the address",
-    )
+def transport_error(
+    address: str,
+    zh: str,
+    en: str,
+    hint_zh: str = "檢查電源、接線與位址",
+    hint_en: str = "check power, cabling and the address",
+) -> HardwareError:
+    """HW-E003；預設的建議適用於沒有回應的儀器 / HW-E003; the default hint suits an instrument that is silent."""
+    return HardwareError("HW-E003", f"{address}：{zh}", f"{address}: {en}", hint_zh, hint_en)
 
 
 def _is_closed(address: str) -> HardwareError:
-    return transport_error(address, "連線已關閉", "the connection is closed")
+    return transport_error(
+        address,
+        "連線已關閉",
+        "the connection is closed",
+        "close() 之後不能再使用；以 open_transport() 或 open_lab() 重新開啟",
+        "it cannot be used after close(); open it again with open_transport() or open_lab()",
+    )
 
 
 class Transport(ABC):
@@ -370,7 +376,13 @@ def split_address(address: str) -> tuple[str, str, dict[str, str]]:
     """
     scheme, sep, rest = address.partition("://")
     if not sep or not rest:
-        raise transport_error(address, "位址格式錯誤", "malformed address")
+        raise transport_error(
+            address,
+            "位址格式錯誤",
+            "malformed address",
+            "寫成 <種類>://<目標>，例如 tcp://192.168.0.5:5025、serial://COM3 或 sim://mocklab",
+            "write <kind>://<target>, e.g. tcp://192.168.0.5:5025, serial://COM3 or sim://mocklab",
+        )
     target, _, query = rest.partition("?")
     return scheme.lower(), unquote(target), dict(parse_qsl(query))
 
@@ -390,13 +402,31 @@ def open_transport(address: str, timeout_s: float = 5.0) -> Transport:
         except ValueError:
             host, port = None, None
         if not host or port is None:
-            raise transport_error(address, "需要 tcp://主機:埠", "needs tcp://host:port")
+            raise transport_error(
+                address,
+                "需要 tcp://主機:埠",
+                "needs tcp://host:port",
+                "寫出主機與 1–65535 的埠號，例如 tcp://192.168.0.5:5025（許多 SCPI 儀器使用 5025）",
+                "give the host and a port from 1 to 65535, e.g. tcp://192.168.0.5:5025 (common for SCPI)",
+            )
         return TcpTransport(host, port, timeout_s)
     if scheme == "serial":
         baud = opts.get("baud", "115200")
         if not baud.isdigit():
-            raise transport_error(address, "baud 必須是整數", "baud must be an integer")
+            raise transport_error(
+                address,
+                "baud 必須是整數",
+                "baud must be an integer",
+                f"目前為 '{baud}'；寫成例如 serial://{target}?baud=115200，與儀器的設定相同",
+                f"got '{baud}'; write e.g. serial://{target}?baud=115200, the rate set at the instrument",
+            )
         return SerialTransport(target, int(baud), timeout_s)
     if scheme == "visa":
         return VisaTransport(target, timeout_s)
-    raise transport_error(address, f"不支援的連線種類 '{scheme}'", f"unsupported transport '{scheme}'")
+    raise transport_error(
+        address,
+        f"不支援的連線種類 '{scheme}'",
+        f"unsupported transport '{scheme}'",
+        "使用 tcp://、serial:// 或 visa://；sim:// 由 open_lab() 開啟",
+        "use tcp://, serial:// or visa://; sim:// addresses are opened by open_lab()",
+    )

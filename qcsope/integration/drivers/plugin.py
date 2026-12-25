@@ -104,10 +104,21 @@ def load_plugin(ep: EntryPoint) -> DriverPlugin:
         plugin = obj() if isinstance(obj, type) else obj
     except Exception as exc:
         raise HardwareError(
-            "HW-E002", f"無法載入驅動 '{ep.name}'：{exc}", f"cannot load driver '{ep.name}': {exc}"
+            "HW-E002",
+            f"無法載入驅動 '{ep.name}'：{exc}",
+            f"cannot load driver '{ep.name}': {exc}",
+            "重新安裝提供它的套件（連同相依套件），再以 qcsope lab drivers 檢查",
+            "reinstall the package that provides it together with its dependencies, then check with "
+            "qcsope lab drivers",
         ) from exc
     if not isinstance(plugin, DriverPlugin):
-        raise HardwareError("HW-E002", f"'{ep.name}' 不是 DriverPlugin", f"'{ep.name}' is not a DriverPlugin")
+        raise HardwareError(
+            "HW-E002",
+            f"'{ep.name}' 不是 DriverPlugin",
+            f"'{ep.name}' is not a DriverPlugin",
+            f"進入點要指向 DriverPlugin 的類別或物件；得到 {type(plugin).__name__}",
+            f"the entry point has to name a DriverPlugin class or object; got {type(plugin).__name__}",
+        )
     _check_api(plugin)
     return plugin
 
@@ -130,6 +141,8 @@ def find_plugin(name: str | None = None, part: str | None = None) -> DriverPlugi
                 "HW-E002",
                 f"沒有安裝驅動 '{name}'（已安裝：{', '.join(eps) or '無'}）",
                 f"driver '{name}' is not installed (installed: {', '.join(eps) or 'none'})",
+                f"改正名稱，或以 pip 安裝提供 '{name}' 的套件",
+                f"correct the name, or install the package that provides '{name}' with pip",
             )
         return load_plugin(eps[name])
     hits: list[DriverPlugin] = []

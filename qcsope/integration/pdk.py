@@ -30,10 +30,10 @@ from typing import Any
 
 import yaml
 
-from qcsope.errors import HardwareError, QHDLUnitError
+from qcsope.errors import HardwareError, QHDLUnitError, choices
 from qcsope.hardware import Device, FabricationOverlay
 from qcsope.hardware.binding import ORIGIN_REAL, ORIGIN_STAND_IN
-from qcsope.hardware.registry import get_spec
+from qcsope.hardware.registry import REGISTRY, get_spec
 from qcsope.hardware.yamlio import safe_load
 from qcsope.integration.profiles import as_mapping, check_fields
 from qcsope.physics.materials import Material, get_material, material_names
@@ -180,15 +180,40 @@ class YamlPDK(PDKAdapter):
 
     def __init__(self, doc: Any, source: str, *, origin: str = ORIGIN_REAL, sha256: str = "") -> None:
         if not isinstance(doc, Mapping):
-            raise _error(source, "PDK 檔必須是對應表", "a PDK file must be a mapping")
+            raise _error(
+                source,
+                "PDK 檔必須是對應表",
+                "a PDK file must be a mapping",
+                f"第一層要是 pdk_schema:、name: 這類「鍵: 值」，目前是 {type(doc).__name__}",
+                "the outermost level holds keys such as pdk_schema: and name:, but here it is a "
+                f"{type(doc).__name__}",
+            )
         extra = sorted(set(doc) - _PDK_KEYS)
         if extra:
-            raise _error(source, f"含未知鍵 {extra}", f"unknown keys {extra}")
+            raise _error(
+                source,
+                f"含未知鍵 {extra}",
+                f"unknown keys {extra}",
+                f"可用的鍵：{', '.join(sorted(_PDK_KEYS))}",
+                f"available keys: {', '.join(sorted(_PDK_KEYS))}",
+            )
         if str(doc.get("pdk_schema", "")).split(".")[0] != "1":
-            raise _error(source, "pdk_schema 必須是 1.x", "pdk_schema must be 1.x")
+            raise _error(
+                source,
+                "pdk_schema 必須是 1.x",
+                "pdk_schema must be 1.x",
+                f"目前為 {doc.get('pdk_schema')!r}；依 1.0 的格式寫檔並設 pdk_schema: '1.0'",
+                f"got {doc.get('pdk_schema')!r}; write the file in the 1.0 format and set pdk_schema: '1.0'",
+            )
         for key in ("name", "version", "layer_stack", "design_rules"):
             if not doc.get(key):
-                raise _error(source, f"缺少 {key}", f"missing {key}")
+                raise _error(
+                    source,
+                    f"缺少 {key}",
+                    f"missing {key}",
+                    f"加上 {key}: ；寫法見內建範例 datapacks/standin/pdk/demo_sin.pdk.yaml",
+                    f"add {key}:, written as in the built-in example datapacks/standin/pdk/demo_sin.pdk.yaml",
+                )
         self.name, self.version = str(doc["name"]), str(doc["version"])
         self.origin = ORIGIN_STAND_IN if ORIGIN_STAND_IN in (origin, doc.get("origin")) else ORIGIN_REAL
         self.sha256 = sha256
@@ -211,28 +236,58 @@ class YamlPDK(PDKAdapter):
         try:
             return parse_quantity(raw, "length")
         except QHDLUnitError as exc:
-            raise _error(self.source, f"{name}：{exc.message_zh}", f"{name}: {exc.message_en}") from exc
+            raise _error(
+                self.source,
+                f"{name}：{exc.message_zh}",
+                f"{name}: {exc.message_en}",
+                exc.hint_zh,
+                exc.hint_en,
+            ) from exc
 
     def _positive(self, raw: Any, name: str) -> float:
         x = self._len(raw, name)
         if not (math.isfinite(x) and x > 0):
-            raise _error(self.source, f"{name} 必須大於 0，得到 {raw}", f"{name} must be positive, got {raw}")
+            raise _error(
+                self.source,
+                f"{name} 必須大於 0，得到 {raw}",
+                f"{name} must be positive, got {raw}",
+                "給有限的長度，例如 {value: 300, unit: nm}",
+                "give a finite length, e.g. {value: 300, unit: nm}",
+            )
         return x
 
     def _parse_stack(self, raw: Any) -> LayerStack:
         if not isinstance(raw, list):
-            raise _error(self.source, "layer_stack 必須是各層的清單", "layer_stack must be a list of layers")
+            raise _error(
+                self.source,
+                "layer_stack 必須是各層的清單",
+                "layer_stack must be a list of layers",
+                "每層一項，以 - 開頭，例如 - {name: core, material: Si3N4, role: core, thickness: {value: "
+                "300, unit: nm}}",
+                "write one item per layer, e.g. - {name: core, material: Si3N4, role: core, thickness: "
+                "{value: 300, unit: nm}}",
+            )
         out = []
         for i, entry in enumerate(raw, 1):
             ly = self._map(entry, f"layer_stack[{i}]")
             if not ly.get("name"):
                 raise _error(
-                    self.source, f"layer_stack 第 {i} 層缺少 name", f"layer {i} of layer_stack has no name"
+                    self.source,
+                    f"layer_stack 第 {i} 層缺少 name",
+                    f"layer {i} of layer_stack has no name",
+                    "為它加上名稱，例如 name: core",
+                    "give it a name, e.g. name: core",
                 )
             where = f"layer_stack[{ly['name']}]"
             role, mat = str(ly.get("role")), str(ly.get("material"))
             if role not in _ROLES:
-                raise _error(self.source, f"未知的層角色 '{role}'", f"unknown layer role '{role}'")
+                raise _error(
+                    self.source,
+                    f"未知的層角色 '{role}'",
+                    f"unknown layer role '{role}'",
+                    f"可用的角色：{', '.join(_ROLES)}",
+                    f"available roles: {', '.join(_ROLES)}",
+                )
             if role in _OPTICAL_ROLES and mat not in material_names():
                 raise _error(
                     self.source,
@@ -249,6 +304,8 @@ class YamlPDK(PDKAdapter):
                     self.source,
                     f"{where}.gds 必須是 [layer, datatype]，得到 {gds!r}",
                     f"{where}.gds must be [layer, datatype], got {gds!r}",
+                    "寫成兩個非負整數，例如 gds: [1, 0]；沒有圖樣的整面材料省略 gds",
+                    "write two non-negative integers, e.g. gds: [1, 0], and omit gds for an unpatterned film",
                 )
             out.append(
                 StackLayer(
@@ -263,7 +320,13 @@ class YamlPDK(PDKAdapter):
         stack = LayerStack(tuple(out))
         for role in _OPTICAL_ROLES:
             if not stack.has(role):
-                raise _error(self.source, f"layer_stack 沒有 {role} 層", f"layer_stack has no {role} layer")
+                raise _error(
+                    self.source,
+                    f"layer_stack 沒有 {role} 層",
+                    f"layer_stack has no {role} layer",
+                    f"加上一層 role: {role}；計算導模需要 core 與 cladding 兩者",
+                    f"add a layer with role: {role}; the guided mode needs both a core and a cladding",
+                )
         return stack
 
     def _parse_cells(self, raw: Mapping[str, Any]) -> dict[str, CellModel]:
@@ -278,6 +341,8 @@ class YamlPDK(PDKAdapter):
                     self.source,
                     f"cells.{ctype} 的型別或欄位不存在：{bad}",
                     f"cells.{ctype}: unknown type or fields {bad}",
+                    f"{f'此型別的 design 欄位：{choices(spec.design_fields, bad[0])}' if spec else f'最接近的型別：{choices(REGISTRY, ctype, 4)}'}",
+                    f"{f'design fields of this type: {choices(spec.design_fields, bad[0])}' if spec else f'closest types: {choices(REGISTRY, ctype, 4)}'}",
                 )
             check_fields(ctype, "design", params, f"{self.source}: cells.{ctype}", "HW-E007")
             fp = cell.get("footprint")
@@ -286,6 +351,8 @@ class YamlPDK(PDKAdapter):
                     self.source,
                     f"cells.{ctype}.footprint 必須是兩個長度 [寬, 高]",
                     f"cells.{ctype}.footprint must be two lengths [width, height]",
+                    "寫成例如 footprint: [{value: 400, unit: um}, {value: 60, unit: um}]",
+                    "write e.g. footprint: [{value: 400, unit: um}, {value: 60, unit: um}]",
                 )
             size = [self._positive(v, f"cells.{ctype}.footprint") for v in fp or []]
             out[ctype] = CellModel(ctype, params, (size[0], size[1]) if size else None)
@@ -307,12 +374,19 @@ class YamlPDK(PDKAdapter):
                         self.source,
                         f"process_variation 的 '{key}' 不是 fabrication 欄位",
                         f"process_variation '{key}' is not a fabrication field",
+                        "鍵的格式為 <型別>.<欄位>；"
+                        f"{f'可用的欄位：{choices(spec.fabrication_fields, fname)}' if spec else f'最接近的型別：{choices(REGISTRY, ctype, 4)}'}",
+                        "keys read <type>.<field>; "
+                        f"{f'available fields: {choices(spec.fabrication_fields, fname)}' if spec else f'closest types: {choices(REGISTRY, ctype, 4)}'}",
                     )
                 if corner != CORNER_STATISTICAL and "value" not in self._map(val, f"corners.{corner}.{key}"):
                     raise _error(
                         self.source,
                         f"corners.{corner}.{key} 需要 value 與 unit（固定的偏移）",
                         f"corners.{corner}.{key} needs value and unit (a fixed shift)",
+                        f"寫成例如 {key}: {{value: 15, unit: nm}}；分布（distribution）只用在 statistical",
+                        f"write e.g. {key}: {{value: 15, unit: nm}}; distributions belong under "
+                        "statistical only",
                     )
             if corner == CORNER_STATISTICAL:
                 out[corner] = entries
@@ -385,7 +459,13 @@ def load_pdk(ref: str | Path, *, origin: str = ORIGIN_REAL) -> PDKAdapter:
                 )
                 _CACHE[(p, origin)] = hit
         except (OSError, UnicodeDecodeError, yaml.YAMLError) as exc:
-            raise _error(str(p), f"無法讀取：{exc}", f"cannot read: {exc}") from exc
+            raise _error(
+                str(p),
+                f"無法讀取：{exc}",
+                f"cannot read: {exc}",
+                "確認路徑，並把檔案存成 UTF-8 的 YAML（以空格縮排）",
+                "check the path, and save the file as UTF-8 YAML indented with spaces",
+            ) from exc
         return hit.pdk
     names = []
     for ep in entry_points(group="qcsope.pdks"):
@@ -393,7 +473,14 @@ def load_pdk(ref: str | Path, *, origin: str = ORIGIN_REAL) -> PDKAdapter:
         if ep.name == str(ref):
             pdk = ep.load()()
             if not isinstance(pdk, PDKAdapter):
-                raise _error(str(ref), "外掛沒有回傳 PDKAdapter", "the plug-in did not return a PDKAdapter")
+                raise _error(
+                    str(ref),
+                    "外掛沒有回傳 PDKAdapter",
+                    "the plug-in did not return a PDKAdapter",
+                    f"qcsope.pdks 進入點要指向不帶參數、回傳 PDKAdapter 的函式；得到 {type(pdk).__name__}",
+                    "the qcsope.pdks entry point must name a function without arguments that returns a "
+                    f"PDKAdapter; got {type(pdk).__name__}",
+                )
             return pdk
     raise _error(str(ref), "找不到 PDK", "PDK not found", f"已安裝：{names}", f"installed: {names}")
 

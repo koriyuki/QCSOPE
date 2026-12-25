@@ -70,7 +70,13 @@ def suggest_parts(device: Device, catalog: PartCatalog, objective: str) -> list[
         raise ValueError(f"unknown objective {objective!r} / 未知的目標（{' | '.join(OBJECTIVES)}）")
     fn = _PROVIDER.get("fn")
     if fn is None:
-        raise HardwareError("HW-E004", "敏感度分析未載入", "the sensitivity analysis is not loaded")
+        raise HardwareError(
+            "HW-E004",
+            "敏感度分析未載入",
+            "the sensitivity analysis is not loaded",
+            "先 import qcsope（只匯入 qcsope.integration 時不會載入分析層）",
+            "import qcsope first; importing qcsope.integration alone does not load the analysis layer",
+        )
     sens = fn(device, objective)
     parts = bound_parts(device.raw)
     rd = device.realize(0).known()

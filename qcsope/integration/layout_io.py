@@ -369,7 +369,12 @@ class LayoutIO:
         ids = [c for c in sorted(device.components) if device.components[c].type in ON_CHIP_TYPES]
         if not ids:
             raise HardwareError(
-                "HW-E007", f"裝置 {device.id} 沒有晶片上的元件", f"device {device.id} has no on-chip parts"
+                "HW-E007",
+                f"裝置 {device.id} 沒有晶片上的元件",
+                f"device {device.id} has no on-chip parts",
+                f"只有晶片上的型別畫得出來：{', '.join(sorted(ON_CHIP_TYPES))}；換一個含這些元件的裝置",
+                f"only on-chip types are drawn: {', '.join(sorted(ON_CHIP_TYPES))}; pick a device that has "
+                "some of them",
             )
         layers = {r: _gds_layer(pdk, r) for r in ("core", "heater", "electrode")}
         rules = pdk.design_rules()
@@ -448,11 +453,23 @@ class LayoutIO:
         """
         gdstk = _gdstk()
         if not Path(path).is_file():
-            raise HardwareError("HW-E007", f"找不到 {path}", f"{path} not found")
+            raise HardwareError(
+                "HW-E007",
+                f"找不到 {path}",
+                f"{path} not found",
+                "改正路徑，或先以 qcsope layout export --gds 產生這個檔案",
+                "correct the path, or make the file with qcsope layout export --gds first",
+            )
         try:
             lib = gdstk.read_gds(Path(path), unit=1e-6)
         except (OSError, RuntimeError) as exc:
-            raise HardwareError("HW-E007", f"無法讀取 {path}：{exc}", f"cannot read {path}: {exc}") from exc
+            raise HardwareError(
+                "HW-E007",
+                f"無法讀取 {path}：{exc}",
+                f"cannot read {path}: {exc}",
+                "檔案必須是 GDSII（不是 OASIS 或 DXF）；由版圖軟體重新匯出",
+                "the file has to be GDSII, not OASIS or DXF; export it again from the layout editor",
+            ) from exc
         tops = [c for c in lib.cells if c.name.startswith("top$")]
         if len(tops) != 1:
             raise HardwareError(
@@ -479,6 +496,8 @@ class LayoutIO:
                         f"元件 '{cid}' 在版圖中放了不只一次",
                         f"component '{cid}' is placed more than once",
                         cid,
+                        f"只留一個，或把另一個 cell 改名為 {ctype}$<新的元件 id>",
+                        f"keep one, or rename the cell of the other to {ctype}$<new component id>",
                     )
                 )
             if abs(float(ref.magnification) - 1.0) > 1e-9:
@@ -572,7 +591,11 @@ def _stray_core(cell: Any, where: str, core: tuple[int, int] | None) -> list[Dia
 def _need(layer: tuple[int, int] | None, role: str) -> tuple[int, int]:
     if layer is None:
         raise HardwareError(
-            "HW-E007", f"PDK 的 {role} 層沒有 GDS 圖層編號", f"the PDK's {role} layer has no GDS number"
+            "HW-E007",
+            f"PDK 的 {role} 層沒有 GDS 圖層編號",
+            f"the PDK's {role} layer has no GDS number",
+            f"在 PDK 的 layer_stack 為 {role} 層加上 gds: [layer, datatype]",
+            f"add gds: [layer, datatype] to the {role} layer in the layer_stack of the PDK",
         )
     return layer
 
@@ -970,6 +993,9 @@ def _misplaced(
                     f"{which} 需要恰好一個位於{zh}的加熱器，版圖有 {len(found)} 個",
                     f"{which} needs exactly one heater {en}; the layout has {len(found)}",
                     cid,
+                    "每個可調相位畫一個加熱器，圖形的中央要有波導通過",
+                    "draw one heater per tunable phase, with the waveguide running through the middle of "
+                    "its shape",
                 )
                 continue
             on = next((p for p in paths if _covers(found[0], p)), None)
@@ -986,7 +1012,13 @@ def _misplaced(
         runs = [(x0, x1, y, p.width / 2) for p in paths for x0, x1, y in _straight(p)]
         for e in electrodes:
             if any(e[0] < x1 and e[2] > x0 and e[1] < y + hw and e[3] > y - hw for x0, x1, y, hw in runs):
-                yield _diag(f"{cid} 的電極壓在波導上", f"an electrode of {cid} lies on a waveguide", cid)
+                yield _diag(
+                    f"{cid} 的電極壓在波導上",
+                    f"an electrode of {cid} lies on a waveguide",
+                    cid,
+                    "把電極移到波導的側邊：壓在波導上的金屬會吸收光",
+                    "move the electrode to the side of the waveguide: metal on top of it absorbs the light",
+                )
         if not all(_driven_length(p, electrodes) for p in paths):
             yield _diag(
                 f"{cid} 的波導兩側沒有成對的電極",
@@ -1083,7 +1115,15 @@ def _check_drawing(c: LayoutComponent) -> list[Diagnostic]:
     for a, b in want.rails:
         missing = " / ".join(n for n in (a, b) if n not in c.ports)
         if missing:
-            out.append(_diag(f"{c.id} 缺少埠標籤 {missing}", f"{c.id} has no port label {missing}", c.id))
+            out.append(
+                _diag(
+                    f"{c.id} 缺少埠標籤 {missing}",
+                    f"{c.id} has no port label {missing}",
+                    c.id,
+                    f"在 cell 內的波導端點放上文字標籤 {missing}",
+                    f"put the text label(s) {missing} on the waveguide ends inside the cell",
+                )
+            )
             continue
         hit = next((p for p in chains if _joins(p, c.ports[a], c.ports[b])), None)
         if hit is None:
@@ -1100,17 +1140,40 @@ def _check_drawing(c: LayoutComponent) -> list[Diagnostic]:
             chains.remove(hit)
     if chains and not out:
         out.append(
-            _diag(f"{c.id} 內有多餘的波導", f"{c.id} contains {len(chains)} extra waveguide shape(s)", c.id)
+            _diag(
+                f"{c.id} 內有多餘的波導",
+                f"{c.id} contains {len(chains)} extra waveguide shape(s)",
+                c.id,
+                "刪除多出的 core 圖形；元件之間的走線要畫在 top cell",
+                "delete the extra core shapes; routes between components belong in the top cell",
+            )
         )
     for zh, en, boxes, n in (
         ("加熱器", "heater", c.heaters, want.heaters),
         ("電極", "electrode", c.electrodes, want.electrodes),
     ):
         if len(boxes) < n:
-            out.append(_diag(f"{c.id} 少了{zh}", f"{c.id} has {len(boxes)} of its {n} {en}(s)", c.id))
+            out.append(
+                _diag(
+                    f"{c.id} 少了{zh}",
+                    f"{c.id} has {len(boxes)} of its {n} {en}(s)",
+                    c.id,
+                    f"需要 {n} 個；在 PDK 的{zh}圖層補畫，或以 LayoutIO.export_gds() 重新匯出此元件",
+                    f"it needs {n}; draw the missing shape(s) on the {en} layer of the PDK, or export the "
+                    "component again with LayoutIO.export_gds()",
+                )
+            )
     for x0, y0, x1, y1 in c.heaters:
         if not any(_covers((x0, y0, x1, y1), p) for p in c.paths):
-            out.append(_diag(f"{c.id} 的加熱器不在波導上", f"a heater of {c.id} is not on a waveguide", c.id))
+            out.append(
+                _diag(
+                    f"{c.id} 的加熱器不在波導上",
+                    f"a heater of {c.id} is not on a waveguide",
+                    c.id,
+                    "移動加熱器，使波導由左到右通過它的中央",
+                    "move the heater so that the waveguide crosses its middle from left to right",
+                )
+            )
     if not out:
         out += c.problems
     lost = [n for n in want.measured if n not in c.geometry]
@@ -1153,9 +1216,27 @@ def check_layout_vs_qhdl(layout: LayoutGraph, device: Device, *, tol_m: float = 
     out: list[Diagnostic] = list(layout.problems)
     want = {c: d.type for c, d in device.components.items() if d.type in ON_CHIP_TYPES}
     for cid in sorted(set(want) - set(layout.components)):
-        out.append(_diag(f"版圖缺少元件 '{cid}'", f"component '{cid}' is missing from the layout", cid))
+        out.append(
+            _diag(
+                f"版圖缺少元件 '{cid}'",
+                f"component '{cid}' is missing from the layout",
+                cid,
+                f"在版圖放入名為 {want[cid]}${cid} 的 cell，或從 QHDL 移除此元件",
+                f"place a cell named {want[cid]}${cid} in the layout, or remove the component from the QHDL "
+                "file",
+            )
+        )
     for cid in sorted(set(layout.components) - set(want)):
-        out.append(_diag(f"版圖多出元件 '{cid}'", f"the layout has an extra component '{cid}'", cid))
+        out.append(
+            _diag(
+                f"版圖多出元件 '{cid}'",
+                f"the layout has an extra component '{cid}'",
+                cid,
+                f"從版圖刪除它，或在 QHDL 加入 id 為 '{cid}' 的 {layout.components[cid].type}",
+                f"delete it from the layout, or add a {layout.components[cid].type} with the id '{cid}' to the "
+                "QHDL file",
+            )
+        )
     edges, facets = set(), set()
     for c in device.connections:
         a, b = c.src.partition(".")[0], c.dst.partition(".")[0]
@@ -1176,18 +1257,49 @@ def check_layout_vs_qhdl(layout: LayoutGraph, device: Device, *, tol_m: float = 
             )
         )
     for a, b in sorted(layout.edges - edges):
-        out.append(_diag(f"版圖多出連線 {a} ↔ {b}", f"the layout connects {a} and {b}; the QHDL does not", a))
+        out.append(
+            _diag(
+                f"版圖多出連線 {a} ↔ {b}",
+                f"the layout connects {a} and {b}; the QHDL does not",
+                a,
+                "切斷這條波導，或在 QHDL 的 connections: 加上這條連線",
+                "cut this waveguide, or add the connection under connections: in the QHDL file",
+            )
+        )
     for p in sorted(facets - set(layout.facets)):
-        out.append(_diag(f"埠 {p} 沒有拉到晶片端面", f"port {p} does not reach a chip facet", p))
+        out.append(
+            _diag(
+                f"埠 {p} 沒有拉到晶片端面",
+                f"port {p} does not reach a chip facet",
+                p,
+                f"QHDL 把它接到晶片外；把波導延伸到晶片邊緣並加上標籤 io:{p}",
+                "the QHDL connects it to a part off the chip; extend its waveguide to the chip edge and label "
+                f"it io:{p}",
+            )
+        )
     for x, y in layout.open_ends:
         out.append(
-            _diag("波導端點沒有接到任何埠", "a waveguide end touches no port", f"({x:.3f}, {y:.3f}) µm")
+            _diag(
+                "波導端點沒有接到任何埠",
+                "a waveguide end touches no port",
+                f"({x:.3f}, {y:.3f}) µm",
+                "把它延長到要連接的埠，或刪除這段波導",
+                "extend it to the port it should reach, or delete this piece of waveguide",
+            )
         )
     rd = device.realize(0).known()
     for cid, comp in sorted(layout.components.items()):
         if want.get(cid) != comp.type:
             if cid in want:
-                out.append(_diag(f"'{cid}' 型別不符", f"'{cid}' is a {comp.type}, not a {want[cid]}", cid))
+                out.append(
+                    _diag(
+                        f"'{cid}' 型別不符",
+                        f"'{cid}' is a {comp.type}, not a {want[cid]}",
+                        cid,
+                        f"換成名為 {want[cid]}${cid} 的 cell，或更改 QHDL 的 type",
+                        f"use a cell named {want[cid]}${cid}, or change the type in the QHDL file",
+                    )
+                )
             continue
         out += _check_drawing(comp)
         for name, drawn in sorted(comp.geometry.items()):
@@ -1367,12 +1479,38 @@ def check_design_rules(layout: LayoutGraph, pdk: PDKAdapter) -> list[Diagnostic]
     named += [(f"route[{i}]", p) for i, p in enumerate(layout.routes)]
     for where, p in named:
         if p.width * _UM < r.min_width_m - 1e-12:
-            out.append(_diag(f"線寬 {p.width:.3f} µm 太窄", f"width {p.width:.3f} µm is too small", where))
+            out.append(
+                _diag(
+                    f"線寬 {p.width:.3f} µm 太窄",
+                    f"width {p.width:.3f} µm is too small",
+                    where,
+                    f"此製程的最小線寬為 {r.min_width_m / _UM:.3f} µm；加寬波導",
+                    f"the process minimum is {r.min_width_m / _UM:.3f} µm; widen the waveguide",
+                )
+            )
         rad = _min_radius(p.points)
         if rad * _UM < r.min_bend_radius_m * 0.98:
-            out.append(_diag(f"彎曲半徑 {rad:.1f} µm 太小", f"bend radius {rad:.1f} µm is too small", where))
+            out.append(
+                _diag(
+                    f"彎曲半徑 {rad:.1f} µm 太小",
+                    f"bend radius {rad:.1f} µm is too small",
+                    where,
+                    f"此製程的最小半徑為 {r.min_bend_radius_m / _UM:.1f} µm；放大彎曲，或以多段較緩的彎取代",
+                    f"the process minimum is {r.min_bend_radius_m / _UM:.1f} µm; use a larger bend or several "
+                    "gentler ones",
+                )
+            )
     for c in layout.components.values():
         for name, v in c.geometry.items():
             if name.rpartition(".")[2] == "gap" and v < r.min_gap_m - 1e-12:
-                out.append(_diag(f"間隙 {v * 1e9:.0f} nm 太小", f"gap {v * 1e9:.0f} nm is too small", c.id))
+                out.append(
+                    _diag(
+                        f"間隙 {v * 1e9:.0f} nm 太小",
+                        f"gap {v * 1e9:.0f} nm is too small",
+                        c.id,
+                        f"此製程的最小間隙為 {r.min_gap_m * 1e9:.0f} nm；加大 gap，並加長耦合段以維持分光比",
+                        f"the process minimum is {r.min_gap_m * 1e9:.0f} nm; widen the gap and lengthen the "
+                        "coupler to keep the split ratio",
+                    )
+                )
     return out + _check_spacing(layout, r.min_gap_m / _UM)

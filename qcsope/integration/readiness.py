@@ -193,6 +193,8 @@ def check_pack(root: str | Path) -> tuple[DataPack, list[str]]:
                     "HW-E005",
                     f"devices['{pat}'] 把 {part.ref}（{part.component_type}）綁定到 {sel}",
                     f"devices['{pat}'] binds {part.ref} ({part.component_type}) to {sel}",
+                    f"改用 {sel[5:]} 的零件，或把選擇器改成 type:{part.component_type}",
+                    f"use a {sel[5:]} part, or change the selector to type:{part.component_type}",
                 )
             # 與載入裝置時相同的檢查 / the same checks a device load applies
             values = pack.catalog.values(binding)
@@ -210,6 +212,10 @@ def check_pack(root: str | Path) -> tuple[DataPack, list[str]]:
                 "HW-E010",
                 f"{pack.name}/{entry.twin} 沒有 instance.yaml 或 calibration.yaml",
                 f"{pack.name}/{entry.twin} has neither instance.yaml nor calibration.yaml",
+                "把數位孿生的 instance.yaml 或 calibration.yaml 放進該資料夾（由 qcsope twin fit --out 寫"
+                "出），或移除 twin",
+                "put the instance.yaml or calibration.yaml written by qcsope twin fit --out into that "
+                "folder, or remove twin",
             )
         if (d or {}).get("assembly"):
             check_assembly_file(pack, str(d["assembly"]))
@@ -381,16 +387,28 @@ def init_pack(name: str, base: str | Path) -> Path:
             "HW-E010",
             f"資料包名稱 {name!r} 只能含英數字、'-' 與 '_'",
             f"pack name {name!r} may only hold letters, digits, '-' and '_'",
+            "例如 "
+            f"{''.join(c if c.isascii() and (c.isalnum() or c in '-_') else '-' for c in name).strip('-') or 'my-lab'}",
+            "e.g. "
+            f"{''.join(c if c.isascii() and (c.isalnum() or c in '-_') else '-' for c in name).strip('-') or 'my-lab'}",
         )
     if name in builtin_packs():
         raise HardwareError(
             "HW-E010",
             f"'{name}' 是內建資料包的名稱，請換一個",
             f"'{name}' is the name of a built-in pack; choose another one",
+            f"例如 my-{name}",
+            f"e.g. my-{name}",
         )
     root = Path(base) / name
     if root.exists():
-        raise HardwareError("HW-E010", f"{root} 已存在", f"{root} already exists")
+        raise HardwareError(
+            "HW-E010",
+            f"{root} 已存在",
+            f"{root} already exists",
+            "換一個名稱；要重建範本時先移走這個資料夾",
+            "choose another name, or move this folder away to create the template anew",
+        )
     (root / "parts").mkdir(parents=True)
     (root / "templates").mkdir()
     (root / PACK_FILE).write_text(_PACK_TEMPLATE.format(name=name), encoding="utf-8")

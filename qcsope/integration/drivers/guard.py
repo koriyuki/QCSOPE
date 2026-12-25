@@ -194,7 +194,12 @@ def _finite(path: str, value: float) -> float:
     back = float(value)
     if not math.isfinite(back):
         raise HardwareError(
-            "HW-E003", f"{path} 讀回的值不是有限值", f"the value read back from {path} is not finite"
+            "HW-E003",
+            f"{path} 讀回的值不是有限值",
+            f"the value read back from {path} is not finite",
+            "先在儀器面板確認此通道的狀態與單位；讀值正常後再繼續",
+            "look at this channel on the front panel of the instrument, and go on once the reading is a "
+            "number again",
         )
     return back
 
