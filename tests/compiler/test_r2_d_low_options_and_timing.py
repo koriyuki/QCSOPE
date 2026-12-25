@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import copy
 import dataclasses
+import json
 from pathlib import Path
 from typing import Any
 
@@ -41,21 +42,30 @@ def _one() -> QuantumCircuit:
 @pytest.mark.parametrize("off", [False, 0, np.False_])
 def test_r2_d_08_every_false_disables_boosting(off: Any) -> None:
     opts = CompileOptions(multiplexing=512, fusion_boosting=off, allow_ancilla=np.True_)  # type: ignore[arg-type]
-    assert opts.fusion_boosting is False
-    assert opts.allow_ancilla is True
     assert opts == CompileOptions(multiplexing=512, fusion_boosting=False)
+    assert json.loads(json.dumps(opts.to_json()))["fusion_boosting"] in (False, 0)  # manifest
     prog = compile(bell(), p2_cached("ideal"), opts)
     assert isinstance(prog, MBQCProgram)
     assert "fusion_II" in [c.id for c in prog.plan.chosen]
 
 
-def test_r2_d_08_true_forces_boosting_and_auto_is_kept() -> None:
-    assert CompileOptions(fusion_boosting=1).fusion_boosting is True  # type: ignore[arg-type]
-    assert CompileOptions().fusion_boosting == "auto"
+@pytest.mark.parametrize("on", [True, 1, np.True_])
+def test_r2_d_08_every_true_forces_boosting(on: Any) -> None:
+    prog = compile(bell(), p2_cached("ideal"), CompileOptions(multiplexing=512, fusion_boosting=on))
+    assert isinstance(prog, MBQCProgram)
+    fusions = {c.id for c in prog.plan.chosen if c.id.startswith("fusion_II")}
+    assert fusions == {"fusion_II_boosted"}
 
 
 # ------------------------------------------------------------------------------------- D-09
-@pytest.mark.parametrize("device", ["p1_single_qubit", "b1_polarization", "p1_postselected_cz"])
+@pytest.mark.parametrize(
+    "device",
+    [
+        "p1_single_qubit",
+        pytest.param("b1_polarization", marks=pytest.mark.platform_b1),
+        "p1_postselected_cz",
+    ],
+)
 @pytest.mark.parametrize("preset", ["ideal", "literature_2026"])
 def test_r2_d_09_duration_is_the_slots_of_one_shot(device: str, preset: str) -> None:
     """執行時間 = 時槽數 × t_slot；與執行器用來重複 shot 的週期相同 / duration = slots × t_slot, the period
@@ -138,7 +148,14 @@ def test_r2_d_11_split_slot_is_exact_at_slot_boundaries(k: int) -> None:
     assert 0.0 <= offset < 1e-9 * SLOT
 
 
-@pytest.mark.parametrize("device", ["p1_single_qubit", "b1_polarization", "p1_postselected_cz"])
+@pytest.mark.parametrize(
+    "device",
+    [
+        "p1_single_qubit",
+        pytest.param("b1_polarization", marks=pytest.mark.platform_b1),
+        "p1_postselected_cz",
+    ],
+)
 @pytest.mark.parametrize("preset", ["ideal", "literature_2026"])
 def test_r2_d_11_offsets_lie_in_the_slot_and_the_windows_catch_the_photons(device: str, preset: str) -> None:
     dev = load_device(DEVICES / f"{device}.qhdl.yaml", preset=preset).realize(1)

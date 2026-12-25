@@ -51,17 +51,23 @@ def test_spec_eng_006_timing_report() -> None:
     assert t.wall_time_s > 0
     assert t.simulated_machine_time_s == pytest.approx(400 * _t0().manifest["shot_period_s"])
     assert t.feed_forward_latency_s is None  # 單 qubit T0 沒有 feed-forward / no feed-forward
-    # MBQC 的 rz 需要 feed-forward；最長鏈 ≥ 任一規則的延遲 / rz needs feed-forward
+    # H·Rz(0.4)·H·Rz(0.7)·H|0⟩ = J(0.4)·J(0.7)|+⟩：兩次量測，第二次的角度依第一次的結果而定，最後的 Z 讀出不需
+    # 調整，所以恰有一條規則；只有一次 Rz 時沒有（D-03 之前的分解多用了節點）。
+    # H·Rz(0.4)·H·Rz(0.7)·H|0⟩ = J(0.4)·J(0.7)|+⟩: two measurements, the angle of the second depends on the
+    # first outcome, and the final Z readout needs none: exactly one rule. A single Rz has none (the
+    # decomposition before D-03 used extra nodes, hence the earlier circuit's three rules).
     qc = QuantumCircuit(1, 1, name="ff")
     qc.h(0)
     qc.rz(0.7, 0)
+    qc.h(0)
+    qc.rz(0.4, 0)
     qc.h(0)
     qc.measure(0, 0)
     b = p2_backend("ideal", seed=3)
     prog = b.compile(qc, CompileOptions(multiplexing=64))
     tf = b.run(prog, shots=10).result().timing
     assert tf.feed_forward_latencies_s == {r.id: r.latency_s for r in prog.schedule.ff_rules}
-    assert len(tf.feed_forward_latencies_s) == 3
+    assert len(tf.feed_forward_latencies_s) == 1
     assert tf.feed_forward_latency_s == prog.schedule.latency_s
     assert tf.feed_forward_latency_s >= max(tf.feed_forward_latencies_s.values())
 

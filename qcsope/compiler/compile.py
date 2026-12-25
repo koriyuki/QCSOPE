@@ -163,12 +163,6 @@ class CompileOptions:
         for name, value, allowed in literals:
             if value not in allowed:
                 _bad_option(name, value, "one of / 必須為 " + ", ".join(map(repr, allowed)))
-        # 0、1、np.bool_ 與 True／False 相等：存成 bool，之後的 ``is False`` 才成立 / 0, 1 and np.bool_ equal
-        # True / False: store the bool, so that a later ``is False`` holds
-        if self.fusion_boosting != "auto":
-            object.__setattr__(self, "fusion_boosting", bool(self.fusion_boosting))
-        object.__setattr__(self, "allow_ancilla", bool(self.allow_ancilla))
-        object.__setattr__(self, "optimization_level", int(self.optimization_level))
         counts: tuple[tuple[str, object, tuple[object, ...]], ...] = (
             ("multiplexing", self.multiplexing, ("auto",)),
             ("max_node_degree", self.max_node_degree, ("auto", None)),
@@ -249,7 +243,7 @@ def _jsonable(v: Any) -> Any:
         return {str(k): _jsonable(x) for k, x in v.items()}
     if isinstance(v, tuple | list):
         return [_jsonable(x) for x in v]
-    if isinstance(v, np.integer | np.floating):
+    if isinstance(v, np.integer | np.floating | np.bool_):
         return v.item()
     return v
 

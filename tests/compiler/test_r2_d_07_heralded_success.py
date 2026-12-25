@@ -25,7 +25,14 @@ def _backend(device: str) -> VirtualBackend:
     )
 
 
-@pytest.mark.parametrize("device", ["b1_polarization", "p1_postselected_cz_spdc", "p1_single_qubit"])
+@pytest.mark.parametrize(
+    "device",
+    [
+        pytest.param("b1_polarization", marks=pytest.mark.platform_b1),
+        "p1_postselected_cz_spdc",
+        "p1_single_qubit",
+    ],
+)
 def test_r2_d_07_prediction_equals_the_exact_acceptance(device: str) -> None:
     """1 qubit 電路：成功率 = 精確分布中被接受的位元串之和。SPDC 閘模型晶片的兩個光源都要被預告，
     即使電路只用一個 / one-qubit circuit: success = the exact distribution's accepted bitstrings. On the
@@ -43,6 +50,7 @@ def test_r2_d_07_prediction_equals_the_exact_acceptance(device: str) -> None:
     assert cost.failure_prob == pytest.approx(exact.get("aborted_herald", 0.0), rel=1e-3, abs=1e-9)
 
 
+@pytest.mark.platform_b1
 def test_r2_d_07_min_success_probability_binds_on_the_heralded_success() -> None:
     be = _backend("b1_polarization")
     qc = QuantumCircuit(1).ry(1.0, 0).measure(0)

@@ -495,10 +495,11 @@ class FBQCPathGenerator(PathGenerator):
         fusions: list[FusionKind] = ["II"]
         if "II_boosted" in inv.fusion and op.n_fusions:
             fusions.append("II_boosted")
-        if ctx.options.fusion_boosting is True and "II_boosted" in fusions:
-            fusions = ["II_boosted"]
-        elif ctx.options.fusion_boosting is False:
-            fusions = ["II"]
+        # "auto" 以外的值依真假判斷：0、1、np.bool_ 也與 True／False 相等（D-08）/ any value but "auto" counts by
+        # its truth: 0, 1 and np.bool_ also equal True / False (D-08)
+        boost = ctx.options.fusion_boosting
+        if not isinstance(boost, str):
+            fusions = ["II_boosted"] if boost and "II_boosted" in fusions else ["II"]
         has_ff = any(needs_feedforward(ctx.pattern.nodes[v]) for v in op.nodes)
         has_static = any(not needs_feedforward(ctx.pattern.nodes[v]) for v in op.nodes)
         ff_opts: list[tuple[str, str]] = [("mx_eo", "fpga")]
