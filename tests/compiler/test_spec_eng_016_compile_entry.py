@@ -41,7 +41,10 @@ def test_spec_eng_016_compile_routes() -> None:
     rd = p2_cached()
     one = compile(_ry(), load_device(ROOT / "devices/photonic/p1_single_qubit.qhdl.yaml").realize(1))
     assert isinstance(one, CompiledProgram)
-    assert predicted_success(one) == 1.0
+    # D-10：原本直接路線固定回報 1；現在與 CostVector 相同，計入光源、光路與探測器 / the direct route always
+    # reported 1; it now equals its CostVector and counts source, optics and detectors
+    assert one.cost is not None
+    assert predicted_success(one) == one.cost.success_probability < 1.0
     two = compile(bell(), rd, OPTS)
     assert isinstance(two, MBQCProgram)
     assert two.native is not None  # 保留中間 IR / intermediate IRs kept

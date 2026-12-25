@@ -42,7 +42,14 @@ from scipy.optimize import minimize, minimize_scalar
 from qcsope.compiler.angles import Rotation
 from qcsope.compiler.gate_model import lower_rotation_cz
 from qcsope.compiler.paths import CostVector, program_violations
-from qcsope.compiler.pir import Instruction, LogicalBit, PhysicalIR, StaticSetting
+from qcsope.compiler.pir import (
+    Instruction,
+    LogicalBit,
+    PhysicalIR,
+    StaticSetting,
+    photon_sequence,
+    sequence_duration,
+)
 from qcsope.compiler.synthesis import _param
 from qcsope.engines.t0.network import NetworkBuilder, PortMode
 from qcsope.errors import CompileError
@@ -64,6 +71,7 @@ __all__ = [
     "actuator_power",
     "compile_postselected",
     "gate_model_layout",
+    "herald_click",
     "lower_gate_model",
 ]
 
@@ -557,8 +565,10 @@ def compile_postselected(
             "earlier CZ can re-enter the coincidence subspace at a later CZ, so a coincidence no longer "
             "guarantees the gates succeeded"
         )
-    pir, accepted = _schedule(known, lay, controls, measured, czs, ir, env, lam, options)
-    prog_cost = _program_cost(lay, plans, czs, accepted)
+    pir, accepted, heralded = _schedule(known, lay, controls, measured, czs, ir, env, lam, options)
+    prog_cost = _program_cost(
+        lay, plans, czs, accepted, heralded, sequence_duration(pir.instructions, pir.slot_s)
+    )
     why = program_violations(prog_cost, options)
     if why:
         detail = "; ".join(why)
@@ -585,14 +595,18 @@ def _program_cost(
     plans: Sequence[LayerPlan],
     czs: Sequence[tuple[int, int]],
     accepted: float,
+    heralded: float,
+    duration_s: float,
 ) -> CostVector:
     """已知模型的 CostVector（spec §10.6）/ the known model's CostVector.
 
-    success = 符合機率（``_accepted``）；failure_prob = 1 − (1/9)^{n_CZ} 是其固有部分，photon_loss 是其餘；
-    infidelity 由旋轉合成的不保真度與 CZ 相位誤差 χ（過程保真度 1 − 3/8·(1 − cos χ)）合成。
-    The success is the coincidence probability (``_accepted``): failure_prob = 1 − (1/9)^{n_CZ} is its
-    intrinsic part and photon_loss the rest. The infidelity combines the rotations' synthesis infidelity
-    with each CZ's phase error χ (process fidelity 1 − 3/8·(1 − cos χ)).
+    success = 預告與符合的聯合機率（``_accepted``）；failure_prob = 1 − (1/9)^{n_CZ}·P(預告) 是 CZ 的固有
+    失敗與缺少的預告，photon_loss 是其餘；infidelity 由旋轉合成的不保真度與 CZ 相位誤差 χ（過程保真度
+    1 − 3/8·(1 − cos χ)）合成。
+    The success is the joint probability of the heralds and the coincidence (``_accepted``):
+    failure_prob = 1 − (1/9)^{n_CZ}·P(heralds) holds the CZs' intrinsic failures and the missing heralds,
+    photon_loss the rest. The infidelity combines the rotations' synthesis infidelity with each CZ's
+    phase error χ (process fidelity 1 − 3/8·(1 − cos χ)).
     """
     fid = 1.0
     for p in plans:
@@ -600,9 +614,10 @@ def _program_cost(
             fid *= 1.0 - x
         if p.active:
             fid *= 1.0 - 0.375 * (1.0 - math.cos(p.cz_phase_error))
-    intrinsic = CZ_BAR_FRACTION ** (2 * len(czs))
+    intrinsic = CZ_BAR_FRACTION ** (2 * len(czs)) * heralded
     return CostVector.of(
-        1.0 - fid, min(max(1.0 - accepted / intrinsic, 0.0), 1.0), 1.0 - intrinsic, 0.0, 0.0,
+        1.0 - fid, min(max(1.0 - accepted / intrinsic, 0.0), 1.0) if intrinsic else 0.0, 1.0 - intrinsic,
+        0.0, duration_s,
         {k: int(v) for k, v in _hardware(lay, len(czs)).items()}, False,
     )  # fmt: skip
 
@@ -643,7 +658,7 @@ def _schedule(
     env: EnvironmentSample,
     lam: float,
     options: CompileOptions | None,
-) -> tuple[PhysicalIR, float]:
+) -> tuple[PhysicalIR, float, float]:
     """P6：觸發、偵測視窗與解碼 / triggers, detection windows and decoding.
 
     CZ 只在「每個 qubit 剛好一個光子」的符合下成功，所以經過 CZ 的每個 qubit 都要符合，即使電路沒有
@@ -651,7 +666,8 @@ def _schedule(
     qubit a CZ touched must coincide even if the circuit does not measure it.
 
     Returns:
-        (PIR, 已知模型預測的符合機率) / (the PIR, the coincidence probability the known model predicts).
+        (PIR, 已知模型預測的接受機率, 其中預告的機率) / (the PIR, the acceptance probability the known
+        model predicts, the heralds' probability).
     """
     from qcsope.compiler.compile import COMPILER_VERSION, CompileOptions
 
@@ -663,7 +679,7 @@ def _schedule(
         settings.append(StaticSetting(cid, fld, float(v), unit))
         runtime.set(key, float(v), 0.0)
     nb = NetworkBuilder(known, runtime, env, lam)
-    instr: list[Instruction] = [Instruction(0, 0.0, "trigger_source", s) for s in lay.sources]
+    start = [Instruction(0, 0.0, "trigger_source", s) for s in lay.sources]
     starts: list[PortMode] = []
     emit = 0.0
     for s in lay.sources:
@@ -677,28 +693,24 @@ def _schedule(
         arrival.setdefault(label.split(":", 1)[0], float(d))
     slot_s = 1.0 / known.device.f_rep_hz if known.device.f_rep_hz else 12.5e-9
     width_min = (options or CompileOptions()).detection_window_s
+    windows: dict[str, tuple[float, float]] = {}
     for det in (*(d for pair in lay.detectors for d in pair), *lay.heralds):
         resp = nb.action(det)
         assert isinstance(resp, DetectorPOVM)
-        width = max(width_min, 10.0 * resp.jitter_sigma_s)
-        t_arr = emit + arrival.get(det, 0.0)
-        slot = int(t_arr // slot_s)
-        instr.append(
-            Instruction(slot, t_arr - slot * slot_s - width / 2.0, "detect_window", det, None, None, width)
-        )
+        windows[det] = (emit + arrival.get(det, 0.0), max(width_min, 10.0 * resp.jitter_sigma_s))
     # 同一 clbit 寫兩次時最後寫入者有效；被蓋掉的量測仍須是一個光子（符合條件）/ the last writer of a
     # clbit wins; an overwritten measurement still has to find its photon (a coincidence condition)
     last = {c: q for q, c in measured.items()}  # measured 依程式順序 / measured is in program order
     bits = tuple(LogicalBit(c, "dual_rail", lay.detectors[q]) for c, q in last.items())
     needed = {q for pair in czs for q in pair} | set(measured)
     coincidences = [list(lay.detectors[q]) for q in sorted(needed - set(last.values()))]
-    accepted = _accepted(nb, net.modes_in, net.modes_out, np.asarray(net.S), lay, sorted(needed))
+    accepted, heralded = _accepted(nb, net.modes_in, net.modes_out, np.asarray(net.S), lay, sorted(needed))
     pir = PhysicalIR(
         device_hash=known.device.hash(),
         clock_source=str((known.device.raw.get("timing") or {}).get("clock_source", "pump_laser")),
         slot_s=slot_s,
         static_settings=tuple(settings),
-        instructions=tuple(instr),
+        instructions=photon_sequence(start, windows, slot_s),
         logical_bits=tuple(sorted(bits, key=lambda b: b.clbit)),
         heralds=lay.heralds,
         metadata={
@@ -712,7 +724,41 @@ def _schedule(
             **({"coincidences": json.dumps(coincidences)} if coincidences else {}),
         },
     )
-    return pir, accepted
+    return pir, accepted, heralded
+
+
+def herald_click(
+    nb: NetworkBuilder,
+    modes_in: Sequence[str],
+    modes_out: Sequence[str],
+    s: NDArray[np.complex128],
+    source: str,
+    heralds: Sequence[str],
+) -> dict[tuple[int, ...], float]:
+    """``source`` 每種光子數下，它的預告探測器全部點擊的機率（沒有預告時為 1）。
+    Per occupation of ``source``: the probability that all its herald detectors click (1 without one).
+
+    n 個光子各自以 h = |S|²·η 到達並被測得：P(點擊) = 1 − Π(1 − h)^n；暗計數忽略。
+    Each of n photons arrives and is detected with h = |S|²·η: P(click) = 1 − Π(1 − h)^n; dark counts
+    are ignored.
+    """
+    em = nb.action(source)
+    assert isinstance(em, SourceEmission)
+    cols = [
+        [i for i, m in enumerate(modes_in) if m.split(":", 1)[0] == f"{source}.{p}"] for p in em.modes_out
+    ]
+    at = [m.split(":", 1)[0] for m in modes_out]
+    hits: list[list[float]] = []  # 每個由此光源供光的預告探測器、每個輸出埠 / per herald, per source port
+    for det in heralds:
+        rows = [r for r, d in enumerate(at) if d == det]
+        eta = _efficiency(nb, det) if rows else 0.0
+        h = [eta * float((np.abs(s[np.ix_(rows, c[:1])]) ** 2).sum()) for c in cols]
+        if any(h):
+            hits.append(h)
+    return {
+        occ: math.prod(1.0 - math.prod((1.0 - x) ** n for x, n in zip(h, occ, strict=True)) for h in hits)
+        for occ in em.distribution
+    }
 
 
 def _accepted(
@@ -722,28 +768,34 @@ def _accepted(
     s: NDArray[np.complex128],
     lay: GateModelLayout,
     qubits: Sequence[int],
-) -> float:
-    """已知模型下 ``qubits`` 全部符合的機率 / the known model's probability that all ``qubits`` coincide.
+) -> tuple[float, float]:
+    """已知模型下被接受的機率：``qubits`` 全部符合且所有預告都點擊；以及預告單獨的機率。
+    The known model's acceptance probability (all ``qubits`` coincide and every herald clicks), and the
+    heralds' probability alone.
 
     單光子發射 × 探測效率 × Σ_軌 |perm(S)|²（每個 qubit 的一個軌各一個光子；CZ 的 1/9 與光路損耗都在
-    S 內）；多光子與暗計數忽略 / single-photon emission × detection × Σ over rails of |perm(S)|² (one
-    photon on one rail of every qubit; the CZs' 1/9 and the optical loss are both in S). Multi-photon
-    terms and dark counts are ignored.
+    S 內）；PIR 要求晶片上每個光源的預告，包括電路沒用到的 qubit。訊號的多光子項與暗計數忽略。
+    Single-photon emission × detection × Σ over rails of |perm(S)|² (one photon on one rail of every
+    qubit; the CZs' 1/9 and the optical loss are both in S). The PIR asks for the herald of every source
+    on the chip, also of qubits the circuit does not use. The signals' multi-photon terms and dark counts
+    are ignored.
     """
     at = [m.split(":", 1)[0] for m in modes_out]
     power = np.abs(s) ** 2
-    heralds = [r for r, d in enumerate(at) if d in lay.heralds]
     signal = np.array([d not in lay.heralds for d in at])
-    total = 1.0
+    total = heralded = 1.0
     cols: list[int] = []
-    for q in qubits:
-        src = lay.sources[q]
+    for q, src in enumerate(lay.sources):
         em = nb.action(src)
         assert isinstance(em, SourceEmission)
+        click = herald_click(nb, modes_in, modes_out, s, src, lay.heralds)
+        p_herald = sum(p * click[occ] for occ, p in em.distribution.items()) if lay.heralds else 1.0
+        heralded *= p_herald
+        if q not in qubits:
+            total *= p_herald
+            continue
+        total *= sum(p * click[occ] for occ, p in em.distribution.items() if max(occ, default=0) >= 1)
         own = [i for i, m in enumerate(modes_in) if m.split(":", 1)[0].startswith(f"{src}.")]
-        total *= sum(p for occ, p in em.distribution.items() if max(occ, default=0) >= 1)
-        if heralds:  # SPDC 的另一臂走到預告探測器 / an SPDC source's other arm ends on its herald detector
-            total *= sum(_efficiency(nb, at[r]) * float(power[r][own].sum()) for r in heralds)
         cols.append(max(own, key=lambda i: float(power[signal, i].sum())))
     rows = [[[r for r, d in enumerate(at) if d == det] for det in lay.detectors[q]] for q in qubits]
     eta = [[_efficiency(nb, det) for det in lay.detectors[q]] for q in qubits]
@@ -752,4 +804,4 @@ def _accepted(
         weight = math.prod(eta[k][r] for k, r in enumerate(rails))
         for pick in itertools.product(*(rows[k][r] for k, r in enumerate(rails))):
             prob += weight * abs(kernel("permanent_glynn")(s[np.ix_(pick, cols)])) ** 2
-    return total * prob
+    return total * prob, heralded

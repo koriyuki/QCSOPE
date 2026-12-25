@@ -30,6 +30,13 @@ Case = list[tuple[str, Any]]
 SCHEMA = "qcsope.kernel_conformance"
 VERSION = "1"
 
+# spec §27.D 的「最大尺寸」：引擎實際送進 kernel 的上限（附加在各案例表的最後）。大陣列用稀疏或有規律的內容，
+# 檔案才小 / §27.D "largest size": the largest inputs the engines pass, appended to each table; big arrays
+# are sparse or regular so that the files stay small.
+MAX_MODES = 64  # FockEngine.max_modes (§8.1)
+MAX_PHOTONS = 8  # FockEngine.max_photons (§8.1)
+MAX_SV_QUBITS = 16  # T3 (§4.3)
+
 
 def _crand(rng: np.random.Generator, *shape: int) -> np.ndarray:
     return np.asarray(rng.normal(size=shape) + 1j * rng.normal(size=shape), dtype=np.complex128)
@@ -53,7 +60,16 @@ def cases_ryser(rng: np.random.Generator) -> list[Case]:
 
 
 def cases_permanent_batch(rng: np.random.Generator) -> list[Case]:
-    return [[("a", _crand(rng, m, n, n))] for m, n in ((0, 3), (1, 0), (4, 1), (5, 2), (7, 4), (3, 6))]
+    sizes = ((0, 3), (1, 0), (4, 1), (5, 2), (7, 4), (3, 6), (4, MAX_PHOTONS))
+    return [[("a", _crand(rng, m, n, n))] for m, n in sizes]
+
+
+def _sparse_state(rng: np.random.Generator, n: int) -> np.ndarray:
+    """2^n 個振幅中只有 32 個非零（含頭尾）/ only 32 of 2^n amplitudes are non-zero, both ends included."""
+    at = np.unique(np.concatenate([[0, 2**n - 1], rng.integers(0, 2**n, size=30)]))
+    psi = np.zeros(2**n, dtype=np.complex128)
+    psi[at] = _crand(rng, at.size)
+    return np.asarray(psi / np.linalg.norm(psi), dtype=np.complex128)
 
 
 def cases_sv_1q(rng: np.random.Generator) -> list[Case]:
@@ -61,6 +77,8 @@ def cases_sv_1q(rng: np.random.Generator) -> list[Case]:
     for n in (1, 2, 3, 5, 8):
         for q in sorted({0, n // 2, n - 1}):
             out.append([("psi", _state(rng, n)), ("q", np.int64(q)), ("k", _crand(rng, 2, 2))])
+    for q in (0, MAX_SV_QUBITS - 1):
+        out.append([("psi", _sparse_state(rng, MAX_SV_QUBITS)), ("q", np.int64(q)), ("k", _crand(rng, 2, 2))])
     return out
 
 
@@ -77,7 +95,12 @@ def cases_sv_2q(rng: np.random.Generator) -> list[Case]:
                         ("k", _crand(rng, 4, 4)),
                     ]
                 )
-    return sorted(out, key=lambda c: (len(c[0][1]), int(c[1][1]), int(c[2][1])))
+    out.sort(key=lambda c: (len(c[0][1]), int(c[1][1]), int(c[2][1])))
+    n = MAX_SV_QUBITS
+    for q0, q1 in ((0, n - 1), (n - 1, 0)):
+        psi, k = _sparse_state(rng, n), _crand(rng, 4, 4)
+        out.append([("psi", psi), ("q0", np.int64(q0)), ("q1", np.int64(q1)), ("k", k)])
+    return out
 
 
 def cases_sv_measure(rng: np.random.Generator) -> list[Case]:
@@ -96,6 +119,8 @@ def cases_sv_measure(rng: np.random.Generator) -> list[Case]:
     zero = np.zeros(4, dtype=np.complex128)
     zero[0] = 1.0
     out.append([("psi", zero), ("q", np.int64(1)), ("p", z1)])  # 機率 0 / probability 0
+    for q in (0, MAX_SV_QUBITS - 1):
+        out.append([("psi", _sparse_state(rng, MAX_SV_QUBITS)), ("q", np.int64(q)), ("p", z1)])
     return out
 
 
@@ -108,6 +133,23 @@ def _frames(rng: np.random.Generator, n: int, w: int) -> tuple[np.ndarray, np.nd
     return g[0], g[1], g[2]
 
 
+#: 大尺寸 frame 案例的 qubit 數 / qubits of the large frame cases
+LARGE_FRAME = 1024
+
+
+def _u64(*shape: int) -> np.ndarray:
+    return np.zeros(shape, dtype=np.uint64)
+
+
+def _sparse_words(rng: np.random.Generator, n: int, w: int) -> np.ndarray:
+    """約 n 個字各有一個位元 / about n of the words hold one bit."""
+    a = _u64(n, w)
+    a[rng.integers(0, n, size=n), rng.integers(0, w, size=n)] = np.uint64(1) << rng.integers(
+        0, 64, size=n, dtype=np.uint64
+    )
+    return a
+
+
 def cases_frame_cz(rng: np.random.Generator) -> list[Case]:
     out: list[Case] = []
     for n, w, p in ((1, 1, 0), (2, 1, 1), (4, 3, 2), (6, 2, 5)):
@@ -116,6 +158,12 @@ def cases_frame_cz(rng: np.random.Generator) -> list[Case]:
             -1, 2
         )
         out.append([("x", x), ("z", z), ("pairs", pairs)])
+    # n = 0、沒有 shot（w = 0）、大尺寸 / n = 0, no shots (w = 0) and a large layer
+    out.append([("x", _u64(0, 1)), ("z", _u64(0, 1)), ("pairs", np.zeros((0, 2), dtype=np.int64))])
+    out.append([("x", _u64(3, 0)), ("z", _u64(3, 0)), ("pairs", np.array([[0, 2]], dtype=np.int64))])
+    x, z = _sparse_words(rng, LARGE_FRAME, 16), _sparse_words(rng, LARGE_FRAME, 16)
+    pairs = np.stack([np.arange(LARGE_FRAME - 1), np.arange(1, LARGE_FRAME)], axis=1).astype(np.int64)
+    out.append([("x", x), ("z", z), ("pairs", pairs)])
     return out
 
 
@@ -132,6 +180,17 @@ def cases_frame_inject(rng: np.random.Generator) -> list[Case]:
                 ("e", e),
                 ("probs", probs),
                 ("rand", rng.integers(0, 2**64, size=(n, w, 4), dtype=np.uint64)),
+            ]
+        )
+    # n = 0 與大尺寸（低機率的實際情形）/ n = 0 and a large layer (realistic small probabilities)
+    for n, w in ((0, 1), (LARGE_FRAME, 1)):
+        out.append(
+            [
+                ("x", _u64(n, w)),
+                ("z", _u64(n, w)),
+                ("e", _u64(n, w)),
+                ("probs", np.tile([1e-3, 2e-3, 1e-3, 2e-2], (n, 1))),
+                ("rand", (np.arange(4 * n * w, dtype=np.uint64) << np.uint64(40)).reshape(n, w, 4)),
             ]
         )
     return out
@@ -188,12 +247,18 @@ def cases_uf(rng: np.random.Generator) -> list[Case]:
             ("boundary", np.zeros(8, dtype=bool)),
         ]
     )
+    # 沒有頂點、單一頂點、大圖 / no vertex, one vertex, a large graph
+    no_edges = np.zeros((0, 2), dtype=np.int64)
+    for nv in (0, 1):
+        flags = np.zeros(nv, dtype=bool)
+        out.append([("edges", no_edges), ("erased", flags[:0]), ("syndrome", flags), ("boundary", flags)])
+    out.append(_uf_graph(rng, 40, 39, 0.04, 0.05))
     return out
 
 
 def cases_lindblad(rng: np.random.Generator) -> list[Case]:
     out: list[Case] = []
-    for d, k in ((1, 0), (1, 1), (2, 0), (2, 2), (3, 1), (6, 3)):
+    for d, k in ((1, 0), (1, 1), (2, 0), (2, 2), (3, 1), (6, 3), (16, 4)):
         a = _crand(rng, d, d)
         rho = a @ a.conj().T
         rho /= np.trace(rho)
@@ -216,6 +281,8 @@ def cases_sellmeier(rng: np.random.Generator) -> list[Case]:
                 ("c", rng.uniform(0.0, 0.1, size=j)),
             ]
         )
+    for lam in (np.zeros(0), np.linspace(0.4, 1.6, 2001)):
+        out.append([("lam_um", lam), ("b", silica[0]), ("c", silica[1])])
     return out
 
 
@@ -230,6 +297,17 @@ def cases_dilate(rng: np.random.Generator) -> list[Case]:
     out.append([("s", np.asarray(q, dtype=np.complex128))])  # 么正 / unitary
     for m, sc in ((1, 0.5), (2, 0.9), (4, 0.7), (5, 1.0)):
         out.append([("s", _contraction(rng, m, sc))])
+    out.append([("s", np.zeros((0, 0), dtype=np.complex128))])
+    # 接近么正：每個奇異值的損失 1e-10 到 1e-3（C-07）/ nearly unitary: losses 1e-10 … 1e-3 (C-07)
+    for m, lo, hi in ((1, 1e-10, 1e-10), (3, 1e-10, 1e-10), (4, 1e-10, 1e-3), (6, 1e-6, 1e-4)):
+        w, _ = np.linalg.qr(_crand(rng, m, m))
+        v, _ = np.linalg.qr(_crand(rng, m, m))
+        out.append([("s", np.asarray((w * np.sqrt(1.0 - np.geomspace(lo, hi, m))) @ v, dtype=np.complex128))])
+    # 最大尺寸：2×2 有損耦合器的直和 / the largest size: a direct sum of lossy 2×2 couplers
+    big = np.zeros((MAX_MODES, MAX_MODES), dtype=np.complex128)
+    for k in range(0, MAX_MODES, 2):
+        big[k : k + 2, k : k + 2] = _contraction(rng, 2, float(rng.uniform(0.5, 0.95)))
+    out.append([("s", big)])
     return out
 
 
@@ -242,6 +320,28 @@ def cases_fock(rng: np.random.Generator) -> list[Case]:
         outs.append(tuple([n + 1] + [0] * (m - 1)))  # 光子數不同 → 0 / wrong photon number
         out.append([("u", np.asarray(q, dtype=np.complex128)), ("s", np.array(s, dtype=np.int64)),
                     ("outs", np.array(outs, dtype=np.int64))])  # fmt: skip
+    # M = 0、M = 1、真空輸入 / M = 0, M = 1 and the vacuum input
+    small: list[tuple[np.ndarray, list[int], np.ndarray]] = [
+        (np.zeros((0, 0), dtype=np.complex128), [], np.zeros((2, 0), dtype=np.int64)),
+        (np.array([[np.exp(0.7j)]]), [3], np.array([[3], [2]], dtype=np.int64)),
+        (np.linalg.qr(_crand(rng, 3, 3))[0], [0, 0, 0], np.array([[0, 0, 0], [1, 0, 0]], dtype=np.int64)),
+    ]
+    # 最大尺寸：64 模態、8 光子，8 模態的干涉儀與直通波導 / the largest size: 64 modes and 8 photons, an
+    # 8-mode interferometer spread over the chip, the other modes going straight through
+    big = np.eye(MAX_MODES, dtype=np.complex128)
+    at = np.linspace(0, MAX_MODES - 1, MAX_PHOTONS).astype(np.int64)
+    big[np.ix_(at, at)] = np.linalg.qr(_crand(rng, MAX_PHOTONS, MAX_PHOTONS))[0]
+    occ = np.zeros(MAX_MODES, dtype=np.int64)
+    occ[at] = 1
+    outs_big = np.zeros((4, MAX_MODES), dtype=np.int64)
+    outs_big[0] = occ
+    outs_big[1, at[0]] = MAX_PHOTONS
+    outs_big[2, at[-2:]] = MAX_PHOTONS // 2
+    outs_big[3, 1] = MAX_PHOTONS  # 直通波導收不到光子 / a straight waveguide receives no photon
+    small.append((big, occ.tolist(), outs_big))
+    for u, occ_in, targets in small:
+        s_in = np.array(occ_in, dtype=np.int64)
+        out.append([("u", np.asarray(u, dtype=np.complex128)), ("s", s_in), ("outs", targets)])
     return out
 
 
@@ -254,11 +354,30 @@ def _tableau(rng: np.random.Generator, n: int) -> tuple[np.ndarray, np.ndarray, 
     return words[0], words[1], rng.integers(0, 2, size=2 * n, dtype=np.uint64)
 
 
+#: 大尺寸 tableau 案例的 qubit 數 / qubits of the large tableau case
+LARGE_TABLEAU = 1000
+
+
+def _identity_tableau(n: int) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """初始 tableau：destabilizer X_i、stabilizer Z_i，每第三列的相位為 1 / the |0…0⟩ tableau, with the
+    phase of every third row set."""
+    w = (n + 63) // 64
+    xs, zs = _u64(2 * n, w), _u64(2 * n, w)
+    q = np.arange(n)
+    bit = np.uint64(1) << (q % 64).astype(np.uint64)
+    xs[q, q // 64] = bit
+    zs[n + q, q // 64] = bit
+    zs[q, (n - 1 - q) // 64] |= np.uint64(1) << ((n - 1 - q) % 64).astype(np.uint64)
+    return xs, zs, (np.arange(2 * n) % 3 == 0).astype(np.uint64)
+
+
 def cases_tableau_1q(rng: np.random.Generator) -> list[Case]:
     out: list[Case] = []
     for n, q in ((1, 0), (3, 2), (70, 65), (130, 3)):
         xs, zs, r = _tableau(rng, n)
         out.append([("xs", xs), ("zs", zs), ("r", r), ("q", np.int64(q))])
+    xs, zs, r = _identity_tableau(LARGE_TABLEAU)
+    out.append([("xs", xs), ("zs", zs), ("r", r), ("q", np.int64(LARGE_TABLEAU - 1))])
     return out
 
 
@@ -267,6 +386,9 @@ def cases_tableau_cz(rng: np.random.Generator) -> list[Case]:
     for n, a, b in ((2, 0, 1), (3, 2, 0), (70, 1, 66), (130, 129, 64)):
         xs, zs, r = _tableau(rng, n)
         out.append([("xs", xs), ("zs", zs), ("r", r), ("a", np.int64(a)), ("b", np.int64(b))])
+    xs, zs, r = _identity_tableau(LARGE_TABLEAU)
+    a, b = 0, LARGE_TABLEAU - 1
+    out.append([("xs", xs), ("zs", zs), ("r", r), ("a", np.int64(a)), ("b", np.int64(b))])
     return out
 
 

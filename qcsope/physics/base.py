@@ -234,8 +234,16 @@ class DetectorPOVM:
         return out
 
     def dark_probability(self, window_s: float) -> float:
-        """p_d = 1 − exp(−R_dc t)（小 t 時 ≈ R_dc t）/ dark-count probability per window."""
-        return float(-np.expm1(-self.dark_count_rate_hz * max(window_s, 0.0)))
+        """p_d = 1 − exp(−R_dc t)（小 t 時 ≈ R_dc t）/ dark-count probability per window.
+
+        Raises:
+            ValueError: 視窗不是 ≥ 0 的有限秒數 / the window is not a finite time ≥ 0.
+        """
+        if not 0.0 <= window_s < math.inf:
+            raise ValueError(
+                f"偵測視窗必須是 ≥ 0 的有限秒數：{window_s!r} / the window must be a finite time ≥ 0"
+            )
+        return float(-np.expm1(-self.dark_count_rate_hz * window_s))
 
     def click_probability(self, n_photons: int, window_s: float) -> float:
         """P(click | n) = 1 − (1 − p_d)(1 − η)^n."""

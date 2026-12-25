@@ -20,7 +20,7 @@ import numpy as np
 from numpy.typing import NDArray
 
 from qcsope.backends.drivers import DriverSet, apply_control, brief, put_back, recording, restore_controls
-from qcsope.compiler.pir import Instruction, PhysicalIR, StaticSetting
+from qcsope.compiler.pir import Instruction, PhysicalIR, StaticSetting, photon_sequence
 from qcsope.engines.t0.network import NetworkBuilder, PortMode
 from qcsope.errors import BackendError, HardwareError
 from qcsope.hardware import RealizedDevice
@@ -170,19 +170,13 @@ class LabSession:
         for lab, d in zip(net.modes_out, net.delays_s, strict=True):
             arrival.setdefault(lab.split(":", 1)[0], []).append(float(d))
         t_emit = float(np.mean(delays)) if delays else 0.0
-        instr = [Instruction(0, 0.0, "trigger_source", s) for s in sources]
+        windows: dict[str, tuple[float, float]] = {}
         for det in detectors:
             resp = nb.action(det)
             if not isinstance(resp, DetectorPOVM):
                 raise BackendError("BACK-E002", f"{det} 不是探測器", f"{det} is not a detector")
             width = max(self.window_s, 10.0 * resp.jitter_sigma_s)
-            t = t_emit + float(np.mean(arrival.get(det, [0.0])))
-            slot = int(t // self.slot_s)
-            instr.append(
-                Instruction(
-                    slot, t - slot * self.slot_s - width / 2.0, "detect_window", det, None, None, width
-                )
-            )
+            windows[det] = (t_emit + float(np.mean(arrival.get(det, [0.0]))), width)
         return PhysicalIR(
             device_hash=self.model.device.hash(),
             clock_source="pump_laser",
@@ -191,7 +185,9 @@ class LabSession:
                 StaticSetting(p.split(".", 1)[0], p.split(".", 1)[1], float(v), "")
                 for p, v in sorted(controls.items())
             ),
-            instructions=tuple(instr),
+            instructions=photon_sequence(
+                [Instruction(0, 0.0, "trigger_source", s) for s in sources], windows, self.slot_s
+            ),
             logical_bits=(),
             metadata={"circuit": "calibration", "wavelength_m": self.wavelength(sources[0])},
         )

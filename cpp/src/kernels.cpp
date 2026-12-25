@@ -17,6 +17,7 @@
 #include <deque>
 #include <limits>
 #include <stdexcept>
+#include <string>
 #include <vector>
 
 namespace py = pybind11;
@@ -66,10 +67,16 @@ cd perm_glynn_ptr(const cd *p, py::ssize_t n, py::ssize_t rs, py::ssize_t cs) {
   return total / std::ldexp(1.0, int(n - 1));
 }
 
+// 2^n 項的和以 64 位元計數 / the sums of 2^n terms are counted in 64 bits
+void check_permanent_size(py::ssize_t n) {
+  if (n > 62) throw py::value_error("permanent supports n <= 62 / 永久式只支援 n <= 62");
+}
+
 cd permanent_glynn(const CArr &a_in) {
   if (a_in.ndim() != 2 || a_in.shape(0) != a_in.shape(1))
     throw py::value_error("permanent needs a square matrix / 永久式需要方陣");
   const py::ssize_t n = a_in.shape(0);
+  check_permanent_size(n);
   return perm_glynn_ptr(a_in.data(), n, n, 1);
 }
 
@@ -77,6 +84,7 @@ CArr permanent_glynn_batch(const CArr &a_in) {
   if (a_in.ndim() != 3 || a_in.shape(1) != a_in.shape(2))
     throw py::value_error("batch permanent needs shape (N, n, n) / 需要 (N, n, n)");
   const py::ssize_t nm = a_in.shape(0), n = a_in.shape(1);
+  check_permanent_size(n);
   CArr out(nm);
   cd *o = out.mutable_data();
   const cd *a = a_in.data();
@@ -89,6 +97,7 @@ cd permanent_ryser(const CArr &a_in) {
     throw py::value_error("permanent needs a square matrix / 永久式需要方陣");
   auto a = a_in.unchecked<2>();
   const py::ssize_t n = a.shape(0);
+  check_permanent_size(n);
   if (n == 0) return cd(1.0, 0.0);
   // Σ_{S ⊆ cols} (−1)^{|S|} Π_i Σ_{j∈S} a_ij，乘上 (−1)^n（Gray code 逐欄加減）/ Gray-code Ryser
   std::vector<cd> rs(n, cd(0.0, 0.0));
@@ -122,11 +131,11 @@ int n_qubits(py::ssize_t size) {
 }
 
 CArr sv_apply_1q(const CArr &psi_in, std::int64_t q, const CArr &k_in) {
-  if (psi_in.ndim() != 1) throw py::value_error("psi must be 1-D");
+  if (psi_in.ndim() != 1) throw py::value_error("psi must be 1-D / psi 須為一維");
   const py::ssize_t size = psi_in.shape(0);
   const int n = n_qubits(size);
   if (q < 0 || q >= n) throw py::value_error("qubit index out of range / qubit 索引超出範圍");
-  if (k_in.size() != 4) throw py::value_error("K must be 2x2");
+  if (k_in.size() != 4) throw py::value_error("K must be 2x2 / K 須為 2x2");
   const cd *psi = psi_in.data();
   const cd *k = k_in.data();
   CArr out(size);
@@ -142,12 +151,12 @@ CArr sv_apply_1q(const CArr &psi_in, std::int64_t q, const CArr &k_in) {
 }
 
 CArr sv_apply_2q(const CArr &psi_in, std::int64_t q0, std::int64_t q1, const CArr &k_in) {
-  if (psi_in.ndim() != 1) throw py::value_error("psi must be 1-D");
+  if (psi_in.ndim() != 1) throw py::value_error("psi must be 1-D / psi 須為一維");
   const py::ssize_t size = psi_in.shape(0);
   const int n = n_qubits(size);
   if (q0 < 0 || q0 >= n || q1 < 0 || q1 >= n || q0 == q1)
     throw py::value_error("need two distinct qubits in range / 需要兩個不同且有效的 qubit");
-  if (k_in.size() != 16) throw py::value_error("K must be 4x4");
+  if (k_in.size() != 16) throw py::value_error("K must be 4x4 / K 須為 4x4");
   const cd *psi = psi_in.data();
   const cd *k = k_in.data();
   CArr out(size);
@@ -169,11 +178,11 @@ CArr sv_apply_2q(const CArr &psi_in, std::int64_t q0, std::int64_t q1, const CAr
 }
 
 py::tuple sv_measure_project(const CArr &psi_in, std::int64_t q, const CArr &p_in) {
-  if (psi_in.ndim() != 1) throw py::value_error("psi must be 1-D");
+  if (psi_in.ndim() != 1) throw py::value_error("psi must be 1-D / psi 須為一維");
   const py::ssize_t size = psi_in.shape(0);
   const int n = n_qubits(size);
   if (q < 0 || q >= n) throw py::value_error("qubit index out of range / qubit 索引超出範圍");
-  if (p_in.size() != 4) throw py::value_error("P must be 2x2");
+  if (p_in.size() != 4) throw py::value_error("P must be 2x2 / P 須為 2x2");
   const cd *psi = psi_in.data();
   // 秩 1 的 K = s|u><v|：剩餘態為 w·psi，w = u^† K（u 取 K 範數最大的行）/ rank-1 K: w = u^dagger K
   const cd *k = p_in.data();
@@ -214,21 +223,31 @@ py::tuple sv_measure_project(const CArr &psi_in, std::int64_t q, const CArr &p_i
 
 // ---------------------------------------------------------------- Pauli frames
 void check_frame(const UArr &a, const char *name) {
-  if (a.ndim() != 2) throw py::value_error(std::string(name) + " must be u64[n, w]");
-  if (!(a.flags() & py::array::c_style)) throw py::value_error(std::string(name) + " must be C-contiguous");
+  if (a.ndim() != 2) throw py::value_error(std::string(name) + " must be u64[n, w] / 須為 u64[n, w]");
+  if (!(a.flags() & py::array::c_style))
+    throw py::value_error(std::string(name) + " must be C-contiguous / 須為 C 連續");
+}
+
+void check_same_shape(const UArr &x, const UArr &a, const char *name) {
+  if (a.shape(0) != x.shape(0) || a.shape(1) != x.shape(1))
+    throw py::value_error(std::string(name) + " must have the shape of X / 形狀須與 X 相同");
 }
 
 void frame_cz_layer(UArr x, UArr z, const IArr &pairs_in) {
   check_frame(x, "X");
   check_frame(z, "Z");
+  check_same_shape(x, z, "Z");
   const py::ssize_t n = x.shape(0), w = x.shape(1);
   auto X = x.mutable_unchecked<2>();
   auto Z = z.mutable_unchecked<2>();
+  if (pairs_in.size() % 2 != 0) throw py::value_error("pairs must be i64[p, 2] / pairs 須為 i64[p, 2]");
   const std::int64_t *p = pairs_in.data();
   const py::ssize_t np_ = pairs_in.size() / 2;
+  // 先檢查全部索引：出錯時陣列維持原狀 / check every index first: on error the arrays stay unchanged
+  for (py::ssize_t k = 0; k < 2 * np_; ++k)
+    if (p[k] < 0 || p[k] >= n) throw py::value_error("pair index out of range / pair 索引超出範圍");
   for (py::ssize_t k = 0; k < np_; ++k) {
     const std::int64_t a = p[2 * k], b = p[2 * k + 1];
-    if (a < 0 || b < 0 || a >= n || b >= n) throw py::value_error("pair index out of range");
     for (py::ssize_t j = 0; j < w; ++j) {
       const std::uint64_t xa = X(a, j);
       Z(a, j) ^= X(b, j);
@@ -248,10 +267,12 @@ void frame_inject(UArr x, UArr z, UArr e, const FArr &probs_in, const UArr &rand
   check_frame(x, "X");
   check_frame(z, "Z");
   check_frame(e, "E");
+  check_same_shape(x, z, "Z");
+  check_same_shape(x, e, "E");
   const py::ssize_t n = x.shape(0), w = x.shape(1);
-  if (probs_in.size() != 4 * n) throw py::value_error("probs must be f64[n, 4]");
+  if (probs_in.size() != 4 * n) throw py::value_error("probs must be f64[n, 4] / probs 須為 f64[n, 4]");
   if (rand_in.ndim() != 3 || rand_in.shape(0) != n || rand_in.shape(1) != w || rand_in.shape(2) != 4)
-    throw py::value_error("rand must be u64[n, w, 4]");
+    throw py::value_error("rand must be u64[n, w, 4] / rand 須為 u64[n, w, 4]");
   auto X = x.mutable_unchecked<2>();
   auto Z = z.mutable_unchecked<2>();
   auto E = e.mutable_unchecked<2>();
@@ -295,17 +316,18 @@ std::int64_t find(std::vector<std::int64_t> &parent, std::int64_t v) {
 }
 
 BArr uf_decode(const IArr &edges_in, const BArr &erased_in, const BArr &syndrome_in, const BArr &boundary_in) {
+  if (edges_in.size() % 2 != 0) throw py::value_error("edges must be i64[e, 2] / edges 須為 i64[e, 2]");
   const py::ssize_t ne = edges_in.size() / 2;
   const py::ssize_t nv = boundary_in.size();
-  if (erased_in.size() != ne) throw py::value_error("erased must be bool[e]");
-  if (syndrome_in.size() != nv) throw py::value_error("syndrome must be bool[v]");
+  if (erased_in.size() != ne) throw py::value_error("erased must be bool[e] / erased 須為 bool[e]");
+  if (syndrome_in.size() != nv) throw py::value_error("syndrome must be bool[v] / syndrome 須為 bool[v]");
   const std::int64_t *ed = edges_in.data();
   const bool *er = erased_in.data();
   const bool *bnd = boundary_in.data();
   std::vector<char> defect(nv);
   for (py::ssize_t v = 0; v < nv; ++v) defect[v] = syndrome_in.data()[v] && !bnd[v];
   for (py::ssize_t k = 0; k < 2 * ne; ++k)
-    if (ed[k] < 0 || ed[k] >= nv) throw py::value_error("edge vertex out of range");
+    if (ed[k] < 0 || ed[k] >= nv) throw py::value_error("edge vertex out of range / 邊的頂點超出範圍");
   std::vector<int> support(ne);
   for (py::ssize_t k = 0; k < ne; ++k) support[k] = er[k] ? 2 : 0;
   std::vector<std::int64_t> lab(nv), parent(nv);
@@ -339,7 +361,8 @@ BArr uf_decode(const IArr &edges_in, const BArr &erased_in, const BArr &syndrome
       support[k] = std::min(2, support[k] + int(odd[ed[2 * k]]) + int(odd[ed[2 * k + 1]]));
     }
   }
-  if (!done) throw py::value_error("uf_decode: an odd cluster cannot reach a boundary or partner");
+  if (!done)
+    throw py::value_error("uf_decode: an odd cluster cannot reach a boundary or partner / 無法中和奇叢集");
   // peeling
   std::vector<std::vector<std::pair<std::int64_t, std::int64_t>>> adj(nv);
   for (py::ssize_t k = 0; k < ne; ++k) {
@@ -392,10 +415,13 @@ BArr uf_decode(const IArr &edges_in, const BArr &erased_in, const BArr &syndrome
 
 // ---------------------------------------------------------------- Lindblad right-hand side
 CArr lindblad_rhs(const CArr &rho_in, const CArr &h_in, const CArr &ls_in) {
+  if (rho_in.ndim() != 2 || rho_in.shape(0) != rho_in.shape(1) || rho_in.shape(0) < 1)
+    throw py::value_error("rho must be c128[d, d] with d >= 1 / rho 須為 c128[d, d]，d >= 1");
   const py::ssize_t d = rho_in.shape(0);
-  if (rho_in.ndim() != 2 || rho_in.shape(1) != d || h_in.size() != d * d)
-    throw py::value_error("rho and H must be c128[d, d]");
-  if (ls_in.size() % (d * d) != 0) throw py::value_error("L must be c128[k, d, d]");
+  if (h_in.ndim() != 2 || h_in.shape(0) != d || h_in.shape(1) != d)
+    throw py::value_error("H must be c128[d, d] / H 須為 c128[d, d]");
+  if (ls_in.ndim() != 3 || ls_in.shape(1) != d || ls_in.shape(2) != d)
+    throw py::value_error("L must be c128[k, d, d] / L 須為 c128[k, d, d]");
   const py::ssize_t nk = ls_in.size() / (d * d);
   const cd *rho = rho_in.data(), *h = h_in.data(), *ls = ls_in.data();
   const cd mi(0.0, -1.0);
@@ -443,88 +469,79 @@ FArr sellmeier_n(const FArr &lam_in, const FArr &b_in, const FArr &c_in) {
   return out;
 }
 
-// Hermitian 矩陣的循環 Jacobi 特徵分解（就地；回傳特徵值，v 為特徵向量欄）/ cyclic Jacobi
-// eigen-decomposition of a Hermitian matrix (a is overwritten; v receives eigenvector columns)
-std::vector<double> herm_jacobi(std::vector<cd> &a, std::vector<cd> &v, py::ssize_t m) {
+// 單邊 Jacobi SVD：右乘旋轉使 A V 的各欄正交，回傳時 a = S V（欄 k 的範數為 σ_k）、v = V /
+// one-sided Jacobi SVD: rotations from the right make the columns of A V orthogonal; on return a = S V
+// (column k has norm σ_k) and v = V
+void one_sided_jacobi(std::vector<cd> &a, std::vector<cd> &v, py::ssize_t m) {
   v.assign(m * m, cd(0.0, 0.0));
   for (py::ssize_t i = 0; i < m; ++i) v[i * m + i] = 1.0;
-  double norm = 0.0;
-  for (const cd &x : a) norm += std::norm(x);
   const double eps = std::numeric_limits<double>::epsilon();
   for (int sweep = 0; sweep < 100; ++sweep) {
-    double off = 0.0;
-    for (py::ssize_t p = 0; p < m; ++p)
-      for (py::ssize_t q = 0; q < m; ++q)
-        if (p != q) off += std::norm(a[p * m + q]);
-    if (off <= eps * eps * norm) break;  // 相對 ε² 收斂 / converged to relative ε²
+    bool rotated = false;
     for (py::ssize_t p = 0; p < m; ++p) {
       for (py::ssize_t q = p + 1; q < m; ++q) {
-        const cd bpq = a[p * m + q];
-        const double ab = std::abs(bpq);
-        // 已可忽略的非對角元不旋轉（避免停滯後的數值漂移）/ skip negligible off-diagonals
-        if (ab <= 1e-3 * eps * std::sqrt(norm)) continue;
-        const cd ph = bpq / ab;
-        const double app = a[p * m + p].real(), aqq = a[q * m + q].real();
+        double app = 0.0, aqq = 0.0;
+        cd apq = 0.0;
+        for (py::ssize_t k = 0; k < m; ++k) {
+          app += std::norm(a[k * m + p]);
+          aqq += std::norm(a[k * m + q]);
+          apq += std::conj(a[k * m + p]) * a[k * m + q];
+        }
+        const double ab = std::abs(apq);
+        if (ab == 0.0 || ab <= eps * std::sqrt(app) * std::sqrt(aqq)) continue;  // 已正交 / orthogonal
+        rotated = true;
+        const cd ph = apq / ab;
         const double zeta = (aqq - app) / (2.0 * ab);
-        double t;
-        if (std::abs(zeta) > 1e150)
-          t = 0.5 / zeta;
-        else
-          t = (zeta >= 0 ? 1.0 : -1.0) / (std::abs(zeta) + std::sqrt(1.0 + zeta * zeta));
+        const double t = std::abs(zeta) > 1e150
+                             ? 0.5 / zeta
+                             : (zeta >= 0 ? 1.0 : -1.0) / (std::abs(zeta) + std::sqrt(1.0 + zeta * zeta));
         const double c = 1.0 / std::sqrt(1.0 + t * t), s = t * c;
         // G = diag(1, conj(ph)) · [[c, s], [−s, c]]
-        const cd g00 = c, g01 = s, g10 = -s * std::conj(ph), g11 = c * std::conj(ph);
-        for (py::ssize_t k = 0; k < m; ++k) {  // A ← A G（欄）/ columns
-          const cd x = a[k * m + p], y = a[k * m + q];
-          a[k * m + p] = x * g00 + y * g10;
-          a[k * m + q] = x * g01 + y * g11;
-          const cd vx = v[k * m + p], vy = v[k * m + q];
-          v[k * m + p] = vx * g00 + vy * g10;
-          v[k * m + q] = vx * g01 + vy * g11;
-        }
-        for (py::ssize_t k = 0; k < m; ++k) {  // A ← G† A（列）/ rows
-          const cd x = a[p * m + k], y = a[q * m + k];
-          a[p * m + k] = std::conj(g00) * x + std::conj(g10) * y;
-          a[q * m + k] = std::conj(g01) * x + std::conj(g11) * y;
-        }
+        const cd g10 = -s * std::conj(ph), g11 = c * std::conj(ph);
+        for (std::vector<cd> *b : {&a, &v})
+          for (py::ssize_t k = 0; k < m; ++k) {
+            const cd x = (*b)[k * m + p], y = (*b)[k * m + q];
+            (*b)[k * m + p] = c * x + g10 * y;
+            (*b)[k * m + q] = s * x + g11 * y;
+          }
       }
     }
+    if (!rotated) break;
   }
-  std::vector<double> w(m);
-  for (py::ssize_t i = 0; i < m; ++i) w[i] = a[i * m + i].real();
-  return w;
 }
 
-// √(I − X X†)（特徵值 ≤ gap 視為 0，與 NumPy 參考的 D 截斷相同）/ eigenvalues ≤ gap count as 0
-std::vector<cd> defect_root(const cd *x, py::ssize_t m, bool adjoint_first) {
-  std::vector<cd> h(m * m);
-  for (py::ssize_t i = 0; i < m; ++i)
-    for (py::ssize_t j = 0; j < m; ++j) {
-      cd acc = 0.0;
-      for (py::ssize_t k = 0; k < m; ++k)
-        acc += adjoint_first ? std::conj(x[k * m + i]) * x[k * m + j] : x[i * m + k] * std::conj(x[j * m + k]);
-      h[i * m + j] = (i == j ? 1.0 : 0.0) - acc;
-    }
-  std::vector<cd> v;
-  std::vector<double> w = herm_jacobi(h, v, m);
-  const double gap = 64.0 * std::numeric_limits<double>::epsilon();
-  std::vector<cd> out(m * m, cd(0.0, 0.0));
-  for (py::ssize_t k = 0; k < m; ++k) {
-    const double lam = std::min(w[k], 1.0);
-    if (lam <= gap) continue;
-    const double d = std::sqrt(lam);
-    for (py::ssize_t i = 0; i < m; ++i)
-      for (py::ssize_t j = 0; j < m; ++j) out[i * m + j] += d * v[i * m + k] * std::conj(v[j * m + k]);
-  }
-  return out;
-}
-
+// U = [[S, W D W†], [V D V†, −S†]]，D = √(1 − Σ²)。兩個補塊用同一個 SVD 的 σ，所以 S 接近么正時 U 仍在機器
+// 精度內么正。W D W† = I − Σ_k (1 − d_k) w_k w_k†，σ_k 小時用 (1 − d)/σ² = 1/(1 + d)，不需補 S 的零空間。
+// Both complements use the σ of one SVD, so U is unitary to machine precision even when S nearly is.
+// W D W† = I − Σ_k (1 − d_k) w_k w_k†; for small σ_k, (1 − d)/σ² = 1/(1 + d) avoids completing S's null space.
 CArr dilate_lossy(const CArr &s_in) {
   if (s_in.ndim() != 2 || s_in.shape(0) != s_in.shape(1)) throw py::value_error("S must be square / S 須為方陣");
   const py::ssize_t m = s_in.shape(0);
   const cd *s = s_in.data();
-  const std::vector<cd> top = defect_root(s, m, false);  // √(I − S S†) = W D W†
-  const std::vector<cd> bot = defect_root(s, m, true);   // √(I − S† S) = V D V†
+  for (py::ssize_t i = 0; i < m * m; ++i)
+    if (!std::isfinite(s[i].real()) || !std::isfinite(s[i].imag()))
+      throw py::value_error("S must be finite / S 必須是有限數");
+  std::vector<cd> a(s, s + m * m), v;
+  one_sided_jacobi(a, v, m);
+  // 1 − σ² ≤ gap 視為無損（與 NumPy 參考相同）/ 1 − σ² ≤ gap counts as lossless, as in the NumPy reference
+  const double gap = 64.0 * std::numeric_limits<double>::epsilon();
+  std::vector<cd> top(m * m, cd(0.0, 0.0)), bot(m * m, cd(0.0, 0.0));
+  for (py::ssize_t i = 0; i < m; ++i) top[i * m + i] = 1.0;
+  for (py::ssize_t k = 0; k < m; ++k) {
+    double s2 = 0.0, v2 = 0.0;
+    for (py::ssize_t i = 0; i < m; ++i) {
+      s2 += std::norm(a[i * m + k]);
+      v2 += std::norm(v[i * m + k]);
+    }
+    s2 /= v2;  // 旋轉累積的捨入 / the rounding accumulated by the rotations
+    const double d = 1.0 - s2 > gap ? std::sqrt(1.0 - s2) : 0.0;
+    const double f = (s2 > 0.5 ? (1.0 - d) / s2 : 1.0 / (1.0 + d)) / v2;
+    for (py::ssize_t i = 0; i < m; ++i)
+      for (py::ssize_t j = 0; j < m; ++j) {
+        top[i * m + j] -= f * a[i * m + k] * std::conj(a[j * m + k]);
+        bot[i * m + j] += d / v2 * v[i * m + k] * std::conj(v[j * m + k]);
+      }
+  }
   CArr out({2 * m, 2 * m});
   cd *o = out.mutable_data();
   const py::ssize_t n2 = 2 * m;
@@ -539,18 +556,23 @@ CArr dilate_lossy(const CArr &s_in) {
 }
 
 CArr fock_amplitudes(const CArr &u_in, const IArr &s_in, const IArr &outs_in) {
-  if (u_in.ndim() != 2 || u_in.shape(0) != u_in.shape(1)) throw py::value_error("U must be square");
+  if (u_in.ndim() != 2 || u_in.shape(0) != u_in.shape(1)) throw py::value_error("U must be square / U 須為方陣");
   const py::ssize_t m = u_in.shape(0);
-  if (s_in.size() != m) throw py::value_error("s must have M entries");
-  if (outs_in.ndim() != 2 || outs_in.shape(1) != m) throw py::value_error("outs must be i64[r, M]");
+  if (s_in.size() != m) throw py::value_error("s must have M entries / s 須有 M 個元素");
+  if (outs_in.ndim() != 2 || outs_in.shape(1) != m)
+    throw py::value_error("outs must be i64[r, M] / outs 須為 i64[r, M]");
   const py::ssize_t r = outs_in.shape(0);
   const cd *u = u_in.data();
   const std::int64_t *s = s_in.data(), *outs = outs_in.data();
   std::vector<py::ssize_t> cols;
   double norm_in = 1.0;
+  for (py::ssize_t k = 0; k < r * m; ++k)
+    if (outs[k] < 0) throw py::value_error("occupations must be >= 0 / 佔據數須 >= 0");
   for (py::ssize_t i = 0; i < m; ++i) {
     if (s[i] < 0) throw py::value_error("occupations must be >= 0 / 佔據數須 >= 0");
-    for (std::int64_t k = 0; k < s[i]; ++k) cols.push_back(i);
+    check_permanent_size(s[i]);
+    cols.insert(cols.end(), std::size_t(s[i]), i);
+    check_permanent_size(py::ssize_t(cols.size()));
     norm_in *= std::tgamma(double(s[i]) + 1.0);
   }
   const py::ssize_t n = py::ssize_t(cols.size());
@@ -561,12 +583,14 @@ CArr fock_amplitudes(const CArr &u_in, const IArr &s_in, const IArr &outs_in) {
     const std::int64_t *t = outs + k * m;
     std::vector<py::ssize_t> rows;
     double norm = norm_in;
+    bool too_many = false;
     for (py::ssize_t j = 0; j < m; ++j) {
-      if (t[j] < 0) throw py::value_error("occupations must be >= 0 / 佔據數須 >= 0");
-      for (std::int64_t c = 0; c < t[j]; ++c) rows.push_back(j);
+      too_many = t[j] > n - py::ssize_t(rows.size());
+      if (too_many) break;
+      rows.insert(rows.end(), std::size_t(t[j]), j);
       norm *= std::tgamma(double(t[j]) + 1.0);
     }
-    if (py::ssize_t(rows.size()) != n) {
+    if (too_many || py::ssize_t(rows.size()) != n) {  // 光子數不同 / another photon number
       o[k] = 0.0;
       continue;
     }
@@ -586,12 +610,12 @@ struct Tab {
 Tab tab(UArr &xs, UArr &zs, UArr &r) {
   if (xs.ndim() != 2 || zs.ndim() != 2 || xs.shape(0) != zs.shape(0) || xs.shape(1) != zs.shape(1) ||
       r.ndim() != 1 || r.shape(0) != xs.shape(0))
-    throw py::value_error("tableau needs xs, zs: u64[rows, w] and r: u64[rows]");
+    throw py::value_error("tableau needs xs, zs: u64[rows, w] and r: u64[rows] / tableau 形狀不符");
   return {xs.mutable_data(), zs.mutable_data(), r.mutable_data(), xs.shape(0), xs.shape(1)};
 }
 
 void check_q(const Tab &t, std::int64_t q) {
-  if (q < 0 || q >= 64 * t.w) throw py::index_error("qubit out of range");
+  if (q < 0 || q >= 64 * t.w) throw py::index_error("qubit out of range / qubit 索引超出範圍");
 }
 
 void tableau_h(UArr &xs, UArr &zs, UArr &r, std::int64_t q) {

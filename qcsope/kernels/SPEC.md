@@ -22,6 +22,7 @@ f = get_kernel("uf_decode", backend="cpp")
 
 - **狀態向量 · state vectors**：qubit q 是 `psi.reshape((2,)*n)` 的第 q 軸（索引的第 n−1−q 位元，qubit 0 最高位）。2-qubit 算符 K 的基底為 |b_q0 b_q1⟩（q0 為高位）/ qubit q is axis q (bit n−1−q); a 2-qubit K acts on |b_q0 b_q1⟩.
 - **Pauli frame**：shot s 在字 s // 64 的第 s % 64 位元（同 `engines.t2.frame.pack_bits`）/ shot s is bit s % 64 of word s // 64.
+- **錯誤 · errors**：形狀不一致、索引越界、非有限的 S 或 n > 62 的永久式在任何計算前以 `ValueError` 拒絕（tableau 的 qubit 越界為 `IndexError`），就地 kernel 的陣列維持原狀；所有後端相同 / inconsistent shapes, indices out of range, a non-finite S and permanents with n > 62 are refused with `ValueError` before any work (a tableau qubit out of range is an `IndexError`), and in-place kernels leave their arrays unchanged; the same on every backend.
 - **亂數 · randomness**：由呼叫端給定（§23.5 規則 5）/ supplied by the caller.
 
 ## Kernel 表 · Kernel Table
@@ -39,7 +40,7 @@ f = get_kernel("uf_decode", backend="cpp")
 | `uf_decode` | `(edges: i64[e,2], erased: bool[e], syndrome: bool[v], boundary: bool[v]) -> bool[e]` | CP16 | numpy, cpp | 完全相同 / exact | 空 syndrome → 全 False；無邊界的環；無法中和的奇叢集 → ValueError。演算法步驟見 `unionfind.py`（確定性的成長與 BFS peeling）/ deterministic growth and BFS peeling, see `unionfind.py` |
 | `lindblad_rhs` | `(rho: c128[d,d], H: c128[d,d], L: c128[k,d,d]) -> c128[d,d]` | CP16 | numpy, cpp | 1e-12 × max(1, max\|·\|) | d = 1；k = 0 |
 | `sellmeier_n` | `(lam_um: f64[k], B: f64[j], C: f64[j]) -> f64[k]` | EDR（SPEC-ENG-002） | numpy, cpp | 1e-12 × max(1, n) | j = 0 → 1；n² ≤ 0 → NaN（呼叫端判斷範圍）；A = 1、D = 0 的 Sellmeier（`physics.materials` 另含 A、D 與 pole 形式）/ n² ≤ 0 → NaN; plain Sellmeier with A = 1, D = 0 |
-| `dilate_lossy` | `(S: c128[m,m]) -> c128[2m,2m]` | EDR（SPEC-ENG-002） | numpy, cpp | 1e-12 | U = [[S, W D W†], [V D V†, −S†]]（SVD，D = √(1 − Σ²)，σ 夾到 [0, 1]）；m = 1；么正 S → D = 0；`physics.linear.dilate` 檢查 σ_max 後呼叫 / called by `physics.linear.dilate` after its σ_max check |
+| `dilate_lossy` | `(S: c128[m,m]) -> c128[2m,2m]` | EDR（SPEC-ENG-002） | numpy, cpp | 1e-12 | U = [[S, W D W†], [V D V†, −S†]]（SVD，D = √(1 − Σ²)，σ 夾到 [0, 1]）；m = 0, 1；么正 S → D = 0（1 − σ² ≤ 64 ε 視為無損）；U 的么正性與 S 區塊在 1e-12 內。D 對 S 的捨入誤差 δ 的敏感度為 δ/√(1 − σ²)，所以 S 接近么正而 D ≠ 0 時，兩個後端的補塊可相差約 m ε/√(1 − σ²)（最壞 √(64 ε) ≈ 1.2e-7），U 仍么正 / 1 − σ² ≤ 64 ε counts as lossless; U is unitary and its S block exact within 1e-12. D responds to a rounding δ of S with δ/√(1 − σ²), so for a nearly unitary S with D ≠ 0 the complements of two backends may differ by about m ε/√(1 − σ²) (at worst √(64 ε) ≈ 1.2e-7) while U stays unitary；`physics.linear.dilate` 檢查 σ_max 後呼叫 / called by `physics.linear.dilate` after its σ_max check |
 | `fock_amplitudes` | `(U: c128[M,M], s: i64[M], outs: i64[r,M]) -> c128[r]` | EDR（SPEC-ENG-002） | numpy, cpp | 1e-12 | ⟨t\|U\|s⟩ = Perm(U[t,s]) / √(Π s! Π t!)（欄 = 輸入模式）；光子數不同 → 0；負佔據 → ValueError |
 | `tableau_h` / `tableau_s` / `tableau_cz` | `(xs: u64[rows,w], zs: u64[rows,w], r: u64[rows], q...) -> None` | EDR（SPEC-ENG-002） | numpy, cpp | 完全相同 / exact | Aaronson–Gottesman：H r ^= x z、交換；S r ^= x z、z ^= x；CZ r ^= x_a x_b (z_a ⊕ z_b)、z_a ^= x_b、z_b ^= x_a；`engines.t2.tableau.Tableau` 使用它們；a = b → ValueError |
 

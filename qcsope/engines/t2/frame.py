@@ -51,6 +51,13 @@ class CliffordLayer:
         return CliffordLayer(tuple((name, tuple(int(q) for q in qs)) for name, qs in ops))
 
 
+def _check_probabilities(name: str, p: np.ndarray) -> None:
+    """機率必須在 [0, 1]（容許 1e-9 的捨入；NaN 不通過）/ probabilities must lie in [0, 1] (1e-9 of rounding
+    allowed; NaN fails)."""
+    if not np.all((p >= -1e-9) & (p <= 1.0 + 1e-9)):
+        raise ValueError(f"{name} 必須在 [0, 1] / {name} must lie in [0, 1]")
+
+
 class FrameSimulator:
     """``shots`` 個 shot 的 Pauli frame（X、Z、erasure 遮罩皆為 uint64[n_qubits, ⌈shots/64⌉]）。
     Pauli frames for ``shots`` shots (X, Z and the erasure mask are uint64[n_qubits, ⌈shots/64⌉])."""
@@ -99,9 +106,15 @@ class FrameSimulator:
         through the ``frame_inject`` kernel (random keys from ``rng``).
 
         重複的 qubit 依序分批注入（等同逐一 XOR）/ repeated qubits are injected in successive passes.
+
+        Raises:
+            ValueError: 機率不在 [0, 1]，或 p_x + p_y + p_z > 1 / a probability outside [0, 1], or
+                p_x + p_y + p_z > 1.
         """
         qubits = np.asarray(qubits, dtype=np.int64).reshape(-1)
         pr = np.ascontiguousarray(np.broadcast_to(np.asarray(probs, dtype=np.float64), (qubits.size, 4)))
+        _check_probabilities("(p_x, p_y, p_z, p_e)", pr)
+        _check_probabilities("p_x + p_y + p_z", pr[:, :3].sum(axis=1))
         inject = kernel("frame_inject")
         todo = np.arange(qubits.size)
         while todo.size:
@@ -181,7 +194,13 @@ class FrameSimulator:
         qa = np.asarray(qa, dtype=np.int64).reshape(-1)
         qb = np.asarray(qb, dtype=np.int64).reshape(-1)
         k = qa.size
-        cdf = np.cumsum(np.asarray(joint, dtype=float).reshape(k, 9), axis=1)
+        table = np.asarray(joint, dtype=float).reshape(k, 9)
+        _check_probabilities("joint", table)
+        if np.abs(table.sum(axis=1) - 1.0).max(initial=0.0) > 1e-6:
+            raise ValueError(
+                "每一對的 joint 機率總和必須是 1 / each pair's joint probabilities must sum to 1"
+            )
+        cdf = np.cumsum(table, axis=1)
         cdf[:, -1] = 1.0
         u = rng.random((self.shots, k, 1))
         cat = (u > cdf[None, :, :]).sum(axis=2)  # [shots, k]
@@ -214,6 +233,8 @@ class FrameSimulator:
         qubits = np.asarray(qubits, dtype=np.int64).reshape(-1)
         unit_of = np.asarray(unit_of, dtype=np.int64).reshape(-1)
         pu = np.asarray(p_unit, dtype=float).reshape(-1)
+        _check_probabilities("p_event", np.asarray(p_event, dtype=float))
+        _check_probabilities("p_unit", pu)
         fire = rng.random(self.shots) < p_event
         if not fire.any():
             return

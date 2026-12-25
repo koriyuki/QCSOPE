@@ -12,10 +12,11 @@ a program that keeps every intermediate IR for inspection.
   With ``options.qec``: a logical program run at T3.
 * 多 qubit 電路：``entangling_route="fbqc"`` → FBQC（:func:`compile_mbqc`；裝置沒有 fbqc 區塊但有
   ``gate_model`` 時同 ``VirtualBackend`` 走 postselected CZ）；``"postselected_cz"`` →
-  :func:`compile_postselected`；``"auto"`` → 裝置上可行的路線都編譯，取已知模型預測的 shot 成功率最高者
-  （相同時取 FBQC）。
+  :func:`compile_postselected`；``"auto"`` → 裝置上可行的路線都編譯，以整個程式的 CostVector（已知模型）
+  和 ``optimization_objective`` 選擇（相同時取成功率高者，再取 FBQC）。
   Multi-qubit circuits: FBQC, post-selected CZ, or ``"auto"``: every route the device offers is
-  compiled and the one with the highest predicted shot success (known model) wins (FBQC on ties).
+  compiled and the ``optimization_objective`` picks one by the whole program's CostVector (known
+  model); on ties the higher success wins, then FBQC.
 """
 
 from __future__ import annotations
@@ -85,19 +86,15 @@ def program_physical_ir(prog: object) -> PhysicalIR | DialectPIR | None:
 def predicted_success(prog: AnyProgram) -> float:
     """已知模型預測的 shot 成功率 / shot success predicted by the known model.
 
-    FBQC：排程後的成功率；postselected CZ：各 CZ 層預測符合機率（對基底態平均）的乘積；直接路線：1。
-    FBQC: the scheduled success; post-selected CZ: product over CZ layers of the predicted coincidence
-    probability averaged over basis states; direct route: 1.
+    FBQC：排程後的成功率；直接路線與 postselected CZ：CostVector 的成功率（光源、光路、探測器、預告與
+    CZ 的符合都計入）；沒有 CostVector 的程式為 1。
+    FBQC: the scheduled success; direct and post-selected CZ: the CostVector's success (sources, optics,
+    detectors, heralds and the CZs' coincidence all count); 1 for programs without a CostVector.
     """
     if isinstance(prog, MBQCProgram):
         return float(prog.predicted_shot_success)
-    if isinstance(prog, PostselectedProgram):
-        out = 1.0
-        for layer in prog.layers:
-            if layer.kind == "cz" and layer.predicted_success:
-                out *= sum(layer.predicted_success) / len(layer.predicted_success)
-        return out
-    return 1.0
+    cost = route_cost(prog)
+    return 1.0 if cost is None else float(cost.success_probability)
 
 
 def route_cost(prog: AnyProgram) -> CostVector | None:
@@ -262,4 +259,12 @@ def compile(
             "裝置既沒有 fbqc 也沒有 gate_model 區塊，多 qubit 電路沒有可行路線",
             "the device has neither an fbqc nor a gate_model block, so multi-qubit circuits have no route",
         )
-    return max(candidates, key=lambda p: (predicted_success(p), isinstance(p, MBQCProgram)))
+
+    def rank(prog: AnyProgram) -> tuple[float, float, bool]:
+        cost = route_cost(prog)
+        if cost is None:
+            return math.inf, math.inf, True
+        score = objective_score(cost, opts.optimization_objective, opts.weights)
+        return score, -cost.log_success, not isinstance(prog, MBQCProgram)
+
+    return min(candidates, key=rank)

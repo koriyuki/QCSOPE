@@ -260,7 +260,14 @@ def batch_physics(
     det_ids = list(occ.detectors)
     col = occ.mode_detector
     trunc = occ.truncated_weight  # 光源 + 引擎截斷 / source + engine truncation
-    emit = {s: e.emission_delay_s for s, e in zip(sources, emissions, strict=True)}
+    # 光子在光源觸發後才發出；PIR 的視窗從時槽 0 起算 / photons leave after their source's trigger, and the
+    # PIR's windows are timed from slot 0
+    fired: dict[str, float] = {}
+    for i in pir.instructions:
+        if i.op == "trigger_source":
+            t_trig = i.slot * pir.slot_s + i.offset_s
+            fired[i.target] = min(fired.get(i.target, t_trig), t_trig)
+    emit = {s: fired[s] + e.emission_delay_s for s, e in zip(sources, emissions, strict=True)}
     mean_emit = float(np.mean(list(emit.values())))
     arrival: dict[str, float] = {}
     for d in det_ids:

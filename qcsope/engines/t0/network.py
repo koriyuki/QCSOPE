@@ -30,8 +30,16 @@ from qcsope.physics import (
 from qcsope.physics.base import C_LIGHT, ComponentAction, DetectorPOVM, ModeTransfer, SourceEmission
 from qcsope.physics.components.fiber import FiberDelayLine
 from qcsope.physics.materials import get_material
+from qcsope.physics.models import override_error, override_value_error
 
-__all__ = ["FIBER_CONNECTIONS", "NetworkBuilder", "PortMode", "mode_label"]
+__all__ = [
+    "FIBER_CONNECTIONS",
+    "NetworkBuilder",
+    "PortMode",
+    "check_overrides",
+    "mode_label",
+    "override_problems",
+]
 
 #: overrides 中代表所有光纖連線的鍵（連線不是元件；noise budget 的 ``delay_loss`` 以此理想化其損耗）/
 #: the overrides key standing for every fiber connection (connections are not components; the noise
@@ -39,6 +47,31 @@ __all__ = ["FIBER_CONNECTIONS", "NetworkBuilder", "PortMode", "mode_label"]
 FIBER_CONNECTIONS = "@fiber_connections"
 
 _MAX_DEPTH = 256
+
+
+def override_problems(
+    rd: RealizedDevice, overrides: Mapping[str, Mapping[str, float]] | None
+) -> tuple[str, ...]:
+    """每個不能作用的覆寫（未知的元件或參數、非物理值）的說明；都正確為空 / why each override cannot act (an
+    unknown component or parameter, an unphysical value); empty when every one can."""
+    bad = []
+    for c, params in (overrides or {}).items():
+        if c == FIBER_CONNECTIONS and set(params) <= {"loss"}:
+            bad += [f"{c}.loss = {v:g} (must be ≥ 0)" for v in params.values() if not v >= 0.0]
+        elif (why := override_error(rd, c, params) or override_value_error(rd, c, params)) is not None:
+            bad.append(why)
+    return tuple(bad)
+
+
+def check_overrides(rd: RealizedDevice, overrides: Mapping[str, Mapping[str, float]] | None) -> None:
+    """通道萃取的覆寫檢查（spec §3 P8）：拼錯的名稱不得沒有作用 / the override check of the channel
+    extractions (spec §3 P8): a misspelt name must not be a silent no-op.
+
+    Raises:
+        ValueError: 未知的元件或參數，或非物理值 / unknown component or parameter, or unphysical value.
+    """
+    if bad := override_problems(rd, overrides):
+        raise ValueError(f"無效的覆寫 / invalid overrides: {'; '.join(bad)}")
 
 
 @dataclass(frozen=True, slots=True)

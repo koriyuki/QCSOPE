@@ -12,6 +12,7 @@ import pytest
 from fbqc_helpers import p2_cached
 
 import qcsope.compiler.entry as entry
+from qcsope.backends import VirtualBackend
 from qcsope.compiler import (
     CompiledProgram,
     CompileOptions,
@@ -44,8 +45,14 @@ def test_spec_eng_016_direct_route_has_known_model_cost() -> None:
     assert isinstance(prog, CompiledProgram)
     cost = route_cost(prog)
     assert cost is not None
-    # 已知模型：發射 × 路由 × 偵測效率 / known model: emission × routing × detection.
-    assert cost.photon_loss == pytest.approx(0.4865, abs=5e-4)
+    # 已知模型：發射 × 路由 × 偵測效率 / known model: emission × routing × detection. D-07：原為 0.4865，把
+    # 兩個探測器都點擊的 shot（T0 精確分布的 ``invalid`` = 9.19e-4）算成成功；現在是精確分布中「恰好一個點擊」
+    # 的補數 1 − 0.253722 − 0.259188 = 0.487089 / it was 0.4865, which counted shots with both detectors
+    # clicking (``invalid`` = 9.19e-4 in the exact T0 distribution) as successes; it is now the complement of
+    # "exactly one click" in that distribution, 1 − 0.253722 − 0.259188 = 0.487089
+    exact = VirtualBackend(rd.device, fabrication="known").exact(prog)
+    assert cost.photon_loss == pytest.approx(1.0 - exact["0"] - exact["1"], abs=1e-6)
+    assert cost.photon_loss == pytest.approx(0.487089, abs=1e-6)
     assert cost.failure_prob == 0.0
     assert 0.0 <= cost.infidelity < 1e-6
     # 只有直接路徑可選時不加註記 / no note when only the direct path exists.

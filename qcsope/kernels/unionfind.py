@@ -59,13 +59,28 @@ def uf_decode(
         erased: bool[e]。
         syndrome: bool[v] 缺陷頂點（邊界頂點上的值被忽略）/ defects (ignored on boundary vertices).
         boundary: bool[v] 邊界頂點 / boundary vertices.
+
+    Raises:
+        ValueError: 形狀不符、頂點超出範圍，或有無法中和的奇叢集 / inconsistent shapes, a vertex out of
+            range, or an odd cluster that cannot be neutralised.
     """
-    edges = np.asarray(edges, dtype=np.int64).reshape(-1, 2)
+    edges = np.asarray(edges, dtype=np.int64)
+    if edges.size % 2:
+        raise ValueError("edges must be i64[e, 2] / edges 須為 i64[e, 2]")
+    edges = edges.reshape(-1, 2)
     er = np.asarray(erased, dtype=bool)
     bnd = np.asarray(boundary, dtype=bool)
-    nv = int(bnd.shape[0])
-    defect = np.asarray(syndrome, dtype=bool) & ~bnd
+    syn = np.asarray(syndrome, dtype=bool)
+    nv = int(bnd.size)
     ne = edges.shape[0]
+    if er.size != ne:
+        raise ValueError("erased must be bool[e] / erased 須為 bool[e]")
+    if syn.size != nv:
+        raise ValueError("syndrome must be bool[v] / syndrome 須為 bool[v]")
+    if np.any((edges < 0) | (edges >= nv)):
+        raise ValueError("edge vertex out of range / 邊的頂點超出範圍")
+    er, bnd, syn = er.reshape(-1), bnd.reshape(-1), syn.reshape(-1)
+    defect = syn & ~bnd
     support = np.where(er, 2, 0).astype(np.int64)
     full = support >= 2
     a, b = edges[:, 0], edges[:, 1]

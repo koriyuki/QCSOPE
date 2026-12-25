@@ -17,6 +17,18 @@ from numpy.typing import NDArray
 __all__ = ["permanent_glynn", "permanent_glynn_batch", "permanent_ryser"]
 
 _VECTOR_MAX_N = 12  # 以下以 δ 矩陣向量化 / up to this size the δ matrix is vectorized
+MAX_PERMANENT_N = (
+    62  # 2^n 項的和以 64 位元計數（C++ 後端相同）/ the 2^n terms are counted in 64 bits, as in C++
+)
+
+
+def _check_square(shape: tuple[int, ...]) -> int:
+    """永久式的方陣形狀與大小；回傳 n / the square shape and size of a permanent; returns n."""
+    if len(shape) != 2 or shape[0] != shape[1]:
+        raise ValueError("permanent needs a square matrix / 永久式需要方陣")
+    if shape[0] > MAX_PERMANENT_N:
+        raise ValueError(f"permanent supports n <= {MAX_PERMANENT_N} / 永久式只支援 n <= {MAX_PERMANENT_N}")
+    return shape[0]
 
 
 @cache
@@ -36,9 +48,7 @@ def permanent_glynn(a: NDArray[np.complex128]) -> complex:
     """Glynn 公式：perm(A) = 2^{1−n} Σ_δ (Π_k δ_k) Π_j Σ_i δ_i a_ij，δ_1 = +1，Gray code 走訪。
     Glynn formula with δ_1 = +1 and Gray-code ordering."""
     a = np.asarray(a, dtype=np.complex128)
-    n = a.shape[0]
-    if a.shape != (n, n):
-        raise ValueError("permanent needs a square matrix / 永久式需要方陣")
+    n = _check_square(a.shape)
     if n == 0:
         return 1.0 + 0j
     if n == 1:
@@ -75,7 +85,7 @@ def permanent_glynn_batch(a: NDArray[np.complex128], chunk: int = 16384) -> NDAr
     a = np.asarray(a, dtype=np.complex128)
     if a.ndim != 3 or a.shape[1] != a.shape[2]:
         raise ValueError("batch permanent needs shape (N, n, n) / 需要 (N, n, n)")
-    n_mat, n = a.shape[0], a.shape[1]
+    n_mat, n = a.shape[0], _check_square(a.shape[1:])
     if n == 0:
         return np.ones(n_mat, dtype=np.complex128)
     if n == 1:
@@ -96,7 +106,7 @@ def permanent_glynn_batch(a: NDArray[np.complex128], chunk: int = 16384) -> NDAr
 def permanent_ryser(a: NDArray[np.complex128]) -> complex:
     """Ryser 公式（參考實作，O(2^n n²)）/ Ryser formula (reference)."""
     a = np.asarray(a, dtype=np.complex128)
-    n = a.shape[0]
+    n = _check_square(a.shape)
     if n == 0:
         return 1.0 + 0j
     total = 0j
