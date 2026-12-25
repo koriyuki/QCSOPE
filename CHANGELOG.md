@@ -5,6 +5,23 @@
 
 ## [Unreleased]
 
+### 第二輪審查修正（二）：真實硬體整合、儀表板、外掛、測試 · Round-2 audit fixes (2): real hardware, dashboard, plug-ins, tests
+
+- **硬體安全：電光驅動電壓不論單位都要通過安全限制**（省略單位視為 V、kV/mV 會換算、其他單位是 PIR-E003），且整個 PIR 在第一次寫入前就檢查完；靜態設定標了非 SI 單位也是 PIR-E003 · **hardware safety: electro-optic drive voltages pass the safety limits in every unit** (none means V, kV/mV are converted, others are PIR-E003), and the whole PIR is checked before the first write; a static setting tagged with a non-SI unit is PIR-E003 (R2-G-04)
+- **硬體安全：查詢途中按 Ctrl-C 後重新連線**，之後的讀值不再錯位；序列埠在中斷後最多多等一個 `timeout_s` · **hardware safety: a query interrupted by Ctrl-C drops its connection**, so later read-backs are no longer another channel's; after an interrupt a serial port may wait up to one more `timeout_s` (R2-G-01)
+- **硬體安全：閉環校正結束、失敗或中斷後，輸出都回到初始值**，回不去的逐一列為 `[CRITICAL]`；接受的校正保留。`RealBackend.run` 失敗時也會還原 · **hardware safety: outputs go back to their initial values when the closed loop ends, fails or is interrupted**; what cannot be restored is listed as `[CRITICAL]`; the accepted calibration stays. A failed `RealBackend.run` restores as well (R2-G-03)
+- LVS 檢查加熱器與電極的位置；載板、機櫃的尺寸檢查；`assemble` 不再無止盡執行 · LVS checks where heaters and electrodes are; cavity and rack sizes are checked; `assemble` always ends (R2-G-02, 06, 07)
+- **嚴格資料包缺少真實 PDK 或外形時是 HW-E010** · **a strict pack without a real PDK or shapes is HW-E010** (R2-G-05); CSV 中互相矛盾的列與未知零件型別是錯誤，沒改過的安全範本算替代資料 · contradictory CSV rows and unknown part types are errors, and an unedited safety template counts as stand-in (R2-G-08 – 10, R2-H-17)
+- **已存的 run 不受目前資料包影響**，`budget` 與 what-if 不再誤報雜湊不符 · **a saved run does not depend on the active data pack**; `budget` and what-if no longer report a false hash mismatch (R2-H-02)
+- 儀表板各頁只顯示所選執行與裝置的內容；損壞的執行顯示原因、QEC 動畫會取消、沒有資料的圖改為說明、Twin 頁含該次校正 · dashboard pages show the chosen run and device only: a damaged run shows its reason, the QEC animation is cancelled, charts without data say so, the Twin page includes the run's own calibration (R2-H-03, 04, 05, 09 – 12, 16)
+- `qcsope qec --shots` 只接受正整數；README 的 fusion 抹除率改為程式目前的數字（實體約 90 %、編碼後約 99.95 %）· `qcsope qec --shots` takes positive whole numbers only; the README gives the current fusion erasure (about 90 % physical, 99.95 % encoded) (R2-H-08, 13)
+- **外掛：L0 元件不帶製程偏差**，`ideal` 的 Bell 態是 0.5/0.5；其他層級在實際頻率與校正不同時警告 · **plug-ins: L0 parts take no fabrication deviation**, so an `ideal` Bell state is 0.5/0.5; other levels warn when the real frequency differs from the calibrated one (R2-I-01)
+- 超導外掛以 dressed 頻率驅動，殘餘耦合的誤差約小 10 倍，`COMP-W070` 涵蓋整個電路（PIR 雜湊因此改變）· the superconducting plug-in drives at dressed frequencies: the error of a residual coupling is about 10 times smaller, and `COMP-W070` covers the whole circuit (its PIR hashes change) (R2-I-03)
+- 外掛的 noise budget 含讀出、頻率偏差等群組，全部理想化後等於理想值；trace 列出每個操作實際用到的元件；型別名稱重複是錯誤 · plug-in noise budgets include read-out and frequency groups and reach the ideal value; traces list the parts each op uses; duplicate type names are errors (R2-I-02, 04, 10)
+- **多光子基元與 FBQC 模組改用光源的波長**，以前一律 925 nm；隨附裝置都是 925 nm，結果不變 · **multi-photon primitives and FBQC modules use the source's wavelength** instead of a fixed 925 nm; the shipped devices are at 925 nm and do not change (R2-I-05)
+- 理想閘只在 `gatedefs`，防護涵蓋執行緒、外掛與 `validation`；**worker 行程中的 QCSOPE 錯誤會正常傳回，以前主程式會永遠等待** · ideal gates live only in `gatedefs`, and the guard covers threads, plug-ins and `validation`; **a QCSOPE error in a worker process reaches the caller; the parent used to wait for ever** (R2-I-06)
+- bench 的 `hom_scan` 量測真實的校正平台；CI 有覆蓋率下限（93.9 %）且瀏覽器測試不能默默略過；多個驗收測試改為檢查條文本身 · the `hom_scan` bench measures the real calibration bench; CI has a coverage floor (93.9 %) and cannot silently skip browser tests; several acceptance tests now check what their text asks (R2-I-05, 09, 11, R2-H-14)
+
 ### 第二輪審查修正（一）：編譯器、引擎、硬體描述、物理 · Round-2 audit fixes (1): compiler, engines, hardware description, physics
 
 [bug-2.md](bug-2.md) 列出全部項目與重現方式 / lists every item with its reproduction.

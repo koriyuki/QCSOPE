@@ -18,7 +18,7 @@
 | 外掛、測試、CI Plug-ins, tests, CI | 1 | 5 | 5 | 11 |
 | **合計 Total** | 12 | 45 | 64 | 121 |
 
-狀態 Status: fixed 52、open 69
+狀態 Status: fixed 84、open 37
 
 A-18 與 C-04、G-09 與 H-17 是兩位審查者各自發現的同一個問題 / were found twice.
 
@@ -33,11 +33,11 @@ A-18 與 C-04、G-09 與 H-17 是兩位審查者各自發現的同一個問題 /
 | R2-D-03 | High | 沒有使用 §10.3 的 Rx 分解規則，`rx` 多花 3 個節點，預設編譯甚至失敗 | fixed |
 | R2-E-01 | High | 故障注入在模型不含該效應的精度層級默默無效 | open |
 | R2-E-02 | High | FBQC 路線的 `model_uncertainty` 把校正不確定度抵銷掉 | open |
-| R2-G-01 | High | 儀器查詢途中按 Ctrl-C，之後的讀值都錯位成別的通道 | open |
-| R2-G-04 | High | 電光驅動值的單位不是 "V" 時，跳過安全限制直接送到 FPGA | open |
+| R2-G-01 | High | 儀器查詢途中按 Ctrl-C，之後的讀值都錯位成別的通道 | fixed |
+| R2-G-04 | High | 電光驅動值的單位不是 "V" 時，跳過安全限制直接送到 FPGA | fixed |
 | R2-H-01 | High | 重複使用 `--out` 時，頁面顯示上一次電路的結果 | open |
-| R2-H-02 | High | 切換資料包後，已存的 bundle 變成另一個裝置並誤報雜湊不符 | open |
-| R2-I-01 | High | 超導裝置用 `ideal` 預設時，結果仍明顯錯誤且沒有警告 | open |
+| R2-H-02 | High | 切換資料包後，已存的 bundle 變成另一個裝置並誤報雜湊不符 | fixed |
+| R2-I-01 | High | 超導裝置用 `ideal` 預設時，結果仍明顯錯誤且沒有警告 | fixed |
 | R2-A-03 | Medium | 列出的校正檔屬於另一顆晶片時被默默丟掉，沒有 QHDL-E014 | fixed |
 | R2-A-04 | Medium | `from_qasm3` 不接受 11 個 stdgates 閘與大多數 `if` 寫法 | fixed |
 | R2-A-05 | Medium | `fbqc`、`gate_model` 參照不存在的元件也能通過 validate，之後噴 KeyError | fixed |
@@ -68,21 +68,21 @@ A-18 與 C-04、G-09 與 H-17 是兩位審查者各自發現的同一個問題 /
 | R2-F-05 | Medium | QEC 資源報告漏算 6-ring 組裝，trace 卻稱已計入 | open |
 | R2-F-06 | Medium | `qcsope qec` 沒有告知裝置高於閾值 | open |
 | R2-F-07 | Medium | 預設實驗 E4 沒有量到 H 閘輸出的相干性 | open |
-| R2-G-02 | Medium | 電極離波導 500 µm、加熱器放錯位置，LVS 仍回報 0 個問題 | open |
-| R2-G-03 | Medium | 閉環校正結束後加熱器仍開著（回答「否」或 Ctrl-C 也一樣） | open |
-| R2-G-05 | Medium | 嚴格模式仍默默使用替代的 PDK 與 3D 外形 | open |
-| R2-G-06 | Medium | 載板比封裝還大，組裝檢查仍說可以組裝 | open |
-| R2-G-07 | Medium | 機櫃放得下 UPS 但放不下下一台時，`assemble` 永不結束 | open |
-| R2-H-03 | Medium | 選到損壞的執行時，頁面仍留著上一個執行的圖表 | open |
-| R2-H-04 | Medium | QEC 動畫沒取消，把舊執行的錯誤畫到新執行上 | open |
-| R2-H-05 | Medium | Device 頁的參數面板仍是上一個裝置的元件 | open |
+| R2-G-02 | Medium | 電極離波導 500 µm、加熱器放錯位置，LVS 仍回報 0 個問題 | fixed |
+| R2-G-03 | Medium | 閉環校正結束後加熱器仍開著（回答「否」或 Ctrl-C 也一樣） | fixed |
+| R2-G-05 | Medium | 嚴格模式仍默默使用替代的 PDK 與 3D 外形 | fixed |
+| R2-G-06 | Medium | 載板比封裝還大，組裝檢查仍說可以組裝 | fixed |
+| R2-G-07 | Medium | 機櫃放得下 UPS 但放不下下一台時，`assemble` 永不結束 | fixed |
+| R2-H-03 | Medium | 選到損壞的執行時，頁面仍留著上一個執行的圖表 | fixed |
+| R2-H-04 | Medium | QEC 動畫沒取消，把舊執行的錯誤畫到新執行上 | fixed |
+| R2-H-05 | Medium | Device 頁的參數面板仍是上一個裝置的元件 | fixed |
 | R2-H-06 | Medium | 什麼都沒量到的校正仍把 twin 等級升到 V3 | open |
 | R2-H-07 | Medium | 「高於閾值」等結果警告在命令列與儀表板都看不到 | open |
-| R2-I-02 | Medium | 外掛的 noise budget 漏掉主要的誤差來源 | open |
-| R2-I-03 | Medium | 殘餘 ZZ 耦合沒有補償，註解卻說有 | open |
-| R2-I-04 | Medium | 外掛的 provenance 漏列實際模擬的元件與效應 | open |
-| R2-I-05 | Medium | 多光子基元缺少規格要求的 1% 擾動測試 | open |
-| R2-I-06 | Medium | 理想閘防護可以被繞過，部分理想矩陣不在 `gatedefs` | open |
+| R2-I-02 | Medium | 外掛的 noise budget 漏掉主要的誤差來源 | fixed |
+| R2-I-03 | Medium | 殘餘 ZZ 耦合沒有補償，註解卻說有 | fixed |
+| R2-I-04 | Medium | 外掛的 provenance 漏列實際模擬的元件與效應 | fixed |
+| R2-I-05 | Medium | 多光子基元缺少規格要求的 1% 擾動測試 | fixed |
+| R2-I-06 | Medium | 理想閘防護可以被繞過，部分理想矩陣不在 `gatedefs` | fixed |
 | R2-A-08 | Low | 校正檔的未知欄位回報 E013，而不是規格的 E012 | fixed |
 | R2-A-09 | Low | 校正條件（如晶片溫度）既沒檢查也沒保存 | fixed |
 | R2-A-10 | Low | `psd_model: table` 能通過驗證，但沒有實作 | fixed |
@@ -129,24 +129,24 @@ A-18 與 C-04、G-09 與 H-17 是兩位審查者各自發現的同一個問題 /
 | R2-F-09 | Low | 相鄰 seed 的 `shor_factor` 重複使用相同的 shots | open |
 | R2-F-10 | Low | `qec_threshold_report` 無法判定時寫成「否」與「接近閾值」 | open |
 | R2-F-11 | Low | 掃描該精度層級忽略的參數時，默默沒有效果 | open |
-| R2-G-08 | Low | CSV 匯入忽略後面幾列不同的生命週期，停產零件仍顯示供應中 | open |
-| R2-G-09 | Low | `qcsope parts <不存在的型別>` 回報 0 個零件且視為成功 | open |
-| R2-G-10 | Low | `data check` 把沒改過的安全範本算成真實資料 | open |
-| R2-H-08 | Low | `qec --shots inf` 噴原始 Python 錯誤 | open |
-| R2-H-09 | Low | Run 頁對 QEC、校正等執行顯示錯誤的理由 | open |
-| R2-H-10 | Low | 沒有資料的圖表仍畫出虛構的座標軸 | open |
-| R2-H-11 | Low | 已校正的執行，Twin 頁的校正歷史是空的 | open |
-| R2-H-12 | Low | Provenance 頁把 `true_cause` 顯示成數字 | open |
-| R2-H-13 | Low | README 的 fusion 抹除率是舊數字 | open |
-| R2-H-14 | Low | AC-17.8、AC-17.9 的測試命名不符規格 | open |
+| R2-G-08 | Low | CSV 匯入忽略後面幾列不同的生命週期，停產零件仍顯示供應中 | fixed |
+| R2-G-09 | Low | `qcsope parts <不存在的型別>` 回報 0 個零件且視為成功 | fixed |
+| R2-G-10 | Low | `data check` 把沒改過的安全範本算成真實資料 | fixed |
+| R2-H-08 | Low | `qec --shots inf` 噴原始 Python 錯誤 | fixed |
+| R2-H-09 | Low | Run 頁對 QEC、校正等執行顯示錯誤的理由 | fixed |
+| R2-H-10 | Low | 沒有資料的圖表仍畫出虛構的座標軸 | fixed |
+| R2-H-11 | Low | 已校正的執行，Twin 頁的校正歷史是空的 | fixed |
+| R2-H-12 | Low | Provenance 頁把 `true_cause` 顯示成數字 | fixed |
+| R2-H-13 | Low | README 的 fusion 抹除率是舊數字 | fixed |
+| R2-H-14 | Low | AC-17.8、AC-17.9 的測試命名不符規格 | fixed |
 | R2-H-15 | Low | `qcsope qec` 的輸出沒有規格要求的 p_L 對 p 曲線 | open |
-| R2-H-16 | Low | Machine 頁不會跟著選取的執行切換 | open |
-| R2-H-17 | Low | 與 G-09 相同（`parts` 的未知型別） | open |
+| R2-H-16 | Low | Machine 頁不會跟著選取的執行切換 | fixed |
+| R2-H-17 | Low | 與 G-09 相同（`parts` 的未知型別） | fixed |
 | R2-I-07 | Low | E6–E8 繞過 VirtualBackend，且缺少規格要求的測試 | open |
 | R2-I-08 | Low | E2 的保真度損失係數不準（與 F-07 同因） | open |
-| R2-I-09 | Low | bench 的 hom_scan 量的是理想分光器，卻標成 literature_2026 | open |
-| R2-I-10 | Low | 外掛元件型別名稱重複時被默默忽略 | open |
-| R2-I-11 | Low | CI 與發布流程未達 §24.4、§24.5、§25.1 | open |
+| R2-I-09 | Low | bench 的 hom_scan 量的是理想分光器，卻標成 literature_2026 | fixed |
+| R2-I-10 | Low | 外掛元件型別名稱重複時被默默忽略 | fixed |
+| R2-I-11 | Low | CI 與發布流程未達 §24.4、§24.5、§25.1 | fixed |
 
 ## 硬體描述、單位、前端 QHDL, units, front end
 
@@ -1226,7 +1226,7 @@ Suggested fix: raise in resolve_workers when workers > 1 and not spawn_safe(), o
 
 **[EN]** Ctrl-C during an instrument query leaves the TCP/VISA connection one answer behind: every later read-back is another channel's value
 
-- Status: open
+- Status: fixed
 - Kind: new bug (neighbour of INT-01, whose fix covers timeouts only)
 - Severity: High
 - Spec: §12.6.4 rules 3-4 (spec.md:1840); docs/hardware.md §3
@@ -1241,7 +1241,7 @@ Suggested fix: raise in resolve_workers when workers > 1 and not spawn_safe(), o
 
 **[EN]** LVS accepts EO electrodes that are nowhere near the waveguide and an MZI whose external heater sits on the internal arm
 
-- Status: open
+- Status: fixed
 - Kind: leftover of INT-05 (the fix checks that each heater covers *some* waveguide; electrodes and the heater's place are not checked)
 - Severity: Medium
 - Spec: §12.6.3 (spec.md:1820-1822, geometry checked against the QHDL topology, LVS-like); AC-17.6
@@ -1255,7 +1255,7 @@ Suggested fix: raise in resolve_workers when workers > 1 and not spawn_safe(), o
 
 **[EN]** The closed loop ends with the last benchmark's heater powers on, also after "no", Ctrl-C at the prompt or an unapplied alert; `RealBackend.run` does the same when it fails
 
-- Status: open
+- Status: fixed
 - Kind: leftover of INT-34 (only exceptions inside the measuring/verifying blocks restore)
 - Severity: Medium
 - Spec: §12.6.6 rule 1 (spec.md:1883); docs/hardware.md §3 ("touched controls go back to their initial values if anything fails"), docstring of `step()`
@@ -1269,7 +1269,7 @@ Suggested fix: raise in resolve_workers when workers > 1 and not spawn_safe(), o
 
 **[EN]** EO drive values in the timed sequence bypass the safety limits unless their unit is exactly "V"
 
-- Status: open
+- Status: fixed
 - Kind: new bug / spec-violation
 - Severity: High
 - Spec: §12.6.4 rule 3 (spec.md:1840, "every write passes SafetyLimits (… voltage …)"); AC-18.3
@@ -1283,7 +1283,7 @@ Suggested fix: raise in resolve_workers when workers > 1 and not spawn_safe(), o
 
 **[EN]** Strict mode (`fallback: error` / `QCSOPE_DATAPACK_STRICT=1`) still falls back silently to the stand-in PDK and stand-in shapes
 
-- Status: open
+- Status: fixed
 - Kind: spec-violation
 - Severity: Medium
 - Spec: §12.6.7 rule 3 (spec.md:1908-1910, "any missing data is an error")
@@ -1297,7 +1297,7 @@ Suggested fix: raise in resolve_workers when workers > 1 and not spawn_safe(), o
 
 **[EN]** Assembly calls a chip package "valid" although the carrier is larger than the package: a cavity may exceed its container
 
-- Status: open
+- Status: fixed
 - Kind: new bug
 - Severity: Medium
 - Spec: §12.6.8 (spec.md:1915-1917: parts that do not fit their container MUST be HW-E007, an assembly is never forced); AC-17.9
@@ -1311,7 +1311,7 @@ Suggested fix: raise in resolve_workers when workers > 1 and not spawn_safe(), o
 
 **[EN]** `qcsope assemble` never ends when the rack has room for the UPS but not for the next unit
 
-- Status: open
+- Status: fixed
 - Kind: new bug
 - Severity: Medium
 - Spec: §12.6.8 (parts that do not fit MUST be HW-E007)
@@ -1325,7 +1325,7 @@ Suggested fix: raise in resolve_workers when workers > 1 and not spawn_safe(), o
 
 **[EN]** CSV part import silently ignores a lifecycle, profile or date that differs in later rows of the same part
 
-- Status: open
+- Status: fixed
 - Kind: neighbour of INT-26 (duplicate specs are errors now, contradicting part fields are not)
 - Severity: Low
 - Spec: §12.6.2 (importers; lifecycle warnings, AC-17.4)
@@ -1338,7 +1338,7 @@ Suggested fix: raise in resolve_workers when workers > 1 and not spawn_safe(), o
 
 **[EN]** `qcsope parts <unknown type>` answers "0 parts", rc 0
 
-- Status: open
+- Status: fixed
 - Kind: leftover of INT-17 (unknown specs are refused, unknown types are not)
 - Severity: Low
 - Spec: §12.6.2 part search; §19.3
@@ -1350,7 +1350,7 @@ Suggested fix: raise in resolve_workers when workers > 1 and not spawn_safe(), o
 
 **[EN]** `data check` counts the unedited safety template as real data
 
-- Status: open
+- Status: fixed
 - Kind: new bug
 - Severity: Low
 - Spec: §12.6.7 rules 1 and 6 (spec.md:1908-1910: stand-in data labelled; list what still waits for real data)
@@ -1380,7 +1380,7 @@ Suggested fix: raise in resolve_workers when workers > 1 and not spawn_safe(), o
 
 **[EN]** A saved bundle changes when another data pack is selected: what-if and `budget` stop with a false "hash does not match"
 
-- Status: open
+- Status: fixed
 - Kind: spec-violation
 - Severity: High
 - Spec: §12.6.7 rule (5) (spec.md:1908/1910): saved run bundles keep their values "whatever pack is active later"
@@ -1393,7 +1393,7 @@ Suggested fix: raise in resolve_workers when workers > 1 and not spawn_safe(), o
 
 **[EN]** Choosing a damaged run leaves the previous run's charts and numbers on the page
 
-- Status: open
+- Status: fixed
 - Kind: leftover of UI-02/UI-14 (the API is fixed, the page is not)
 - Severity: Medium
 - Spec: §20.2
@@ -1406,7 +1406,7 @@ Suggested fix: raise in resolve_workers when workers > 1 and not spawn_safe(), o
 
 **[EN]** The QEC animation is not cancelled: it paints the old run's errors on the newly selected run, or throws
 
-- Status: open
+- Status: fixed
 - Kind: new bug (same class as UI-11)
 - Severity: Medium
 - Spec: §20.2 QEC; "no console error"
@@ -1419,7 +1419,7 @@ Suggested fix: raise in resolve_workers when workers > 1 and not spawn_safe(), o
 
 **[EN]** Device page: the parameter panel keeps a component of the previously selected device
 
-- Status: open
+- Status: fixed
 - Kind: new bug (neighbour of UI-10/UI-11)
 - Severity: Medium
 - Spec: §20.2 Device
@@ -1458,7 +1458,7 @@ Suggested fix: raise in resolve_workers when workers > 1 and not spawn_safe(), o
 
 **[EN]** `qcsope qec --shots inf` ends in a traceback; `nan`/`abc` give raw English messages
 
-- Status: open
+- Status: fixed
 - Kind: leftover of the UI-14/UI-17 class
 - Severity: Low
 - Spec: §19.1 (2) bilingual errors with code and hint; §19.3
@@ -1470,7 +1470,7 @@ Suggested fix: raise in resolve_workers when workers > 1 and not spawn_safe(), o
 
 **[EN]** Run page gives a false reason for runs that are not circuits
 
-- Status: open
+- Status: fixed
 - Kind: leftover of UI-08
 - Severity: Low
 - Location: web/run.js:41-58, 63
@@ -1481,7 +1481,7 @@ Suggested fix: raise in resolve_workers when workers > 1 and not spawn_safe(), o
 
 **[EN]** Empty charts with invented axes on Noise (T0 budget) and other pages
 
-- Status: open
+- Status: fixed
 - Kind: new bug
 - Severity: Low
 - Location: web/app.js:105 (`what_if` empty); same for `chart-aborts` and both calibration charts with no entries
@@ -1492,7 +1492,7 @@ Suggested fix: raise in resolve_workers when workers > 1 and not spawn_safe(), o
 
 **[EN]** Twin page: calibration history is empty for a run that carries a calibration
 
-- Status: open
+- Status: fixed
 - Kind: spec-violation
 - Severity: Low
 - Spec: §20.2 Twin (spec.md:2335: calibration history and staleness)
@@ -1504,7 +1504,7 @@ Suggested fix: raise in resolve_workers when workers > 1 and not spawn_safe(), o
 
 **[EN]** Provenance shot panel shows `true_cause` as a bare number
 
-- Status: open
+- Status: fixed
 - Kind: new bug
 - Severity: Low
 - Location: qcsope/dashboard/api.py `shot()` (`str(ev.true_cause[i])`), web/pages2.js:453
@@ -1514,7 +1514,7 @@ Suggested fix: raise in resolve_workers when workers > 1 and not spawn_safe(), o
 
 **[EN]** README states an old number: fusion erasure "about 89 %"
 
-- Status: open
+- Status: fixed
 - Kind: new bug (docs)
 - Severity: Low
 - Spec: AC-16.4
@@ -1526,7 +1526,7 @@ Suggested fix: raise in resolve_workers when workers > 1 and not spawn_safe(), o
 
 **[EN]** AC-17.8 and AC-17.9 have no `test_ac_17_8_*` / `test_ac_17_9_*`
 
-- Status: open
+- Status: fixed
 - Kind: spec-violation
 - Severity: Low
 - Spec: §25.1 (spec.md, "AC-NN.k map to test functions test_ac_NN_k_*, runnable with pytest -k ac_NN"); ACs at spec.md:2937-2938
@@ -1548,7 +1548,7 @@ Suggested fix: raise in resolve_workers when workers > 1 and not spawn_safe(), o
 
 **[EN]** Machine page does not follow the selected run (the Device page does)
 
-- Status: open
+- Status: fixed
 - Kind: new bug
 - Severity: Low
 - Location: web/machine.js:339-342 (`!kept && …`)
@@ -1559,7 +1559,7 @@ Suggested fix: raise in resolve_workers when workers > 1 and not spawn_safe(), o
 
 **[EN]** `qcsope parts <unknown type>` reports "0 part(s)" with exit code 0
 
-- Status: open
+- Status: fixed
 - Kind: new bug
 - Severity: Low
 - Location: qcsope/cli_hardware.py `_cmd_parts`
@@ -1571,7 +1571,7 @@ Suggested fix: raise in resolve_workers when workers > 1 and not spawn_safe(), o
 
 **[EN]** Superconducting device with `preset="ideal"` (all L0) does not give ideal results by default, with no warning and no calibration routine to fix it
 
-- Status: open
+- Status: fixed
 - Kind: spec-violation
 - Severity: High
 - Spec: §4.4, L0 = "ideal spec" (spec.md:285), sampled fabrication variation belongs to L2 (spec.md:287); AC-15.3 "L0 results are the ideal Bell" (spec.md:2909)
@@ -1585,7 +1585,7 @@ Suggested fix: raise in resolve_workers when workers > 1 and not spawn_safe(), o
 
 **[EN]** Plug-in noise budgets leave the dominant errors out: "all groups ideal" is not the ideal value
 
-- Status: open
+- Status: fixed
 - Kind: spec-violation
 - Severity: Medium
 - Spec: §17 MUST "with all groups ideal, metric = ideal value" (spec.md:2176-2178)
@@ -1598,7 +1598,7 @@ Suggested fix: raise in resolve_workers when workers > 1 and not spawn_safe(), o
 
 **[EN]** Residual ZZ coupling is not compensated, although the code says it is
 
-- Status: open
+- Status: fixed
 - Kind: new bug (settles the round-1 "Unconfirmed" residual_coupling item)
 - Severity: Medium
 - Spec: §5.5, §17
@@ -1611,7 +1611,7 @@ Suggested fix: raise in resolve_workers when workers > 1 and not spawn_safe(), o
 
 **[EN]** Plug-in provenance traces omit components and effects that were simulated
 
-- Status: open
+- Status: fixed
 - Kind: spec-violation
 - Severity: Medium
 - Spec: §9.5 trace content (spec.md:1289ff), §3 P9
@@ -1624,7 +1624,7 @@ Suggested fix: raise in resolve_workers when workers > 1 and not spawn_safe(), o
 
 **[EN]** The mandated 1 % perturbation test (Test A) does not exist for the multi-photon primitives
 
-- Status: open
+- Status: fixed
 - Kind: spec-violation (missing test)
 - Severity: Medium
 - Spec: §24.3 rule 3 (spec.md:2619ff)
@@ -1637,7 +1637,7 @@ Suggested fix: raise in resolve_workers when workers > 1 and not spawn_safe(), o
 
 **[EN]** The ideal-gate proof can be bypassed; ideal CZ/CX matrices live outside `gatedefs`
 
-- Status: open
+- Status: fixed
 - Kind: spec-violation
 - Severity: Medium
 - Spec: §3 P1 "Ideal gate matrices live only in `qcsope.gatedefs`" (spec.md:135-143); §24.3 rule 2
@@ -1676,7 +1676,7 @@ Suggested fix: raise in resolve_workers when workers > 1 and not spawn_safe(), o
 
 **[EN]** Bench `hom_scan` times an ideal beam splitter but is stamped `literature_2026`
 
-- Status: open
+- Status: fixed
 - Kind: spec-violation
 - Severity: Low
 - Spec: §24.6; AC-16.2; bench.py's own rule (EDR DEF-PHYS-003, "never an ideal device")
@@ -1689,7 +1689,7 @@ Suggested fix: raise in resolve_workers when workers > 1 and not spawn_safe(), o
 
 **[EN]** A plug-in component whose type name already exists is silently ignored
 
-- Status: open
+- Status: fixed
 - Kind: new bug
 - Severity: Low
 - Spec: §5.5
@@ -1702,7 +1702,7 @@ Suggested fix: raise in resolve_workers when workers > 1 and not spawn_safe(), o
 
 **[EN]** CI and release process fall short of §24.4, §24.5 and §25.1
 
-- Status: open
+- Status: fixed
 - Kind: spec-violation
 - Severity: Low
 - Spec: §24.4 (≤ 15 min per job, target), §24.5 (4) coverage −1 %, §25.1 tags and `test_ac_*` names
