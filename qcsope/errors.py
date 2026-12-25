@@ -26,6 +26,7 @@ __all__ = [
     "QHDLUnitError",
     "SimulationError",
     "choices",
+    "coded_warning",
     "critical_first",
     "is_critical",
 ]
@@ -54,6 +55,12 @@ def choices(options: Iterable[object], wanted: object = "", limit: int = 8) -> s
     names = near + [n for n in names if n not in near]
     more = f", … ({len(names)})" if len(names) > limit else ""
     return (", ".join(names[:limit]) + more) or "-"
+
+
+def coded_warning(code: str, message_zh: str, message_en: str, hint_zh: str, hint_en: str) -> str:
+    """以純文字傳遞的警告（編譯診斷、manifest），格式為 ``代碼: 中文 / English (修正建議 Hint: …)``。
+    A warning handed on as plain text (compiler diagnostics, manifests), as ``code: zh / en (Hint: …)``."""
+    return f"{code}: {message_zh} / {message_en} (修正建議 Hint: {hint_zh} / {hint_en})"
 
 
 class QCSOPEError(Exception):

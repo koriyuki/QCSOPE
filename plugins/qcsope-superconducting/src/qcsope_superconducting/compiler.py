@@ -40,7 +40,7 @@ from qcsope.compiler.paths import (
     OpPath,
     select_path,
 )
-from qcsope.errors import CompileError
+from qcsope.errors import CompileError, choices, coded_warning
 from qcsope.frontend import LogicalIR
 from qcsope.hardware import RealizedDevice
 from qcsope.jsontypes import JSONValue
@@ -231,20 +231,45 @@ def calibrate_cz(
     a, b = pair
     cands = [q for q in (a, b) if system.qubits[system.index(q)].flux_line is not None]
     if not cands:
-        raise CompileError("COMP-E020", f"{a}、{b} 都沒有磁通線", f"neither {a} nor {b} has a flux line")
+        raise CompileError(
+            "COMP-E020",
+            f"{a}、{b} 都沒有磁通線",
+            f"neither {a} nor {b} has a flux line",
+            f"在 QHDL 加入 flux_line，並把它的 out 接到 {a}.flux 或 {b}.flux；CZ 需要至少一個可調頻的 "
+            "transmon",
+            f"add a flux_line to the QHDL and connect its out to {a}.flux or {b}.flux; a CZ needs at least "
+            "one tunable transmon",
+        )
     if tunable is not None and tunable not in cands:
-        raise CompileError("COMP-E020", f"{tunable} 沒有磁通線", f"{tunable} has no flux line")
+        raise CompileError(
+            "COMP-E020",
+            f"{tunable} 沒有磁通線",
+            f"{tunable} has no flux line",
+            f"以 tunable= 指定有磁通線的 qubit（{'、'.join(cands)}），或把一條 flux_line 接到 {tunable}.flux",
+            f"pass a qubit that has a flux line as tunable= ({', '.join(cands)}), or connect a flux_line "
+            f"to {tunable}.flux",
+        )
     tun = tunable if tunable is not None else cands[0]
     other = b if tun == a else a
     sub = _subsystem(system, (tun, other))
     if not sub.couplers:
-        raise CompileError("COMP-E020", f"{a} 與 {b} 之間沒有耦合器", f"no coupler between {a} and {b}")
+        raise CompileError(
+            "COMP-E020",
+            f"{a} 與 {b} 之間沒有耦合器",
+            f"no coupler between {a} and {b}",
+            f"在 QHDL 加入連接 {a} 與 {b} 的 tunable_coupler（qubit_a、qubit_b 與 bus 連線），或只在有耦合器"
+            "的 qubit 對之間使用兩 qubit 閘",
+            f"add a tunable_coupler between {a} and {b} to the QHDL (qubit_a, qubit_b and the bus "
+            "connections), or use two-qubit gates only between coupled qubits",
+        )
     cid, _, _, g_max, _ = sub.couplers[0]
     if g_max <= 0.0:
         raise CompileError(
             "COMP-E020",
             f"{cid} 的 max_coupling 為 0，耦合器無法開啟",
             f"max_coupling of {cid} is 0: the coupler cannot be turned on",
+            f"把 {cid}.max_coupling 設為大於 0 的頻率，例如 30 MHz",
+            f"set {cid}.max_coupling to a frequency above 0, e.g. 30 MHz",
         )
     qt, qo = sub.qubits
     # |11⟩ ↔ |20⟩：f_t + α_t = f_o；|11⟩ ↔ |02⟩：f_t = f_o + α_o
@@ -256,12 +281,20 @@ def calibrate_cz(
             "COMP-E020",
             f"{tun} 無法調到 {f_target:.6g} Hz 的 |11⟩–|{resonance}⟩ 共振",
             f"{tun} cannot reach the |11⟩–|{resonance}⟩ resonance at {f_target:.6g} Hz",
+            f"改變 {tun} 或 {other} 的 max_frequency 或 idle_flux，使 {f_target / 1e9:.4g} GHz 落在 {tun} 的"
+            f"磁通調頻範圍內，或把磁通線改接到 {other}",
+            f"change max_frequency or idle_flux of {tun} or {other} so that {f_target / 1e9:.4g} GHz lies "
+            f"in the flux tuning range of {tun}, or put the flux line on {other} instead",
         ) from exc
     if abs(flux0) > qt.max_flux + 1e-12:
         raise CompileError(
             "COMP-E020",
             f"{tun} 的磁通 {flux0:.4f} 超出上限",
             f"flux {flux0:.4f} on {tun} exceeds the line limit",
+            f"把 {tun} 的 flux_line 的 max_flux（目前 {qt.max_flux:g}）提高到至少 {abs(flux0) + 5e-5:.4f}，或使兩"
+            "個 qubit 的閒置頻率更接近共振",
+            f"raise max_flux of the flux_line of {tun} (now {qt.max_flux:g}) to at least {abs(flux0) + 5e-5:.4f}, "
+            "or bring the idle frequencies of the two qubits closer to the resonance",
         )
     sigma = settings.coupler_sigma_s
     cdur = settings.coupler_sigmas * sigma
@@ -299,7 +332,15 @@ def calibrate_cz(
     leak = 1.0 - float(np.sum(np.abs(blk) ** 2) / 4.0)
     amp = float(sol.x[1]) * u0
     if amp > 1.0:
-        raise CompileError("COMP-E020", "耦合器振幅超過 1", "the coupler amplitude exceeds 1")
+        raise CompileError(
+            "COMP-E020",
+            "耦合器振幅超過 1",
+            "the coupler amplitude exceeds 1",
+            f"提高 {cid}.max_coupling（目前 {g_max / 1e6:.4g} MHz）；閘長固定，需要的峰值約為 "
+            f"{amp * g_max / 1e6:.4g} MHz",
+            f"raise {cid}.max_coupling (now {g_max / 1e6:.4g} MHz); the gate length is fixed and the pulse "
+            f"needs a peak of about {amp * g_max / 1e6:.4g} MHz",
+        )
     return CZCalibration(
         tun,
         other,
@@ -390,6 +431,12 @@ class SuperconductingPathGenerator(ArchitecturePathGenerator):
                     "COMP-E020",
                     f"{q.id} 需要 {cal.amplitude_hz:.4g} Hz 的 Rabi 頻率，超過控制線上限",
                     f"{q.id} needs a {cal.amplitude_hz:.4g} Hz Rabi frequency, above the control-line limit",
+                    f"把控制線 {q.control_line or '-'} 的 max_rabi_frequency（目前 "
+                    f"{q.max_rabi_hz / 1e6:.4g} MHz）提高到 {1.001 * cal.amplitude_hz / 1e6:.4g} MHz 以上；脈衝長度"
+                    "固定",
+                    f"raise max_rabi_frequency of the control line {q.control_line or '-'} (now "
+                    f"{q.max_rabi_hz / 1e6:.4g} MHz) to at least {1.001 * cal.amplitude_hz / 1e6:.4g} MHz; the "
+                    "pulse length is fixed",
                 )
             cost = CostVector.of(cal.infidelity, 0.0, 0.0, 0.0, cal.duration_s, {"drag_pulses": 1}, False)
             yield CandidatePath(f"drag:{qid}", op.index, ("drag_pulse",), used, (), cost, cal)
@@ -451,6 +498,8 @@ def _compile(
             "COMP-E030",
             f"電路需要 {ir.n_qubits} 個 qubit，裝置只有 {nq} 個",
             f"the circuit needs {ir.n_qubits} qubits, the device has {nq}",
+            f"減少電路的 qubit，或在 QHDL 加入 {ir.n_qubits - nq} 個 transmon 與連接它們的耦合器",
+            f"use fewer qubits, or add {ir.n_qubits - nq} transmon(s) and their couplers to the QHDL",
         )
     g = lower_rotation_cz(ir, route="superconducting gate-model")
     lir, segments, czs, measured = g.ir, g.segments, g.czs, g.measured
@@ -550,7 +599,14 @@ def _compile(
     for qk, cb in sorted(measured.items(), key=lambda x: x[1]):
         q = system.qubits[qk]
         if q.resonator is None:
-            raise CompileError("COMP-E020", f"{q.id} 沒有讀出共振腔", f"{q.id} has no readout resonator")
+            raise CompileError(
+                "COMP-E020",
+                f"{q.id} 沒有讀出共振腔",
+                f"{q.id} has no readout resonator",
+                f"在 QHDL 加入 readout_resonator，並把 {q.id}.readout 接到它的 in；或改量測有共振腔的 qubit",
+                f"add a readout_resonator to the QHDL and connect {q.id}.readout to its in, or measure a "
+                "qubit that has one",
+            )
         instr.append(
             {
                 "t_s": t,
@@ -567,9 +623,18 @@ def _compile(
     pulses = [Pulse(float(i["t_s"]), float(i["duration_s"]), i) for i in instr if i["op"] != "measure"]
     whole = _circuit_infidelity(system, pulses, undo @ target)
     if max(worst_cz, whole) > 1e-4:
+        residual = choices(c[0] for c in system.couplers if c[4])
         diags.append(
-            f"COMP-W070: 已知模型的殘餘不保真度：整個電路 {whole:.2e}，最差的 CZ {worst_cz:.2e} / known-model "
-            f"residual infidelity: whole circuit {whole:.2e}, worst CZ {worst_cz:.2e}"
+            coded_warning(
+                "COMP-W070",
+                f"已知模型的殘餘不保真度：整個電路 {whole:.2e}，最差的 CZ {worst_cz:.2e}",
+                f"known-model residual infidelity: whole circuit {whole:.2e}, worst CZ {worst_cz:.2e}",
+                f"降低 residual_coupling（不為零的耦合器：{residual}）、拉開相鄰 qubit 的閒置頻率"
+                "（max_frequency、idle_flux），或縮短電路；此誤差含在結果中",
+                f"lower residual_coupling (couplers where it is not zero: {residual}), move the idle "
+                "frequencies of neighbouring qubits further apart (max_frequency, idle_flux) or shorten the "
+                "circuit; the results contain this error",
+            )
         )
     doc: dict[str, JSONValue] = {
         "schema": "qcsope.pir.superconducting/0.2",
