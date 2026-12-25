@@ -439,7 +439,7 @@ _SPECS: list[ComponentSpec] = [
             "Directional coupler: evanescent coupling between two parallel waveguides; the coupling "
             "angle θ = κ L sets the splitting ratio (coupled-mode theory)."
         ),
-        references=("Yariv1973",),
+        references=("Yariv1973", "Politi2008"),
         limitations=("Weak-coupling CMT; wavelength dependence of κ by fitted power law at L1.",),
         model_factory="qcsope.physics.em.coupler:DirectionalCoupler",
         validity=ValidityDomain(
@@ -674,7 +674,7 @@ _SPECS: list[ComponentSpec] = [
             "Polarizing beam splitter: a dielectric multilayer transmits p and reflects s polarization "
             "near Brewster's condition; finite extinction."
         ),
-        references=("BornWolf1999",),
+        references=("BornWolf1999", "Prevedel2007"),
         limitations=("Wavelength-independent extinction at L1.",),
         model_factory="qcsope.physics.components.pbs:PolarizingBeamSplitter",
     ),
@@ -834,7 +834,7 @@ _SPECS: list[ComponentSpec] = [
             "Stepper/servo rotation stage turning a waveplate; actual angle = command + calibration "
             "offset + repeatability error."
         ),
-        references=("BornWolf1999",),
+        references=("BornWolf1999", "Raghuram2023"),
         limitations=("Gaussian repeatability; backlash not modelled.",),
         model_factory="qcsope.physics.stages:RotationStage",
         architecture="classical",
@@ -856,7 +856,7 @@ _SPECS: list[ComponentSpec] = [
         principle_en=(
             "Free-space propagation: phase 2π n_air L/λ with n_air from Ciddor; vibration adds phase noise."
         ),
-        references=("Ciddor1996",),
+        references=("Ciddor1996", "Somaschi2016"),
         limitations=("Paraxial; beam divergence and clipping not modelled.",),
         model_factory="qcsope.physics.components.free_space:FreeSpacePath",
     ),
@@ -868,7 +868,7 @@ _SPECS: list[ComponentSpec] = [
         calibration={"mode_overlap_efficiency": frac()},
         principle_zh="光纖耦合：自由空間或晶片模場與光纖模場的重疊積分決定耦合效率。",
         principle_en="Fiber coupling: overlap integral of the incoming and fiber mode fields sets efficiency.",
-        references=("SnyderLove1983",),
+        references=("SnyderLove1983", "Tomm2021"),
         limitations=("Efficiency only; mode mismatch phase not modelled at L1.",),
         model_factory="qcsope.physics.components.fiber:FiberCoupler",
     ),
