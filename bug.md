@@ -183,12 +183,12 @@
 | INT-39 | Low | 儀器讀回值與要求值不同時（例如要求 10 mW、讀回 2 mW）只記錄、不提醒（由「未確認」證實）· a read-back that differs from the requested value (10 mW asked, 2 mW reported) is recorded but not reported (confirmed from “Unconfirmed”) | needs decision: 允差隨儀器而異，需決定寫在哪個檔（lab.yaml 或 safety.yaml）、預設值，以及超出時是警告或錯誤 · the tolerance depends on the instrument; decide where it is stated (lab.yaml or safety.yaml), its default, and whether exceeding it warns or fails |
 | UI-14 | Low | 不合法請求或壞檔讓 API 回 HTTP 500 | fixed |
 | UI-15 | Low | 沒有外形的裝置，Machine 頁按鈕無效且不說明原因 | fixed |
-| UI-16 | Low | README 硬體段落照順序執行會失敗 | open |
-| UI-17 | Low | `budget --metric` 接受不可能出現的字串並存下全零結果 | open |
-| UI-18 | Low | `loop run --max-loops 0` 噴 IndexError | open |
-| UI-19 | Low | 電路檔無法 import 同資料夾的模組 | open |
-| UI-20 | Low | 從 stdin 讀腳本且自動多工時可能永不結束 | open |
-| UI-21 | Low | Windows 上把範例輸出重導到檔案會當掉 | open |
+| UI-16 | Low | README 硬體段落照順序執行會失敗 | fixed |
+| UI-17 | Low | `budget --metric` 接受不可能出現的字串並存下全零結果 | fixed |
+| UI-18 | Low | `loop run --max-loops 0` 噴 IndexError | fixed |
+| UI-19 | Low | 電路檔無法 import 同資料夾的模組 | fixed |
+| UI-20 | Low | 從 stdin 讀腳本且自動多工時可能永不結束 | fixed |
+| UI-21 | Low | Windows 上把範例輸出重導到檔案會當掉 | fixed |
 | UI-22 | Low | p_L 對 p 圖默默丟掉零失敗的點 | fixed |
 
 ## 編譯器 Compiler

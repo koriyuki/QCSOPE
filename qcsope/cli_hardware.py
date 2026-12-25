@@ -41,6 +41,13 @@ __all__ = ["add_device_options", "add_parsers", "calibrate_with_lab", "open_devi
 _STATUS = {"real": "✓ 真實 real", "stand_in": "○ 替代 stand-in", "missing": "– 缺少 missing"}
 
 
+def _at_least_one(text: str) -> int:
+    """≥ 1 的整數引數 / an argument that is an integer ≥ 1."""
+    if text.isascii() and text.isdigit() and int(text) >= 1:
+        return int(text)
+    raise argparse.ArgumentTypeError(f"必須是 ≥ 1 的整數 / must be an integer ≥ 1: {text!r}")
+
+
 def add_device_options(p: argparse.ArgumentParser, required: bool = True) -> None:
     """``--device`` 與 ``--preset``；每個命令的預設都相同 / the same defaults in every command."""
     p.add_argument("--device", required=required, default="", help="*.qhdl.yaml")
@@ -575,7 +582,7 @@ def add_parsers(sub: argparse._SubParsersAction[argparse.ArgumentParser]) -> Non
     p = sub.add_parser("suggest", help="零件替換建議 / part-substitution suggestions")
     add_device_options(p)
     p.add_argument("--objective", choices=("success_probability", "fidelity"), default="success_probability")
-    p.add_argument("--top", type=int, default=10)
+    p.add_argument("--top", type=_at_least_one, default=10)
     p.set_defaults(func=_cmd_suggest)
     p = sub.add_parser("assemble", help="整機 3D 組裝檢查 / check the 3D assembly of the machine")
     add_device_options(p)
@@ -607,7 +614,7 @@ def add_parsers(sub: argparse._SubParsersAction[argparse.ArgumentParser]) -> Non
     p.add_argument("--routines", default="all", help="all 或逗號分隔 / all or comma-separated")
     p.add_argument("--tvd", type=float, default=0.01, help="接受門檻 / acceptance threshold")
     p.add_argument("--shots", type=int, default=100_000, help="每個基準電路的 shot 數 / shots per benchmark")
-    p.add_argument("--max-loops", type=int, default=5)
+    p.add_argument("--max-loops", type=_at_least_one, default=5)
     p.add_argument(
         "--instance", default="", help="晶片編號；每顆晶片有自己的紀錄 / chip id; each has its own history"
     )

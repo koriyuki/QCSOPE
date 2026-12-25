@@ -5,12 +5,19 @@
 
 from __future__ import annotations
 
+import io
 import os
+import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 DEVICES = ROOT / "devices"
 SMOKE = os.environ.get("QCSOPE_SMOKE") == "1"
+
+# Windows 上把輸出重導到檔案時用系統編碼（例如 cp950）：編不出的字元改為「?」，而不是當掉 / redirected output
+# on Windows uses the system encoding (e.g. cp950): print "?" for what it lacks instead of crashing
+if isinstance(sys.stdout, io.TextIOWrapper):
+    sys.stdout.reconfigure(errors="replace")
 
 
 def shots(full: int, smoke: int) -> int:

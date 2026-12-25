@@ -14,6 +14,7 @@ identifiers in their annotations); any photonic-only term fails.
 from __future__ import annotations
 
 import ast
+import io
 import re
 import sys
 from collections.abc import Iterable, Iterator
@@ -138,6 +139,10 @@ def check(shared: Iterable[tuple[str, str]] = SHARED, root: Path = ROOT) -> list
 
 
 def main() -> int:
+    # Windows 重導輸出用系統編碼：編不出的字元改為「?」/ redirected output on Windows uses the system encoding:
+    # print "?" for characters it lacks
+    if isinstance(sys.stdout, io.TextIOWrapper):
+        sys.stdout.reconfigure(errors="replace")
     errors = check()
     for e in errors:
         print(e)

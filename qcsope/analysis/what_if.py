@@ -41,6 +41,7 @@ __all__ = [
     "bundle_knobs",
     "bundle_what_if",
     "load_bundle_run",
+    "result_key",
 ]
 
 
@@ -212,7 +213,7 @@ def bundle_knobs(bundle: str | Path) -> dict[str, Any]:
         # T0 給精確機率；T1 以抽樣重跑（同 seed、同 shot 數）/ T0 is exact; T1 re-samples
         "exact": tier == "T0",
         "shots": None if tier == "T0" else _default_shots(run),
-        "metric_key": _metric_key(run, None),
+        "metric_key": result_key(run, None),
         "knobs": knobs,
         "reason": None if knobs else _NO_TARGET,
     }
@@ -229,10 +230,23 @@ def _default_shots(run: BundleRun) -> int:
     return max(1, min(int(n), T1_WHAT_IF_SHOTS))
 
 
-def _metric_key(run: BundleRun, key: str | None) -> str:
-    if key:
-        return key
-    return max(run.counts, key=lambda k: run.counts[k]) if run.counts else ""
+def result_key(run: BundleRun, key: str | None) -> str:
+    """指標 P(key) 的位元串：預設為最常見的結果（沒有計數時為空字串）/ the bitstring of the metric P(key); by
+    default the most frequent outcome (empty without counts).
+
+    Raises:
+        ValueError: ``key`` 不可能是這個 run 的結果（不是 0/1，或位元數不同）/ ``key`` cannot be an outcome of
+            this run (characters other than 0/1, or another number of bits).
+    """
+    if not key:
+        return max(run.counts, key=lambda k: run.counts[k]) if run.counts else ""
+    bits = len(next(iter(run.counts))) if run.counts else run.circuit.n_clbits
+    if set(key) - {"0", "1"} or len(key) != bits:
+        raise ValueError(
+            f"指標位元串必須是 {bits} 個 0/1 字元（得到 {key!r}）/ the metric bitstring must be {bits} characters "
+            f"of 0 and 1 (got {key!r})"
+        )
+    return key
 
 
 def _evaluate(
@@ -261,8 +275,9 @@ def bundle_what_if(
             :data:`T1_WHAT_IF_SHOTS`）/ None means exact probabilities (T0); for a T1 run None takes the
             bundle's shot count (capped at :data:`T1_WHAT_IF_SHOTS`).
     Raises:
-        ValueError: 未知或沒有作用的滑桿、值超出範圍，或 tier 不支援（T2/T3/外掛）/ a slider that is unknown or
-            has no effect, a value out of range, or an unsupported tier (T2/T3/plug-ins).
+        ValueError: 未知或沒有作用的滑桿、值超出範圍、不可能出現的 ``metric_key``，或 tier 不支援（T2/T3/外掛）/ a
+            slider that is unknown or has no effect, a value out of range, a ``metric_key`` that cannot occur,
+            or an unsupported tier (T2/T3/plug-ins).
     """
     run = load_bundle_run(bundle)
     tier = _tier(run)
@@ -287,7 +302,7 @@ def bundle_what_if(
             raise ValueError(f"{key}: {_NO_TARGET}")
         for cid in targets:
             overrides.setdefault(cid, {})[knob.param] = val
-    key = _metric_key(run, metric_key)
+    key = result_key(run, metric_key)
     seed = as_int(run.manifest.get("seed", 0))
     eb = run.backend.env_batches
     base = _evaluate(run, ExecutionSettings(env_batches=eb), key, shots, seed)

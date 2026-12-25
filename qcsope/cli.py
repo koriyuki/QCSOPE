@@ -183,7 +183,15 @@ def load_circuit(path: str | Path) -> QuantumCircuit:
         return from_qasm3(p.read_text(encoding="utf-8"), name=p.stem)
     if p.suffix.lower() != ".py":
         raise ValueError(f"電路檔必須是 .py 或 .qasm / circuit files are .py or .qasm: {p}")
-    ns = runpy.run_path(str(p), run_name="__qcsope_circuit__")
+    folder = str(
+        p.resolve().parent
+    )  # 如同 python 檔.py：可以 import 同資料夾的模組 / as `python file.py` does
+    sys.path.insert(0, folder)
+    try:
+        ns = runpy.run_path(str(p), run_name="__qcsope_circuit__")
+    finally:
+        with contextlib.suppress(ValueError):  # 電路檔自己移除了 / removed by the circuit file itself
+            sys.path.remove(folder)
     for key in ("circuit", "qc"):
         if isinstance(ns.get(key), QuantumCircuit):
             return ns[key]  # type: ignore[no-any-return]
@@ -212,6 +220,13 @@ def _bundle_target(out: str) -> tuple[Path, str]:
             f"--out 的最後一段必須是合法 run id / the last part of --out must be a run id: {out}"
         )
     return p.parent, p.name
+
+
+def _port(text: str) -> int:
+    """TCP 連接埠 1–65535 / a TCP port 1–65535."""
+    if text.isascii() and text.isdigit() and 1 <= int(text) <= 65535:
+        return int(text)
+    raise argparse.ArgumentTypeError(f"必須是 1–65535 的整數 / must be an integer 1–65535: {text!r}")
 
 
 def _multiplexing(text: str) -> int | str:
@@ -345,7 +360,7 @@ def _cmd_qec(args: argparse.Namespace) -> int:
 
 def _cmd_budget(args: argparse.Namespace) -> int:
     from qcsope.analysis import noise_budget
-    from qcsope.analysis.what_if import load_bundle_run
+    from qcsope.analysis.what_if import load_bundle_run, result_key
     from qcsope.dashboard.bundle import write_bundle_document
 
     bundle = Path(args.bundle)
@@ -353,8 +368,11 @@ def _cmd_budget(args: argparse.Namespace) -> int:
         run = load_bundle_run(bundle)
     except FileNotFoundError as exc:
         raise _UsageError(str(exc)) from exc
-    man, qc, backend, counts = run.manifest, run.program, run.backend, run.counts
-    key = args.metric or (max(counts, key=lambda k: counts[k]) if counts else "")
+    man, qc, backend = run.manifest, run.program, run.backend
+    try:
+        key = result_key(run, args.metric)
+    except ValueError as exc:
+        raise _UsageError(f"--metric: {exc}") from exc
     if not key:
         raise _UsageError("results.json 沒有計數，請用 --metric 指定位元串 / no counts; pass --metric")
 
@@ -513,7 +531,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     p_cal.add_argument("--out", default="runs/calibration", help="runs/<run id>")
     p_cal.set_defaults(func=_cmd_calibrate)
     p_dash = sub.add_parser("dashboard", help="啟動本機儀表板 / start the local dashboard")
-    p_dash.add_argument("--port", type=int, default=8765)
+    p_dash.add_argument("--port", type=_port, default=8765)
     p_dash.add_argument("--runs", default="runs", help="run bundle 目錄 / run-bundle directory")
     p_dash.add_argument(
         "--devices",

@@ -233,16 +233,17 @@ rd.manifest_fields()["twin_level"]                             # "V2"（overlay 
 ### 真實零件與一鍵切換 · Real parts and the one-step switch (CP17–CP19)
 
 ```bash
-qcsope data use public                       # 內建的公開真實資料：19 種零件，附來源 / built-in public data: 19 part types with sources
-qcsope data init my_lab                      # 建立資料包範本 datapacks/my_lab（不進 git）/ create a pack template
-qcsope data check my_lab                     # 檢查，並列出仍缺的真實資料 / check it, list what is still missing
+qcsope data use standin                      # 內建的替代資料（預設），附模擬的儀器 / built-in stand-in data (the default) with simulated instruments
 qcsope calibrate --device devices/photonic/p1_lab_bench.qhdl.yaml --dry-run   # 儀器與數位分身見 docs/hardware.md / instruments and digital twins: docs/hardware.md
 qcsope loop run --device devices/photonic/p1_single_qubit.qhdl.yaml   # 閉環校正，寫入前由人確認 / closed loop with human approval
 qcsope assemble --device devices/photonic/p1_lab_bench.qhdl.yaml   # 整機裝不裝得起來（3D 見儀表板「整機 Machine」頁）/ assembly check; 3D view on the Machine page
-qcsope data use my_lab                       # 一次切換；或用儀表板右上角的選單 / switch, or use the dashboard menu
+qcsope layout export --device devices/photonic/p1_lab_bench.qhdl.yaml --gds chip.gds   # 需要 / needs qcsope[layout]
+qcsope data use public                       # 內建的公開真實資料：19 種零件，附來源 / built-in public data: 19 part types with sources
 qcsope bom --device devices/photonic/p1_lab_bench.qhdl.yaml --out bom.csv
 qcsope parts snspd --where 'reset_time<=30ns'
-qcsope layout export --device devices/photonic/p1_lab_bench.qhdl.yaml --gds chip.gds   # 需要 / needs qcsope[layout]
+qcsope data init my_lab                      # 建立資料包範本 datapacks/my_lab（不進 git）/ create a pack template
+qcsope data check my_lab                     # 檢查，並列出仍缺的真實資料 / check it, list what is still missing
+qcsope data use my_lab                       # 一次切換；或用儀表板右上角的選單 / switch, or use the dashboard menu
 ```
 
 **[中]** 一個資料包放一台機器的全部外部資料：零件資料表（`*.part.yaml`）、PDK、量測、安全限制與驗證參考資料。切換後，`load_device` 載入的每個裝置都改用它，程式與 QHDL 檔不用改；沒有涵蓋的元件沿用替代值並逐一標示（`fallback: error` 則直接報錯）。優先順序：QHDL／文獻值 ≺ 資料表與 PDK ≺ 實體量測 ≺ 明確的 overrides。內建的 `standin` 不是任何廠商的規格，使用它的結果標為替代資料，`twin_level` 維持 V1。
