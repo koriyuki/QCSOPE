@@ -304,6 +304,7 @@ def test_bug_ui_03_knob_results_go_with_their_data_pack(
 
 
 def test_bug_ui_15_machine_page_says_why_a_device_has_no_view(server: str, browser: Any) -> None:
+    pytest.importorskip("qcsope_trapped_ion")  # 離子阱的裝置沒有外形 / the trapped-ion device has no shape
     page, errors = open_page(browser, f"{server}/#machine", "machine")
     assert page.locator("#machine-log li").count() > 0
     page.select_option("#machine-select", label="ion_minimal.qhdl.yaml · ideal")
