@@ -259,6 +259,13 @@ class QDPhotonProperties:
     extra_photon_fraction: float = 0.0
 
 
+#: 各精度層級有模型的激發方案 / the excitation schemes each fidelity level models
+_SCHEMES_BY_LEVEL: dict[str, tuple[str, ...]] = {
+    "L1": ("resonant_pi_pulse", "two_photon"),
+    "L2": ("resonant_pi_pulse", "two_photon", "cross_polarized_resonant", "cavity_filtered_detuned"),
+}
+
+
 class QuantumDotSource(PhysicalComponent):
     """量子點單光子源 / quantum-dot single-photon source."""
 
@@ -373,6 +380,23 @@ class QuantumDotSource(PhysicalComponent):
         """激發方案（runtime ``excitation.scheme``）/ excitation scheme."""
         return self.settings.get("excitation.scheme", "resonant_pi_pulse")
 
+    def _modelled_scheme(self) -> str:
+        """目前精度層級有模型的激發方案；否則 PHYS-E002（不可默默當成共振激發）/ the excitation scheme when the
+        fidelity level models it, otherwise PHYS-E002 (never silently computed as resonant excitation)."""
+        scheme = self.scheme()
+        known = _SCHEMES_BY_LEVEL[self.fidelity]
+        if scheme in known:
+            return scheme
+        levels = [lv for lv, names in _SCHEMES_BY_LEVEL.items() if scheme in names]
+        raise PhysicsError(
+            "PHYS-E002",
+            f"{self.id}：精度層級 {self.fidelity} 沒有激發方案 '{scheme}' 的模型（可用：{', '.join(known)}）",
+            f"{self.id}: fidelity {self.fidelity} has no model for the excitation scheme '{scheme}' "
+            f"(available: {', '.join(known)})",
+            f"改用精度層級 {'、'.join(levels)}" if levels else "改用其他激發方案",
+            f"use fidelity {', '.join(levels)}" if levels else "choose another excitation scheme",
+        )
+
     def _l2_solve(
         self, params: ParamMap, env: EnvironmentSample, delay_s: float | None, t_p: float
     ) -> QDMasterResult:
@@ -390,7 +414,7 @@ class QuantumDotSource(PhysicalComponent):
         g_sd = self.spectral_diffusion_rate(params, 1.0 / tau, delay_s)
         deph = self.pure_dephasing(params, temp) + g_sd
         area = self._area(params, env)
-        scheme = self.scheme()
+        scheme = self._modelled_scheme()
         two_pi = 2.0 * math.pi
         if scheme == "cross_polarized_resonant":
             angle = self._opt(params, "dipole_angle")
@@ -538,6 +562,7 @@ class QuantumDotSource(PhysicalComponent):
         """
         if self.fidelity == "L0":
             return 0.0
+        self._modelled_scheme()
         env = env if env is not None else EnvironmentSample()
         tau = self._get(params, "radiative_lifetime")
         t_p = pulse_fwhm_s
