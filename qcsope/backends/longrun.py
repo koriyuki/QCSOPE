@@ -601,6 +601,9 @@ def job_document(
             "model_calibration": [_overlay_json(ov) for ov in backend._model_calibration],
         },
         "realized": backend.realized.state_json(),
+        # 控制模型不是實體的已知部分時（模型不確定度的實體）/ when the control model is not the known part
+        # of the instance (model-uncertainty instances)
+        "control": None if backend._control is None else backend._control.state_json(),
         "circuit": prog.logical_ir.to_json(),
         "options": _options_json(opts),
         "shots": int(shots),
@@ -729,6 +732,8 @@ def resume(
                 "重建的裝置實體與原本執行的不同，無法續跑",
                 "the rebuilt device instance differs from the one the run started on; cannot resume",
             )
+    if job.get("control") is not None:
+        backend._control = backend.realized.with_state(job["control"])
     opts = CompileOptions(**job["options"])
     prog = backend.compile(LogicalIR.from_json(job["circuit"]), opts)
     sha = hashlib.sha256(prog.physical_ir.dumps().encode("utf-8")).hexdigest()

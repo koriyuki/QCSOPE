@@ -305,7 +305,10 @@ class VirtualBackend(QuantumBackend):
         self._model_calibration: tuple[Overlay, ...] = ()
         self._device: Device | None = None
         self._realized: RealizedDevice | None = None
-        self._mods: tuple[tuple[str, int], Any] | None = None
+        #: 控制系統所知的裝置（``calibrate()`` 之前）；None = 模擬實體的已知部分 / the device as the control
+        #: system knows it (before ``calibrate()``); None: the known part of the simulated instance
+        self._control: RealizedDevice | None = None
+        self._mods: tuple[tuple[str, str], Any] | None = None
         if device is not None:
             self.configure(device, preset)
 
@@ -317,6 +320,7 @@ class VirtualBackend(QuantumBackend):
         for cal in self._calibration:
             rd = rd.with_calibration(cal, self._device.reference_time)
         self._realized = rd.known() if self.fabrication == "known" else rd
+        self._control = None
         self._model_calibration = ()
         self._qec_models = {}
 
@@ -324,7 +328,7 @@ class VirtualBackend(QuantumBackend):
     def model(self) -> RealizedDevice:
         """控制系統的模型：已知部分 + ``calibrate()`` 的結果（編譯器使用）。
         The control system's model: the known part plus ``calibrate()`` results (used by the compiler)."""
-        rd = self.realized.known()
+        rd = self._control if self._control is not None else self.realized.known()
         for cal in self._model_calibration:
             rd = rd.with_calibration(cal, self.device.reference_time)
         return rd
@@ -419,13 +423,17 @@ class VirtualBackend(QuantumBackend):
             if opts == own:
                 return self._supplied_model
         check_overrides(self.realized, overrides)
+        model = self.model
         env_key = None if environment is None else environment.key()
-        key = (opts, repr((env_key, sorted((c, sorted(v.items())) for c, v in (overrides or {}).items()))))
+        given = sorted((c, sorted(v.items())) for c, v in (overrides or {}).items())
+        key = (opts, repr((env_key, given, model.simulation_hash())))
         if key not in self._qec_models:
             from qcsope.backends.t3 import logical_model_for
 
             fixed = {} if environment is None else {"environment": environment}
-            self._qec_models[key] = logical_model_for(self.realized, opts, overrides or None, **fixed)
+            self._qec_models[key] = logical_model_for(
+                self.realized, opts, overrides or None, known=model, **fixed
+            )
         return self._qec_models[key]
 
     def _run_t3(
@@ -542,9 +550,10 @@ class VirtualBackend(QuantumBackend):
         rd = self.realized
         # 控制量由控制系統的模型反解，含 calibrate() 的結果（spec §12.5）/ controls are inverted with
         # the control system's model, calibrate() results included
-        key = (rd.simulation_hash(), len(self._model_calibration))
+        model = self.model
+        key = (rd.simulation_hash(), model.simulation_hash())
         if self._mods is None or self._mods[0] != key:
-            self._mods = (key, ModuleInstruments(rd, known=self.model, cache_dir=self.cache_dir))
+            self._mods = (key, ModuleInstruments(rd, known=model, cache_dir=self.cache_dir))
         return self._mods[1]
 
     def sampling_mode(self, prog: MBQCProgram, shots: int) -> Literal["direct", "fusions"]:
@@ -655,6 +664,10 @@ class VirtualBackend(QuantumBackend):
         # uncertainties (± of calibrated and measured values) are sampled too
         base = rd.known() if self.fabrication == "known" else rd
         other._realized = base.with_parameter_sample(int(seed))
+        # 控制系統仍用名目的校正值：抽到的「真值」不得進入控制模型，否則會被反解抵消 / the control system
+        # keeps the nominal calibrated values: the drawn "true" values must not enter the control model,
+        # whose inversion would cancel them
+        other._control = self._control if self._control is not None else self.realized.known()
         other.seed = int(seed)
         # 推導的邏輯錯誤模型屬於實體，不得沿用名目實體的快取 / derived logical models belong to the instance
         other._qec_models = {}

@@ -50,6 +50,8 @@ def logical_model_for(
     qec: QECOptions,
     overrides: Mapping[str, Mapping[str, float]] | None = None,
     environment: EnvironmentSample | None = None,
+    *,
+    known: RealizedDevice | None = None,
 ) -> LogicalErrorModel:
     """依 :class:`QECOptions` 由裝置推導邏輯錯誤模型 / derive the logical model per the options.
 
@@ -58,10 +60,10 @@ def logical_model_for(
     are extracted, so noise-budget idealizations reach the logical error rates.
     ``environment``（``ExecutionSettings.environment``）：在這個固定環境下推導，沒有環境漂移 /
     ``environment`` derives the model in that fixed environment, without environment drift.
+    ``known``：控制系統的模型（預設 ``rd.known()``）/ the control system's model (default ``rd.known()``).
     """
-    mods = None
-    if overrides or environment is not None:
-        mods = ModuleInstruments(rd, known=rd.known(), overrides=overrides, environment=environment)
+    control = known if known is not None else rd.known()
+    mods = ModuleInstruments(rd, known=control, overrides=overrides, environment=environment)
     return build_logical_error_model(
         rd,
         qec.d,

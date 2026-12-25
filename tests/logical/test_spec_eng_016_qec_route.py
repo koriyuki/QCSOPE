@@ -78,7 +78,7 @@ def test_spec_eng_016_program_qec_gets_its_own_model(monkeypatch: pytest.MonkeyP
     assert be.qec is not None
     calls: list[QECOptions] = []
 
-    def fake(rd: object, qec: QECOptions, overrides: object = None) -> object:
+    def fake(rd: object, qec: QECOptions, overrides: object = None, *, known: object) -> object:
         calls.append(qec)
         return be.logical_error_model()
 

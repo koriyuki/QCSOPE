@@ -137,7 +137,13 @@ def test_r2_e_01_measured_coupler_angle_shadows_the_gap(
     """耦合角已量測時模型不讀 gap：EXP-E004，而不是靜默無效 / with a measured coupling angle the model does
     not read the gap: EXP-E004 instead of nothing."""
     b = VirtualBackend(load_device(device_path(device), preset="literature_2026"), seed=0)
-    entry = {"value": 0.8, "unit": "rad", "calibrated_at": "2026-12-01T00:00:00Z"}
+    entry = {
+        "value": 0.8,
+        "unit": "rad",
+        "uncertainty": 0.01,
+        "calibrated_at": "2026-12-01T00:00:00Z",
+        "routine": "test",
+    }
     cal = Overlay(
         layer="calibration",
         entries={f"{cid}.{a}": entry for a in angles},
