@@ -7,10 +7,10 @@ P2 decomposition: LogicalIR → the MBQC-native set {J(α), CZ, Z-measure} (spec
 * 多 qubit 巨集展開為 {單 qubit 閘, CZ}：CX(c,t) = H_t CZ H_t；CCZ 為 7 個 T/T† + 6 個 CX 的標準分解；
   CCX = H_t CCZ H_t；SWAP = 3 CX；CSWAP = CX · CCX · CX。
   Multi-qubit macros expand to {single-qubit gates, CZ}.
-* 同一 wire 上相鄰的單 qubit 閘以四元數合併為一個旋轉 W，再寫成至多三個 J：
-  W = H · Rz(c) Rx(b) Rz(a) = J(c) J(b) J(a)（ZXZ Euler 角，時間順序 [J(a), J(b), J(c)]）。
-  Adjacent single-qubit gates on a wire merge (quaternions) into one rotation W, written as at most
-  three J's via ZXZ Euler angles of H·W.
+* 同一 wire 上相鄰的單 qubit 閘以四元數合併為一個旋轉 W，再寫成最短的 J 序列（:func:`rotation_to_j`）：
+  Rz(α) = J(0) J(α)、Rx(β) = J(β) J(0)，一般情況為 W = H · Rz(c) Rx(b) Rz(a) = J(c) J(b) J(a)。
+  Adjacent single-qubit gates on a wire merge (quaternions) into one rotation W, written as the shortest
+  run of J's: Rz(α) = J(0) J(α), Rx(β) = J(β) J(0), and W = J(c) J(b) J(a) in the general case.
 * ``rules.yaml`` 的識別式（J(0)J(0) = I、合併 Rz）反覆套用至不動點 / the identities in
   ``rules.yaml`` are applied to a fixed point.
 
@@ -274,13 +274,28 @@ def expand_macros(op: LogicalOp) -> list[LogicalOp]:
 
 # ------------------------------------------------------------------------------------- rotations
 def _is_identity(r: Rotation) -> bool:
-    return abs(abs(r.w) - 1.0) < 1e-13
+    # 看向量部分：1 − |w| 是角度的二次項，會把 1e-7 rad 的旋轉當成 I / test the vector part: 1 − |w| is
+    # second order in the angle and would take a 1e-7 rad rotation for I
+    return math.hypot(r.x, r.y, r.z) < _ANGLE_TOL
+
+
+def _after_j(r: Rotation, angle: float) -> Rotation:
+    """r 之後再做 J(angle) = H·Rz(angle) / r followed by J(angle) = H·Rz(angle)."""
+    return r.then(Rotation.axis_angle(0.0, 0.0, 1.0, angle)).then(_H)
 
 
 def rotation_to_j(r: Rotation) -> list[float]:
-    """W → 時間順序的 J 角度（至多 3 個）/ W → J angles in time order (at most three).
+    """W → 時間順序的最短 J 角度序列（至多 3 個）/ W → its shortest J angles in time order (at most three).
 
-    J(c) J(b) J(a) = H Rz(c) Rx(b) Rz(a)，故 V = H·W 的 ZXZ Euler 角給出 (a, b, c)。
+    J(a) = H·Rz(a)，所以依序檢查 / J(a) = H·Rz(a), so in turn (spec §10.3):
+
+    * 0 個 / none: W = I。
+    * 1 個 / one: W = J(a) ⇔ H·W = Rz(a)。
+    * 2 個 / two: W = J(b)·J(a) = Rx(b)·Rz(a)；Rz(α) = J(0)·J(α) 與 Rx(β) = J(β)·J(0) 是 b = 0 與 a = 0 的
+      特例。Rx(b)·Rz(a) 的四元數為 (cᵦcₐ, sᵦcₐ, −sᵦsₐ, cᵦsₐ)，條件是 w·y + x·z = 0 / the quaternion of
+      Rx(b)·Rz(a) satisfies w·y + x·z = 0; Rz(α) and Rx(β) are the special cases b = 0 and a = 0.
+    * 3 個 / three: J(c)·J(b)·J(a) = H·Rz(c)·Rx(b)·Rz(a)，由 H·W 的 ZXZ Euler 角 / from the ZXZ Euler angles
+      of H·W.
     """
     if _is_identity(r):
         return []
@@ -290,6 +305,13 @@ def rotation_to_j(r: Rotation) -> list[float]:
     b = normalize_angle(beta)
     if b == 0.0:
         return [normalize_angle(alpha + gamma)]
+    if abs(2.0 * (r.w * r.y + r.x * r.z)) < _ANGLE_TOL:
+        # 取較大的一對求 b/2，避免 0/0 / take b/2 from the larger pair, never from 0/0
+        big = math.hypot(r.w, r.x) >= math.hypot(r.y, r.z)
+        half_b = math.atan2(r.x, r.w) if big else math.atan2(-r.y, r.z)
+        cb, sb = math.cos(half_b), math.sin(half_b)
+        half_a = math.atan2(r.z * cb - r.y * sb, r.w * cb + r.x * sb)
+        return [normalize_angle(2.0 * half_a), normalize_angle(2.0 * half_b)]
     return [normalize_angle(gamma - math.pi / 2), b, normalize_angle(alpha + math.pi / 2)]
 
 
@@ -365,6 +387,14 @@ def decompose(
 
     def flush(w: int) -> None:
         seq = simplify([*prefix[w], *rotation_to_j(pending[w])], rule_set, counts)
+        if prefix[w]:
+            # 前置的 J 與 W 合起來仍是一個旋轉，至多 3 個 J / the prefix and W are one rotation together,
+            # which never needs more than three J's
+            whole = Rotation()
+            for a in prefix[w]:
+                whole = _after_j(whole, a)
+            joint = rotation_to_j(whole.then(pending[w]))
+            seq = joint if len(joint) < len(seq) else seq
         ops.extend(NativeOp("J", (w,), a, None, src[w]) for a in seq)
         if seq:
             deg[w] = 0

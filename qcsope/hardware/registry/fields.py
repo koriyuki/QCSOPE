@@ -61,7 +61,8 @@ class FieldSpec:
 
     Attributes:
         kind: 欄位種類 / field kind.
-        dimension: ``parse_quantity`` 的預期維度（quantity / distribution）/ expected dimension.
+        dimension: ``parse_quantity`` 的預期維度（quantity / distribution；control 為其 ``range``）/
+            expected dimension (for a control: of its ``range``).
         required: 是否必填（只對 design 層有意義）/ required (meaningful for design only).
         param: 此欄位設定的標準參數名；預設為欄位名 / canonical parameter it sets (default: own name).
         mode: fabrication 層：``deviation`` 為相對 design 名義值的偏差，``absolute`` 為絕對值分布 /
@@ -71,6 +72,8 @@ class FieldSpec:
         choices: enum 可選值 / enum choices.
         ref_type: ref 指向的 template 型別 / template type a ref must point to.
         description_en: 簡短英文說明 / short English description.
+        needs: 模型要一起讀的參數；這個值不為 0 而缺少其中之一時它會被忽略，所以是 QHDL-E011 / parameters the
+            model reads together with this one; a non-zero value would be ignored without them → E011.
     """
 
     kind: FieldKind
@@ -83,6 +86,7 @@ class FieldSpec:
     choices: tuple[str, ...] = ()
     ref_type: str | None = None
     description_en: str = ""
+    needs: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)

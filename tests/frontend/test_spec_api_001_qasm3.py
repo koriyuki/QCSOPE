@@ -79,8 +79,13 @@ def test_spec_api_001_qasm3_matches_the_python_circuit_physically() -> None:
     [
         "qubit q; gate g a { x a; }",
         "qubit q; for int i in [0:2] { x q; }",
-        "qubit q; bit c; c = measure q; if (c) h q;",  # if 只接 z 軸旋轉 / only z rotations under if
-        "qubit q; bit c; c = measure q; if (c == 0) x q;",
+        # if 只接單 qubit 閘；原本連 h、x 與 == 0 也拒絕，違反 spec §19.2（稽核 A-04）/ only single-qubit gates
+        # under if; h, x and == 0 used to be refused too, against spec §19.2 (audit A-04)
+        "qubit[2] q; bit c; c = measure q[0]; if (c) cx q[0], q[1];",
+        "qubit q; bit c; c = measure q; if (c) reset q;",
+        "qubit q; bit[2] c; c[0] = measure q; if (c == 1) x q;",  # 兩位元暫存器 / a two-bit register
+        "qubit q; bit c; c = measure q; if (c == 2) x q;",
+        "qubit q; bit c; c = measure q; if (c) { x q; } else { h q; }",
         "qubit q; cy q, q;",
         "qubit q; rz(sin(1)) q;",
         "qubit q; x q",  # 缺分號 / missing semicolon

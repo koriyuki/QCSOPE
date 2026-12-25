@@ -342,8 +342,17 @@ class InstrumentCostModel(CostModel):
         delay_transmission: Mapping[int, float] | None = None,
         uncertainty: bool = True,
     ) -> CostVector:
-        """路徑的成本；``uncertainty=False`` 只算名義值（M 搜尋用，快很多）/ a path's cost;
-        ``uncertainty=False`` gives the nominal values only (for the search over M, much cheaper)."""
+        """路徑的成本 / a path's cost.
+
+        Args:
+            delay_transmission: 排程後的實際值：節點 → 其光子經過的所有延遲線（feed-forward、等待 fusion
+                夥伴、重試緩衝）的總透射；None 時用估計值（一個 feed-forward 跳躍與最壞的重試緩衝）/ the
+                scheduled values: node → total transmission of every delay line its photons pass
+                (feed-forward, waiting for a fusion partner, retry buffer); None estimates them (one
+                feed-forward hop and the worst-case retry buffer).
+            uncertainty: False 只算名義值（M 搜尋用，快很多）/ False gives the nominal values only (for the
+                search over M, much cheaper).
+        """
         cost = self._evaluate(path, op, ctx, delay_transmission)
         if not uncertainty:
             return cost
@@ -407,7 +416,12 @@ class InstrumentCostModel(CostModel):
             k = len(kinds)
             r = self.node_retries(ctx, v, kinds, ch.fusion)
             s_fail *= assembly_success(self.assembly_q(ctx, kinds, ch.fusion), r)
-            s_loss *= (eta_sw**stages * self.retry_buffer(ctx, r)) ** (k + 2)
+            buffer = (
+                delay_transmission.get(v, 1.0)
+                if delay_transmission is not None
+                else self.retry_buffer(ctx, r) ** (k + 2)
+            )
+            s_loss *= eta_sw ** (stages * (k + 2)) * buffer
         s_fail *= p_s ** len(op.edges)
         s_fid *= f_ok**op.n_fusions
         pe_x, _ = self._meas(ctx, "mx_static", 0.0)
@@ -426,9 +440,7 @@ class InstrumentCostModel(CostModel):
                 actuator = "thermo" if mod == "mx_static" else "eo"
                 lat = ctx.mods.ff_latency(ch.ff_route, actuator)
                 latency = max(latency, lat)
-                if delay_transmission is not None and v in delay_transmission:
-                    s_loss *= delay_transmission[v]
-                else:
+                if delay_transmission is None:
                     length, eta = self.delay_for(ctx, lat)
                     no_line = no_line or not math.isfinite(length)
                     delay_m += length if math.isfinite(length) else 0.0
@@ -483,10 +495,11 @@ class FBQCPathGenerator(PathGenerator):
         fusions: list[FusionKind] = ["II"]
         if "II_boosted" in inv.fusion and op.n_fusions:
             fusions.append("II_boosted")
-        if ctx.options.fusion_boosting is True and "II_boosted" in fusions:
-            fusions = ["II_boosted"]
-        elif ctx.options.fusion_boosting is False:
-            fusions = ["II"]
+        # "auto" 以外的值依真假判斷：0、1、np.bool_ 也與 True／False 相等（D-08）/ any value but "auto" counts by
+        # its truth: 0, 1 and np.bool_ also equal True / False (D-08)
+        boost = ctx.options.fusion_boosting
+        if not isinstance(boost, str):
+            fusions = ["II_boosted"] if boost and "II_boosted" in fusions else ["II"]
         has_ff = any(needs_feedforward(ctx.pattern.nodes[v]) for v in op.nodes)
         has_static = any(not needs_feedforward(ctx.pattern.nodes[v]) for v in op.nodes)
         ff_opts: list[tuple[str, str]] = [("mx_eo", "fpga")]
@@ -703,15 +716,34 @@ class PathSelector:
                 sorted(ok, key=lambda c: _score(c.cost, options.optimization_objective, options.weights))
             )
         width = _BEAM.get(int(options.optimization_level), 4)
+        # 目標成功率是硬限制，目標函數只在達得到它的計畫之間排序：剪掉「其餘操作都取最高成功率也達不到」的部分
+        # 計畫 / the target success is a hard limit and the objective only ranks plans that reach it: drop
+        # partial plans that miss it even with the most successful paths for the ops still to come
+        target = options.min_success_probability if check_success else None
+        need = -math.inf if target is None else math.log(target) - 1e-9
+        rest = [0.0]
+        for ok in reversed(feasible):
+            rest.append(rest[-1] + max((c.cost.log_success for c in ok), default=0.0))
+        rest.reverse()
+        if target is not None and rest[0] < need:
+            raise CompileError(
+                "COMP-E060",
+                f"預估 shot 成功率最高為 {math.exp(rest[0]):.4g} < min_success_probability {target:.4g}",
+                f"predicted shot success is at most {math.exp(rest[0]):.4g} < min_success_probability {target:.4g}",
+                "提高多工度、放寬限制或改用 multiplexing='auto'",
+                "raise the multiplexing, relax the constraints or use multiplexing='auto'",
+            )
         beam: list[tuple[tuple[CandidatePath, ...], CostVector]] = [((), ZERO_COST)]
-        for ok in feasible:
+        for k, ok in enumerate(feasible):
             if not ok:
                 continue
             nxt = []
             for chosen, cost in beam:
                 for c in ok:
                     tot = combine_costs((cost, c.cost))
-                    if not resource_violations(tot.resources, options):
+                    if tot.log_success + rest[k + 1] >= need and not resource_violations(
+                        tot.resources, options
+                    ):
                         nxt.append(((*chosen, c), tot))
             if not nxt:
                 raise CompileError(
@@ -721,19 +753,6 @@ class PathSelector:
                 )
             nxt.sort(key=lambda t: _score(t[1], options.optimization_objective, options.weights))
             beam = nxt[:width] if width > 1 else nxt[:1]
-        target = options.min_success_probability
-        if check_success and target is not None:
-            good = [b for b in beam if b[1].success_probability >= target]
-            if not good:
-                best = beam[0][1]
-                raise CompileError(
-                    "COMP-E060",
-                    f"預估 shot 成功率 {best.success_probability:.4g} < min_success_probability {target:.4g}",
-                    f"predicted shot success {best.success_probability:.4g} < min_success_probability {target:.4g}",
-                    "提高多工度、放寬限制或改用 multiplexing='auto'",
-                    "raise the multiplexing, relax the constraints or use multiplexing='auto'",
-                )
-            beam = good
         chosen, cost = beam[0]
         front = pareto_costs([b[1] for b in beam])
         alts = {ok[0].logical_op_index: tuple(ok) for ok in feasible if ok}

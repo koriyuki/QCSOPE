@@ -1,5 +1,7 @@
 # Bug 清單 · Bug List
 
+第二輪 · round 2: [bug-2.md](bug-2.md)
+
 **[中]** 2026-12-24 由 8 個代理分區通讀 `main`（771d039；指令列與儀表板為 a502c08）的程式碼並實際執行後整理。每一筆都有實際跑出的重現結果（PLUG-14 依據 nightly 紀錄）；只憑閱讀懷疑的項目另列在最後「未確認」。狀態欄由修復者更新。
 **[EN]** Compiled on 2026-12-24 from eight agents who read and ran the code of `main`. Every entry was reproduced (PLUG-14 from the nightly log); suspicions are listed separately at the end. `/home/user/audit/…` paths are the testers' scratch folders and are not part of the repository.
 

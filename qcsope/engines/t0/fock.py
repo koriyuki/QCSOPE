@@ -149,6 +149,11 @@ class MixedInput:
     ``LinearOpticalNetwork.internal_phase``，且 :meth:`FockEngine.conditional_state` 可以混合不同
     組態 / column j is photon j's internal state on a shared orthonormal basis; the network's
     ``internal_phase`` applies and configurations can be mixed in ``conditional_state``.
+
+    求輸出分布時 ``weight`` 可以為負：交換重疊 E < 0 的光子對是「可區分」與「相同」以 1 − E 與 E 為權重的組合，
+    總和仍是合法的機率分布 / for an output distribution ``weight`` may be negative: a pair whose exchange
+    overlap E is negative is the combination of "distinguishable" and "identical" with weights 1 − E and E,
+    which still sums to a probability distribution.
     """
 
     weight: float
@@ -158,6 +163,12 @@ class MixedInput:
     t_emit_s: tuple[float, ...] = ()
 
     def __post_init__(self) -> None:
+        # E ∈ [−1, 1] 與 1 − E；負權重組合是否合法由 finish_mixture 檢查 / E in [-1, 1] and 1 - E;
+        # finish_mixture checks that a combination with negative weights is a distribution
+        if not -1.0 - 1e-9 <= self.weight <= 2.0 + 1e-9:
+            raise ValueError(
+                f"組態權重必須在 [-1, 2]：{self.weight!r} / a configuration's weight must be in [-1, 2]"
+            )
         if self.internal is not None:
             if self.gram is not None:
                 raise ValueError("give gram or internal, not both / gram 與 internal 只能擇一")
@@ -216,11 +227,54 @@ class DensityMatrixFock:
         return out
 
 
+def check_mixture(inputs: Sequence[MixedInput]) -> None:
+    """組態權重是機率：總和不得超過 1（不足的部分是截斷權重）/ configuration weights are probabilities: they
+    sum to at most 1 (the rest is truncated weight)."""
+    total = math.fsum(inp.weight for inp in inputs)
+    if total > 1.0 + 1e-6:
+        raise ValueError(f"組態權重總和 {total:.6g} > 1 / the configuration weights sum to {total:.6g} > 1")
+
+
+def finish_mixture(total: dict[tuple[int, ...], float]) -> dict[tuple[int, ...], float]:
+    """加權和的捨入誤差設為 0；真正的負機率代表輸入不是任何物理狀態 / rounding left by a cancellation is set
+    to 0; a truly negative probability means that the inputs describe no physical state."""
+    low = min(total.values(), default=0.0)
+    if low < -1e-9:
+        raise ValueError(
+            f"組態權重給出負機率 {low:.3g} / the configuration weights give a negative probability {low:.3g}"
+        )
+    return {occ: max(p, 0.0) for occ, p in total.items()}
+
+
+#: Gram 矩陣檢查的數值容差（重疊積分的數值誤差）/ tolerance of the Gram-matrix checks (quadrature errors)
+_GRAM_TOL = 1e-8
+
+
 def internal_coordinates(gram: ComplexArray, tol: float = 1e-12) -> ComplexArray:
-    """G = A†A 的 A（K_eff × n）：正交化後的內部座標 / internal coordinates after orthonormalization."""
+    """G = A†A 的 A（K_eff × n）：正交化後的內部座標 / internal coordinates after orthonormalization.
+
+    Raises:
+        ValueError: ``gram`` 不是任何光子內部態的重疊矩陣（須為 Hermitian、對角為 1、半正定）/ ``gram`` is
+            not the overlap matrix of any photon states (it must be Hermitian, unit-diagonal and PSD).
+    """
     g = np.asarray(gram, dtype=np.complex128)
+    if g.ndim != 2 or g.shape[0] != g.shape[1] or not np.isfinite(g).all():
+        raise ValueError(
+            f"Gram 矩陣必須是有限的方陣，形狀為 {g.shape} / the Gram matrix must be finite and square"
+        )
+    if np.any(np.abs(g - g.conj().T) > _GRAM_TOL) or np.any(np.abs(np.diag(g) - 1.0) > _GRAM_TOL):
+        raise ValueError(
+            "Gram 矩陣 ⟨ξ_i|ξ_j⟩ 必須是 Hermitian 且對角為 1 / the Gram matrix ⟨ξ_i|ξ_j⟩ must be Hermitian with a "
+            "unit diagonal"
+        )
     g = 0.5 * (g + g.conj().T)
     lam, q = np.linalg.eigh(g)
+    if np.any(lam < -_GRAM_TOL):
+        low = float(np.min(lam))
+        raise ValueError(
+            f"Gram 矩陣不是半正定（特徵值 {low:.4g}）：沒有光子態有這些重疊 / the Gram matrix is not positive "
+            f"semidefinite (eigenvalue {low:.4g}): no photon states have these overlaps"
+        )
     lam_max = float(np.max(lam))
     keep = lam > tol * max(lam_max, 1.0)
     a: ComplexArray = (np.sqrt(lam[keep])[:, None] * q[:, keep].conj().T).astype(np.complex128)
@@ -475,15 +529,16 @@ class FockEngine:
         self, net: LinearOpticalNetwork, inputs: Sequence[MixedInput]
     ) -> tuple[dict[tuple[int, ...], float], float]:
         """加權組態的輸出分布與截斷權重 / output distribution over weighted configurations, truncated weight."""
+        check_mixture(inputs)
         total: dict[tuple[int, ...], float] = {}
         truncated = 0.0
         for inp in inputs:
-            if inp.weight < self.w_min:
+            if abs(inp.weight) < self.w_min:
                 truncated += inp.weight
                 continue
             for occ, p in self._configuration_output(net, inp.photons, inp.gram, inp.internal).items():
                 total[occ] = total.get(occ, 0.0) + inp.weight * p
-        return total, truncated
+        return finish_mixture(total), truncated
 
     def conditional_state(
         self,
@@ -532,6 +587,9 @@ class FockEngine:
             raise ValueError("herald and output modes must be distinct / 預示與輸出模式須互不重疊")
         if any(not 0 <= x < m_out for x in herald + outs):
             raise ValueError("mode index out of range / 模式索引超出範圍")
+        check_mixture(inputs)
+        if any(inp.weight < 0.0 for inp in inputs):
+            raise ValueError("a conditional state needs non-negative weights / 條件態的權重不可為負")
         kept = [inp for inp in inputs if inp.weight >= self.w_min]
         k_common, q = _common_internal_basis(net, kept)
         dim_cache: dict[tuple[int, ...], int] = {}
@@ -756,6 +814,10 @@ def _extended_inputs(
     if net.internal_phase is not None:
         raise ValueError(
             "internal_phase needs explicit internal states (PhotonInput) / internal_phase 需要明確內部態"
+        )
+    if gram is not None and np.shape(gram) != (n, n):
+        raise ValueError(
+            f"Gram 矩陣形狀 {np.shape(gram)} 不符 {n} 個光子 / the Gram matrix has shape {np.shape(gram)} for {n} photons"
         )
     if gram is None or np.allclose(gram, 1.0, atol=1e-14):
         c = np.ones((1, n), dtype=np.complex128)

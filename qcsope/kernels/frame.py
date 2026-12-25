@@ -17,9 +17,32 @@ __all__ = ["frame_cz_layer", "frame_inject", "shot_uniforms", "splitmix64"]
 U64 = NDArray[np.uint64]
 
 
+def _check_frames(x: U64, **others: U64) -> None:
+    """X 必須是 u64[n, w]，其他 frame 陣列的形狀與 X 相同 / X must be u64[n, w] and the others match it."""
+    if x.ndim != 2:
+        raise ValueError(f"X must be u64[n, w], got shape {x.shape} / X 須為 u64[n, w]")
+    for name, a in others.items():
+        if a.shape != x.shape:
+            raise ValueError(
+                f"{name.upper()} must have the shape of X {x.shape}, got {a.shape} / 形狀須與 X 相同"
+            )
+
+
 def frame_cz_layer(x: U64, z: U64, pairs: NDArray[np.int64]) -> None:
-    """依序對每一對 (a, b) 傳遞 CZ：Z_a ^= X_b、Z_b ^= X_a / propagate CZ for each pair, in order."""
-    for a, b in np.asarray(pairs, dtype=np.int64).reshape(-1, 2):
+    """依序對每一對 (a, b) 傳遞 CZ：Z_a ^= X_b、Z_b ^= X_a / propagate CZ for each pair, in order.
+
+    Raises:
+        ValueError: 形狀不一致或索引超出範圍；此時陣列維持原狀 / inconsistent shapes or an index out of
+            range; the arrays are then unchanged.
+    """
+    _check_frames(x, z=z)
+    ab = np.asarray(pairs, dtype=np.int64)
+    if ab.size % 2:
+        raise ValueError("pairs must be i64[p, 2] / pairs 須為 i64[p, 2]")
+    ab = ab.reshape(-1, 2)
+    if np.any((ab < 0) | (ab >= x.shape[0])):
+        raise ValueError("pair index out of range / pair 索引超出範圍")
+    for a, b in ab:
         xa = x[a].copy()
         z[a] ^= x[b]
         z[b] ^= xa
@@ -77,12 +100,19 @@ def frame_inject(x: U64, z: U64, e: U64, probs: NDArray[np.float64], rand: U64) 
             no randomness itself). 通道 / channels:
             u0 < p_x → X；p_x ≤ u0 < p_x + p_y → Y；p_x + p_y ≤ u0 < p_x + p_y + p_z → Z；
             u1 < p_e → erasure（E 位元設為 1），並以 u2 < ½ 加 X、u3 < ½ 加 Z（均勻 Pauli）。
+
+    Raises:
+        ValueError: 形狀不一致；此時陣列維持原狀 / inconsistent shapes; the arrays are then unchanged.
     """
+    _check_frames(x, z=z, e=e)
     n, w = x.shape
-    pr = np.asarray(probs, dtype=np.float64).reshape(n, 4)
+    pr = np.asarray(probs, dtype=np.float64)
+    if pr.size != 4 * n:
+        raise ValueError(f"probs must be f64[{n}, 4], got {pr.shape} / probs 須為 f64[n, 4]")
+    pr = pr.reshape(n, 4)
     keys = np.asarray(rand, dtype=np.uint64)
     if keys.shape != (n, w, 4):
-        raise ValueError(f"rand must be u64[{n}, {w}, 4], got {keys.shape}")
+        raise ValueError(f"rand must be u64[{n}, {w}, 4], got {keys.shape} / rand 須為 u64[n, w, 4]")
     u = shot_uniforms(keys)
     px, py, pz, pe = (pr[:, k : k + 1] for k in range(4))
     u0 = u[..., 0]

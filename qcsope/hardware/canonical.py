@@ -9,7 +9,9 @@ Canonical JSON and hashing of QHDL documents (spec §6.6 ``Device.hash``).
   （``1000 nm`` 與 ``1 um``）得到相同雜湊。
   Every ``{value|nominal, unit}`` and distribution parameter is converted to SI and rounded to 12
   significant digits, so equivalent spellings (``1000 nm`` vs ``1 um``) hash identically.
-* 單位以 SI 維度字串記錄（不記錄原始單位）/ units are recorded as SI dimension strings.
+* 單位以 SI 維度字串記錄（不記錄原始單位）；沒寫單位的 ``{value: …}`` 與解析器相同，視為無因次。
+  Units are recorded as SI dimension strings; a ``{value: …}`` without a unit is dimensionless, as in
+  the parser.
 * ``components`` 依 id 排序，``connections`` 依 (from, to) 排序。
   ``components`` sorted by id, ``connections`` by (from, to).
 """
@@ -30,7 +32,8 @@ __all__ = ["canonical_json", "canonicalize", "sha256_of"]
 _SCALED_KEYS = frozenset(
     {"value", "nominal", "sigma", "median", "mean", "min", "max", "uncertainty", "values"}
 )
-_DIMENSIONLESS_UNITS = frozenset({"1"})
+# 有這些鍵的對應表是數量或分布 / a mapping with one of these keys is a quantity or a distribution
+_QUANTITY_MARKS = frozenset({"value", "nominal", "distribution"})
 
 
 def _round(x: float) -> float:
@@ -41,12 +44,16 @@ def _canon_number(x: Any) -> Any:
     if isinstance(x, bool):
         return x
     if isinstance(x, int | float):
-        return _round(float(x))
+        try:
+            return _round(float(x))
+        except OverflowError:
+            # 超過 float64 的整數由驗證器回報 / the validator reports integers beyond float64
+            return hex(int(x))
     return x
 
 
 def _canon_quantity(obj: Mapping[str, Any]) -> Any:
-    unit = obj["unit"]
+    unit = obj.get("unit", "1")
     try:
         factor, dim = _parse_unit(unit)
     except Exception:  # 單位錯誤由驗證器回報；此處保留原樣 / unit errors are reported by the validator
@@ -60,18 +67,25 @@ def _canon_quantity(obj: Mapping[str, Any]) -> Any:
         key = "value" if k == "nominal" else k
         if k in _SCALED_KEYS:
             if isinstance(v, list):
-                out[key] = [_canon_number(float(x) * factor) if _is_num(x) else canonicalize(x) for x in v]
+                out[key] = [_scaled(x, factor) if _is_num(x) else canonicalize(x) for x in v]
             elif _is_num(v):
-                out[key] = _canon_number(float(v) * factor)
+                out[key] = _scaled(v, factor)
             else:
                 out[key] = canonicalize(v)
         else:
             out[key] = canonicalize(v)
     dim_text = _dim_str(dim)
-    if dim_text == "1" and set(out) == {"value"} and unit in _DIMENSIONLESS_UNITS:
-        return out["value"]  # {value: 0.9, unit: "1"} ≡ 0.9
+    if dim_text == "1" and set(out) == {"value"}:
+        return out["value"]  # {value: 0.9, unit: "1"} ≡ {value: 0.9} ≡ 0.9
     out["dim"] = dim_text
     return dict(sorted(out.items()))
+
+
+def _scaled(x: float, factor: float) -> Any:
+    try:
+        return _canon_number(float(x) * factor)
+    except OverflowError:
+        return _canon_number(x)
 
 
 def _is_num(x: Any) -> bool:
@@ -81,7 +95,7 @@ def _is_num(x: Any) -> bool:
 def canonicalize(obj: Any) -> Any:
     """把 YAML 物件轉為 canonical 形式（遞迴）/ canonical form of a YAML object (recursive)."""
     if isinstance(obj, Mapping):
-        if "unit" in obj and isinstance(obj.get("unit"), str):
+        if isinstance(obj.get("unit", "1"), str) and ("unit" in obj or not _QUANTITY_MARKS.isdisjoint(obj)):
             return _canon_quantity(obj)
         return {str(k): canonicalize(v) for k, v in sorted(obj.items(), key=lambda kv: str(kv[0]))}
     if isinstance(obj, list | tuple):

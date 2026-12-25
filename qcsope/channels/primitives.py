@@ -40,9 +40,11 @@ Twirl（§9.2）：:func:`twirl_to_pauli_erasure` 把量測 instrument 投影到
 
 from __future__ import annotations
 
+import difflib
 import itertools
 import json
 import math
+import warnings
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import asdict, astuple, dataclass, field, is_dataclass, replace
 from pathlib import Path
@@ -59,11 +61,12 @@ from qcsope.channels.extraction import (
     atomic_savez,
     cache_file_for,
     code_fingerprint,
+    read_cache,
     retry_sharing,
 )
 from qcsope.engines.t0.amplitudes import AmplitudeTerms, amplitude_terms, isometry_extension
 from qcsope.engines.t0.fock import FockEngine, internal_coordinates
-from qcsope.engines.t0.network import NetworkBuilder, PortMode
+from qcsope.engines.t0.network import NetworkBuilder, PortMode, check_overrides
 from qcsope.errors import SimulationError
 from qcsope.hardware import RealizedDevice, ResolvedParam, RuntimeState
 from qcsope.hardware.canonical import sha256_of
@@ -535,12 +538,14 @@ def _simulate(
             raise TypeError(f"{prim.source} is not a source / 不是光源")
         p1 = sum(p for occ, p in em.distribution.items() if sum(occ) >= 1)
         multi = sum(p for occ, p in em.distribution.items() if sum(occ) >= 2)
-        m_src = float(em.internal.get("indistinguishability", em.internal.get("purity", 1.0)))
+        # 加倍分支（photon_g2）自己產生額外光子；否則光源唯一的光子也可能是額外光子 / the doubled branches
+        # (photon_g2) emit the extra photon themselves; otherwise the lone photon may be the extra one
+        x_src = em.lone_photon_purity() if photon_g2 is None else math.sqrt(em.indistinguishability)
         for a in range(prim.n_ancilla_photons):
             if prim.ancilla_state is None:
                 # 單光子輔助：光源效率 = 輸入欄 √η / single-photon ancilla: source efficiency on its column
                 s[:, 2 * nq_in + a] *= math.sqrt(max(min(p1, 1.0), 0.0))
-            purity[nq_in + a] = min(purity[nq_in + a], math.sqrt(max(min(m_src, 1.0), 0.0)))
+            purity[nq_in + a] = min(purity[nq_in + a], x_src)
         src_params = list(nb.params(prim.source).values())
     if transmission < 1.0:
         # 均勻傳輸率與線性光路對易：等同在每個輸入前加損耗 / uniform transmission commutes with the
@@ -621,8 +626,7 @@ def _simulate(
             _check_modes(engine, s, len(set(labels)))
             terms = amplitude_terms(u, ins, labels, merge_rows=env_rows, protect_rows=out_rows)
         elif input_gram is not None:
-            g = np.ones((n_ph, n_ph), dtype=np.complex128)
-            g[: input_gram.shape[0], : input_gram.shape[1]] = input_gram
+            g = _full_gram(input_gram, n_ph)
             for k in private:
                 g[k, :] = 0.0
                 g[:, k] = 0.0
@@ -963,21 +967,60 @@ def _label_of(table: _DecodeTable, r: tuple[int, ...], prim: PrimitiveRef) -> st
 
 
 # ----------------------------------------------------------------------------------- extraction
+#: 單光子基元（§9.4）由光路埠給定，另有自己的萃取函式 / the single-photon primitives of §9.4 are given by their
+#: ports and have extraction functions of their own
+_SINGLE_PHOTON = {
+    "dr_measure": "extract_measurement",
+    "pol_measure": "extract_measurement",
+    "dr_rotate": "extract_rotation",
+}
+
+
+def _primitive(ref: PrimitiveRef | str) -> PrimitiveRef:
+    """基元的名稱或定義 → 定義 / a primitive's name or definition → its definition.
+
+    Raises:
+        ValueError: 未知的名稱 / unknown name.
+    """
+    if not isinstance(ref, str):
+        return ref
+    if ref in P1_PRIMITIVES:
+        return P1_PRIMITIVES[ref]
+    if ref in _SINGLE_PHOTON:
+        fn = _SINGLE_PHOTON[ref]
+        raise ValueError(f"{ref} 是單光子基元，請用 {fn} / is a single-photon primitive; use {fn}")
+    near = difflib.get_close_matches(ref, P1_PRIMITIVES, 3) or sorted(P1_PRIMITIVES)
+    raise ValueError(f"未知的基元 / unknown primitive {ref!r}; 可用 / known: {', '.join(near)}")
+
+
 def _check_inputs(
     rd: RealizedDevice,
     prim: PrimitiveRef,
     control: Mapping[str, float] | None,
+    overrides: Mapping[str, Mapping[str, float]] | None,
+    engine: FockEngine | None,
     *,
     purity: Sequence[float] | None = None,
     transmission: float = 1.0,
     photon_g2: float | None = None,
+    window_s: float = 0.0,
+    gram: ComplexArray | None = None,
 ) -> None:
-    """公開萃取入口的輸入檢查：機率在 [0, 1]、長度相符、控制 key 存在 / input checks of the public
-    extraction entry points: probabilities within [0, 1], matching lengths, existing control keys.
+    """公開萃取入口的輸入檢查：機率在 [0, 1]、長度相符、控制與覆寫的名稱存在、視窗 ≥ 0、Gram 矩陣可由光子態實現 /
+    input checks of the public extraction entry points: probabilities within [0, 1], matching lengths,
+    existing control and override names, a window ≥ 0, a Gram matrix that photon states can have.
 
     Raises:
+        TypeError: ``engine`` 不是 :class:`FockEngine`（控制用 ``control=`` 給定）/ ``engine`` is not a
+            FockEngine (controls go in ``control=``).
         ValueError: 任一項不合法 / on any invalid input.
     """
+    if engine is not None and not isinstance(engine, FockEngine):
+        raise TypeError(
+            f"engine 必須是 FockEngine（控制值請用 control=）/ engine must be a FockEngine (pass controls as "
+            f"control=), got {type(engine).__name__}"
+        )
+    check_overrides(rd, overrides)
     if purity is not None:
         if len(purity) > prim.n_photons:
             raise ValueError(
@@ -991,6 +1034,27 @@ def _check_inputs(
         raise ValueError(f"transmission 必須在 [0, 1]：{transmission!r} / must be within [0, 1]")
     if photon_g2 is not None and not 0.0 <= float(photon_g2) <= 1.0:
         raise ValueError(f"photon_g2 必須在 [0, 1]：{photon_g2!r} / must be within [0, 1]")
+    if not 0.0 <= float(window_s) < math.inf:
+        raise ValueError(f"window_s 必須是 ≥ 0 的有限秒數：{window_s!r} / must be a finite time ≥ 0")
+    if gram is not None:
+        n_in, n_ph = len(prim.qubits_in), prim.n_photons
+        if gram.shape not in ((n_in, n_in), (n_ph, n_ph)):
+            raise ValueError(
+                f"{prim.name} 的 input_gram 形狀須為 ({n_in}, {n_in}) 或含輔助光子的 ({n_ph}, {n_ph})，得到 "
+                f"{gram.shape} / input_gram must be ({n_in}, {n_in}), or ({n_ph}, {n_ph}) with the ancilla "
+                f"photons, got {gram.shape}"
+            )
+        internal_coordinates(gram)
+        if n_in < n_ph and gram.shape == (n_in, n_in):
+            try:
+                internal_coordinates(_full_gram(gram, n_ph))
+            except ValueError as e:
+                raise ValueError(
+                    f"{prim.name} 有 {n_ph - n_in} 個輔助光子，不可能同時與彼此不同的輸入光子完全相同；請給含輔助"
+                    f"光子的 ({n_ph}, {n_ph}) Gram 矩陣（輸入在前）/ the {n_ph - n_in} ancilla photons cannot be "
+                    f"identical to input photons that differ from each other; give the ({n_ph}, {n_ph}) Gram "
+                    "matrix with the ancilla photons after the inputs"
+                ) from e
     for key, value in (control or {}).items():
         cid, _, name = key.partition(".")
         problem = override_error(rd, cid, [name])
@@ -998,6 +1062,14 @@ def _check_inputs(
             raise ValueError(f"未知的控制 / unknown control {key!r}: {problem}")
         if not math.isfinite(float(value)):
             raise ValueError(f"控制值必須有限 / control {key!r} must be finite, got {value!r}")
+
+
+def _full_gram(gram: ComplexArray, n_photons: int) -> ComplexArray:
+    """只給輸入光子的 Gram 矩陣時，輔助光子與所有光子相同（重疊 1）/ with a Gram matrix of the input photons
+    only, the ancilla photons are identical to every photon (overlap 1)."""
+    g = np.ones((n_photons, n_photons), dtype=np.complex128)
+    g[: gram.shape[0], : gram.shape[1]] = gram
+    return g
 
 
 def _runtime(rd: RealizedDevice, control: Mapping[str, float] | None) -> RuntimeState:
@@ -1024,7 +1096,7 @@ def readout_decoder(
 ) -> Callable[[tuple[int, ...]], str]:
     """讀數（每個探測器的計數）→ outcome 標籤的解碼器（由 L0 名義裝置產生）。
     Decoder from read-outs (counts per detector) to outcome labels, built from the nominal L0 device."""
-    prim = P1_PRIMITIVES[primitive] if isinstance(primitive, str) else primitive
+    prim = _primitive(primitive)
     table = _l0_table(rd, prim, control, wavelength_m)
     return lambda r: _label_of(table, tuple(int(x) for x in r), prim)
 
@@ -1076,6 +1148,9 @@ def extract_instrument(
     rd: RealizedDevice,
     primitive: PrimitiveRef | str,
     control: Mapping[str, float] | None = None,
+    engine: FockEngine | None = None,
+    tomography: Literal["exact", "sampled"] = "exact",
+    shots: int | None = None,
     *,
     env: EnvironmentSample = NOMINAL_ENVIRONMENT,
     wavelength_m: float = 925e-9,
@@ -1085,18 +1160,21 @@ def extract_instrument(
     window_s: float = 1e-9,
     seed: int = 0,
     cache_dir: CacheDir = None,
-    engine: FockEngine | None = None,
-    tomography: Literal["exact", "sampled"] = "exact",
-    shots: int | None = None,
 ) -> Instrument:
     """萃取多光子基元的 instrument（spec §9.3）/ extract a multi-photon primitive's instrument.
 
     Args:
         primitive: :data:`P1_PRIMITIVES` 的名稱或定義 / name or definition.
         control: runtime 控制值（``元件.參數``）/ runtime control values.
+        overrides: 元件 → 參數 → 值（SI）；名稱必須存在 / component → parameter → value (SI); the names must
+            exist.
         input_purity: 每個光子的純度 x（正交雜質模型，M = x_a x_b）；順序為輸入 qubit 光子、
             輔助光子 / per-photon purity x; order: input-qubit photons, then ancillas.
-        input_gram: 輸入光子內部態的 Gram 矩陣（左上角）/ Gram matrix of the input photons.
+        input_gram: 光子內部態的 Gram 矩陣 ⟨ξ_i|ξ_j⟩，順序同 ``input_purity``：全部光子，或只有輸入光子
+            （此時輔助光子與輸入光子完全相同，所以輸入光子也必須彼此相同）/ Gram matrix ⟨ξ_i|ξ_j⟩ of the
+            photons' internal states, in the order of ``input_purity``: of all photons, or of the input
+            photons only (the ancillas are then identical to the inputs, so the inputs must be identical
+            to each other).
         window_s: 暗計數視窗 / dark-count window.
         cache_dir: 快取目錄（鍵 = 全部輸入的 SHA-256）；None = 預設 ``~/.qcsope/cache/channels/``
             （:func:`~qcsope.channels.extraction.channel_cache_dir`），False = 不快取 / cache
@@ -1108,17 +1186,24 @@ def extract_instrument(
         shots: ``"sampled"`` 時每個設定（輸入態 × 輸出量測基底）的 shot 數 / shots per setting.
 
     Raises:
-        ValueError: ``tomography`` 不合法，或 ``"sampled"`` 沒有給正的 ``shots``。
+        ValueError: 未知的基元、控制或覆寫名稱，``tomography`` 不合法，``"sampled"`` 沒有給正的 ``shots``，或輸入
+            不合物理（純度、Gram 矩陣、視窗、控制、覆寫）/ an unknown primitive, control or override name, a bad
+            ``tomography``, ``"sampled"`` without positive ``shots``, or unphysical inputs (purity, Gram
+            matrix, window, controls, overrides).
         SimulationError: SIM-E001（超過引擎上限 / engine limits）。
     """
     if tomography not in ("exact", "sampled"):
         raise ValueError(f"tomography must be 'exact' or 'sampled', got {tomography!r}")
     if tomography == "sampled" and (shots is None or shots < 1):
         raise ValueError("tomography='sampled' needs shots ≥ 1 / 抽樣層析需要 shots ≥ 1")
-    prim = P1_PRIMITIVES[primitive] if isinstance(primitive, str) else primitive
+    prim = _primitive(primitive)
     if prim.kind != "instrument":
         raise ValueError(f"{prim.name} is a preparation; use extract_preparation / 請用 extract_preparation")
-    _check_inputs(rd, prim, control, purity=input_purity)
+    if input_gram is not None:
+        input_gram = np.asarray(input_gram, dtype=np.complex128)
+    _check_inputs(
+        rd, prim, control, overrides, engine, purity=input_purity, window_s=window_s, gram=input_gram
+    )
     key = _cache_key(
         "instrument", rd, prim, control=dict(control or {}), env=env, wavelength_m=wavelength_m,
         overrides={k: dict(v) for k, v in (overrides or {}).items()},
@@ -1127,11 +1212,9 @@ def extract_instrument(
         engine=None if engine is None else [engine.max_photons, engine.max_modes, engine.w_min],
     )  # fmt: skip
     cache_file = cache_file_for(key, cache_dir)
-    if cache_file is not None and cache_file.exists():
-        try:
-            return retry_sharing(lambda: _load_instrument(cache_file))
-        except (OSError, ValueError, KeyError):
-            pass  # 損壞的快取檔：重算 / corrupt cache file: recompute
+    cached = read_cache(cache_file, _load_instrument)
+    if cached is not None:
+        return cached
     table = _l0_table(rd, prim, control, wavelength_m)
     sim = _simulate(
         rd, prim, _runtime(rd, control), env, wavelength_m, overrides, None,
@@ -1293,7 +1376,7 @@ def environment_changes_primitive(
     component action the primitive's extraction uses. Extractions read the environment only through
     these actions, so False means the two extractions are bit-identical without running them (used to
     screen environment-grid axes)."""
-    prim = P1_PRIMITIVES[generator] if isinstance(generator, str) else generator
+    prim = _primitive(generator)
     a = _primitive_actions(rd, prim, control, env, wavelength_m, overrides)
     b = _primitive_actions(rd, prim, control, reference, wavelength_m, overrides)
     return a.keys() != b.keys() or not all(_same_value(a[k], b[k]) for k in a)
@@ -1302,8 +1385,9 @@ def environment_changes_primitive(
 def extract_preparation(
     rd: RealizedDevice,
     generator: PrimitiveRef | str,
-    control: Mapping[str, float] | None = None,
+    engine: FockEngine | None = None,
     *,
+    control: Mapping[str, float] | None = None,
     env: EnvironmentSample = NOMINAL_ENVIRONMENT,
     wavelength_m: float = 925e-9,
     overrides: Mapping[str, Mapping[str, float]] | None = None,
@@ -1313,7 +1397,6 @@ def extract_preparation(
     seed: int = 0,
     photon_g2: float | None = None,
     transmission: float = 1.0,
-    engine: FockEngine | None = None,
     cache_dir: CacheDir = None,
 ) -> PreparationInstrument:
     """萃取預告態製備（spec §9.3）/ extract a heralded state preparation.
@@ -1330,17 +1413,26 @@ def extract_preparation(
             are truncated and reported.
         engine: T0 引擎：套用 ``max_photons``／``max_modes``（SIM-E001）與 ``w_min`` / T0 engine limits.
         cache_dir: 快取目錄（同 :func:`extract_instrument`）/ cache directory (as for instruments).
+
+    Raises:
+        TypeError: ``engine`` 不是 :class:`FockEngine` / ``engine`` is not a FockEngine.
+        ValueError: 未知的產生器、控制或覆寫名稱，或輸入不合物理 / an unknown generator, control or override
+            name, or unphysical inputs.
+        SimulationError: SIM-E001（超過引擎上限 / engine limits）。
     """
-    prim = P1_PRIMITIVES[generator] if isinstance(generator, str) else generator
+    prim = _primitive(generator)
     if prim.kind != "preparation":
         raise ValueError(f"{prim.name} is not a preparation / 不是製備基元")
     _check_inputs(
         rd,
         prim,
         control,
+        overrides,
+        engine,
         purity=None if photon_purity is None else [photon_purity],
         transmission=transmission,
         photon_g2=photon_g2,
+        window_s=window_s,
     )
     key = _cache_key(
         "preparation", rd, prim, control=dict(control or {}), env=env, wavelength_m=wavelength_m,
@@ -1350,11 +1442,9 @@ def extract_preparation(
         engine=None if engine is None else [engine.max_photons, engine.max_modes, engine.w_min],
     )  # fmt: skip
     cache_file = cache_file_for(key, cache_dir)
-    if cache_file is not None and cache_file.exists():
-        try:
-            return retry_sharing(lambda: _load_preparation(cache_file))
-        except (OSError, ValueError, KeyError):
-            pass  # 損壞的快取檔：重算 / corrupt cache file: recompute
+    cached = read_cache(cache_file, _load_preparation)
+    if cached is not None:
+        return cached
     table = _l0_table(rd, prim, control, wavelength_m)
     purity = [photon_purity] * prim.n_photons if photon_purity is not None else None
     sim = _simulate(
@@ -1520,7 +1610,10 @@ class InstrumentFamily:
         return _grid_weights(self.axes, self.base_env, env)
 
     def at(self, env: EnvironmentSample, t_s: float = 0.0) -> Instrument:
-        """多線性內插（Choi 的凸組合），重新檢查 CP-TNI／TP / multilinear interpolation."""
+        """多線性內插（Choi 的凸組合），重新檢查 CP-TNI／TP；網格、內插誤差與夾到網格端點的軸記入近似步驟。
+        網格外的環境以 ``RuntimeWarning`` 警告並取端點值 / multilinear interpolation; the grid, its
+        interpolation error and any axis clamped to its end go into the approximation step. An environment
+        outside the grid gives a ``RuntimeWarning`` and the end-point value."""
         del t_s  # 慢變環境由 env 給定 / slow variables come in through env
         ws = self._weights(env)
         ref = self.grid[0]
@@ -1534,12 +1627,8 @@ class InstrumentFamily:
             outcomes[m] = choi_to_kraus(j, d_out, d_in)
         steps = (
             *ref.approximations,
-            ApproximationStep(
-                "T1",
-                "T1",
-                "interpolation",
-                ("environment_fast_fluctuations_averaged",),
-                self.interpolation_error,
+            _interpolation_step(
+                self.axes, self.interpolation_error, _warn_outside(self.axes, self.base_env, env)
             ),
         )
         out = replace(ref, outcomes=outcomes, approximations=steps, probabilities_by_input={})
@@ -1559,6 +1648,48 @@ class InstrumentFamily:
         return out
 
 
+def _env_value(
+    name: str, xs: NDArray[np.float64], base_env: EnvironmentSample, env: EnvironmentSample
+) -> float:
+    """環境樣本在一個網格軸上的值（缺少時取基準環境，再取第一個網格點）/ the sample's value on a grid axis,
+    else the base environment's, else the first grid point."""
+    return float(env.scalar(name, float(base_env.scalar(name, float(xs[0])))))
+
+
+def _warn_outside(
+    axes: Mapping[str, NDArray[np.float64]], base_env: EnvironmentSample, env: EnvironmentSample
+) -> tuple[str, ...]:
+    """環境值落在網格外的軸，每個軸警告一次 / the axes on which the environment lies outside the grid, with a
+    warning for each (its text holds no sample value, so the default filter shows it once per axis)."""
+    out = []
+    for name, xs in axes.items():
+        lo, hi = float(xs[0]), float(xs[-1])
+        slack = 1e-9 * max(abs(lo), abs(hi), hi - lo)
+        if not lo - slack <= _env_value(name, xs, base_env, env) <= hi + slack:
+            out.append(name)
+            warnings.warn(
+                f"{name} 在內插網格 [{lo:g}, {hi:g}] 之外，取端點值 / {name} lies outside the interpolation grid "
+                f"[{lo:g}, {hi:g}]; the end-point value is used",
+                RuntimeWarning,
+                stacklevel=3,
+            )
+    return tuple(out)
+
+
+def _interpolation_step(
+    axes: Mapping[str, NDArray[np.float64]], error: float, outside: Sequence[str]
+) -> ApproximationStep:
+    """內插的近似步驟，含網格（spec §9.6：網格與內插誤差記入 trace）/ the interpolation step with its grid
+    (spec §9.6: grid and interpolation error are recorded in the trace)."""
+    grid = "; ".join(f"{name} = {', '.join(f'{x:.6g}' for x in xs)}" for name, xs in axes.items())
+    notes = [f"grid: {grid}" if grid else "no axis: the nominal environment"]
+    if outside:
+        notes.append(f"outside the grid, end point used: {', '.join(outside)}")
+    return ApproximationStep(
+        "T1", "T1", "interpolation", ("environment_fast_fluctuations_averaged",), error, "; ".join(notes)
+    )
+
+
 def _grid_weights(
     axes: Mapping[str, NDArray[np.float64]], base_env: EnvironmentSample, env: EnvironmentSample
 ) -> list[tuple[int, float]]:
@@ -1568,8 +1699,7 @@ def _grid_weights(
     per_axis: list[list[tuple[int, float]]] = []
     for name in names:
         xs = axes[name]
-        x = float(env.scalar(name, float(base_env.scalar(name, float(xs[0])))))
-        x = min(max(x, float(xs[0])), float(xs[-1]))
+        x = min(max(_env_value(name, xs, base_env, env), float(xs[0])), float(xs[-1]))
         k = int(np.clip(np.searchsorted(xs, x, side="right") - 1, 0, len(xs) - 2)) if len(xs) > 1 else 0
         if len(xs) == 1:
             per_axis.append([(0, 1.0)])
@@ -1608,7 +1738,8 @@ class PreparationFamily:
     base_env: EnvironmentSample = NOMINAL_ENVIRONMENT
 
     def at(self, env: EnvironmentSample) -> PreparationInstrument:
-        """多線性內插 / multilinear interpolation."""
+        """多線性內插；網格記錄與網格外的處理同 :meth:`InstrumentFamily.at` / multilinear interpolation; the
+        grid record and environments outside the grid as in :meth:`InstrumentFamily.at`."""
         ws = _grid_weights(self.axes, self.base_env, env)
         ref = self.grid[0]
         p_h = 0.0
@@ -1623,10 +1754,10 @@ class PreparationFamily:
         rho = joint / p_code if p_code > 0 else ref.state_given_herald
         steps = (
             *ref.approximations,
-            ApproximationStep(
-                "T1", "T1", "interpolation", ("environment_fast_fluctuations_averaged",), self.interpolation_error
+            _interpolation_step(
+                self.axes, self.interpolation_error, _warn_outside(self.axes, self.base_env, env)
             ),
-        )  # fmt: skip
+        )
         return replace(
             ref,
             herald_prob=p_h,
@@ -1667,6 +1798,7 @@ def extract_instrument_family(
     primitive: PrimitiveRef | str,
     control: Mapping[str, float] | None,
     env_axes: Mapping[str, Sequence[float] | NDArray[np.float64]],
+    engine: FockEngine | None = None,
     *,
     base_env: EnvironmentSample = NOMINAL_ENVIRONMENT,
     extractor: Callable[..., Instrument] = extract_instrument,
@@ -1677,7 +1809,12 @@ def extract_instrument_family(
     內插誤差：每個軸相鄰網格點的中點（其他軸取網格點）直接萃取，與內插結果比較 Choi 的最大差。
     Interpolation error: direct extraction at the midpoints between neighbouring grid points of each
     axis (other axes on the grid), compared with the interpolation (max Choi difference).
+
+    Args:
+        engine: T0 引擎（給定時傳給 ``extractor``）/ T0 engine, passed to ``extractor`` when given.
     """
+    if engine is not None:
+        kwargs["engine"] = engine
     # 排序並去掉重複的格點 / sorted, repeated grid points dropped
     axes = {k: np.unique(np.asarray([float(x) for x in v], dtype=np.float64)) for k, v in env_axes.items()}
     for axis, points in axes.items():

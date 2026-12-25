@@ -76,7 +76,7 @@ def executable_pattern(
     merged = {q for f in net.fusions if f.purpose == "merge" and f.nodes[0] in node_r for q in f.qubits}
     for r in net.resource_states:
         if r.node in node_r:
-            t_buf = mi.buffer_transmission((node_r[r.node] - 1) * sched.slot_s)
+            t_buf = mi.buffer_transmission((node_r[r.node] - 1) * sched.slot_s, sched.buffer_line.get(r.node))
             for q in r.qubits:
                 if q not in merged:
                     delay_loss[q] = 1.0 - (1.0 - delay_loss.get(q, 0.0)) * t_buf

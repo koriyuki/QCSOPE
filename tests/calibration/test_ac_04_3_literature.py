@@ -4,10 +4,10 @@ AC-04.3: literature calibration C1–C4, C6 (and C7), data in ``data/literature/
 
 每筆數據的 DOI 已經 Crossref 核對、數值已對照 arXiv 原文（見 YAML 的 ``source``）。模型條件分為
 論文報告值（``from_paper``）與等效擬合值（``fitted``）。L2 以論文的激發方式重現 g2：Tomm 2021 為
-失諧＋腔濾波脈衝（YAML ``model.l2``，無擬合），Somaschi 2016 為交叉偏振共振激發的 V 系統。
+失諧＋腔濾波脈衝（YAML ``model.l2``，g2 無擬合），Somaschi 2016 為交叉偏振共振激發的 V 系統。
 Every datum's DOI was checked with Crossref and its value against the arXiv text. L2 reproduces g2
 with the papers' own excitation schemes: the detuned cavity-filtered pulse of Tomm 2021 (YAML
-``model.l2``, no fit) and the cross-polarized V system of Somaschi 2016.
+``model.l2``, no fit for g2) and the cross-polarized V system of Somaschi 2016.
 """
 
 from __future__ import annotations
@@ -141,15 +141,32 @@ def _l2_case(paper: str) -> tuple[QuantumDotSource, dict[str, ResolvedParam]]:
 
 
 def test_ac_04_3_c2_g2_l2_cavity_filtered_detuned() -> None:
-    """C2（與 C1）：失諧腔濾波激發的 L2 主方程式，只用論文參數、無擬合，於第一個 Rabi 峰預測 g2 與 M。
-    C2 (and C1): the L2 detuned cavity-filtered master equation, paper parameters only and no fit,
-    predicts g2 and M at the first Rabi peak."""
+    """C2：失諧腔濾波激發的 L2 主方程式，只用論文參數、無擬合，於第一個 Rabi 峰預測 g2；C1 需要殘餘去相位。
+    C2: the L2 detuned cavity-filtered master equation, paper parameters only and no fit, predicts g2 at the
+    first Rabi peak; C1 needs a residual dephasing.
+
+    論文的 V = 0.975 已修正 g2（Suppl. IV，式 (2)：V = (1 + 2 g2) V_raw），是一般光子的重疊 M。主方程式的
+    M_tot = 0.970 含額外光子的損失 (1 − p_b)²，兩者不可直接比較；只用論文參數得 M = 0.989（論文未給電荷雜訊的
+    去相位），所以是上界，加上擬合的殘餘去相位後 M = 0.975。
+    The paper's V = 0.975 is corrected for g2 (Suppl. IV, Eq. (2)): it is the overlap M of regular photons.
+    The master equation's M_tot = 0.970 still holds the loss (1 − p_b)² by extra photons and must not be
+    compared with it. The paper's parameters alone give M = 0.989, an upper bound (the paper gives no value
+    for the charge-noise dephasing); the fitted residual dephasing brings it to 0.975.
+    """
     d, d_m = LIT["Tomm2021"].data["C2"], LIT["Tomm2021"].data["C1"]
-    qd, p = _l2_case("Tomm2021")
-    props = qd.properties(p)
+    qd, fitted = _l2_case("Tomm2021")
+    p = dict(fitted)
+    g_star = p.pop("pure_dephasing_rate_0K").value_si
+    assert isinstance(g_star, float)
+    props, full = qd.properties(p), qd.properties(fitted)
     print(f"C2 L2: g2 = {props.g2:.4f} (QD {qd.intrinsic_g2(p):.4f}), M = {props.indistinguishability:.4f}")
     assert abs(props.g2 - d.value) <= d.bound()
-    assert abs(props.indistinguishability - d_m.value) <= d_m.bound()
+    assert d_m.value < props.indistinguishability < 1.0
+    # 殘餘去相位小於 L1 擬合值（L1 沒有激發誘導去相位）/ less than the L1 fit, which has no excitation-induced
+    # dephasing
+    assert 0.0 < g_star < _si(LIT["Tomm2021"].fitted["pure_dephasing_rate_0K"], "rate")
+    assert abs(full.indistinguishability - d_m.value) <= d_m.bound()
+    assert full.g2 == pytest.approx(props.g2, abs=1e-4)
     # 工作點在第一個 Rabi 峰：面積稍大或稍小時發射都較少 / the working point is the first Rabi maximum
     assert props.excitation_probability > 0.85
     for f in (0.8, 1.25):

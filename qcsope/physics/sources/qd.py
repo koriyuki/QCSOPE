@@ -10,6 +10,14 @@ L1（解析 / analytic）::
     η_total = p_exc · β · η_out · η_fiber · η_filter(B²)     p_exc = sin²(A/2)
     g2(0)   ≈ c_re · t_pulse / τ_rad + 2 f_leak             （再激發 + 雷射漏光 / re-excitation + leakage）
     p(1) = η_total (1 − p2),  p(2) ≈ g2 η_total² / 2,  p(0) = 1 − p(1) − p(2)
+    p_b     = g2_qd N / 2 + f_leak                          （額外光子的比例 / share of extra photons）
+    V       = M (1 − p_b)² − g2 ≈ M − (1 + M) g2            （HOM 可見度 / HOM visibility）
+
+M 在每個層級都是「單光子重疊」：兩個一般光子的不可區分性，不含 g2 的損失。雙光子發射的額外光子（再激發、
+雷射洩漏）與所有光子可區分，佔發射光子的 p_b（N = 平均發射光子數）。
+At every level M is the single-photon overlap: the indistinguishability of two regular photons, without
+the g2 loss. The extra photon of a two-photon emission (re-excitation, laser leakage) is
+distinguishable from every photon; it makes up p_b of the emitted photons (N = mean number emitted).
 
 聲子邊帶：若 ``psb_filter`` 為真，濾波器移除邊帶（η 乘上 B²，M = M_ZPL）；否則邊帶光子保留但
 彼此可區分，M = B⁴ · M_ZPL（Iles-Smith et al., Nat. Photon. 11, 521 (2017)）。
@@ -23,9 +31,12 @@ Spectral diffusion: the centre frequency is an OU process. Two photons Δt apart
 Gaussian Δω of variance 2σ_ω²(1 − ρ); the first-order expansion of the Lorentzian overlap gives
 γ_sd above. Without τ_sd the diffusion is taken as fast (ρ = 0).
 
-L2：脈衝激發二能階主方程式（:mod:`qcsope.physics.sources.qd_master`）給出 p_exc、g2 與 M_ZPL；
-去相位速率用 γ* + γ_sd。溫度只經 γ*(T) 與 B²(T) 進入，T = 0 K + ε（spec §7.13）。
-L2: the pulsed two-level master equation gives p_exc, g2 and M_ZPL with dephasing γ* + γ_sd.
+L2：脈衝激發二能階主方程式（:mod:`qcsope.physics.sources.qd_master`）給出 N、g2 與所有光子的
+M_tot = 2∬|G1|²/N²，去相位速率用 γ* + γ_sd。M_tot 已含額外光子的損失，所以
+M_ZPL = M_tot/(1 − p_b)²（π 脈衝時 ≈ M_tot/(1 − g2)）。溫度只經 γ*(T) 與 B²(T) 進入，T = 0 K + ε（spec §7.13）。
+L2: the pulsed two-level master equation gives N, g2 and M_tot = 2∬|G1|²/N² of all photons with
+dephasing γ* + γ_sd. M_tot already contains the loss by the extra photons, so
+M_ZPL = M_tot/(1 − p_b)² (≈ M_tot/(1 − g2) for a π pulse).
 Temperature enters only via γ*(T) and B²(T), with T = 0 K + ε.
 
 共享過程（spec §7.16）讀取的環境鍵 / environment keys from shared processes:
@@ -223,13 +234,16 @@ class QDPhotonProperties:
         efficiency: η_total（光纖端單光子機率 / probability of a photon in the fiber）.
         excitation_probability: p_exc.
         g2: g2(0).
-        indistinguishability: M（含聲子邊帶 / including the phonon sideband）.
+        indistinguishability: M，兩個一般光子的重疊（含聲子邊帶，不含 g2 的損失）/ overlap of two regular
+            photons (including the phonon sideband, without the g2 loss).
         indistinguishability_zpl: M_ZPL.
         zpl_fraction: B²(T).
         gamma: γ（1/s）.
         pure_dephasing: γ*(T)（1/s）.
         spectral_diffusion_rate: γ_sd（1/s）.
         temperature_k: T = 0 K + ε.
+        extra_photon_fraction: p_b，額外光子（再激發、雷射洩漏）佔發射光子的比例 / share of extra photons
+            (re-excitation, laser leakage) among the emitted photons.
     """
 
     efficiency: float
@@ -242,6 +256,14 @@ class QDPhotonProperties:
     pure_dephasing: float
     spectral_diffusion_rate: float
     temperature_k: float
+    extra_photon_fraction: float = 0.0
+
+
+#: 各精度層級有模型的激發方案 / the excitation schemes each fidelity level models
+_SCHEMES_BY_LEVEL: dict[str, tuple[str, ...]] = {
+    "L1": ("resonant_pi_pulse", "two_photon"),
+    "L2": ("resonant_pi_pulse", "two_photon", "cross_polarized_resonant", "cavity_filtered_detuned"),
+}
 
 
 class QuantumDotSource(PhysicalComponent):
@@ -358,6 +380,23 @@ class QuantumDotSource(PhysicalComponent):
         """激發方案（runtime ``excitation.scheme``）/ excitation scheme."""
         return self.settings.get("excitation.scheme", "resonant_pi_pulse")
 
+    def _modelled_scheme(self) -> str:
+        """目前精度層級有模型的激發方案；否則 PHYS-E002（不可默默當成共振激發）/ the excitation scheme when the
+        fidelity level models it, otherwise PHYS-E002 (never silently computed as resonant excitation)."""
+        scheme = self.scheme()
+        known = _SCHEMES_BY_LEVEL[self.fidelity]
+        if scheme in known:
+            return scheme
+        levels = [lv for lv, names in _SCHEMES_BY_LEVEL.items() if scheme in names]
+        raise PhysicsError(
+            "PHYS-E002",
+            f"{self.id}：精度層級 {self.fidelity} 沒有激發方案 '{scheme}' 的模型（可用：{', '.join(known)}）",
+            f"{self.id}: fidelity {self.fidelity} has no model for the excitation scheme '{scheme}' "
+            f"(available: {', '.join(known)})",
+            f"改用精度層級 {'、'.join(levels)}" if levels else "改用其他激發方案",
+            f"use fidelity {', '.join(levels)}" if levels else "choose another excitation scheme",
+        )
+
     def _l2_solve(
         self, params: ParamMap, env: EnvironmentSample, delay_s: float | None, t_p: float
     ) -> QDMasterResult:
@@ -375,7 +414,7 @@ class QuantumDotSource(PhysicalComponent):
         g_sd = self.spectral_diffusion_rate(params, 1.0 / tau, delay_s)
         deph = self.pure_dephasing(params, temp) + g_sd
         area = self._area(params, env)
-        scheme = self.scheme()
+        scheme = self._modelled_scheme()
         two_pi = 2.0 * math.pi
         if scheme == "cross_polarized_resonant":
             angle = self._opt(params, "dipole_angle")
@@ -479,7 +518,10 @@ class QuantumDotSource(PhysicalComponent):
         if self.fidelity == "L2":
             res = self._l2_solve(params, env, delay_s, t_p)
             p_exc = min(res.emission_probability, 1.0)
-            m_zpl = res.indistinguishability
+            extra = 0.5 * g2_qd * res.emission_probability
+            # M_tot 含額外光子的損失 (1 − p_b)²，除去後才是一般光子的 M / M_tot contains the loss (1 − p_b)²
+            # by the extra photons; without it, M of the regular photons
+            m_zpl = min(res.indistinguishability / (1.0 - extra) ** 2, 1.0) if extra < 1.0 else 0.0
         else:
             p_exc = 1.0 if area is None else math.sin(area / 2.0) ** 2
             m_zpl = gamma / (gamma + 2.0 * g_star + 2.0 * g_sd)
@@ -487,7 +529,9 @@ class QuantumDotSource(PhysicalComponent):
             if tau_xx is not None:
                 # 雙激子串聯的發射時間抖動：M × γ_XX/(γ_XX + γ_X)（Simon & Poizat 2005）/ cascade jitter
                 m_zpl *= tau / (tau + tau_xx)
+            extra = 0.5 * g2_qd * p_exc
         g2 = min(g2_qd + 2.0 * leak, 1.0)
+        extra = min(extra + leak, 1.0)
         eta = p_exc * self._chain(params)
         filtered = self.settings.get("psb_filter", "false") == "true"
         if filtered:
@@ -495,7 +539,7 @@ class QuantumDotSource(PhysicalComponent):
             m = m_zpl
         else:
             m = b2 * b2 * m_zpl
-        return QDPhotonProperties(eta, p_exc, g2, m, m_zpl, b2, gamma, g_star, g_sd, temp)
+        return QDPhotonProperties(eta, p_exc, g2, m, m_zpl, b2, gamma, g_star, g_sd, temp, extra)
 
     def intrinsic_g2(
         self,
@@ -518,6 +562,7 @@ class QuantumDotSource(PhysicalComponent):
         """
         if self.fidelity == "L0":
             return 0.0
+        self._modelled_scheme()
         env = env if env is not None else EnvironmentSample()
         tau = self._get(params, "radiative_lifetime")
         t_p = pulse_fwhm_s
@@ -541,7 +586,7 @@ class QuantumDotSource(PhysicalComponent):
     def indistinguishability(
         self, params: ParamMap, env: EnvironmentSample | None = None, delay_s: float | None = None
     ) -> float:
-        """M（不含 g2 修正 / without the g2 correction）."""
+        """M：兩個一般光子的重疊，不含 g2 的損失 / overlap of two regular photons, without the g2 loss."""
         return self.properties(params, env, delay_s).indistinguishability
 
     def stark_shift(self, params: ParamMap) -> float:
@@ -575,9 +620,15 @@ class QuantumDotSource(PhysicalComponent):
     def hom_visibility(
         self, params: ParamMap, env: EnvironmentSample | None = None, delay_s: float | None = None
     ) -> float:
-        """HOM 可見度 V = M − (1 + M) g2（Ollivier et al., PRL 126, 063602 (2021)）/ HOM visibility."""
+        """HOM 可見度 V = M (1 − p_b)² − g2；π 脈衝時 ≈ M − (1 + M) g2（Ollivier et al., PRL 126, 063602
+        (2021)）/ HOM visibility; ≈ M − (1 + M) g2 for a π pulse.
+
+        兩個一般光子的重疊 M 乘上兩邊都是一般光子的機率，扣掉同一發射的兩個光子造成的符合計數。
+        The overlap M of two regular photons times the probability that both are regular, minus the
+        coincidences from two photons of one emission.
+        """
         p = self.properties(params, env, delay_s)
-        return p.indistinguishability - (1.0 + p.indistinguishability) * p.g2
+        return p.indistinguishability * (1.0 - p.extra_photon_fraction) ** 2 - p.g2
 
     def derive_dynamics(
         self, params: ParamMap, env: EnvironmentSample, wavelength_m: float
@@ -610,6 +661,7 @@ class QuantumDotSource(PhysicalComponent):
             dist = {(0,): max(1.0 - p1 - p2, 0.0), (1,): p1, (2,): p2}
         internal = {
             "indistinguishability": p.indistinguishability,
+            "extra_photon_fraction": p.extra_photon_fraction,
             "zpl_fraction": p.zpl_fraction,
             "linewidth_hz": (p.gamma + 2.0 * p.pure_dephasing) / (2.0 * math.pi),
             "frequency_offset_hz": env.scalar(f"{self.id}.frequency_offset", 0.0)

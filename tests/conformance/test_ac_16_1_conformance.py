@@ -31,6 +31,25 @@ CASES = [
 ]
 
 
+def _conditioning(name: str, args: list[Any], shape: tuple[int, ...]) -> np.ndarray | float:
+    """逐元素的額外容差：``dilate_lossy`` 的補塊 √(1 − σ²) 對 S 的捨入誤差敏感（SPEC.md），S 區塊與其他 kernel 為 0。
+
+    Extra tolerance per element: the complements √(1 − σ²) of ``dilate_lossy`` respond to the rounding of S
+    with m ε/√(1 − σ²) (SPEC.md); zero for its S block and for every other kernel. The unitarity test
+    below has no such allowance.
+    """
+    m = args[0].shape[0] if name == "dilate_lossy" else 0
+    if not m:
+        return 0.0
+    eps = float(np.finfo(np.float64).eps)
+    gap = 1.0 - np.minimum(np.linalg.svd(args[0], compute_uv=False), 1.0) ** 2
+    lossy = gap[gap > 64.0 * eps]
+    out = np.zeros(shape)
+    if lossy.size:
+        out[:m, m:] = out[m:, :m] = 8.0 * m * eps / float(np.sqrt(lossy.min()))
+    return out
+
+
 def _load(name: str) -> list[tuple[list[Any], list[np.ndarray]]]:
     with np.load(VEC / f"{name}.npz", allow_pickle=False) as z:
         n = int(z["n_cases"])
@@ -66,7 +85,9 @@ def test_ac_16_1_backend_matches_vectors(name: str, backend: str) -> None:
             else:
                 scale = max(1.0, float(np.max(np.abs(e))) if e.size else 1.0)
                 tol = RTOL.get(name, 1e-12) * scale + ATOL
-                assert np.max(np.abs(g - e), initial=0.0) <= tol, (name, backend, i)
+                assert np.all(np.abs(g - e) <= tol + _conditioning(name, args, e.shape)), (name, backend, i)
+            if name == "dilate_lossy":
+                assert np.max(np.abs(g @ g.conj().T - np.eye(len(g))), initial=0.0) <= ATOL, (backend, i)
 
 
 def test_ac_16_1_cpp_backend_is_installed_when_requested() -> None:

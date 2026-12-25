@@ -10,7 +10,7 @@ parsing/output boundary.
 
     unit_expr := term (("*" | "/") term)*
     term      := prefix? symbol ("^" signed_int)?
-    prefix    := y z a f p n u µ m c k M G T
+    prefix    := y z a f p n u µ m c k M G T         (every symbol but 1 takes one)
     symbol    := m g s A K mol cd Hz W J V Ohm Pa rad deg degree dB eV 1
     special   := dB/cm | dB/km | dB/m     (power attenuation → 1/m)
 
@@ -30,6 +30,7 @@ parsing/output boundary.
 from __future__ import annotations
 
 import math
+import numbers
 import re
 from collections.abc import Mapping
 from functools import lru_cache
@@ -83,8 +84,9 @@ _SYMBOLS: Mapping[str, tuple[float, _Dim]] = {
     "1": (1.0, _DIMLESS),
 }
 
-# 不可加字首的符號 / symbols that take no prefix
-_NO_PREFIX = frozenset({"1", "deg", "degree", "dB"})
+# 不可加字首的符號：``k1``、``m1`` 是縮放過的「無單位」，只會是打字錯誤 / symbols that take no prefix: ``k1``
+# and ``m1`` are a scaled "no unit", which is only ever a typing error
+_NO_PREFIX = frozenset({"1"})
 
 _PREFIXES: Mapping[str, float] = {
     "y": 1e-24,
@@ -228,7 +230,8 @@ def _dim_str(dim: _Dim) -> str:
 
 
 def _as_float(value: Any, what: str) -> float:
-    if isinstance(value, bool) or not isinstance(value, int | float):
+    # numbers.Real 包含 NumPy 的純量（np.int64、np.float32），不含 np.bool_ / covers NumPy scalars, not np.bool_
+    if isinstance(value, bool) or not isinstance(value, numbers.Real):
         raise _err(f"{what} 不是數字：{value!r}", f"{what} is not a number: {value!r}")
     try:
         v = float(value)

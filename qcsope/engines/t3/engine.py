@@ -1,11 +1,13 @@
 """T3 邏輯引擎：批次軌跡態向量（spec §8.5）/ the T3 logical engine: batched trajectory state vectors.
 
 每個邏輯操作 = 理想邏輯動作（:mod:`qcsope.gatedefs`）∘ 邏輯錯誤通道。Pauli 通道以軌跡抽樣精確表示：
-每個 shot 一條態向量，所有 shot 一起向量化（``psi[S, 2, …, 2]``，qubit q 在軸 q + 1，qubit 0 為
-最高位）。中途量測、``reset`` 與古典控制的 ``rz_if`` 逐 shot 處理。
+每個 shot 一條態向量，一批 shot 一起向量化（``psi[S, 2, …, 2]``，qubit q 在軸 q + 1，qubit 0 為
+最高位；S × 2^n ≤ ``MAX_AMPLITUDES``，其餘 shot 分批）。中途量測、``reset`` 與古典控制的 ``rz_if`` 逐 shot
+處理。
 Each logical op = ideal logical action ∘ logical error channel. Pauli channels are represented
-exactly by trajectory sampling: one state vector per shot, vectorized over shots. Mid-circuit
-measurement, ``reset`` and the classically controlled ``rz_if`` are handled per shot.
+exactly by trajectory sampling: one state vector per shot, vectorized over a batch of shots with
+S × 2^n ≤ ``MAX_AMPLITUDES``. Mid-circuit measurement, ``reset`` and the classically controlled
+``rz_if`` are handled per shot.
 
 這是唯一允許「理想閘 + 錯誤通道」的執行層；呼叫者 MUST 在 manifest 記錄
 ``abstraction_level = "logical"``。This is the only tier allowed to use "ideal gate + error channel";
@@ -22,12 +24,13 @@ import numpy as np
 from numpy.typing import NDArray
 
 from qcsope.engines.t3.entry import NoiseFn, register_t3_engine
+from qcsope.errors import SimulationError
 from qcsope.frontend.conditions import lower_conditions
 from qcsope.frontend.ir import LogicalIR, LogicalOp
 from qcsope.gatedefs import gate_matrix
 from qcsope.kernels import kernel
 
-__all__ = ["NoiseFn", "T3Engine", "T3Run"]
+__all__ = ["MAX_AMPLITUDES", "NoiseFn", "T3Engine", "T3Run"]
 
 _SINGLE = {"h", "x", "y", "z", "s", "sdg", "t", "tdg", "rx", "ry", "rz", "u"}
 _BEFORE = {"measure", "reset"}
@@ -36,6 +39,10 @@ _BEFORE = {"measure", "reset"}
 _PAULI_M = np.array(
     [[[1, 0], [0, 1]], [[0, 1], [1, 0]], [[0, 1], [-1, 0]], [[1, 0], [0, -1]]], dtype=np.complex128
 )
+#: 一批 shot 的振幅上限（2^23 個 complex128 = 128 MiB；含暫存約為三倍）：16 個邏輯 qubit 時每批 128 個
+#: shot / cap on a batch's amplitudes (2^23 complex128 = 128 MiB, about three times that with temporaries):
+#: 128 shots per batch at 16 logical qubits
+MAX_AMPLITUDES = 1 << 23
 #: 合併單 qubit 區段時每塊的 [元素 × shot] 上限（記憶體界限）/ cap on [items × shots] per folded block
 _FOLD_BLOCK = 1 << 18
 #: 2-qubit 閘的 4×4 矩陣，基底 |b_q0 b_q1⟩（q0 為 qubits[0]，高位）/ 4×4 matrices in the basis
@@ -61,9 +68,15 @@ class T3Run:
 
 
 class T3Engine:
-    """批次軌跡 T3 引擎 / batched-trajectory T3 engine."""
+    """批次軌跡 T3 引擎 / batched-trajectory T3 engine.
 
-    def __init__(self, rng: np.random.Generator, max_qubits: int = 12) -> None:
+    Args:
+        rng: 亂數 / random numbers.
+        max_qubits: 邏輯 qubit 上限（spec §4.3：16）；超過時 SIM-E003 / logical-qubit limit (spec §4.3: 16);
+            more raise SIM-E003.
+    """
+
+    def __init__(self, rng: np.random.Generator, max_qubits: int = 16) -> None:
         self.rng = rng
         self.max_qubits = int(max_qubits)
 
@@ -237,17 +250,37 @@ class T3Engine:
 
     # -- run -------------------------------------------------------------------------------------------
     def run(self, ir: LogicalIR, shots: int, noise: NoiseFn | None = None) -> T3Run:
-        """執行邏輯電路 / run a logical circuit.
+        """執行邏輯電路；shot 分批，使記憶體不隨 shot 數增加 / run a logical circuit; the shots are batched so
+        that the memory does not grow with their number.
 
         Raises:
-            ValueError: qubit 太多、未知操作，或 ``rz_if`` 讀取尚未量測的 clbit / too many qubits, an
-                unknown op, or ``rz_if`` on an unmeasured clbit.
+            SimulationError: SIM-E003，邏輯 qubit 超過 ``max_qubits`` / more logical qubits than the limit.
+            ValueError: 未知操作，或 ``rz_if`` 讀取尚未量測的 clbit / an unknown op, or ``rz_if`` on an
+                unmeasured clbit.
         """
         ir = lower_conditions(ir)
         n = ir.n_qubits
         if n > self.max_qubits:
-            raise ValueError(f"T3 supports ≤ {self.max_qubits} logical qubits / T3 最多 {self.max_qubits} 個")
-        s = int(shots)
+            raise SimulationError(
+                "SIM-E003",
+                f"T3 最多 {self.max_qubits} 個邏輯 qubit，電路需要 {n} 個",
+                f"T3 supports at most {self.max_qubits} logical qubits, the circuit needs {n}",
+                "減少電路的 qubit 數，或提高 T3Engine.max_qubits",
+                "use fewer qubits or raise T3Engine.max_qubits",
+            )
+        size = max(1, MAX_AMPLITUDES >> n)
+        runs = [self._run_batch(ir, min(size, int(shots) - k), noise) for k in range(0, int(shots), size)]
+        if len(runs) == 1:
+            return runs[0]
+        empty = T3Run(np.zeros((0, ir.n_clbits), dtype=np.int8), np.zeros(0, dtype=np.int64))
+        return T3Run(
+            np.concatenate([empty.bits, *(r.bits for r in runs)]),
+            np.concatenate([empty.error_events, *(r.error_events for r in runs)]),
+        )
+
+    def _run_batch(self, ir: LogicalIR, s: int, noise: NoiseFn | None) -> T3Run:
+        """一批 shot / one batch of shots."""
+        n = ir.n_qubits
         psi = np.zeros((s,) + (2,) * n, dtype=np.complex128)
         psi[(slice(None),) + (0,) * n] = 1.0
         bits = np.zeros((s, ir.n_clbits), dtype=np.int8)

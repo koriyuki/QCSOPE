@@ -458,6 +458,7 @@ class T1Engine:
         # holds a strong reference, so the id cannot be recycled while cached
         self._purif: dict[int, tuple[Preparation, NDArray[np.float64], ComplexArray]] = {}
         self._stack: dict[int, tuple[Any, list[str], ComplexArray]] = {}
+        self._assembly: dict[tuple[int, ...], tuple[tuple[Any, ...], float, float]] = {}
 
     # -- state management ------------------------------------------------------------------------
     def reset(self) -> None:
@@ -481,6 +482,12 @@ class T1Engine:
 
     def _add(self, qubits: Sequence[int], vec: ComplexArray) -> None:
         st = self.state
+        new = [int(q) for q in qubits]
+        if len(set(new) | set(st.labels)) != len(new) + st.n_live:
+            raise ValueError(
+                f"qubit id {new} 重複或仍活著（{list(st.labels)}）/ qubit ids {new} repeat or are still live "
+                f"({list(st.labels)})"
+            )
         if st.n_live + len(qubits) > self.max_live:
             raise SimulationError(
                 "SIM-E003",
@@ -493,8 +500,8 @@ class T1Engine:
             np.asarray(
                 np.kron(st.psi, np.asarray(vec, dtype=np.complex128).reshape(-1)), dtype=np.complex128
             ),
-            (*st.labels, *(int(q) for q in qubits)),
-            st.erased,
+            (*st.labels, *new),
+            st.erased - set(new),  # 新的光子沒有 erasure 記錄 / fresh photons carry no erasure flag
             st.frame,
         )
         self.peak_live = max(self.peak_live, self.state.n_live)
@@ -503,6 +510,9 @@ class T1Engine:
         """預告製備；回傳 1（預告且在 codespace）或 0（無預告）。假預告的 qubit 標為 erasure。
         Heralded preparation; returns 1 (herald, in the codespace) or 0 (no herald). Qubits of a false
         herald are flagged erased.
+
+        Raises:
+            ValueError: qubit id 重複，或該 id 仍活著 / a repeated qubit id, or an id that is still live.
         """
         p = float(instr.herald_prob if success_prob is None else success_prob)
         if self.rng.random() >= p:
@@ -514,6 +524,43 @@ class T1Engine:
             st = self.state
             self.state = replace(st, erased=st.erased | {int(q) for q in qubits})
         return 1
+
+    def _assembly_success(
+        self,
+        a: AssemblyStep,
+        preps: Sequence[Preparation],
+        fusions: Sequence[KrausInstrument],
+        ideal_fusion: bool,
+    ) -> tuple[float, float]:
+        """一次嘗試中所有合併 fusion 都成功的精確機率 Tr[(⊗ρ_片段)(⊗E_fusion)]，E = Σ_成功 K†K；第二個值是計入
+        權重的機率（``ideal_fusion`` 時 E 為「未 erasure」）。
+        The exact probability that every merge fusion of one attempt succeeds, Tr[(⊗ρ_piece)(⊗E_fusion)]
+        with E = Σ_success K†K; the second value is the credited probability (E of "not erased" with
+        ``ideal_fusion``)."""
+        parts = (*preps, *fusions)
+        key = (*(id(x) for x in parts), int(ideal_fusion))
+        hit = self._assembly.get(key)
+        if hit is not None and all(x is y for x, y in zip(hit[0], parts, strict=True)):
+            return hit[1], hit[2]
+        pieces = []
+        for st, prep in zip(a.preps, preps, strict=True):
+            w, v = self._purification(prep)
+            pieces.append((st.qubits, np.asarray((v * w) @ v.conj().T, dtype=np.complex128)))
+
+        def probability(rule: Callable[[KrausInstrument], Callable[[str], bool]]) -> float:
+            tests = []
+            for f, fi in zip(a.fusions, fusions, strict=True):
+                labels, k = self._stacked(fi, len(f.qubits))
+                ok = np.array([rule(fi)(lab) for lab in labels], dtype=bool)
+                tests.append((f.qubits, np.asarray(np.einsum("rji,rjk->ik", k[ok].conj(), k[ok]))))
+            return _joint_probability(pieces, tests)
+
+        p_s = probability(_fusion_success)
+        p_c = probability(_not_erased) if ideal_fusion else p_s
+        if len(self._assembly) > 4096:
+            self._assembly.clear()
+        self._assembly[key] = (parts, p_s, p_c)
+        return p_s, p_c
 
     def _contract(self, qubits: Sequence[int], k: ComplexArray) -> ComplexArray:
         st = self.state
@@ -576,6 +623,12 @@ class T1Engine:
         outcome are flagged erased. Single-qubit destructive readouts and 1→1 / 2→2 instruments go
         through the state-vector kernels (spec §8.6).
 
+        任一輸入 qubit 已 erasure 時結果為 ``"erased"``：輸入全部移除，輸出 qubit（破壞性時沒有）都標為
+        erased，之後對它們的操作也得到 ``"erased"``；被消耗的 qubit 不再有記錄。
+        With an erased input the outcome is ``"erased"``: every input is removed and the output qubits
+        (none if destructive) are all flagged erased, so later operations on them also return
+        ``"erased"``; consumed qubits keep no flag.
+
         ``allow`` 給定時只在允許的結果中抽樣，``Outcome.weight`` 為允許結果的總機率（重要性抽樣，
         對任何輸入態都無偏）。``credit`` 給定時權重改為 ``credit`` 結果的總機率（反事實：把
         ``credit`` 中不被允許的結果當作允許的結果，例如 noise budget 的 ``fusion_failure`` 理想化）。
@@ -584,12 +637,11 @@ class T1Engine:
         the total probability of the ``credit`` outcomes instead (counterfactual: credited outcomes
         outside ``allow`` count as allowed, e.g. the noise budget's ``fusion_failure`` idealization).
         """
+        labels, kstack = self._stacked(instr, len(qubits))
         st = self.state
         if any(int(q) in st.erased for q in qubits):
-            for q in qubits:
-                self._drop(int(q))
+            self._lose(qubits, kstack.shape[1])
             return Outcome("erased", (), 0.0, True)
-        labels, kstack = self._stacked(instr, len(qubits))
         axes = [st.labels.index(int(q)) for q in qubits]
         n = len(qubits)
         mat = np.moveaxis(st.tensor(), axes, list(range(n))).reshape(2**n, -1)
@@ -604,8 +656,7 @@ class T1Engine:
             ok = np.array([allow(lab) for lab in labels], dtype=bool)
             mass = float(probs[ok & mask].sum())
             if mass <= 0.0:
-                for q in qubits:
-                    self._drop(int(q))
+                self._lose(qubits, kstack.shape[1])
                 return Outcome("none_allowed", (), 0.0, True, 0.0)
             weight = mass / total
             if credit is not None:
@@ -662,6 +713,15 @@ class T1Engine:
             )
         return Outcome(label, tuple(instr.classical_bits.get(label, ())), prob, erased, weight)
 
+    def _lose(self, qubits: Sequence[int], d_out: int) -> None:
+        """移除 instrument 的全部輸入，並把它的輸出 qubit（前 log2(d_out) 個 id）標為 erased / remove every
+        input of an instrument and flag its output qubits (the first log2(d_out) ids) erased."""
+        ids = [int(q) for q in qubits]
+        for q in ids:
+            self._drop(q)
+        outs = ids[: round(math.log2(d_out))]
+        self.state = replace(self.state, erased=(self.state.erased - set(ids)) | set(outs))
+
     def _drop(self, q: int) -> None:
         """移除一個 erasure qubit（對其求跡：以 Z 基底抽樣投影）/ remove an erased qubit."""
         st = self.state
@@ -715,6 +775,12 @@ class T1Engine:
         successes and non-erased measurements, giving each trajectory an importance weight
         w = Π P(allowed); accepted fraction = presurvival × mean w and the conditional distribution is
         w-weighted. Unbiased for any input state; meant for deep circuits with tiny success rates.
+
+        重試的組裝：每次嘗試的成功機率 Q 是對片段的完整（混合）態精確算出的，權重為
+        [1 − (1 − Q)^R]·w/E[w]，w 是這條軌跡抽到的純態分量的成功機率 / a retried assembly: the success
+        probability Q of one attempt is computed exactly from the pieces' full (mixed) states and the
+        weight is [1 − (1 − Q)^R]·w/E[w], with w the success probability of the pure components this
+        trajectory drew.
 
         ``ideal_fusion=True``（需搭配 ``condition_on_fusions``）是 noise budget ``fusion_failure`` 群組
         （spec §17，固有失敗）的反事實：fusion 權重改為「未 erasure」的機率，即把線性光學 Bell 量測的
@@ -944,20 +1010,46 @@ class T1Engine:
                 self.state = replace(cur, erased=cur.erased - {q for st, _ in preps for q in st.qubits})
 
             if conditioned:
-                # 以成功為條件：任一次嘗試成功後的態都相同（片段新鮮），權重 = 1 − (1 − q)^R /
-                # conditioned on success: the state is the same whichever attempt succeeds (fresh pieces);
-                # the weight is 1 − (1 − q)^R
+                # 以成功為條件。1 − (1 − Q)^R 對 w 不是線性：Q 必須用 w 對所有純態分量的平均（單次嘗試的
+                # 真實成功機率），不能用抽到的分量；分量的條件分布則由 w/E[w] 給出 / conditioned on
+                # success. 1 − (1 − Q)^R is not linear in w, so Q needs w averaged over all pure components
+                # (the true success of one attempt), not the drawn one; w/E[w] gives the components their
+                # conditional distribution
+                n_try = max(1, a.retries)
+                # 每次嘗試有自己的環境時，逐次計算並抽出成功的是哪一次 / when each attempt has its own
+                # environment, evaluate them all and draw which one succeeds
+                n_env = n_try if pattern.independence_assumption and pattern.sample_env is not None else 1
+                tries = []
+                for _ in range(n_env):
+                    fis = [pattern.fusion(f.key, env_for()) for f in a.fusions]
+                    tries.append(
+                        (fis, *self._assembly_success(a, [p for _st, p in preps], fis, ideal_fusion))
+                    )
+                if n_env == 1:
+                    fis, p_s, p_c = tries[0]
+                    p_any = assembly_probability(q_pre * p_c, n_try)
+                else:
+                    log_fail, first = 0.0, []  # P(前面都失敗)·P(這次成功) / P(all before fail)·P(this one)
+                    for _f, _s, c in tries:
+                        p_one = min(q_pre * c, 1.0)
+                        first.append(math.exp(log_fail) * p_one)
+                        log_fail += math.log1p(-p_one) if p_one < 1.0 else -math.inf
+                    p_any = sum(first)
+                    if p_any > 0.0:
+                        chosen = int(self.rng.choice(n_env, p=np.array(first) / p_any))
+                        fis, p_s, p_c = tries[chosen]
+                if p_any <= 0.0 or p_s <= 0.0:
+                    raise _Abort("fusion_failed")
                 make_pieces()
                 w_f = 1.0
-                for f in a.fusions:
-                    fi = pattern.fusion(f.key, env_for())
-                    out = self.apply_instrument(
-                        f.qubits, fi, _fusion_success(fi), _not_erased(fi) if ideal_fusion else None
-                    )
+                for f, fi in zip(a.fusions, fis, strict=True):
+                    out = self.apply_instrument(f.qubits, fi, _fusion_success(fi))
+                    if out.erased:  # 抽到的分量不可能成功：權重 0 / the drawn component cannot succeed
+                        raise _Abort("fusion_failed")
                     w_f *= out.weight
                     raw[f.signals[0]], raw[f.signals[1]] = out.bits[0], out.bits[1]
                 note_frame()
-                return _log(assembly_probability(q_pre * w_f, a.retries))
+                return _log(p_any) + _log(w_f) - _log(p_s)
             for _attempt in range(max(1, a.retries)):
                 if self.rng.random() >= q_pre:
                     continue  # 預告失敗或被 fusion 的光子遺失（預告的）/ heralded failure
@@ -1036,6 +1128,47 @@ class T1Engine:
                         inner[s.clbit] = b
                     known.add(s.clbit)
         return bits, TrajectoryRecord(env, measurements, self.state.frame if record else None, log_weight)
+
+
+def _joint_probability(
+    pieces: Sequence[tuple[Sequence[int], ComplexArray]], tests: Sequence[tuple[Sequence[int], ComplexArray]]
+) -> float:
+    """Tr[(⊗ρ)(⊗E)]：片段 ρ 互相獨立，每個 E 作用在不同的 qubit 上。片段在第一次用到時才併入，沒有被作用的
+    qubit 先求跡，所以只需同時保留少數 qubit。
+    Tr[(⊗ρ)(⊗E)] for independent pieces ρ and effects E on disjoint qubits. A piece joins when it is first
+    needed and qubits no effect acts on are traced out, so only a few qubits are held at a time."""
+    tested = {int(q) for qs, _e in tests for q in qs}
+    waiting: list[tuple[list[int], ComplexArray]] = []
+    for qs, rho in pieces:
+        ids = [int(q) for q in qs]
+        t = np.asarray(rho, dtype=np.complex128).reshape((2,) * (2 * len(ids)))
+        for i in reversed(range(len(ids))):
+            if ids[i] not in tested:
+                t = np.asarray(np.trace(t, axis1=i, axis2=i + len(ids)))
+                ids.pop(i)
+        waiting.append((ids, t))
+    live: list[int] = []
+    cur: ComplexArray = np.ones((), dtype=np.complex128)
+    for qs, effect in tests:
+        for q in map(int, qs):
+            if q in live:
+                continue
+            j = next((j for j, (ids, _t) in enumerate(waiting) if q in ids), None)
+            if j is None:
+                raise ValueError(
+                    f"組裝的 fusion 作用在片段以外的 qubit {q} / assembly fusion on foreign qubit {q}"
+                )
+            ids, t = waiting.pop(j)
+            n, m = len(live), len(ids)
+            cur = np.asarray(np.tensordot(cur, t, axes=0))  # (ket, bra, ket', bra') → (ket, ket', bra, bra')
+            cur = np.moveaxis(cur, list(range(2 * n, 2 * n + m)), list(range(n, n + m)))
+            live += ids
+        n, k = len(live), len(qs)
+        at = [live.index(int(q)) for q in qs]
+        e = np.asarray(effect, dtype=np.complex128).reshape((2,) * (2 * k))
+        cur = np.asarray(np.tensordot(e, cur, axes=(list(range(2 * k)), [*(n + i for i in at), *at])))
+        live = [q for i, q in enumerate(live) if i not in at]
+    return float(min(max(cur.real.item(), 0.0), 1.0))
 
 
 def assembly_probability(q: float, retries: int) -> float:

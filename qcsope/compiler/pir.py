@@ -13,8 +13,8 @@ from __future__ import annotations
 
 import json
 import math
-from collections.abc import Mapping
-from dataclasses import dataclass, field
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass, field, replace
 from functools import cache
 from importlib.resources import files
 from pathlib import Path
@@ -36,7 +36,10 @@ __all__ = [
     "LogicalBit",
     "PhysicalIR",
     "StaticSetting",
+    "photon_sequence",
     "pir_schema",
+    "sequence_duration",
+    "split_slot",
     "validate_pir_against_device",
 ]
 
@@ -357,12 +360,57 @@ class PhysicalIR:
         return tuple((str(a), str(b)) for a, b in pairs)
 
     def windows(self) -> dict[str, tuple[float, float]]:
-        """探測器 → (視窗起點, 寬度)（時槽內）/ detector → (window start, width) within the slot."""
+        """探測器 → (視窗起點, 寬度)，時間從時槽 0 起算 / detector → (window start, width), timed from slot 0."""
         return {
             i.target: (i.slot * self.slot_s + i.offset_s, float(i.width_s or 0.0))
             for i in self.instructions
             if i.op == "detect_window"
         }
+
+
+def split_slot(t: float, slot_s: float) -> tuple[int, float]:
+    """時間 → (時槽, 時槽內偏移)，0 ≤ 偏移 < slot_s；k·slot_s 的浮點誤差不會落到前一個時槽 / time → (slot,
+    in-slot offset) with 0 ≤ offset < slot_s; the rounding error of k·slot_s never lands in slot k − 1."""
+    k = math.floor(t / slot_s + 1e-9)
+    return k, max(0.0, t - k * slot_s)
+
+
+def photon_sequence(
+    start: Sequence[Instruction], windows: Mapping[str, tuple[float, float]], slot_s: float
+) -> tuple[Instruction, ...]:
+    """單次觸發的指令序列：``start``（觸發與開關）加上每個探測器的偵測視窗（spec §5.4）。
+    The instructions of a single shot: ``start`` (triggers, switches) plus one detection window per
+    detector (spec §5.4).
+
+    視窗以到達時間為中心；最早的視窗若在觸發之前就要打開，整個序列（含觸發）一起延後，所以每個指令都有
+    時槽 ≥ 0 與 0 ≤ 偏移 < slot_s。
+    A window is centred on the arrival time. If the earliest one must open before the trigger, the whole
+    sequence (trigger included) starts later, so every instruction has slot ≥ 0 and 0 ≤ offset < slot_s.
+
+    Args:
+        start: 時槽從 0 起算的指令 / instructions whose slots count from 0.
+        windows: 探測器 → (相對於觸發的到達時間, 視窗寬度) / detector → (arrival time after the trigger,
+            window width).
+        slot_s: 時槽長度 / slot length.
+    """
+    shift = max(0.0, -min((t - w / 2.0 for t, w in windows.values()), default=0.0))
+    out: list[Instruction] = []
+    for i in start:
+        k, offset = split_slot(i.slot * slot_s + i.offset_s + shift, slot_s)
+        out.append(replace(i, slot=k, offset_s=offset))
+    for det, (t, w) in windows.items():
+        k, offset = split_slot(max(t - w / 2.0 + shift, 0.0), slot_s)
+        out.append(Instruction(k, offset, "detect_window", det, None, None, w))
+    return tuple(out)
+
+
+def sequence_duration(instructions: Sequence[Instruction], slot_s: float) -> float:
+    """涵蓋所有指令與偵測視窗的時間（時槽的整數倍）/ the time that covers every instruction and window (whole
+    slots)."""
+    n = 1
+    for i in instructions:
+        n = max(n, i.slot + max(1, math.ceil((i.offset_s + float(i.width_s or 0.0)) / slot_s - 1e-9)))
+    return n * slot_s
 
 
 @cache
@@ -416,6 +464,14 @@ def validate_pir_against_device(pir: PhysicalIR, device: Device) -> None:
         if i.target not in comps:
             raise PIRError(
                 "PIR-E002", f"指令目標 {i.target} 不存在", f"instruction target {i.target} does not exist"
+            )
+        if not 0.0 <= i.offset_s < pir.slot_s:
+            raise PIRError(
+                "PIR-E003",
+                f"{i.op} {i.target} 的時槽內偏移 {i.offset_s:.6g} s 不在 [0, {pir.slot_s:.6g})",
+                f"the in-slot offset {i.offset_s:.6g} s of {i.op} {i.target} is outside [0, {pir.slot_s:.6g})",
+                "以目前的編譯器重新編譯",
+                "recompile with the current compiler",
             )
         kinds = _OP_TARGET_TYPES.get(i.op)
         ctype = comps[i.target].type

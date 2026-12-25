@@ -42,6 +42,22 @@ def test_ac_01_6_docs_non_empty(name: str) -> None:
     )
 
 
+#: 只有理論、公式或演算法的書目 / bibliography entries that hold only theory, a formula or an algorithm
+_NOT_EXPERIMENTAL = {
+    "Bartolucci2023", "BornWolf1999", "Browne2005", "Ciddor1996", "Delfosse2021", "Fowler2012",
+    "Kiraz2004", "SnyderLove1983", "Yariv1973",
+}  # fmt: skip
+
+
+@pytest.mark.parametrize("name", sorted(SPEC_5_2_TYPES))
+def test_r2_a_19_every_type_cites_an_experiment(name: str) -> None:
+    """A-19：spec §3 P2 (b)：每個型別至少一篇已發表的實驗或製程文獻，只有教科書或理論不夠。
+    A-19: spec §3 P2 (b): every type cites at least one published experiment or fabrication paper; a
+    textbook or a theory paper alone is not enough."""
+    assert set(BIBLIOGRAPHY) >= _NOT_EXPERIMENTAL
+    assert set(REGISTRY[name].references) - _NOT_EXPERIMENTAL
+
+
 @pytest.mark.parametrize("name", sorted(REGISTRY))
 def test_ac_01_6_layer_fields_well_formed(name: str) -> None:
     spec = REGISTRY[name]

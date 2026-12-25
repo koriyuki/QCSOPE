@@ -13,7 +13,7 @@ exemptions.
 | R3 | 繼承最多一層（例外類別除外）；無 metaclass、``eval``／``exec``／``compile``、``setattr``／``delattr``、``object.__setattr__``、``getattr``（常數名稱亦同）、``hasattr``、``vars``、``__dict__`` |
 | R4 | 不匯入 pickle／marshal／shelve／dill；``np.load`` 必須 ``allow_pickle=False`` |
 | R5 | kernel 內不產生亂數（不使用 ``np.random``、``random``、``default_rng``）；``default_rng`` 只在 ``qcsope/rng.py`` |
-| R6 | ``kernels/registry.py`` 提供 ``get_kernel(name, backend)`` 與 numpy/cpp/mojo 後端；spec §8.6 表的每個 kernel 都已登錄，且有 conformance 向量，其標頭（``schema``／``version``／``kernel``（§27.D）、``n_cases``、每個案例的輸入個數與 dtype）符合 §8.6 簽章 |
+| R6 | ``kernels/registry.py`` 提供 ``get_kernel(name, backend)`` 與 numpy/cpp/mojo 後端；spec §8.6 表的每個 kernel 都已登錄，且有 conformance 向量，其標頭（``schema``／``version``／``kernel``（§27.D）、``n_cases``、每個案例的輸入個數與 dtype）符合 §8.6 簽章，案例涵蓋 ``EDGE_SIZES`` 的邊界尺寸（n = 0、n = 1、最大尺寸，§27.D）|
 | R7 | 每個登錄的 kernel 都寫在 ``qcsope/kernels/SPEC.md``，§8.6 的 kernel 參數個數與 SPEC.md 一致 |
 
 例外類別（``Exception`` 的子類別）不計入 R3：Mojo 以帶錯誤碼的 ``Error`` 值表示，不移植成 struct 階層。
@@ -27,11 +27,13 @@ from __future__ import annotations
 import ast
 import re
 import sys
-from collections.abc import Iterator
+from collections.abc import Iterator, Mapping
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Any
 
 import numpy as np
+from numpy.typing import NDArray
 
 ROOT = Path(__file__).resolve().parents[1]
 PKG = ROOT / "qcsope"
@@ -63,6 +65,29 @@ DYNAMIC_FIELD = re.compile(r"\b(Any|object|Callable|list|dict|set)\b")
 SIG_DTYPES = {"c128": "complex128", "f64": "float64", "i64": "int64", "u64": "uint64", "bool": "bool"}
 #: conformance 向量的 schema 名稱（與 tools/gen_conformance.SCHEMA 相同，spec §27.D）/ the vectors' schema
 CONFORMANCE_SCHEMA = "qcsope.kernel_conformance"
+#: §27.D「n = 0、n = 1、最大尺寸」：kernel → (決定尺寸的輸入與軸, 必要的最小尺寸, 最大尺寸至少為何)。狀態向量與
+#: tableau 沒有 n = 0（至少一個 qubit）；最大尺寸取 §8.1、§4.3 的引擎上限。
+#: §27.D "n=0, n=1, largest size": kernel → (input and axis giving the size, the small sizes required, the
+#: lower bound of the largest). State vectors and tableaus have no n = 0 (they need a qubit); the largest
+#: sizes follow the engine limits of §8.1 and §4.3.
+EDGE_SIZES: dict[str, tuple[int, int, frozenset[int], int]] = {
+    "permanent_glynn": (0, 0, frozenset({0, 1}), 8),
+    "permanent_ryser": (0, 0, frozenset({0, 1}), 8),
+    "permanent_glynn_batch": (0, 1, frozenset({0, 1}), 8),
+    "sv_apply_1q": (0, 0, frozenset({2}), 2**16),
+    "sv_apply_2q": (0, 0, frozenset({4}), 2**16),
+    "sv_measure_project": (0, 0, frozenset({2}), 2**16),
+    "frame_cz_layer": (0, 0, frozenset({0, 1}), 1000),
+    "frame_inject": (0, 0, frozenset({0, 1}), 1000),
+    "uf_decode": (3, 0, frozenset({0, 1}), 1000),
+    "lindblad_rhs": (0, 0, frozenset({1}), 16),
+    "sellmeier_n": (0, 0, frozenset({0, 1}), 1000),
+    "dilate_lossy": (0, 0, frozenset({0, 1}), 64),
+    "fock_amplitudes": (0, 0, frozenset({0, 1}), 64),
+    "tableau_h": (0, 0, frozenset({2}), 2000),
+    "tableau_s": (0, 0, frozenset({2}), 2000),
+    "tableau_cz": (0, 0, frozenset({4}), 2000),
+}
 FORBIDDEN_ACCEL = frozenset({"numba", "cython", "Cython", "jax", "pythran"})
 FORBIDDEN_SERIAL = frozenset({"pickle", "cPickle", "marshal", "shelve", "dill", "cloudpickle", "joblib"})
 ROOT_BASES = frozenset(
@@ -331,6 +356,24 @@ def spec_kernel_table(root: Path = ROOT) -> dict[str, str]:
     return table
 
 
+def _audit_edge_sizes(name: str, rel: str, n_cases: int, z: Mapping[str, NDArray[Any]]) -> list[Violation]:
+    """R6：conformance 案例涵蓋 §27.D 的邊界尺寸 / the cases cover the §27.D edge sizes."""
+    if name not in EDGE_SIZES:
+        return [Violation("R6", "tools/mojo_audit.py", 1, f"EDGE_SIZES lacks §8.6 kernel '{name}'")]
+    arg, axis, small, largest = EDGE_SIZES[name]
+    sizes: set[int] = set()
+    for f in z:
+        parts = f.split(".")
+        if parts[0] in {f"c{c}" for c in range(n_cases)} and parts[1:3] == ["in", str(arg)]:
+            shape = z[f].shape
+            if len(shape) > axis:
+                sizes.add(int(shape[axis]))
+    out = [Violation("R6", rel, 1, f"no conformance case of size {n} (§27.D)") for n in sorted(small - sizes)]
+    if max(sizes, default=0) < largest:
+        out.append(Violation("R6", rel, 1, f"largest conformance case is below {largest} (§27.D)"))
+    return out
+
+
 def _audit_abi(root: Path, registered: set[str], kernel_spec: str) -> list[Violation]:
     """R6／R7：spec §8.6 的每列 kernel 都登錄、有符合簽章的 conformance 標頭，並寫在 SPEC.md /
     every §8.6 kernel is registered, has conformance headers matching its signature, and is in SPEC.md."""
@@ -377,6 +420,7 @@ def _audit_abi(root: Path, registered: set[str], kernel_spec: str) -> list[Viola
                     )
             n_cases = int(z["n_cases"])
             dts = _arg_dtypes(row_sig)
+            out.extend(_audit_edge_sizes(name, rel, n_cases, z))
             for c in range(n_cases):
                 ins = sorted((int(f.split(".")[2]), f) for f in files if f.startswith(f"c{c}.in."))
                 if not ins or not any(f.startswith(f"c{c}.out.") for f in files):

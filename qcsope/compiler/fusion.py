@@ -282,6 +282,7 @@ def build_fusion_network(
     node_module: Mapping[int, MeasModule] | None = None,
     node_merge_kind: Mapping[int, FusionKind] | None = None,
     retries: Mapping[int, int] | None = None,
+    byproducts: Mapping[int, tuple[int, tuple[str, ...]]] | None = None,
 ) -> FusionNetwork:
     """P4：圖樣 → fusion 網路 / pattern → fusion network.
 
@@ -296,6 +297,9 @@ def build_fusion_network(
             重試」）；只有新鮮片段之間的合併可以重試，連到其他節點的邊 fusion 為 1 / retries of each
             node assembly (its pieces and merge fusions); only merges between fresh pieces can be
             retried, edge fusions keep 1.
+        byproducts: 同一圖樣先前網路的 ``byproducts``：它們只取決於圖樣，重複使用可省去 stabilizer 追蹤 /
+            ``byproducts`` of an earlier network of the same pattern: they depend on the pattern only, so
+            reusing them skips the stabilizer tracking.
     """
     if multiplexing < 1:
         raise CompileError("COMP-E030", "多工度 M 必須 ≥ 1", "multiplexing M must be ≥ 1")
@@ -309,6 +313,15 @@ def build_fusion_network(
         in_edges[e[0] if e[1] == s else e[1]].append(e)
 
     tab = SymbolicTableau()
+
+    def prepared(*ops: tuple[int, str]) -> None:
+        if byproducts is None:
+            tab.add(Pauli.of(list(ops)))
+
+    def observed(signal: str, *ops: tuple[int, str]) -> None:
+        if byproducts is None:
+            tab.measure(Pauli.of(list(ops)), signal)
+
     rs: list[ResourceStateSlot] = []
     fusions: list[FusionSlot] = []
     meas: list[MeasurementSlot] = []
@@ -330,8 +343,8 @@ def build_fusion_network(
         # failure destroys them and there is no fresh piece to retry with
         r = max(1, int(node_retries.get(nodes[0], 1))) if purpose == "merge" else 1
         fusions.append(FusionSlot(fid, (a, b), kind, rot, r, FUSION_PRIMITIVE[kind], purpose, nodes))
-        tab.measure(Pauli.of([(a, "Z"), (b, "Z")]), f"f{fid}z")
-        tab.measure(Pauli.of([(a, "X"), (b, "X")]), f"f{fid}x")
+        observed(f"f{fid}z", (a, "Z"), (b, "Z"))
+        observed(f"f{fid}x", (a, "X"), (b, "X"))
         return fid
 
     for v in sorted(p.nodes):
@@ -348,14 +361,14 @@ def build_fusion_network(
             rs.append(ResourceStateSlot(rid, kind, qs, multiplexing, (GENERATOR_PRIMITIVE[kind],), v))
             a, b, c = qs
             if kind == "ghz3":
-                tab.add(Pauli.of([(a, "X"), (b, "X"), (c, "X")]))
-                tab.add(Pauli.of([(a, "Z"), (b, "Z")]))
+                prepared((a, "X"), (b, "X"), (c, "X"))
+                prepared((a, "Z"), (b, "Z"))
                 pieces.append((rid, [a, b, c], None))
             else:  # H on qubit a / qubit a 經 Hadamard
-                tab.add(Pauli.of([(a, "Z"), (b, "X"), (c, "X")]))
-                tab.add(Pauli.of([(a, "X"), (b, "Z")]))
+                prepared((a, "Z"), (b, "X"), (c, "X"))
+                prepared((a, "X"), (b, "Z"))
                 pieces.append((rid, [b, c], a))
-            tab.add(Pauli.of([(b, "Z"), (c, "Z")]))
+            prepared((b, "Z"), (c, "Z"))
             steps.append(("prep", rid))
         # 合併相鄰片段 / merge neighbouring pieces
         for i in range(k - 1):
@@ -375,7 +388,7 @@ def build_fusion_network(
             meas.append(
                 MeasurementSlot(mid, q, "excess", "X", 0.0, (), (), 0, False, "mx_static", f"e{q}", v)
             )
-            tab.measure(Pauli.of([(q, "X")]), f"e{q}")
+            observed(f"e{q}", (q, "X"))
             steps.append(("meas", mid))
         build_steps[v] = steps
 
@@ -387,11 +400,13 @@ def build_fusion_network(
         )
 
     # 副產物 / byproducts: K_v = X_v Z_N(v)
-    byproducts: dict[int, tuple[int, tuple[str, ...]]] = {}
-    for v in p.nodes:
-        ops = [(node_qubit[v], "X")] + [(node_qubit[w], "Z") for w in p.neighbours(v)]
-        const, mask = tab.sign_of(Pauli.of(ops))
-        byproducts[v] = (const, tuple(tab.var_names[i] for i in range(tab.n_vars) if mask >> i & 1))
+    if byproducts is None:
+        signs: dict[int, tuple[int, tuple[str, ...]]] = {}
+        for v in p.nodes:
+            ops = [(node_qubit[v], "X")] + [(node_qubit[w], "Z") for w in p.neighbours(v)]
+            const, mask = tab.sign_of(Pauli.of(ops))
+            signs[v] = (const, tuple(tab.var_names[i] for i in range(tab.n_vars) if mask >> i & 1))
+        byproducts = signs
 
     # 節點量測 / node measurements
     node_meas: dict[int, int] = {}
