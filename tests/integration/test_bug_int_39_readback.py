@@ -1,12 +1,13 @@
-"""bug.md INT-39：儀器讀回的值與要求值不符時提醒使用者，校正也不再把要求值當成實際值。
+"""bug.md INT-39：儀器讀回的值與要求值不符時是嚴重警告，校正也不再把要求值當成實際值。
 
-bug.md INT-39: a read-back that differs from the request is reported, and calibration no longer takes the request
-for what was really set.
+bug.md INT-39: a read-back that differs from the request is a critical warning, and calibration no longer takes
+the request for what was really set.
 """
 
 from __future__ import annotations
 
 import json
+import logging
 import math
 from collections.abc import Callable
 from pathlib import Path
@@ -24,7 +25,8 @@ from qcsope.backends.mocklab import MockLab, reveal
 from qcsope.calibration import run_calibration
 from qcsope.calibration.fitting import FitError
 from qcsope.cli import main
-from qcsope.errors import BackendError, HardwareError
+from qcsope.dashboard import write_run_bundle
+from qcsope.errors import CRITICAL, BackendError, HardwareError, critical_first
 from qcsope.experiment.presets import device_path
 from qcsope.frontend import QuantumCircuit
 from qcsope.hardware import Device, load_device
@@ -80,10 +82,14 @@ def _mocklab(monkeypatch: pytest.MonkeyPatch, change: Change, *facades: str) -> 
 
 
 # ---------------------------------------------------------------------------------- the warning
-def test_bug_int_39_a_different_read_back_is_a_warning(memory: Callable[..., LabConnection]) -> None:
+def test_bug_int_39_a_different_read_back_is_a_critical_warning(
+    memory: Callable[..., LabConnection],
+) -> None:
     lab = memory(lambda _v: 2e-3)
     apply_control(lab.drivers, HEAT, 10e-3)
     (text,) = lab.warnings
+    level, _, text = text.partition(" ")
+    assert level == CRITICAL == "[CRITICAL]"
     zh, en = text.split(" / ")
     for part in (zh, en):
         assert part.startswith(HEAT)
@@ -96,6 +102,27 @@ def test_bug_int_39_a_different_read_back_is_a_warning(memory: Callable[..., Lab
     assert [(r.value, r.readback, r.deviates) for r in lab.log] == [(10e-3, 2e-3, True)]
 
 
+def test_bug_int_39_it_is_said_right_away_and_the_work_goes_on(
+    memory: Callable[..., LabConnection], caplog: pytest.LogCaptureFixture
+) -> None:
+    """不等到幾小時的量測結束才說 / not only after hours of measuring."""
+    lab = memory(lambda v: 0.5 * v)
+    said: list[int] = []
+    for v in (0.0, 10e-3, 20e-3, 30e-3):  # 第二點起超出允差 / beyond the tolerance from the second point on
+        apply_control(lab.drivers, HEAT, v)
+        said.append(len(caplog.records))
+    assert said == [0, 1, 1, 1]
+    (record,) = caplog.records
+    assert (record.name, record.levelno) == ("qcsope.lab", logging.CRITICAL)
+    assert record.getMessage() == f"⚠ {lab.warnings[0]}"
+    assert [r.value for r in lab.log] == [0.0, 10e-3, 20e-3, 30e-3]
+
+
+def test_bug_int_39_critical_warnings_come_first() -> None:
+    a, b = f"{CRITICAL} a", f"{CRITICAL} b"
+    assert critical_first(["x", a, "y", b, "x", a]) == (a, b, "x", "y")
+
+
 def test_bug_int_39_once_per_control_however_many_points(memory: Callable[..., LabConnection]) -> None:
     lab = memory(lambda v: 0.5 * v)
     for v in np.linspace(0.0, 20e-3, 11):
@@ -104,7 +131,7 @@ def test_bug_int_39_once_per_control_however_many_points(memory: Callable[..., L
     heat, volts = lab.warnings
     assert sum(r.deviates for r in lab.log) > 10
     assert "requested 2 mW, the instrument reports 1 mW" in heat  # 第一次超出允差 / the first beyond it
-    assert volts.startswith("eo_e.voltage")
+    assert volts.startswith(f"{CRITICAL} eo_e.voltage")
     # 只看後來的寫入時，只列出後來不符的控制量，文字不變 / later writes list later deviations, in the same words
     mark = lab.drivers.mark()
     assert lab.drivers.warnings(mark) == ()
@@ -147,7 +174,7 @@ def test_bug_int_39_the_tolerance_belongs_to_the_instrument(memory: Callable[...
     assert lab.warnings == ()
     apply_control(lab.drivers, "path_h1.delay_stage", 1e-6)
     (text,) = lab.warnings
-    assert text.startswith("path_h1.delay_stage")
+    assert text.startswith(f"{CRITICAL} path_h1.delay_stage")
 
 
 def test_bug_int_39_a_finite_resolution_is_not_a_deviation(memory: Callable[..., LabConnection]) -> None:
@@ -183,7 +210,7 @@ def test_bug_int_39_a_move_is_checked_once_it_has_arrived(memory: Callable[..., 
     assert lab.warnings == ()
     mount.wait_until_ready(1.0)
     (text,) = lab.warnings
-    assert text.startswith("hwp0.fast_axis_angle")
+    assert text.startswith(f"{CRITICAL} hwp0.fast_axis_angle")
     assert [(r.value, r.readback, r.deviates) for r in lab.log] == [(0.5, pytest.approx(0.2), True)]
     assert lab.runtime.get("hwp0.fast_axis_angle") == pytest.approx(0.2)
 
@@ -294,7 +321,7 @@ def test_bug_int_39_fits_use_what_the_instrument_really_set(
     scan = [r for r in lab.log if r.path == control and r.readback is not None][: len(rec.scans[0].points)]
     assert [c.controls[control] for c in rec.scans[0].points] == [r.readback for r in scan]
     (warning,) = cal.warnings()
-    assert warning.startswith(control)
+    assert warning.startswith(f"{CRITICAL} {control}")
 
 
 def test_bug_int_39_within_the_tolerance_calibration_and_runs_share_one_scale(
@@ -339,7 +366,7 @@ def test_bug_int_39_a_stuck_instrument_calibrates_nothing(
     with pytest.raises(FitError, match="CAL-E001") as err:
         run_calibration(lab.drivers, model, [routine], shots=2000)
     warnings = [n for n in err.value.__notes__ if n.startswith("⚠")]
-    assert sum(n.startswith(f"⚠ {control}") for n in warnings) == 1
+    assert sum(n.startswith(f"⚠ {CRITICAL} {control}") for n in warnings) == 1
     with pytest.raises(FitError) as again, lab:  # 離開 with 時不重複 / leaving ``with`` does not repeat them
         raise err.value
     assert [n for n in again.value.__notes__ if n.startswith("⚠")] == warnings
@@ -353,7 +380,9 @@ def _circuit(theta: float = 1.0) -> QuantumCircuit:
     return qc
 
 
-def test_bug_int_39_a_run_records_the_controls_it_could_not_set(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_bug_int_39_a_run_records_the_controls_it_could_not_set(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     device = load_device(CHIP, preset="literature_2026")
     _mocklab(monkeypatch, lambda v: 0.5 * v, "_Heater")
     lab = open_lab(device)
@@ -365,7 +394,11 @@ def test_bug_int_39_a_run_records_the_controls_it_could_not_set(monkeypatch: pyt
 
     first = told()
     assert first == list(lab.warnings)
-    assert {w.split("：")[0] for w in first} >= {"mzi_q0.internal_phase.power"}
+    assert {w.split("：")[0] for w in first} >= {f"{CRITICAL} mzi_q0.internal_phase.power"}
+    result = backend.run(prog, 100).result()
+    log = write_run_bundle(tmp_path, result, run_id="r") / "log.jsonl"
+    entries = [json.loads(line) for line in log.read_text(encoding="utf-8").splitlines()]
+    assert [e["message"] for e in entries if e["level"] == "critical"] == first
     monkeypatch.undo()  # 儀器修好之後 / once the instrument is repaired
     assert told() == []
 
@@ -395,11 +428,12 @@ def test_bug_int_39_the_loop_tells_the_approver_and_the_report(monkeypatch: pyte
     assert lab.warnings
     assert set(lab.warnings) <= set(report.warnings)
     assert set(seen[1].warnings) & set(lab.warnings)
+    assert report.warnings == critical_first(report.warnings)
     assert len(set(report.warnings)) == len(report.warnings)
 
 
 def _lines(text: str, control: str) -> int:
-    return sum(line.strip().startswith(f"⚠ {control}：") for line in text.splitlines())
+    return sum(line.strip().startswith(f"⚠ {CRITICAL} {control}：") for line in text.splitlines())
 
 
 def test_bug_int_39_calibrate_prints_it_once(
@@ -413,7 +447,7 @@ def test_bug_int_39_calibrate_prints_it_once(
     for control in (HEAT, HEAT.replace("mzi_a", "mzi_b")):
         assert _lines(text.out, control) == 1
         assert _lines(text.err, control) == 0
-        assert sum(w.startswith(control) for w in manifest["warnings"]) == 1
+        assert sum(w.startswith(f"{CRITICAL} {control}") for w in manifest["warnings"]) == 1
 
 
 def test_bug_int_39_a_failed_calibrate_prints_it_too(
@@ -440,7 +474,7 @@ def test_bug_int_39_loop_run_prints_it_once_over_all_loops(
     # 每一版的報告檔都有 / the report file of every version has it
     for version in ("0001", "0002"):
         doc = json.loads((tmp_path / f"h/{version}/report.json").read_text(encoding="utf-8"))
-        assert sum(w.startswith("mzi_q0.internal_phase.power") for w in doc["warnings"]) == 1
+        assert sum(w.startswith(f"{CRITICAL} mzi_q0.internal_phase.power") for w in doc["warnings"]) == 1
 
 
 def test_bug_int_39_the_template_shows_the_key(tmp_path: Path) -> None:

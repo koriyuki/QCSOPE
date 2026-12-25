@@ -7,6 +7,15 @@ export function platformBanner(label) {
   banner.hidden = !label;
   banner.textContent = label ? `⚠ ${label}（B1）` : "";
 }
+// 嚴重警告（例如儀器沒有照要求設定）：這個 run 的結果可能不能用 / critical warnings, for example an instrument that
+// did not do as told: the results of this run may be unusable
+export function criticalBanner(man) {
+  const all = man && Array.isArray(man.warnings) ? man.warnings : [];
+  const lines = all.filter((w) => typeof w === "string" && w.startsWith("[CRITICAL]"));
+  const el = $("#critical-warnings");
+  el.innerHTML = lines.map((w) => `<p>⚠ ${esc(w)}</p>`).join("");
+  el.hidden = lines.length === 0;
+}
 export const RUNS = new Map(); // id → {has: [...]}：只請求存在的文件，避免 404 / only fetch documents that exist
 
 export async function getDoc(run, kind) {

@@ -1,5 +1,5 @@
 // QCSOPE 儀表板 v2（原生 ES modules，無建置步驟）/ dashboard v2 (native ES modules, no build step).
-import { $, RUNS, platformBanner, getDoc, getJSON, layout, plot, empty, estimate, fmt, cards, css, esc } from "./core.js";
+import { $, RUNS, platformBanner, criticalBanner, getDoc, getJSON, layout, plot, empty, estimate, fmt, cards, css, esc } from "./core.js";
 import { renderRun, renderWhatIf } from "./run.js";
 import { renderDevice, renderQEC, renderExperiments, renderCalibration, renderProvenance, renderTwin, resetKnobs, DEVICES, SETUP } from "./pages2.js";
 import { renderMachine } from "./machine.js";
@@ -149,6 +149,7 @@ async function show() {
   // B1 驗證平台的結果在每一頁都標示（spec §5.3.1）；裝置頁依所選裝置在 renderDevice 中設定
   // B1 results are labelled on every page; the device page sets it from the selected device
   platformBanner(run ? (RUNS.get(run) || {}).platform_label : null);
+  criticalBanner(run ? await getDoc(encodeURIComponent(run), "manifest") : null);
   status.textContent = "載入中 / loading…";
   await PAGES[page](encodeURIComponent(run || ""));
   status.textContent = "";

@@ -6,8 +6,8 @@ into the ``RuntimeState`` (spec §12.6.4 rules 3 and 4).
 同一介面可由多台儀器分擔，依通道轉送 / several instruments may share one interface; calls are routed by
 channel.
 
-讀回值與要求值相差超過允差時提醒，不中止 / a read-back further from the request than the tolerance is a
-warning, not an error::
+讀回值與要求值相差超過允差時是嚴重警告，工作不中止 / a read-back further from the request than the tolerance is
+a critical warning, and the work goes on::
 
     |讀回 − 要求 / read-back − request| > readback_tolerance × (hi − lo)
 
@@ -22,6 +22,7 @@ a calibration scan switches to it beyond the tolerance (:meth:`~qcsope.calibrati
 
 from __future__ import annotations
 
+import logging
 import math
 import time
 from collections.abc import Callable, Mapping, Sequence
@@ -45,7 +46,7 @@ from qcsope.backends.drivers import (
     WaveplateDriver,
 )
 from qcsope.compiler.pir import PhysicalIR
-from qcsope.errors import BackendError, HardwareError
+from qcsope.errors import CRITICAL, BackendError, HardwareError
 from qcsope.hardware import RuntimeState
 from qcsope.integration.drivers.safety import SafetyLimits, with_unit
 
@@ -54,6 +55,8 @@ __all__ = ["READBACK_TOLERANCE", "Guard", "WriteRecord", "guard_drivers", "guard
 #: 沒有另外指定時的讀回允差（安全範圍的比例）；高於一般儀器的解析度與讀回準確度 / the read-back tolerance unless
 #: stated otherwise (a fraction of the safe range); above the usual resolution and read-back accuracy
 READBACK_TOLERANCE = 0.01
+
+_LOG = logging.getLogger("qcsope.lab")
 
 
 @dataclass(frozen=True, slots=True)
@@ -144,11 +147,15 @@ class Guard:
         if abs(off) <= tol:
             return WriteRecord(t, path, value, back)
         asked, got, diff, allowed = (with_unit(path, v) for v in (value, back, abs(off), tol))
-        self._deviations.setdefault(
-            path,
-            f"{path}：要求 {asked}，儀器讀回 {got}（相差 {diff}，允差 {allowed}） / "
-            f"{path}: requested {asked}, the instrument reports {got} (off by {diff}, tolerance {allowed})",
-        )
+        if path not in self._deviations:
+            self._deviations[path] = text = (
+                f"{CRITICAL} {path}：要求 {asked}，儀器讀回 {got}（相差 {diff}，允差 {allowed}）；工作繼續，但結果可能是在"
+                f"錯誤的條件下得到的，請檢查儀器 / {path}: requested {asked}, the instrument reports {got} (off by "
+                f"{diff}, tolerance {allowed}); the work goes on, but its results may come from the wrong "
+                "conditions: check the instrument"
+            )
+            # 量測可能要好幾小時，所以當下就說 / a measurement may take hours, so say it right away
+            _LOG.critical("⚠ %s", text)
         return WriteRecord(t, path, value, back, True)
 
     def mark(self) -> int:
@@ -161,8 +168,9 @@ class Guard:
         return frozenset(r.path for r in self.log[since:] if r.deviates)
 
     def warnings(self, since: int = 0) -> tuple[str, ...]:
-        """:meth:`deviating` 的每個控制量一則說明；文字在整個連線期間不變（第一次不符）/ one line for every
-        control of :meth:`deviating`; its text stays the same for the whole connection (the first deviation)."""
+        """:meth:`deviating` 的每個控制量一則嚴重警告；文字在整個連線期間不變（第一次不符）/ one critical warning
+        for every control of :meth:`deviating`; its text stays the same for the whole connection (the first
+        deviation)."""
         late = self.deviating(since)
         return tuple(text for path, text in self._deviations.items() if path in late)
 

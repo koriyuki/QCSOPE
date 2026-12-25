@@ -184,7 +184,7 @@
 | INT-36 | Low | `parts --where` 的條件用別的單位寫時，因捨入而找不到數值相同的零件（查證「未確認」的容差時發現）· a `parts --where` limit equal to the part's value misses it when written in another unit, by rounding (found while checking the tolerance under “Unconfirmed”) | fixed |
 | INT-37 | Low | 手動改過的 overlay 照樣載入，與紀錄的參數不符也不說（由「未確認」證實）· a history overlay edited by hand is loaded although it disagrees with the recorded parameters (confirmed from “Unconfirmed”) | fixed |
 | INT-38 | Low | 寫入中斷的最後一行讓整份校正紀錄無法讀取（由「未確認」證實）· one interrupted append makes the whole calibration history unreadable (confirmed from “Unconfirmed”) | fixed |
-| INT-39 | Low | 儀器讀回值與要求值不同時（例如要求 10 mW、讀回 2 mW）只記錄、不提醒（由「未確認」證實）· a read-back that differs from the requested value (10 mW asked, 2 mW reported) is recorded but not reported (confirmed from “Unconfirmed”) | fixed |
+| INT-39 | Low | 儀器讀回值與要求值不同時（例如要求 10 mW、讀回 2 mW）只記錄、不提醒（由「未確認」證實）· a read-back that differs from the requested value (10 mW asked, 2 mW reported) is recorded but not reported (confirmed from “Unconfirmed”) | fixed: 嚴重警告 `[CRITICAL]`，實驗繼續（使用者決定，2026-12-25）· a critical warning, and the work goes on (decided by the user) |
 | UI-14 | Low | 不合法請求或壞檔讓 API 回 HTTP 500 | fixed |
 | UI-15 | Low | 沒有外形的裝置，Machine 頁按鈕無效且不說明原因 | fixed |
 | UI-16 | Low | README 硬體段落照順序執行會失敗 | fixed |
