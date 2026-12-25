@@ -96,7 +96,7 @@ def test_r2_i_06_a_worker_process_cannot_hide_the_caller() -> None:
 
 
 def test_r2_i_06_plugin_groups_match_the_registry() -> None:
-    assert set(PLUGIN_GROUPS) == set(plugins._MANUAL)
+    assert set(PLUGIN_GROUPS) == set(plugins.ENTRY_POINT_GROUPS)
     installed = {ep.module.partition(".")[0] for g in PLUGIN_GROUPS for ep in entry_points(group=g)}
     assert installed - {"qcsope"} == set(gatedefs._plugin_packages())
 

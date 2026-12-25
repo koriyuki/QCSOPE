@@ -28,7 +28,7 @@ from qcsope.errors import PhysicsError, QHDLError
 from qcsope.hardware import RealizedDevice, ResolvedParam, RuntimeState
 from qcsope.hardware.model import FieldValue, TemplateDecl
 from qcsope.hardware.registry import LAYERS, ComponentSpec, Layer, get_spec, load_plugins
-from qcsope.hardware.registry.plugins import ComponentPlugin, plugin_objects
+from qcsope.hardware.registry.plugins import ComponentPlugin, add_unique, plugin_objects
 from qcsope.physics.base import PhysicalComponent, SourceEmission
 from qcsope.physics.components.demux import ActiveDemux
 from qcsope.physics.components.eo import EOPhaseModulator, EOSwitch
@@ -327,7 +327,7 @@ def load_model_plugins() -> None:
                     raise TypeError(
                         f"plug-in model {name!r} is not a PhysicalComponent subclass / 不是 PhysicalComponent"
                     )
-                MODEL_REGISTRY.setdefault(name, cls)
+                add_unique(MODEL_REGISTRY, name, cls, "component model")
     for name, fn in plugin_objects("qcsope.physics_models").items():
         PHYSICS_MODELS.setdefault(name, fn)
     _PLUGINS_LOADED = True

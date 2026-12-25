@@ -28,7 +28,7 @@ from qcsope.compiler.pir import pir_schema
 from qcsope.errors import BackendError, CompileError, PIRError
 from qcsope.frontend import LogicalIR, QuantumCircuit, lower_conditions, prepare_circuit
 from qcsope.hardware import RealizedDevice
-from qcsope.hardware.registry.plugins import plugin_objects
+from qcsope.hardware.registry.plugins import add_unique, plugin_objects
 from qcsope.jsontypes import JSONObject, as_list, as_object
 from qcsope.provenance.trace import ProvenanceTrace
 
@@ -197,7 +197,7 @@ def load_dialect_plugins() -> None:
         d = obj() if callable(obj) and not isinstance(obj, PIRDialect) else obj
         if not isinstance(d, PIRDialect):
             raise TypeError(f"qcsope.pir_dialects:{name} must be a PIRDialect / 須為 PIRDialect")
-        PIR_DIALECTS.setdefault(d.name, d)
+        add_unique(PIR_DIALECTS, d.name, d, "PIR dialect")
     for name, obj in plugin_objects("qcsope.path_generators").items():
         gen = obj() if isinstance(obj, type) and issubclass(obj, ArchitecturePathGenerator) else obj
         if not isinstance(gen, ArchitecturePathGenerator):

@@ -25,13 +25,14 @@ from __future__ import annotations
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from importlib.metadata import entry_points
-from typing import Any, ClassVar, Protocol
+from typing import Any, ClassVar, Protocol, TypeVar
 
 from qcsope.hardware.registry.fields import ComponentSpec
 
 __all__ = [
     "ENTRY_POINT_GROUPS",
     "ComponentPlugin",
+    "add_unique",
     "load_component_specs",
     "plugin_objects",
     "register_plugin_object",
@@ -104,17 +105,44 @@ def reset_plugin_cache() -> None:
     _CACHE.clear()
 
 
+T = TypeVar("T")
+
+
+def add_unique(table: dict[str, T], name: str, obj: T, what: str) -> None:
+    """把 ``obj`` 以 ``name`` 填入字典；名稱已被別的物件占用時報錯，不默默忽略其中一個。
+    Put ``obj`` into the table under ``name``; a name another object already holds is an error, so that
+    neither is silently ignored.
+
+    Raises:
+        ValueError: 名稱已被占用 / the name is taken.
+    """
+    if table.setdefault(name, obj) != obj:
+        raise ValueError(
+            f"{what} {name!r} is already registered; a plug-in must use a name of its own (spec §5.5) / "
+            "名稱已登錄，plugin 必須使用自己的名稱"
+        )
+
+
 def plugin_objects(group: str) -> dict[str, Any]:
     """群組中所有 plugin 物件（依名稱排序；手動登錄的優先）/ all plug-in objects of a group.
 
     Raises:
         KeyError: 未知群組 / unknown group.
+        ValueError: 兩個已安裝的 plugin 使用同一個名稱 / two installed plug-ins use the same name.
     """
     if group not in _MANUAL:
         raise KeyError(f"unknown plug-in group {group!r} / 未知的 plugin 群組")
     if group not in _CACHE:
         found: dict[str, Any] = {}
+        source: dict[str, str] = {}
         for ep in sorted(entry_points(group=group), key=lambda e: e.name):
+            # 同一個套件可能被看到兩次（editable 安裝加上 PYTHONPATH）/ one package may be seen twice (an
+            # editable install plus PYTHONPATH)
+            if source.setdefault(ep.name, ep.value) != ep.value:
+                raise ValueError(
+                    f"two installed plug-ins define {group}:{ep.name}: {source[ep.name]} and {ep.value} / "
+                    "兩個已安裝的 plugin 使用同一個名稱"
+                )
             found[ep.name] = ep.load()
         found.update(_MANUAL[group])
         _CACHE[group] = found
@@ -168,27 +196,44 @@ def plugin_noise_exclusions(architecture: str) -> dict[str, tuple[str, str, str]
 
 def load_component_specs(registry: dict[str, ComponentSpec]) -> tuple[str, ...]:
     """把 ``qcsope.components`` 的規格填入 registry，並登錄其效應詞彙；回傳新加入的型別。
-    Fill ``registry`` from the ``qcsope.components`` group and register its effect terms."""
+    Fill ``registry`` from the ``qcsope.components`` group and register its effect terms.
+
+    Raises:
+        TypeError: entry point 沒有回傳 ComponentPlugin / an entry point without a ComponentPlugin.
+        ValueError: 命名空間不是 plugin 的架構名，或型別名稱已被核心或另一個 plugin 使用 / a namespace that is
+            not the plug-in's architecture, or a type name the core or another plug-in already uses.
+    """
     from qcsope.hardware.registry import register_spec  # 避免循環匯入 / avoid an import cycle
     from qcsope.provenance.vocabulary import register_effects
 
     added: list[str] = []
-    for obj in plugin_objects("qcsope.components").values():
+    owner: dict[str, str] = {}
+    for entry, obj in plugin_objects("qcsope.components").items():
         plugin = obj() if callable(obj) else obj
         if not isinstance(plugin, ComponentPlugin):
             raise TypeError(
                 "qcsope.components entry points must yield a ComponentPlugin / 須回傳 ComponentPlugin"
             )
-        if plugin.effects:
+        if plugin.effects or plugin.namespace or plugin.noise_groups or plugin.noise_exclusions:
             archs = {spec.architecture for spec in plugin.specs}
             if archs != {plugin.namespace}:
                 raise ValueError(
                     f"effect namespace {plugin.namespace!r} must be the plug-in's architecture {sorted(archs)} "
                     "(spec §5.5) / 效應 namespace 須為 plugin 的架構名"
                 )
+        if plugin.effects:
             register_effects(plugin.namespace, plugin.effects)
         for spec in plugin.specs:
-            if spec.type_name not in registry:
+            name = spec.type_name
+            if name in owner or registry.get(name, spec) != spec:
+                other = f"plug-in {owner[name]!r}" if name in owner else "QCSOPE itself or an earlier plug-in"
+                raise ValueError(
+                    f"plug-in {entry!r} defines the component type {name!r}, which {other} already defines; "
+                    "rename it or uninstall one of them (spec §5.5) / 元件型別名稱重複：請改名，或移除其中一個 "
+                    "plugin"
+                )
+            owner[name] = entry
+            if name not in registry:  # 重複載入時已在其中 / already there when loaded again
                 register_spec(spec, registry)
-                added.append(spec.type_name)
+                added.append(name)
     return tuple(added)
