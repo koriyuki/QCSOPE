@@ -21,8 +21,8 @@ Superconducting path generator (spec §5.5 ``qcsope.path_generators``, §10.6).
 from __future__ import annotations
 
 import math
-from collections.abc import Iterable, Iterator
-from dataclasses import dataclass
+from collections.abc import Iterable, Iterator, Mapping
+from dataclasses import dataclass, field
 from typing import Any
 
 import numpy as np
@@ -32,14 +32,21 @@ from scipy.optimize import least_squares
 from qcsope.compiler.angles import Rotation
 from qcsope.compiler.dialects import ArchitecturePathGenerator, ArchitectureProgram, DialectPIR
 from qcsope.compiler.gate_model import lower_rotation_cz
-from qcsope.compiler.paths import ZERO_COST, ArchitectureChoice, CandidatePath, CostVector, select_path
+from qcsope.compiler.paths import (
+    ZERO_COST,
+    ArchitectureChoice,
+    CandidatePath,
+    CostVector,
+    OpPath,
+    select_path,
+)
 from qcsope.errors import CompileError
 from qcsope.frontend import LogicalIR
 from qcsope.hardware import RealizedDevice
 from qcsope.jsontypes import JSONValue
 from qcsope.physics.env_model import EnvironmentModel
 from qcsope.physics.models import physics_model
-from qcsope_superconducting.physics import Pulse, TransmonSystem, gaussian, propagator
+from qcsope_superconducting.physics import Pulse, TransmonSystem, _ports_to, gaussian, propagator
 
 __all__ = [
     "CZCalibration",
@@ -344,6 +351,8 @@ class SCCompileContext:
     qids: tuple[str, ...]
     settings: CompileSettings
     device_hash: str
+    #: 可調耦合器 → 它的磁通線 / tunable coupler → its flux line
+    coupler_lines: Mapping[str, tuple[str, ...]] = field(default_factory=dict)
 
 
 class SuperconductingPathGenerator(ArchitecturePathGenerator):
@@ -375,6 +384,7 @@ class SuperconductingPathGenerator(ArchitecturePathGenerator):
                 ("1q", h, qid, round(be, 12)), lambda: calibrate_pulse(system, qid, be, ctx.settings)
             )
             q = system.qubits[k]
+            used = (qid, q.control_line) if q.control_line else (qid,)
             if cal.amplitude_hz > q.max_rabi_hz + 1e-6:
                 raise CompileError(
                     "COMP-E020",
@@ -382,7 +392,7 @@ class SuperconductingPathGenerator(ArchitecturePathGenerator):
                     f"{q.id} needs a {cal.amplitude_hz:.4g} Hz Rabi frequency, above the control-line limit",
                 )
             cost = CostVector.of(cal.infidelity, 0.0, 0.0, 0.0, cal.duration_s, {"drag_pulses": 1}, False)
-            yield CandidatePath(f"drag:{qid}", op.index, ("drag_pulse",), (qid,), (), cost, cal)
+            yield CandidatePath(f"drag:{qid}", op.index, ("drag_pulse",), used, (), cost, cal)
             return
         i, j = op.qubits
         pair = (ctx.qids[i], ctx.qids[j])
@@ -401,11 +411,13 @@ class SuperconductingPathGenerator(ArchitecturePathGenerator):
                     continue
                 found = True
                 cost = CostVector.of(cz.infidelity, 0.0, 0.0, 0.0, cz.duration_s, {"cz_gates": 1}, False)
+                line = system.qubits[system.index(tun)].flux_line
+                assert line is not None
                 yield CandidatePath(
                     f"cz_{res}:{tun}",
                     op.index,
                     ("flux_pulse", "coupler_pulse"),
-                    (tun, cz.coupler),
+                    (*pair, line, cz.coupler, *ctx.coupler_lines.get(cz.coupler, ())),
                     (),
                     cost,
                     cz,
@@ -443,7 +455,10 @@ def _compile(
     g = lower_rotation_cz(ir, route="superconducting gate-model")
     lir, segments, czs, measured = g.ir, g.segments, g.czs, g.measured
     qids = tuple(system.qubits[k].id for k in range(ir.n_qubits))
-    ctx = SCCompileContext(system, qids, settings, known.simulation_hash())
+    lines = {cid: tuple(_ports_to(known, f"{cid}.flux")) for cid, *_ in system.couplers}
+    ctx = SCCompileContext(system, qids, settings, known.simulation_hash(), lines)
+    chosen_1q: dict[tuple[int, int], CandidatePath] = {}
+    chosen_cz: dict[int, CandidatePath] = {}
     frames = [0.0] * ir.n_qubits
     t = 0.0
     instr: list[dict[str, Any]] = []
@@ -463,11 +478,11 @@ def _compile(
         )
         return chosen
 
-    def emit_segment(seg: tuple[Rotation, ...]) -> None:
+    def emit_segment(s: int, seg: tuple[Rotation, ...]) -> None:
         nonlocal t, worst_1q, n_rot
         longest = 0.0
         for k, w in enumerate(seg):
-            path = choose(NativeOp(n_rot, "rotation", (k,), w))
+            path = chosen_1q[s, k] = choose(NativeOp(n_rot, "rotation", (k,), w))
             n_rot += 1
             al, _, ga = w.normalized().euler_zyz()
             if path.choice is None:
@@ -496,13 +511,14 @@ def _compile(
             t += longest + settings.gap_s
 
     for s, seg in enumerate(segments):
-        emit_segment(seg)
+        emit_segment(s, seg)
         target = _on_all([*(_su2(w.normalized()) for w in seg), *spare]) @ target
         if s < len(czs):
             i, j = czs[s]
             both = np.array([(b >> (n_all - 1 - i)) & (b >> (n_all - 1 - j)) & 1 for b in range(2**n_all)])
             target = (1.0 - 2.0 * both)[:, None] * target
-            cal_cz = choose(NativeOp(s, "cz", (i, j))).choice
+            chosen_cz[s] = choose(NativeOp(s, "cz", (i, j)))
+            cal_cz = chosen_cz[s].choice
             assert isinstance(cal_cz, CZCalibration)
             cal = cal_cz
             ti, tj = (i, j) if cal.tunable == qids[i] else (j, i)
@@ -571,6 +587,11 @@ def _compile(
             "known_model_circuit_infidelity": whole,
         },
     }
+
+    def readout_path(qk: int) -> OpPath:
+        q = system.qubits[qk]
+        return OpPath(f"measure:{q.id}", (q.id, str(q.resonator)))
+
     return ArchitectureProgram(
         "superconducting",
         lir,
@@ -578,4 +599,5 @@ def _compile(
         tuple(diags),
         {"n_cz": len(czs), "frames": ",".join(f"{f:.6f}" for f in frames)},
         {"paths": paths},
+        g.op_paths(chosen_1q, chosen_cz, readout_path),
     )
