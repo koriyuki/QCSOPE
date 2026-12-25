@@ -1573,10 +1573,18 @@ class _Builder:
                 for b in members:
                     if b.position[2] < -CONTACT_M:
                         self.conflicts.append(
-                            Conflict("outside", (b.id,), -b.position[2] * 1e3,
-                                     f"{b.id} 低於地面 {-b.position[2] * 1e3:.1f} mm",
-                                     f"{b.id} is {-b.position[2] * 1e3:.1f} mm below the floor", f"把 fixed 中的 z 提高 {-b.position[2] * 1e3:.1f} mm；position 是底面中心，" "z = 0 為地面", f"raise z in its fixed position by {-b.position[2] * 1e3:.1f} mm; position " "is the centre of the base and z = 0 the floor",)
-                        )  # fmt: skip
+                            Conflict(
+                                "outside",
+                                (b.id,),
+                                -b.position[2] * 1e3,
+                                f"{b.id} 低於地面 {-b.position[2] * 1e3:.1f} mm",
+                                f"{b.id} is {-b.position[2] * 1e3:.1f} mm below the floor",
+                                f"把 fixed 中的 z 提高 {-b.position[2] * 1e3:.1f} mm；position 是底面中心，"
+                                "z = 0 為地面",
+                                f"raise z in its fixed position by {-b.position[2] * 1e3:.1f} mm; position "
+                                "is the centre of the base and z = 0 the floor",
+                            )
+                        )
                 continue
             host = self.bodies[parent]
             for b in members:
