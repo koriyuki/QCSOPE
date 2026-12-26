@@ -64,7 +64,9 @@ jobs:
     # CP10 Shor compiles lengthen the fast tier; Windows py3.11 measured ~29 min, so 30 min cancelled it
     # 較慢的 Windows runner 光是 pytest 就要 56 分鐘（PR #81 全部通過後在 60 分鐘被取消）/ slow Windows runners
     # need 56 min for pytest alone (PR #81: cancelled at 60 min after every test had passed)
-    timeout-minutes: 80
+    # 同一個 commit 在快的 Windows runner 要 59 分鐘，慢的在 80 分鐘時才跑到 72–87 %（PR #86，沒有失敗）/ the same
+    # commit takes 59 min on a fast Windows runner and was at 72-87 % after 80 min on slow ones (PR #86, no failure)
+    timeout-minutes: 120
     strategy:
       fail-fast: false
       matrix:
