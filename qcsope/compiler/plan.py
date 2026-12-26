@@ -733,6 +733,16 @@ class PathSelector:
                 "提高多工度、放寬限制或改用 multiplexing='auto'",
                 "raise the multiplexing, relax the constraints or use multiplexing='auto'",
             )
+        # max_resources 也是硬限制：剪掉「其餘操作都取最省的路徑也超過」的部分計畫，否則束中可能只剩最後才超過上限的
+        # 計畫（V-05）/ max_resources is a hard limit too: drop partial plans that exceed it even with the
+        # leanest paths for the ops still to come, or the beam may hold only plans that exceed it at the end
+        limited = tuple((options.max_resources if options is not None else None) or {})
+        lean: list[dict[str, int]] = [dict.fromkeys(limited, 0)]
+        for ok in reversed(feasible):
+            lean.append({
+                r: n + min((c.cost.resources.get(r, 0) for c in ok), default=0) for r, n in lean[-1].items()
+            })  # fmt: skip
+        lean.reverse()
         beam: list[tuple[tuple[CandidatePath, ...], CostVector]] = [((), ZERO_COST)]
         for k, ok in enumerate(feasible):
             if not ok:
@@ -742,7 +752,7 @@ class PathSelector:
                 for c in ok:
                     tot = combine_costs((cost, c.cost))
                     if tot.log_success + rest[k + 1] >= need and not resource_violations(
-                        tot.resources, options
+                        {r: tot.resources.get(r, 0) + n for r, n in lean[k + 1].items()}, options
                     ):
                         nxt.append(((*chosen, c), tot))
             if not nxt:
