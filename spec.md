@@ -2763,9 +2763,9 @@ jobs:
 # nightly.yml: schedule cron "0 18 * * *" (02:00 Asia/Taipei) → pytest -m slow on both OSes; uploads run bundles as artifacts
 ```
 
-**[中]** 每次 push 的 CI 時間目標：lint、wheel、e2e 與 bench job 各 ≤ 15 分鐘；完整測試 job 在 Linux 與 Windows 都 ≤ 75 分鐘（job 時限 80 分鐘），不分片。
+**[中]** 每次 push 的 CI 時間目標：lint、wheel、e2e 與 bench job 各 ≤ 15 分鐘；完整測試 job 在 Linux 與 Windows 一般 ≤ 60 分鐘（job 時限 120 分鐘，因為雲端 runner 的速度相差近一倍），不分片。
 
-**[EN]** Per-push CI time targets: the lint, wheel, e2e and bench jobs ≤ 15 minutes each; the full test job ≤ 75 minutes on Linux and Windows (job limit 80 minutes), not sharded.
+**[EN]** Per-push CI time targets: the lint, wheel, e2e and bench jobs ≤ 15 minutes each; the full test job normally ≤ 60 minutes on Linux and Windows (job limit 120 minutes, because the speed of cloud runners varies by almost a factor of two), not sharded.
 
 ### 24.5 合併規則 · Merge Policy
 
