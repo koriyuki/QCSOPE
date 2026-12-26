@@ -14,6 +14,7 @@ from typing import Any
 
 from qcsope.dashboard.bundle import (
     BUNDLE_FILES,
+    CALIBRATION_OVERLAY,
     EVENTS_PAGE_MAX,
     SCHEMAS,
     BundleFileError,
@@ -23,14 +24,11 @@ from qcsope.dashboard.bundle import (
     with_schema,
 )
 from qcsope.errors import QCSOPEError
+from qcsope.hardware.overlays import Overlay, load_overlay
 from qcsope.results import platform_label_for
+from qcsope.results.bundle import QEC_DOCUMENTS
 
 __all__ = ["RunNotFoundError", "RunStore"]
-
-
-#: 程式庫寫出的 T2 bundle（``QECOptions(run_dir=…)``）的 QEC 文件（spec §21.1 ``qec/``）/ the QEC document
-#: of T2 bundles written by the library (spec §21.1 ``qec/``)
-_LIBRARY_QEC = ("qec/memory.json", "qec/block.json")
 
 
 class RunNotFoundError(LookupError):
@@ -95,7 +93,7 @@ class RunStore:
                         continue
                     man = read_object(f)
                     if "dataset_schema" not in man:
-                        runs.append(self._summary(d, with_schema(man, f)))
+                        runs.append(self._summary(d, with_schema(man, f, SCHEMAS["manifest"])))
             except BundleFileError as e:
                 errors.append({"id": d.name, "error": str(e)})
         return sorted(runs, key=lambda r: (r["created"], r["id"]), reverse=True), errors
@@ -119,7 +117,7 @@ class RunStore:
         prov = d / BUNDLE_FILES["provenance"]
         if (prov.is_file() and prov.stat().st_size > 0) or "qec" in has:
             has.add("provenance")
-        if any((d / fn).is_file() for fn in _LIBRARY_QEC):
+        if any((d / fn).is_file() for fn in QEC_DOCUMENTS):
             has.add("qec")
         if (d / "events" / "part-0000.npz").is_file():
             has.add("events")  # GET /api/runs/{id}/events
@@ -139,13 +137,13 @@ class RunStore:
             return self._provenance(d, run_id)
         f = d / BUNDLE_FILES[kind]
         if f.is_file():
-            return read_json(f)
+            return read_json(f, SCHEMAS[kind])
         if kind == "qec":
             from qcsope.dashboard.reports import library_qec_doc
 
-            for fn in _LIBRARY_QEC:
+            for fn in QEC_DOCUMENTS:
                 if (d / fn).is_file():
-                    man = read_json(d / BUNDLE_FILES["manifest"])
+                    man = read_json(d / BUNDLE_FILES["manifest"], SCHEMAS["manifest"])
                     with _reading(d / fn):
                         return {"schema": SCHEMAS["qec"], **library_qec_doc(man, read_json(d / fn))}
         raise RunNotFoundError(f"{run_id}/{kind}")
@@ -197,6 +195,20 @@ class RunStore:
                 "true_cause": ev.true_cause[sl].tolist(),
             },
         }
+
+    def calibration(self, run_id: str) -> Overlay | None:
+        """run 自己量到的校正（``qcsope calibrate`` 寫的 overlay），沒有時為 None / the calibration a run made
+        (the overlay ``qcsope calibrate`` writes), or None.
+
+        Raises:
+            RunNotFoundError: 沒有這個 run / no such run.
+            BundleFileError: 檔案損壞 / a damaged file.
+        """
+        f = self._dir(run_id) / CALIBRATION_OVERLAY
+        if not f.is_file():
+            return None
+        with _reading(f):
+            return load_overlay(f)
 
     def shot(self, run_id: str, shot: int) -> dict[str, Any]:
         """``GET /api/runs/{id}/shots/{k}``：一個 shot 的溯源（Provenance 頁的 shot 選擇器，spec §20.2）：
@@ -272,12 +284,12 @@ class RunStore:
         from qcsope.dashboard.reports import qec_provenance_doc, traces_provenance_doc
         from qcsope.results.bundle import BUNDLE_LAYOUT, read_provenance
 
-        man = read_json(d / BUNDLE_FILES["manifest"])
+        man = read_json(d / BUNDLE_FILES["manifest"], SCHEMAS["manifest"])
         with _reading(d / BUNDLE_FILES["provenance"]):
             doc = traces_provenance_doc(read_provenance(d / BUNDLE_FILES["provenance"]), man.get("tier"))
         if doc is None and (d / BUNDLE_FILES["qec"]).is_file():
             with _reading(d / BUNDLE_FILES["qec"]):
-                doc = qec_provenance_doc(read_json(d / BUNDLE_FILES["qec"]))
+                doc = qec_provenance_doc(read_json(d / BUNDLE_FILES["qec"], SCHEMAS["qec"]))
         if doc is None:
             raise RunNotFoundError(f"{run_id}/provenance")
         # 有逐 shot 解碼資料時頁面提供 shot 選擇器 / the page offers a shot selector when per-shot data exists

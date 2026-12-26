@@ -30,8 +30,8 @@ from scipy.optimize import least_squares
 from qcsope.compiler.angles import Rotation
 from qcsope.compiler.dialects import ArchitecturePathGenerator, ArchitectureProgram, DialectPIR
 from qcsope.compiler.gate_model import lower_rotation_cz
-from qcsope.compiler.paths import ArchitectureChoice, CandidatePath, CostVector, select_path
-from qcsope.errors import CompileError
+from qcsope.compiler.paths import ArchitectureChoice, CandidatePath, CostVector, OpPath, select_path
+from qcsope.errors import CompileError, coded_warning
 from qcsope.frontend import LogicalIR
 from qcsope.hardware import RealizedDevice
 from qcsope.jsontypes import JSONValue
@@ -147,6 +147,10 @@ def calibrate_ms(
             "COMP-E020",
             "Lamb–Dicke 參數為 0，MS 閘無法耦合",
             "zero Lamb–Dicke parameter: the MS gate cannot couple",
+            "把 raman_laser 的 beam_angle 改成大於 0（反向光束為 180 deg），並確認 ion_trap 的 "
+            "axial_frequency 大於 0；同向光束不耦合聲子",
+            "set beam_angle of the raman_laser above 0 (180 deg for counter-propagating beams) and "
+            "axial_frequency of the ion_trap above 0; co-propagating beams do not couple to the phonons",
         )
     sub = _pair_system(system, pair)
     om0 = settings.ms_fraction * system.max_rabi_hz
@@ -199,6 +203,11 @@ def calibrate_ms(
             "COMP-E050",
             f"{pair[0]}–{pair[1]} 的 MS 閘校正未收斂（梯度 {sol.optimality:.1e}）",
             f"the MS calibration of {pair[0]}–{pair[1]} did not converge (gradient {sol.optimality:.1e})",
+            f"提高 {system.trap or 'ion_trap'} 的 phonon_cutoff（目前 {system.cutoff}）；仍未收斂時，以 "
+            f"beam_angle 與 axial_frequency 使 Lamb–Dicke 參數（目前 {system.eta:.3g}）更接近 0.1",
+            f"raise phonon_cutoff of {system.trap or 'the ion_trap'} (now {system.cutoff}); if it still "
+            "does not converge, bring the Lamb–Dicke parameter (now "
+            f"{system.eta:.3g}) closer to 0.1 with beam_angle and axial_frequency",
         )
     blk = block(sol.x)
     target = _xx_target(sign)
@@ -284,7 +293,13 @@ class TrappedIonPathGenerator(ArchitecturePathGenerator):
             cost = CostVector.of(infidelity, 0.0, 0.0, 0.0, cal.duration_s, {"ms_gates": 1}, False)
             side = "blue" if sign > 0 else "red"
             yield CandidatePath(
-                f"ms_{side}:{pair[0]}-{pair[1]}", op.index, ("ms_gate",), (*pair, system.laser), (), cost, cal
+                f"ms_{side}:{pair[0]}-{pair[1]}",
+                op.index,
+                ("ms_gate",),
+                (*pair, system.laser, system.trap),
+                (),
+                cost,
+                cal,
             )
 
     def compile(self, ir: LogicalIR, known: RealizedDevice, options: Any = None) -> ArchitectureProgram:
@@ -308,6 +323,10 @@ def _compile(
             "COMP-E030",
             f"電路需要 {ir.n_qubits} 個 qubit，裝置只有 {system.n} 個離子",
             f"the circuit needs {ir.n_qubits} qubits, the device has {system.n} ions",
+            f"減少電路的 qubit，或在 QHDL 加入 {ir.n_qubits - system.n} 個 trapped_ion，並把雷射接到它們的 "
+            "beam",
+            f"use fewer qubits, or add {ir.n_qubits - system.n} trapped_ion component(s) to the QHDL and "
+            "connect the laser to their beam",
         )
     g = lower_rotation_cz(ir, route="trapped-ion gate-model")
     lir, czs, measured = g.ir, g.czs, g.measured
@@ -323,12 +342,16 @@ def _compile(
         )
         return chosen
 
+    chosen_1q: dict[tuple[int, int], CandidatePath] = {}
+    chosen_cz: dict[int, CandidatePath] = {}
     cals: list[MSCalibration] = []
     for s, (i, j) in enumerate(czs):
-        ms = choose(NativeOp(s, "cz", (i, j))).choice
+        chosen_cz[s] = choose(NativeOp(s, "cz", (i, j)))
+        ms = chosen_cz[s].choice
         assert isinstance(ms, MSCalibration)
         cals.append(ms)
-    # 把 MS 前後的基底變換併入旋轉段 / fold the basis changes into the rotation segments
+    # 把 MS 前後的基底變換併入旋轉段（op_paths 只把它們記在旋轉的路徑上；元件相同）/ fold the basis changes
+    # into the rotation segments (op_paths names them with the rotations only; the components are the same)
     segs = [list(seg) for seg in g.segments]
     for s, ((i, j), cal) in enumerate(zip(czs, cals, strict=True)):
         (pre_i, pre_j), (post_i, post_j) = cz_basis_change(cal.sign)
@@ -342,11 +365,11 @@ def _compile(
     t = 0.0
     instr: list[dict[str, Any]] = []
 
-    def emit_segment(seg: list[Rotation]) -> None:
+    def emit_segment(s: int, seg: list[Rotation]) -> None:
         nonlocal t, n_op
         longest = 0.0
         for k, w in enumerate(seg):
-            path = choose(NativeOp(n_op, "rotation", (k,), w))
+            path = chosen_1q[s, k] = choose(NativeOp(n_op, "rotation", (k,), w))
             n_op += 1
             al, _be, ga = w.normalized().euler_zyz()
             if path.primitives == ("virtual_z",):
@@ -372,7 +395,7 @@ def _compile(
 
     worst = 0.0
     for s, seg in enumerate(segs):
-        emit_segment(seg)
+        emit_segment(s, seg)
         if s < len(czs):
             i, j = czs[s]
             cal = cals[s]
@@ -401,7 +424,13 @@ def _compile(
         det = system.detectors[k]
         if det is None:
             raise CompileError(
-                "COMP-E020", f"{qids[qk]} 沒有螢光偵測器", f"{qids[qk]} has no fluorescence detector"
+                "COMP-E020",
+                f"{qids[qk]} 沒有螢光偵測器",
+                f"{qids[qk]} has no fluorescence detector",
+                f"在 QHDL 加入 fluorescence_detector，並把 {qids[qk]}.fluorescence 接到它的 in；或改量測有偵"
+                "測器的離子",
+                f"add a fluorescence_detector to the QHDL and connect {qids[qk]}.fluorescence to its in, "
+                "or measure an ion that has one",
             )
         dur = system.detect_time_s[k]
         instr.append(
@@ -419,7 +448,16 @@ def _compile(
     diags: list[str] = []
     if worst > 1e-4:
         diags.append(
-            f"COMP-W070: 已知模型的 MS 殘餘不保真度 {worst:.2e} / known-model MS residual infidelity {worst:.2e}"
+            coded_warning(
+                "COMP-W070",
+                f"已知模型的 MS 殘餘不保真度 {worst:.2e}",
+                f"known-model MS residual infidelity {worst:.2e}",
+                f"提高 {system.trap or 'ion_trap'} 的 phonon_cutoff（目前 {system.cutoff}）：MS 閘的相空間迴路"
+                "被截斷的聲子空間切到；此誤差含在結果中",
+                f"raise phonon_cutoff of {system.trap or 'the ion_trap'} (now {system.cutoff}): the "
+                "truncated phonon space clips the phase-space loop of the MS gate; the results contain "
+                "this error",
+            )
         )
     doc: dict[str, JSONValue] = {
         "schema": "qcsope.pir.trapped_ion/0.2",
@@ -435,6 +473,10 @@ def _compile(
             "known_model_worst_ms_infidelity": worst,
         },
     }
+
+    def readout_path(qk: int) -> OpPath:
+        return OpPath(f"detect:{qids[qk]}", (qids[qk], str(system.detectors[system.index(qids[qk])])))
+
     return ArchitectureProgram(
         "trapped_ion",
         lir,
@@ -442,4 +484,5 @@ def _compile(
         tuple(diags),
         {"n_ms": len(czs), "frames": ",".join(f"{f:.6f}" for f in frames)},
         {"paths": paths},
+        g.op_paths(chosen_1q, chosen_cz, readout_path),
     )

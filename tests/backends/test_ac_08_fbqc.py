@@ -104,7 +104,10 @@ def test_ac_08_6_longer_feedforward_chain_costs_fidelity() -> None:
 
 
 # ------------------------------------------------------------------------------------- AC-08.7
-@pytest.mark.parametrize(("make", "target"), [(bell, 0.2), (ghz3, 0.08)])
+@pytest.mark.parametrize(
+    ("make", "target"),
+    [(bell, 0.2), (ghz3, 0.08), pytest.param(lambda: ry_wires(1), 0.2, id="ry-feed-forward")],
+)
 def test_ac_08_7_auto_multiplexing_meets_target(make: Any, target: float) -> None:
     rd = p2_cached("ideal")
     prog = compile_mbqc(make(), rd, CompileOptions(multiplexing="auto", min_success_probability=target))

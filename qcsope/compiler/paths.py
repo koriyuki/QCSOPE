@@ -22,6 +22,7 @@ __all__ = [
     "ArchitectureChoice",
     "CandidatePath",
     "CostVector",
+    "OpPath",
     "PathGenerator",
     "combine_costs",
     "constraint_violations",
@@ -177,6 +178,20 @@ class CandidatePath:
     choice: ArchitectureChoice | None = None
 
 
+@dataclass(frozen=True, slots=True)
+class OpPath:
+    """實作一個邏輯操作的已選路徑（§9.5 的元件歸屬）/ the chosen path that implements one logical op (the
+    component attribution of §9.5).
+
+    Attributes:
+        path_id: 選中的候選路徑（以 ``+`` 相連）/ the chosen candidate paths, joined by ``+``.
+        components: 這些路徑動用的裝置元件 / the device components those paths use.
+    """
+
+    path_id: str
+    components: tuple[str, ...]
+
+
 class PathGenerator(ABC):
     """架構相關的候選路徑產生器（spec §10.6；光子、超導、離子）/ architecture-specific candidate generator.
 
@@ -264,6 +279,10 @@ def select_path(
             "COMP-E060",
             f"沒有滿足限制的物理路徑（{detail}）",
             f"no physical path satisfies the constraints ({detail})",
+            "放寬括號中列出的限制（CompileOptions 的 max_photon_loss、max_latency、min_fidelity），或使用較"
+            "大的裝置",
+            "relax the constraints named in the parentheses (max_photon_loss, max_latency, min_fidelity "
+            "of CompileOptions), or use a larger device",
         )
     ranked = sorted(feasible, key=lambda c: objective_score(c.cost, objective, weights))
     rejected += [(c, f"not optimal for {objective}") for c in ranked[1:]]

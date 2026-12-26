@@ -25,14 +25,14 @@ import numpy as np
 from qcsope.compiler import QECOptions
 from qcsope.compiler.clifford_t import CliffordTProgram
 from qcsope.compiler.logical_route import LogicalProgram, register_logical_tracer
-from qcsope.compiler.modules import DEFAULT_WAVELENGTH_M, ModuleInstruments
+from qcsope.compiler.modules import ModuleInstruments
 from qcsope.engines.t3.entry import t3_engine
 from qcsope.frontend import LogicalIR, QuantumCircuit, prepare_circuit
 from qcsope.hardware import RealizedDevice
 from qcsope.logical import LogicalErrorModel, build_logical_error_model, lower_ir, op_cost
 from qcsope.physics.environment import EnvironmentSample
 from qcsope.physics.literature import literature_manifest_fields
-from qcsope.physics.models import validity_manifest_fields
+from qcsope.physics.models import source_wavelength, validity_manifest_fields
 from qcsope.provenance.manifest import run_manifest
 from qcsope.provenance.trace import ProvenanceTrace
 from qcsope.provenance.version import qcsope_version
@@ -50,6 +50,8 @@ def logical_model_for(
     qec: QECOptions,
     overrides: Mapping[str, Mapping[str, float]] | None = None,
     environment: EnvironmentSample | None = None,
+    *,
+    known: RealizedDevice | None = None,
 ) -> LogicalErrorModel:
     """依 :class:`QECOptions` 由裝置推導邏輯錯誤模型 / derive the logical model per the options.
 
@@ -58,10 +60,10 @@ def logical_model_for(
     are extracted, so noise-budget idealizations reach the logical error rates.
     ``environment``（``ExecutionSettings.environment``）：在這個固定環境下推導，沒有環境漂移 /
     ``environment`` derives the model in that fixed environment, without environment drift.
+    ``known``：控制系統的模型（預設 ``rd.known()``）/ the control system's model (default ``rd.known()``).
     """
-    mods = None
-    if overrides or environment is not None:
-        mods = ModuleInstruments(rd, known=rd.known(), overrides=overrides, environment=environment)
+    control = known if known is not None else rd.known()
+    mods = ModuleInstruments(rd, known=control, overrides=overrides, environment=environment)
     return build_logical_error_model(
         rd,
         qec.d,
@@ -186,7 +188,7 @@ def run_t3(
         **literature_manifest_fields(rd.device, list(model.warnings())),
         # 邏輯錯誤模型萃取時的裝置參數與波長（spec §7.17）/ the parameters and wavelength the
         # logical error model was extracted at
-        **validity_manifest_fields(rd, DEFAULT_WAVELENGTH_M),
+        **validity_manifest_fields(rd, source_wavelength(rd)),
         "resources": res.to_json(),
         "resources_kind": "logical",
         "hardware_resources": hw.as_dict(),

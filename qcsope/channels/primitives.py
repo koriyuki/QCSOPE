@@ -72,7 +72,7 @@ from qcsope.hardware import RealizedDevice, ResolvedParam, RuntimeState
 from qcsope.hardware.canonical import sha256_of
 from qcsope.physics.base import DetectorPOVM, SourceEmission
 from qcsope.physics.environment import NOMINAL_ENVIRONMENT, EnvironmentSample
-from qcsope.physics.models import override_error
+from qcsope.physics.models import override_error, source_wavelength
 from qcsope.provenance.trace import ApproximationStep, ProvenanceTrace
 from qcsope.provenance.version import qcsope_version
 from qcsope.provenance.vocabulary import check_effects
@@ -1092,13 +1092,24 @@ def readout_decoder(
     rd: RealizedDevice,
     primitive: PrimitiveRef | str,
     control: Mapping[str, float] | None = None,
-    wavelength_m: float = 925e-9,
+    wavelength_m: float | None = None,
 ) -> Callable[[tuple[int, ...]], str]:
     """讀數（每個探測器的計數）→ outcome 標籤的解碼器（由 L0 名義裝置產生）。
     Decoder from read-outs (counts per detector) to outcome labels, built from the nominal L0 device."""
     prim = _primitive(primitive)
-    table = _l0_table(rd, prim, control, wavelength_m)
+    table = _l0_table(rd, prim, control, _wavelength(rd, prim, wavelength_m, None))
     return lambda r: _label_of(table, tuple(int(x) for x in r), prim)
+
+
+def _wavelength(
+    rd: RealizedDevice,
+    prim: PrimitiveRef,
+    wavelength_m: float | None,
+    overrides: Mapping[str, Mapping[str, float]] | None,
+) -> float:
+    """工作波長：給定值，否則為供應此基元光子的光源的波長 / the working wavelength: the given one, else that of
+    the source that feeds the primitive."""
+    return wavelength_m if wavelength_m is not None else source_wavelength(rd, prim.source, overrides)
 
 
 def _cache_key(kind: str, rd: RealizedDevice, prim: PrimitiveRef, **kw: Any) -> str:
@@ -1153,7 +1164,7 @@ def extract_instrument(
     shots: int | None = None,
     *,
     env: EnvironmentSample = NOMINAL_ENVIRONMENT,
-    wavelength_m: float = 925e-9,
+    wavelength_m: float | None = None,
     overrides: Mapping[str, Mapping[str, float]] | None = None,
     input_purity: Sequence[float] | None = None,
     input_gram: ComplexArray | None = None,
@@ -1176,6 +1187,7 @@ def extract_instrument(
             photons only (the ancillas are then identical to the inputs, so the inputs must be identical
             to each other).
         window_s: 暗計數視窗 / dark-count window.
+        wavelength_m: 工作波長；None = 光源的中心波長 / working wavelength; None = the source's.
         cache_dir: 快取目錄（鍵 = 全部輸入的 SHA-256）；None = 預設 ``~/.qcsope/cache/channels/``
             （:func:`~qcsope.channels.extraction.channel_cache_dir`），False = 不快取 / cache
             directory; None = the default, False = off.
@@ -1204,6 +1216,7 @@ def extract_instrument(
     _check_inputs(
         rd, prim, control, overrides, engine, purity=input_purity, window_s=window_s, gram=input_gram
     )
+    wavelength_m = _wavelength(rd, prim, wavelength_m, overrides)
     key = _cache_key(
         "instrument", rd, prim, control=dict(control or {}), env=env, wavelength_m=wavelength_m,
         overrides={k: dict(v) for k, v in (overrides or {}).items()},
@@ -1368,7 +1381,7 @@ def environment_changes_primitive(
     *,
     reference: EnvironmentSample = NOMINAL_ENVIRONMENT,
     control: Mapping[str, float] | None = None,
-    wavelength_m: float = 925e-9,
+    wavelength_m: float | None = None,
     overrides: Mapping[str, Mapping[str, float]] | None = None,
 ) -> bool:
     """``env`` 是否改變基元萃取用到的任何元件動作。萃取只經由這些動作讀取環境，所以 False 表示在兩個
@@ -1377,6 +1390,7 @@ def environment_changes_primitive(
     these actions, so False means the two extractions are bit-identical without running them (used to
     screen environment-grid axes)."""
     prim = _primitive(generator)
+    wavelength_m = _wavelength(rd, prim, wavelength_m, overrides)
     a = _primitive_actions(rd, prim, control, env, wavelength_m, overrides)
     b = _primitive_actions(rd, prim, control, reference, wavelength_m, overrides)
     return a.keys() != b.keys() or not all(_same_value(a[k], b[k]) for k in a)
@@ -1389,7 +1403,7 @@ def extract_preparation(
     *,
     control: Mapping[str, float] | None = None,
     env: EnvironmentSample = NOMINAL_ENVIRONMENT,
-    wavelength_m: float = 925e-9,
+    wavelength_m: float | None = None,
     overrides: Mapping[str, Mapping[str, float]] | None = None,
     photon_purity: float | None = None,
     window_s: float = 1e-9,
@@ -1411,6 +1425,7 @@ def extract_preparation(
             transmission from the dot to the detectors (uniform, commutes with the network).
         branch_min_weight: 低於此權重的雜質分支被截斷並回報 / impurity branches below this weight
             are truncated and reported.
+        wavelength_m: 工作波長；None = 光源的中心波長 / working wavelength; None = the source's.
         engine: T0 引擎：套用 ``max_photons``／``max_modes``（SIM-E001）與 ``w_min`` / T0 engine limits.
         cache_dir: 快取目錄（同 :func:`extract_instrument`）/ cache directory (as for instruments).
 
@@ -1434,6 +1449,7 @@ def extract_preparation(
         photon_g2=photon_g2,
         window_s=window_s,
     )
+    wavelength_m = _wavelength(rd, prim, wavelength_m, overrides)
     key = _cache_key(
         "preparation", rd, prim, control=dict(control or {}), env=env, wavelength_m=wavelength_m,
         overrides={k: dict(v) for k, v in (overrides or {}).items()}, photon_purity=photon_purity,
@@ -1644,6 +1660,10 @@ class InstrumentFamily:
                 "SIM-E004",
                 f"內插後的 instrument 違反 CP-TNI／TP（TP 誤差 {out.tp_error():.3g}）",
                 f"the interpolated instrument violates CP-TNI/TP (TP error {out.tp_error():.3g})",
+                "以 InstrumentFamily.build() 由每個網格點都是 CP-TNI／TP 的 instrument 重新建立 family；手"
+                "動給的 chois 或網格是錯誤來源",
+                "build the family again with InstrumentFamily.build() from grid instruments that are all "
+                "CP-TNI/TP; hand-made chois or grid entries are the source of this error",
             )
         return out
 

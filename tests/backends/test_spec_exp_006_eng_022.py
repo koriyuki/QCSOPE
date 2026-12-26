@@ -14,7 +14,7 @@ from typing import Any
 import numpy as np
 import pytest
 
-from qcsope.analysis.noise_budget import _evaluate, _weighted_bootstrap
+from qcsope.analysis.noise_budget import _evaluate
 from qcsope.analysis.what_if import load_bundle_run
 from qcsope.backends import ExecutionSettings, VirtualBackend
 from qcsope.compiler import CompiledProgram, CompileOptions, compile
@@ -22,6 +22,7 @@ from qcsope.errors import BackendError, CompileError
 from qcsope.frontend import QuantumCircuit
 from qcsope.hardware import load_device
 from qcsope.results import DecodedShots, Result
+from qcsope.results.result import weighted_bootstrap
 
 ROOT = Path(__file__).resolve().parents[2]
 P1 = ROOT / "devices/photonic/p1_small.qhdl.yaml"
@@ -132,7 +133,7 @@ class _Stub:
 
 def test_spec_exp_006_weighted_bootstrap_resamples_shots() -> None:
     res = _weighted_result()
-    rows = _weighted_bootstrap(res, np.random.default_rng(1), 200)
+    rows = weighted_bootstrap(res, np.random.default_rng(1), 200)
     accepted = np.array([r["00"] + r["11"] for r in rows])
     assert np.all(accepted > 0)  # 每次重抽都還有被接受的 shot / every replicate keeps accepted mass
     assert abs(accepted.mean() / 1e-5 - 1.0) < 0.01

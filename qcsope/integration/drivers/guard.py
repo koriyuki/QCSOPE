@@ -45,7 +45,7 @@ from qcsope.backends.drivers import (
     TimingController,
     WaveplateDriver,
 )
-from qcsope.compiler.pir import PhysicalIR
+from qcsope.compiler.pir import PhysicalIR, eo_in_volts, eo_volts
 from qcsope.errors import CRITICAL, BackendError, HardwareError
 from qcsope.hardware import RuntimeState
 from qcsope.integration.drivers.safety import SafetyLimits, with_unit
@@ -98,6 +98,18 @@ class Guard:
     def now(self) -> float:
         return time.monotonic() - self._t0
 
+    def check(self, path: str, value: float) -> None:
+        """一次寫入的全部檢查，什麼都不送出 / every check of a write; nothing is sent.
+
+        Raises:
+            HardwareError: HW-E001 超出安全限制；HW-E009 不在人工確認的範圍內 / outside the safety limits;
+                not covered by the human approval.
+        """
+        cid, _, fld = path.partition(".")
+        self.limits.check(cid, fld, float(value))
+        if self.gate is not None:
+            self.gate(path, float(value))
+
     def write(
         self, path: str, value: float, send: Callable[[float], None], read: Callable[[], float] | None
     ) -> None:
@@ -110,11 +122,8 @@ class Guard:
             HardwareError: HW-E001 超出安全限制（什麼都不送出）；HW-E003 儀器錯誤 / outside the limits
                 (nothing is sent); instrument error.
         """
-        cid, _, fld = path.partition(".")
         value = float(value)
-        self.limits.check(cid, fld, value)
-        if self.gate is not None:
-            self.gate(path, value)
+        self.check(path, value)
         send(value)
         back = None if read is None else _finite(path, read())
         t = self.now()
@@ -185,7 +194,12 @@ def _finite(path: str, value: float) -> float:
     back = float(value)
     if not math.isfinite(back):
         raise HardwareError(
-            "HW-E003", f"{path} 讀回的值不是有限值", f"the value read back from {path} is not finite"
+            "HW-E003",
+            f"{path} 讀回的值不是有限值",
+            f"the value read back from {path} is not finite",
+            "先在儀器面板確認此通道的狀態與單位；讀值正常後再繼續",
+            "look at this channel on the front panel of the instrument, and go on once the reading is a "
+            "number again",
         )
     return back
 
@@ -360,10 +374,12 @@ class _Timing(TimingController):
         self._identity = dict(identity)
 
     def configure_sequence(self, pir: PhysicalIR) -> None:
-        # EO 電壓也可能寫在時序指令裡 / EO voltages may also come as timed instructions
+        # EO 電壓也可能寫在時序指令裡；一律換成 V，檢查的值就是序列器收到的值 / EO voltages may also come as
+        # timed instructions; all are converted to V, so the value checked is the one the sequencer gets
+        pir = eo_in_volts(pir)
         for ins in pir.instructions:
-            if ins.op == "set_eo_phase" and ins.value is not None and ins.unit == "V":
-                self._g.limits.check(ins.target, "voltage", ins.value)
+            if (volts := eo_volts(ins)) is not None:
+                self._g.check(f"{ins.target}.voltage", volts)
         self._g.command("sequence")
         self._d.configure_sequence(pir)
 
@@ -393,6 +409,11 @@ def guard_of(drivers: DriverSet) -> Guard | None:
 @dataclass(frozen=True, slots=True)
 class _Guarded(DriverSet):
     """讀回值由 ``Guard`` 比對的驅動 / drivers whose read-backs the ``Guard`` compares."""
+
+    def check(self, path: str, value: float) -> None:
+        g = guard_of(self)
+        if g is not None:
+            g.check(path, value)
 
     def reported(self, path: str, requested: float) -> float:
         g = guard_of(self)

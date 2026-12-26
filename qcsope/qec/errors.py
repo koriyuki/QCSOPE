@@ -48,6 +48,8 @@ if TYPE_CHECKING:
     from qcsope.qec.lattice import FBQCLattice
 
 __all__ = [
+    "ASSEMBLY_ASSUMED_IDEAL",
+    "ASSEMBLY_ASSUMED_IDEAL_EN",
     "ERASE",
     "FLIP",
     "OK",
@@ -65,6 +67,19 @@ __all__ = [
 ]
 
 OK, FLIP, ERASE = 0, 1, 2
+
+#: 錯誤模型沒有涵蓋的部分，寫進 trace、警告與資源報告（spec §3 P8）/ what the error model leaves out; written to
+#: the trace, the warnings and the resource report (spec §3 P8)
+ASSEMBLY_ASSUMED_IDEAL_EN = (
+    "resource-state assembly assumed ideal: the type-II fusions that join GHZ-3 states into the resource "
+    "states are counted once each but not simulated, so their failures, losses and flips are missing and only "
+    "the Pauli rates and false heralds of the bare GHZ-3 enter; hardware counts are lower bounds and logical "
+    "error rates are optimistic"
+)
+ASSEMBLY_ASSUMED_IDEAL = (
+    "資源態的組裝視為理想：把 GHZ-3 連成資源態的 type-II fusion 各計一次，但沒有模擬，所以不含它們的失敗、遺失與翻轉，只有 "
+    "GHZ-3 本身的 Pauli 錯誤率與假預告；硬體用量是下限，邏輯錯誤率偏樂觀 / " + ASSEMBLY_ASSUMED_IDEAL_EN
+)
 
 
 # ------------------------------------------------------------------------------- per-fusion model
@@ -917,13 +932,18 @@ def lattice_error_model(
             "T2",
             "T2",
             "syndrome_graph_model",
-            # GHZ-3 → 6-ring 組裝誤差折成每個 qubit 的獨立 Pauli：丟棄跨基元的關聯 / assembly errors
-            # folded into per-qubit Pauli rates: correlations across the fused primitives are dropped.
+            # 資源態的每個光子帶 GHZ-3 本身的獨立 Pauli 錯誤率；組裝 fusion 沒有模擬，跨基元的關聯也丟棄 / each
+            # photon carries the Pauli rates of the bare GHZ-3; the assembly fusions are not simulated and
+            # correlations across the fused primitives are dropped
             ("inter_primitive_mode_entanglement",),
             justification=(
-                "6-ring assembled from heralded, multiplexed GHZ-3 states (assembly errors folded into "
-                "prep_pauli); FCC realization of the 6-ring syndrome graph (Z^3 with ±e_i, ±(e_i−e_j)); "
-                "periodic boundaries in space and time"
+                f"{ASSEMBLY_ASSUMED_IDEAL_EN}; "
+                + (
+                    "cubic syndrome graph of the RHG cluster; "
+                    if lattice.resource == "rhg"
+                    else "FCC realization of the 6-ring syndrome graph (Z^3 with ±e_i, ±(e_i−e_j)); "
+                )
+                + "periodic boundaries in space and time"
             ),
         )
     )

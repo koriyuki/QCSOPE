@@ -70,7 +70,13 @@ def suggest_parts(device: Device, catalog: PartCatalog, objective: str) -> list[
         raise ValueError(f"unknown objective {objective!r} / 未知的目標（{' | '.join(OBJECTIVES)}）")
     fn = _PROVIDER.get("fn")
     if fn is None:
-        raise HardwareError("HW-E004", "敏感度分析未載入", "the sensitivity analysis is not loaded")
+        raise HardwareError(
+            "HW-E004",
+            "敏感度分析未載入",
+            "the sensitivity analysis is not loaded",
+            "先 import qcsope（只匯入 qcsope.integration 時不會載入分析層）",
+            "import qcsope first; importing qcsope.integration alone does not load the analysis layer",
+        )
     sens = fn(device, objective)
     parts = bound_parts(device.raw)
     rd = device.realize(0).known()
@@ -79,7 +85,10 @@ def suggest_parts(device: Device, catalog: PartCatalog, objective: str) -> list[
         groups.setdefault((comp.type, str(parts.get(cid, {}).get("part", ""))), []).append(cid)
     total = {t: sum(len(v) for (u, _), v in groups.items() if u == t) for t, _ in groups}
     out = []
+    known = catalog.profiles.types()  # 其他平台的型別沒有零件 / types of other platforms have no parts
     for (ctype, current), ids in groups.items():
+        if ctype not in known:
+            continue
         for part in catalog.find(ctype):
             if part.ref == current or part.lifecycle == "obsolete":
                 continue

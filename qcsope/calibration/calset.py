@@ -18,7 +18,7 @@ from typing import Any, Literal
 
 import yaml
 
-from qcsope.backends.drivers import DriverSet, add_warnings
+from qcsope.backends.drivers import DriverSet, add_warnings, restored_on_failure
 from qcsope.calibration.fitting import FitError
 from qcsope.calibration.routines import ROUTINES, Parameter, RoutineResult
 from qcsope.calibration.session import LabSession
@@ -26,7 +26,7 @@ from qcsope.hardware import RealizedDevice
 from qcsope.hardware.overlays import Overlay
 from qcsope.hardware.thermal import CrosstalkLink
 
-__all__ = ["DEFAULT_ORDER", "CalibrationSet", "overlay_from_entries", "run_calibration"]
+__all__ = ["DEFAULT_ORDER", "CalibrationSet", "overlay_from_entries", "routine_names", "run_calibration"]
 
 DEFAULT_ORDER = (
     "mzi_fringe",
@@ -206,6 +206,27 @@ def undetermined_text(path: str, p: Parameter) -> str:
     return f"{path} = {p.value:.3g} ± {p.sigma:.2g} {p.unit or ''}".rstrip()
 
 
+def routine_names(routines: Sequence[str] | Literal["all"]) -> tuple[str, ...]:
+    """要執行的流程，``"all"`` 展開為 :data:`DEFAULT_ORDER` / the routines to run, ``"all"`` expanded.
+
+    Raises:
+        CalibrationError: CAL-E002，沒有任何流程或有未知的流程 / no routine at all, or an unknown one.
+    """
+    from qcsope.calibration.routines import CalibrationError
+
+    names = DEFAULT_ORDER if routines == "all" else tuple(routines)
+    unknown = [n for n in names if n not in ROUTINES]
+    if unknown or not names:
+        raise CalibrationError(
+            "CAL-E002",
+            f"未知的校正流程 {unknown}" if names else "沒有指定任何校正流程",
+            f"unknown calibration routines {unknown}" if names else "no calibration routine was given",
+            f"可用：{', '.join(ROUTINES)}；或以 routines='all' 執行預設的順序",
+            f"available: {', '.join(ROUTINES)}; or run the default order with routines='all'",
+        )
+    return names
+
+
 def run_calibration(
     drivers: DriverSet,
     model: RealizedDevice,
@@ -231,20 +252,9 @@ def run_calibration(
     Raises:
         FitError: CAL-E001，擬合失敗，或資料決定不了控制量所需的參數 / a fit failed, or the data do not
             determine a parameter the controls depend on.
-        CalibrationError: CAL-E002。
+        CalibrationError: CAL-E002，沒有任何流程或有未知的流程 / no routine at all, or an unknown one.
     """
-    from qcsope.calibration.routines import CalibrationError
-
-    names = list(DEFAULT_ORDER) if routines == "all" else list(routines)
-    unknown = [n for n in names if n not in ROUTINES]
-    if unknown:
-        raise CalibrationError(
-            "CAL-E002",
-            f"未知的校正流程 {unknown}",
-            f"unknown calibration routines {unknown}",
-            "",
-            ", ".join(ROUTINES),
-        )
+    names = routine_names(routines)
     results: list[RoutineResult] = []
     skipped: list[str] = []
     current = model
@@ -253,18 +263,9 @@ def run_calibration(
         session = LabSession(drivers, current) if session_factory is None else session_factory(name, current)
         kw = {**common, **dict((options or {}).get(name, {}))}
         try:
-            res = [_determined(r) for r in ROUTINES[name](session, seed=seed, **kw)]
+            with restored_on_failure(session):
+                res = [_determined(r) for r in ROUTINES[name](session, seed=seed, **kw)]
         except BaseException as exc:
-            # 中斷時也把儀器還原；結果附在原本的錯誤上 / put the instruments back on failure too, and attach the
-            # outcome to the original error
-            moved = ", ".join(session.touched)
-            try:
-                session.restore()
-            except Exception as err:
-                exc.add_note(f"⚠ {err}")
-            else:
-                if moved:
-                    exc.add_note(f"✓ 動過的控制量都已還原 / every touched control was restored: {moved}")
             # 儀器沒有照要求設定，可能就是失敗的原因 / an instrument that did not do as told may be the cause
             add_warnings(exc, drivers.warnings(start))
             raise

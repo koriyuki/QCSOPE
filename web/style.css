@@ -30,11 +30,13 @@ h1 { font-size: 1.25rem; margin: 8px 0 12px; }
 .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(320px, 1fr)); gap: 12px; }
 .chart { background: var(--panel); border: 1px solid var(--line); border-radius: 8px; min-height: 340px; }
 .status { color: var(--muted); }
+section.failed > :not(h1, .page-error, .pick) { display: none; }
 .empty { padding: 24px; color: var(--muted); }
 .warning { background: color-mix(in srgb, var(--bad) 14%, var(--panel)); border: 1px solid var(--bad);
   border-radius: 8px; padding: 8px 12px; }
 .critical { background: #b3261e; border-color: #b3261e; color: #fff; font-weight: 600; margin-bottom: 12px; }
-.critical p { margin: 4px 0; }
+.warning p { margin: 4px 0; }
+#results-warnings, #qec-warnings { margin-bottom: 12px; }
 
 /* ---- dashboard v2（CP13）---- */
 h2 { font-size: 1.05rem; margin: 12px 0 8px; }

@@ -17,6 +17,16 @@
     drivers.open_lab`）上時，驅動層另外擋下確認範圍以外的寫入（HW-E009）。
     An approval covers exactly that content, once. Without it no control is written; on guarded drivers the
     driver layer also refuses every write outside the approved scope (HW-E009).
+
+輸出 / outputs
+    基準電路與校正掃描量完就把動過的控制量寫回初始值，所以不論循環如何結束（接受、警示、等待或拒絕、失敗、Ctrl-C），
+    以及等人確認的時候，都沒有輸出留在開啟的狀態。寫不回去的控制量是嚴重警告，或列在錯誤的附註。接受的校正保留，
+    下次執行時才寫入儀器。
+    The benchmarks and the calibration scans put the controls they moved back to their initial values as soon as
+    they have measured, so no output stays on however a loop ends (accepted, alert, waiting or refused, failed,
+    Ctrl-C) or while a person is being asked. A control that cannot be put back is a critical warning or is
+    named in the notes of the error. The accepted calibration stays, and the next run writes it to the
+    instruments.
 """
 
 from __future__ import annotations
@@ -30,12 +40,14 @@ from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
 from typing import Any, Literal
 
+from qcsope.backends.base import checked_seed, checked_shots
+from qcsope.backends.drivers import brief, restored_on_failure
 from qcsope.backends.real import RealBackend, run_source
 from qcsope.backends.virtual import VirtualBackend
-from qcsope.calibration import run_calibration
+from qcsope.calibration import CalibrationError, routine_names, run_calibration
 from qcsope.compiler import CompiledProgram
 from qcsope.compiler.entry import AnyProgram
-from qcsope.errors import HardwareError, QCSOPEError, critical_first
+from qcsope.errors import CRITICAL, HardwareError, QCSOPEError, critical_first
 from qcsope.frontend import QuantumCircuit
 from qcsope.hardware.overlays import Overlay
 from qcsope.integration.dataset import MeasurementDataset, Recorder
@@ -272,15 +284,17 @@ class ClosedLoopCalibrator:
                 "connect with qcsope.integration.drivers.open_lab(device)",
             )
         self.twin = twin
-        self.routines: Sequence[str] | Literal["all"] = routines
+        self.routines: Sequence[str] | Literal["all"] = (
+            routines if routines == "all" else routine_names(routines)
+        )
         self.benchmarks = tuple(benchmarks)
         self.tvd_threshold = float(tvd_threshold)
         self.require_human_approval = bool(require_human_approval)
         self.approver = approver
         self.history = history if history is not None else CalibrationHistory()
-        self.shots = int(shots)
+        self.shots = checked_shots(shots)
         self.options = dict(options or {})
-        self.seed = int(seed)
+        self.seed = checked_seed(seed)
         self.builder = builder or TwinBuilder()
         self.clock = clock
         self.tracker = DriftTracker(backend.device.calibration_validity_s, tvd_threshold)
@@ -304,7 +318,13 @@ class ClosedLoopCalibrator:
             HardwareError: HW-E009，沒有等待確認的內容 / nothing is waiting for approval.
         """
         if self._pending is None:
-            raise HardwareError("HW-E009", "沒有等待確認的內容", "nothing is waiting for approval")
+            raise HardwareError(
+                "HW-E009",
+                "沒有等待確認的內容",
+                "nothing is waiting for approval",
+                "先呼叫 step()；pending 有內容時才呼叫 approve()，之後再呼叫一次 step()",
+                "call step() first, approve() only while pending holds something, and then step() again",
+            )
         self._granted, self._pending = self._pending.id, None
 
     def discard(self) -> None:
@@ -329,13 +349,22 @@ class ClosedLoopCalibrator:
             yield
             return
 
+        rt0 = self.backend.device.runtime_state()
+
+        def initial(path: str, value: float) -> bool:
+            """寫回這次循環動過的控制量 / putting back a control this loop has moved."""
+            return path in self.backend.touched and value == (rt0.get(path) if rt0.has(path) else 0.0)
+
         def gate(path: str, value: float | None) -> None:
             command = path in _COMMANDS or path.endswith((".sequence", ".emission"))
-            if not command and not (value is not None and allowed(path, value)):
+            if not command and not (value is not None and (allowed(path, value) or initial(path, value))):
                 raise HardwareError(
                     "HW-E009",
                     f"{path} = {value} 不在人工確認的範圍內，拒絕寫入",
                     f"{path} = {value} is not covered by the approval; the write is refused",
+                    "對這次的內容重新執行 step() 並確認；確認之後設定改變時，要重新確認",
+                    "run step() again and approve its content; a setting changed after the approval needs "
+                    "a new one",
                 )
 
         before, self._guard.gate = self._guard.gate, gate
@@ -344,19 +373,17 @@ class ClosedLoopCalibrator:
         finally:
             self._guard.gate = before
 
-    @contextmanager
-    def _restored_on_failure(self) -> Iterator[None]:
-        """失敗時把基準電路設定的控制量寫回初始值，並把結果附在錯誤上。寫回初始值不需要確認，仍受安全限制。
-        On failure write the controls set by the benchmarks back to their initial values and attach the outcome
-        to the error. Going back to the initial values needs no approval; the safety limits still apply."""
+    def _outputs_off(self) -> tuple[str, ...]:
+        """把基準電路設定的控制量寫回初始值；不需要確認，仍受安全限制。寫不回去時量測結果仍然有效，所以是嚴重警告而
+        不是錯誤，下一次會再試。
+        Write the controls the benchmarks set back to their initial values; this needs no approval, and the
+        safety limits still apply. The measurements stay valid when it fails, so that is a critical warning
+        rather than an error, and the next time tries again."""
         try:
-            yield
-        except BaseException as exc:
-            try:
-                self.backend.restore()
-            except Exception as err:
-                exc.add_note(f"⚠ {err}")
-            raise
+            self.backend.restore()
+        except HardwareError as exc:
+            return (f"{CRITICAL} {brief(exc)}",)
+        return ()
 
     # -- loop --------------------------------------------------------------------------------------
     def step(self) -> LoopReport:
@@ -366,12 +393,13 @@ class ClosedLoopCalibrator:
             HardwareError: 儀器、安全限制（儀器已還原）/ instrument or safety errors (controls restored).
             CalibrationError: 擬合失敗 / a fit failed.
         """
-        if self._candidate is None:
-            waiting = self._measure()
-            if waiting is not None:
-                return waiting
-        assert self._candidate is not None
-        return self._apply(self._candidate)
+        with restored_on_failure(self.backend):
+            if self._candidate is None:
+                waiting = self._measure()
+                if waiting is not None:
+                    return waiting
+            assert self._candidate is not None
+            return self._apply(self._candidate)
 
     def run(self, until: Callable[[LoopReport], bool], max_loops: int = 10) -> Sequence[LoopReport]:
         """重複循環直到 ``until`` 成立、需要人工確認，或達到 ``max_loops`` / repeat until ``until`` holds, a
@@ -419,10 +447,18 @@ class ClosedLoopCalibrator:
         at = self.clock()
         model = self.backend.model
         start = self.backend.drivers.mark()
-        with self._restored_on_failure(), self._writes(lambda path, _value: path in request.ranges):
+
+        def allowed(path: str, _value: float) -> bool:
+            return path in request.ranges
+
+        with self._writes(allowed):
             before, _ = self._verify([self.backend.compile(c) for c in self.benchmarks])
+        # 掃描開始前關掉，殘留的加熱功率才不會經熱串擾影響擬合 / off before the scans: a leftover heater power would
+        # bias the fits through thermal crosstalk
+        left = self._outputs_off()
+        with self._writes(allowed):
             rec = Recorder(self.backend.drivers)
-            run_calibration(
+            cal = run_calibration(
                 self.backend.drivers,
                 model,
                 self.routines,
@@ -430,6 +466,15 @@ class ClosedLoopCalibrator:
                 options=self.options,
                 session_factory=rec.session,
             )
+            if not cal.results:
+                raise CalibrationError(
+                    "CAL-E002",
+                    f"沒有校正任何東西：裝置沒有 {'、'.join(cal.skipped)} 需要的元件",
+                    f"nothing was calibrated: the device has no component for {', '.join(cal.skipped)}",
+                    "以 routines 指定適用於此裝置的流程；routines='all' 也沒有結果時，此裝置沒有可校正的元件",
+                    "name routines that apply to this device; if routines='all' finds nothing either, the "
+                    "device has no part to calibrate",
+                )
         data = replace(
             rec.dataset(self.backend.device, self.source, self.instance_id), recorded_at=utc_text(at)
         )
@@ -450,7 +495,7 @@ class ClosedLoopCalibrator:
             for c, v in sorted(ctl.items())
             if old[name].get(c) != v
         )
-        warnings = [*self.backend.drivers.warnings(start), *fit.warnings]
+        warnings = [*left, *self.backend.drivers.warnings(start), *fit.warnings]
         if fit.missing_physics:
             warnings.append(
                 "模型可能缺少物理效應 / the model may be missing physics: " + ", ".join(fit.missing_physics)
@@ -482,8 +527,9 @@ class ClosedLoopCalibrator:
             return any(p == path and math.isclose(v, value, abs_tol=1e-15) for p, v in cand.controls)
 
         try:
-            with self._restored_on_failure(), self._writes(allowed):
+            with self._writes(allowed):
                 tvd, sigma = self._verify([self.backend.compile(c) for c in self.benchmarks])
+            left = self._outputs_off()
         except BaseException:
             self._use(present)
             raise
@@ -491,7 +537,7 @@ class ClosedLoopCalibrator:
         # 未達門檻仍比原來好時留用，否則退回原本的校正 / below par but better than before: keep it; otherwise
         # return to the previous calibration
         applied = accepted or max(tvd.values()) < max(cand.tvd_before.values())
-        warnings = [*cand.warnings, *self.backend.drivers.warnings(start)]
+        warnings = [*cand.warnings, *left, *self.backend.drivers.warnings(start)]
         for k, s in sigma.items():
             if 2.0 * s > self.tvd_threshold:
                 warnings.append(

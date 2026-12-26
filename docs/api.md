@@ -122,7 +122,7 @@ Backends (spec §12): the T0 virtual backend, the real (abstract) backend operat
 | `SimulatedLab(…)` | class | 模擬的實驗室 / a simulated lab. |
 | `VirtualBackend(…)` | class | 虛擬（模擬）量子電腦 / the virtual (simulated) quantum computer. |
 | `apply_control(drivers: 'DriverSet', path: 'str', value: 'float') -> 'None'` | function | 把一個靜態控制量（``元件.欄位``，SI 值）交給對應的驅動 / route one static control to its driver. |
-| `apply_pir(drivers: 'DriverSet', pir: 'PhysicalIR') -> 'None'` | function | 把 PIR 交給實驗室：靜態設定 → 慢速驅動；開關時序 → SwitchDriver；整份 → 序列器。 Hand a PIR to the lab: static settings → slow drivers; switch timing → SwitchDriver; the whole program → the sequencer. |
+| `apply_pir(drivers: 'DriverSet', pir: 'PhysicalIR') -> 'None'` | function | 把 PIR 交給實驗室：靜態設定 → 慢速驅動；開關時序 → SwitchDriver；整份 → 序列器。整份檢查過 （:func:`check_pir`）才開始寫入，所以被拒絕的 PIR 什麼都不會送出。 Hand a PIR to the lab: static settings → slow drivers; switch timing → SwitchDriver; the whole program → the sequencer. All of it is checked (:func:`check_pir`) before the first write, so nothing of a refused PIR is sent. |
 | `batch_physics(…)` | function | 在一個環境樣本下計算探測器光子數分布 / detector photon-number distribution for one sample. |
 | `exact_outcomes(…)` | function | 精確的結果機率（點擊樣式 → 解碼）/ exact outcome probabilities. |
 | `resume(…)` | function | 從 ``bundle`` 的 job.json 與 progress.json 續跑（``qcsope resume``）/ resume a run. |
@@ -167,6 +167,7 @@ Compiler (spec §10): circuit → Physical IR. Single-qubit circuits take the di
 | `compile_mbqc(…)` | function | 以 FBQC 路線編譯 / compile via the FBQC route. |
 | `compile_measurement(…)` | function | 量測基元 dr_measure / pol_measure(θ, φ)：bit 0 對應輸入態 \|ψ(θ, φ)⟩（spec §9.4）。 Measurement primitive: bit 0 corresponds to the input state \|ψ(θ, φ)⟩. |
 | `compile_postselected(…)` | function | 編譯到 postselected CZ 晶片（只用控制系統的已知模型）/ compile onto the post-selected CZ chip. |
+| `compile_readout(…)` | function | 編譯單 qubit 電路，使結果機率對「任何」輸入態都正確：bit 0 對應輸入態 R†\|0⟩。 Compile a single-qubit circuit so that its outcome probabilities are right for *any* input state: bit 0 corresponds to the input state R†\|0⟩. |
 | `decompose_clifford_t(circuit: 'QuantumCircuit \| LogicalIR', epsilon: 'float' = 0.001) -> 'CliffordTProgram'` | function | P2：分解為 Clifford+T / decompose to Clifford+T (spec §10.1). |
 | `predicted_success(prog: 'AnyProgram') -> 'float'` | function | 已知模型預測的 shot 成功率 / shot success predicted by the known model. |
 | `route_cost(prog: 'AnyProgram') -> 'CostVector \| None'` | function | 路線的 CostVector：直接路徑（P6 由已知模型算出）或 FBQC 的程式成本 / a route's CostVector (direct, post-selected or FBQC). |
@@ -560,6 +561,7 @@ Calibration routines (spec §12.5, CP7) and literature calibration data (spec §
 | `fit_counts(…)` | function | 以二項計數擬合 p(θ)（每列獨立）/ fit p(θ) to independent binomial counts. |
 | `multinomial_fit(…)` | function | 多項分布格子計數的擬合（含所有格子）/ fit multinomial cell counts (all cells included). |
 | `overlay_from_entries(…)` | function | 由參數建立 calibration overlay / build a calibration overlay from parameters. |
+| `routine_names(routines: "Sequence[str] \| Literal['all']") -> 'tuple[str, ...]'` | function | 要執行的流程，``"all"`` 展開為 :data:`DEFAULT_ORDER` / the routines to run, ``"all"`` expanded. |
 | `run_calibration(…)` | function | 依序執行校正流程；每個流程的結果立即進入模型，供後續流程使用。 Run routines in order; each routine's results enter the model at once for the following ones. |
 
 子模組 / submodules:
@@ -625,11 +627,11 @@ Analysis: tomography, noise budget and sensitivity (spec §13.3, §17); CP14 rou
 | `noise_budget(…)` | function | 計算 noise budget（spec §17）/ compute a noise budget. |
 | `probability_metric(fn: 'Callable[[Mapping[str, float]], float]') -> 'Metric'` | function | 把「機率（含被拒絕分類，分母為全部 shot）→ 數值」包成 ``Result`` 指標 / wrap a metric on the probabilities incl. rejected classes as a ``Result`` metric. |
 | `process_fidelity(choi: 'ComplexArray', unitary: 'ComplexArray') -> 'float'` | function | 與么正 U 的過程 fidelity F = ⟨⟨U\|J\|U⟩⟩ / d²（J 的跡為 d）/ process fidelity with a unitary. |
-| `process_tomography(…)` | function | 單 qubit 過程斷層掃描（4 準備 × 3 基底）/ single-qubit process tomography. |
+| `process_tomography(…)` | function | 單 qubit 過程斷層掃描（4 準備 × 3 基底；光學見模組說明，``settings`` 同 :func:`state_tomography`）/ single-qubit process tomography (4 preparations × 3 bases; optics: module docstring, ``settings`` as for :func:`state_tomography`). |
 | `qec_threshold_report(…)` | function | 產生閾值報告（時空體積 d × d × d）/ build the threshold report (spacetime volume d × d × d). |
 | `sensitivity_parameters(…)` | function | 敏感度分析的參數（``元件型別.參數``，裝置上存在且非零；ln 需要正值）/ parameters for the sensitivity method (``type.param`` present on the device and non-zero, since ln needs > 0). |
 | `state_fidelity(rho: 'ComplexArray', psi: 'ComplexArray') -> 'float'` | function | ⟨ψ\|ρ\|ψ⟩. |
-| `state_tomography(…)` | function | 單 qubit 態斷層掃描 / single-qubit state tomography. |
+| `state_tomography(…)` | function | 單 qubit 態斷層掃描（光學見模組說明）/ single-qubit state tomography (optics: module docstring). |
 
 子模組 / submodules:
 
@@ -731,6 +733,7 @@ Event stream, decoding and the Result object (spec §13).
 | `CAUSE_DARK` | constant | `int` |
 | `CAUSE_MULTI` | constant | `int` |
 | `CAUSE_PHOTON` | constant | `int` |
+| `CAUSE_UNKNOWN` | constant | `int` |
 | `SHOT_CLASSES` | constant | `tuple` |
 | `DecodedShots(shot_class: 'NDArray[np.int8]', bits: 'NDArray[np.int8]') -> None` | class | 每個 shot 的分類與位元串 / per-shot class and bitstring. |
 | `Estimate(…)` | class | 點估計與 95 % 區間 / point estimate with a 95 % interval. |
@@ -835,6 +838,8 @@ QCSOPE exception classes: every error carries an error code, a bilingual message
 | `QHDLError(…)` | exception | QHDL 解析或驗證錯誤（spec §6.6）。 QHDL parse or validation error (spec §6.6). |
 | `QHDLUnitError(message_zh: 'str', message_en: 'str', hint_zh: 'str' = '', hint_en: 'str' = '') -> 'None'` | exception | 單位錯誤：維度不符或無法解析（QHDL-E010，spec §6.2）。 Unit error: dimension mismatch or unparseable unit (QHDL-E010, spec §6.2). |
 | `SimulationError(…)` | exception | 模擬引擎錯誤（SIM-E0xx，附錄 B）/ simulation-engine error. |
+| `choices(options: 'Iterable[object]', wanted: 'object' = '', limit: 'int' = 8) -> 'str'` | function | 修正建議中的可用名稱：最接近 ``wanted`` 的在前，最多 ``limit`` 個；沒有時為 ``-``。 The available names, for a fix hint: the closest to ``wanted`` first, at most ``limit``; ``-`` for none. |
+| `coded_warning(…)` | function | 以純文字傳遞的警告（編譯診斷、manifest），格式為 ``代碼: 中文 / English (修正建議 Hint: …)``。 A warning handed on as plain text (compiler diagnostics, manifests), as ``code: zh / en (Hint: …)``. |
 | `critical_first(warnings: 'Iterable[str]') -> 'tuple[str, ...]'` | function | 去除重複，嚴重警告排在最前面 / without repeats, the critical ones first. |
 | `is_critical(warning: 'str') -> 'bool'` | function | 是否為嚴重警告 / whether a warning is critical. |
 
@@ -849,6 +854,7 @@ Unit boundary: convert QHDL quantities to SI float64 and back (spec §3 P3, §6.
 | `format_quantity(value_si: 'float', unit: 'str') -> 'dict[str, Any]'` | function | 把 SI 值格式化為指定單位的 QHDL 數量。 Format an SI value as a QHDL quantity in the given unit. |
 | `parse_quantity(obj: 'Any', expected_dimension: 'str') -> 'float'` | function | 把 QHDL 數量轉為 SI float64。 Convert a QHDL quantity to an SI float64. |
 | `si_unit(expected_dimension: 'str') -> 'str'` | function | 維度（具名維度或單位運算式）的 SI 單位字串，例如 ``length`` → ``m``、``dimensionless`` → ``1``。 The SI unit string of a dimension, e.g. ``length`` → ``m``, ``dimensionless`` → ``1``. |
+| `unit_example(expected_dimension: 'str') -> 'str'` | function | 可以寫進 QHDL 的單位，例如 ``length`` → ``m``；單位運算式原樣回傳 / a unit that QHDL accepts for the dimension, e.g. ``length`` → ``m``; a unit expression is returned as it is. |
 
 ## `qcsope.rng`
 
@@ -859,4 +865,6 @@ Random-stream management: all randomness derives from one ``SeedSequence`` (spec
 | 名稱 / name | 種類 / kind | 摘要 / summary |
 |---|---|---|
 | `RandomStreams(…)` | class | 一個可序列化、可衍生子串流的亂數節點。 A serializable random-stream node that can spawn child streams. |
+| `check_seed(seed: 'int') -> 'int'` | function | 非負整數的 seed；不強制轉型，否則 1.7 與 1 會得到相同的亂數 / a non-negative integer seed, never coerced: otherwise 1.7 and 1 would give the same random numbers. |
+| `child_seed(seed: 'int', *key: 'int') -> 'int'` | function | 由 ``seed`` 與 ``key`` 決定的獨立 seed，給一次執行中的各個子執行使用。``seed + k`` 會讓相鄰的 seed 共用子執行 （seed 2 的第 2 次就是 seed 3 的第 1 次），對多個 seed 取平均時不獨立。 An independent seed determined by ``seed`` and ``key``, for the sub-runs of one run. With ``seed + k`` neighbouring seeds share sub-runs (the 2nd of seed 2 is the 1st of seed 3), and averages over seeds are not independent. |
 | `make_generator(seed: 'int', spawn_key: 'tuple[int, ...]' = ()) -> 'np.random.Generator'` | function | 由 seed 與 spawn key 建立 PCG64 ``Generator``。 Build a PCG64 ``Generator`` from a seed and a spawn key. |

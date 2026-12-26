@@ -56,6 +56,7 @@ def qec_doc(
     seed: int = 0,
     *,
     curve_devices: Sequence[tuple[str, RealizedDevice]] = (),
+    curve_fractions: Sequence[float] = (),
     curve_distances: tuple[int, ...] = (3, 5),
     curve_shots: int = 300,
     resource: str = "ring6_encoded22",
@@ -63,13 +64,17 @@ def qec_doc(
     detail_shots: int | None = None,
 ) -> dict[str, Any]:
     """QEC 頁的資料：syndrome 圖（primal）、一個樣本的 erasure / 翻轉 / syndrome / 修正、解碼延遲分布、
-    以及（可選）p_L vs p 曲線（每個 ``curve_devices`` 裝置在每個碼距各跑一次記憶實驗；p = 未編碼的
-    每層錯誤率）。
+    以及（可選）p_L vs p 曲線（每個 ``curve_devices`` 裝置、``curve_fractions`` 的每個比例在每個碼距各跑一次記憶
+    實驗；p = 未編碼的每層錯誤率）。
     Data of the QEC page: the primal syndrome graph, one sample's erasures / flips / syndrome /
-    correction, the decoder-latency distribution and, optionally, p_L vs p (one memory experiment
-    per device and distance; p = the unencoded per-round error).
+    correction, the decoder-latency distribution and, optionally, p_L vs p (one memory experiment per
+    device of ``curve_devices`` or fraction of ``curve_fractions`` and distance; p = the unencoded
+    per-round error).
 
     Args:
+        curve_fractions: ``device`` 的所有誤差群組一起朝理想值改善的比例 x ∈ [0, 1]，與閾值報告的掃描變數相同
+            （:mod:`qcsope.analysis.qec_report`）/ fractions x ∈ [0, 1] by which all error groups of ``device``
+            move together towards their ideal values, the scan variable of the threshold report.
         decoder: 解碼器（預設 union-find）/ the decoder (default union-find).
         detail_shots: 逐 shot 解碼以取延遲分布與樣本的 shot 數（預設 = ``shots``；p_L 一律用全部
             ``shots``）/ shots decoded one by one for the latency histogram and the sample (default
@@ -77,6 +82,7 @@ def qec_doc(
 
     ``latency_s`` 是 [shot][層] 的解碼延遲，計算方式與 ``result.decoder_latency`` 相同 / ``latency_s``
     holds the decode latency per [shot][layer], computed as ``result.decoder_latency``."""
+    from qcsope.analysis.qec_report import improved_model
     from qcsope.qec import UnionFindDecoder
     from qcsope.qec.decoders import union_find_growth
     from qcsope.qec.experiment import decode_times, device_qec_model, lattice_model, memory_experiment
@@ -85,7 +91,8 @@ def qec_doc(
     model = device_qec_model(device)
     lattice = build_fbqc_lattice(d, rounds, resource)  # type: ignore[arg-type]
     dec = decoder if decoder is not None else UnionFindDecoder()
-    res = memory_experiment(device, d, rounds, shots, dec, seed=seed, model=model)
+    kind: Any = resource  # 已由 build_fbqc_lattice 檢查 / checked by build_fbqc_lattice
+    res = memory_experiment(device, d, rounds, shots, dec, seed=seed, model=model, resource=kind)
     # 樣本與延遲分布都用記憶實驗收斂後的錯誤模型 / the sample and the latency distribution use the error
     # model the memory experiment converged to
     buffer = res.decoder_latency.buffer_time_per_layer_s
@@ -113,9 +120,11 @@ def qec_doc(
         }
     t_dec = decode_times(lattice, model, dec, n_detail, rng, buffer).tolist()
     curve = []
-    for label, rd in curve_devices:
+    points = [(label, rd, device_qec_model(rd)) for label, rd in curve_devices]
+    points += [(f"x = {x:g}", device, improved_model(device, model, float(x))) for x in curve_fractions]
+    for label, rd, mdl in points:
         for dd in curve_distances:
-            r = memory_experiment(rd, dd, dd, curve_shots, seed=seed)
+            r = memory_experiment(rd, dd, dd, curve_shots, dec, seed=seed, model=mdl, resource=kind)
             curve.append(
                 {"label": label, "d": dd, "p": r.p_unencoded_per_round, "p_logical": r.p_logical.to_json()}
             )

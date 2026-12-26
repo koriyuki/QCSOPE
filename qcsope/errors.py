@@ -6,7 +6,9 @@ QCSOPE exception classes: every error carries an error code, a bilingual message
 
 from __future__ import annotations
 
+import difflib
 from collections.abc import Iterable
+from typing import Any
 
 __all__ = [
     "CRITICAL",
@@ -23,6 +25,8 @@ __all__ = [
     "QHDLError",
     "QHDLUnitError",
     "SimulationError",
+    "choices",
+    "coded_warning",
     "critical_first",
     "is_critical",
 ]
@@ -41,6 +45,22 @@ def is_critical(warning: str) -> bool:
 def critical_first(warnings: Iterable[str]) -> tuple[str, ...]:
     """去除重複，嚴重警告排在最前面 / without repeats, the critical ones first."""
     return tuple(sorted(dict.fromkeys(warnings), key=lambda w: not is_critical(w)))
+
+
+def choices(options: Iterable[object], wanted: object = "", limit: int = 8) -> str:
+    """修正建議中的可用名稱：最接近 ``wanted`` 的在前，最多 ``limit`` 個；沒有時為 ``-``。
+    The available names, for a fix hint: the closest to ``wanted`` first, at most ``limit``; ``-`` for none."""
+    names = sorted({str(o) for o in options})
+    near = difflib.get_close_matches(str(wanted), names, n=3)
+    names = near + [n for n in names if n not in near]
+    more = f", … ({len(names)})" if len(names) > limit else ""
+    return (", ".join(names[:limit]) + more) or "-"
+
+
+def coded_warning(code: str, message_zh: str, message_en: str, hint_zh: str, hint_en: str) -> str:
+    """以純文字傳遞的警告（編譯診斷、manifest），格式為 ``代碼: 中文 / English (修正建議 Hint: …)``。
+    A warning handed on as plain text (compiler diagnostics, manifests), as ``code: zh / en (Hint: …)``."""
+    return f"{code}: {message_zh} / {message_en} (修正建議 Hint: {hint_zh} / {hint_en})"
 
 
 class QCSOPEError(Exception):
@@ -70,11 +90,23 @@ class QCSOPEError(Exception):
         self.hint_en = hint_en
         super().__init__(self._render())
 
+    def __reduce__(self) -> tuple[Any, ...]:
+        """讓錯誤能由工作行程傳回；預設做法以訊息重新呼叫 ``__init__``，會失敗，而 ``multiprocessing.Pool`` 就永遠
+        等待 / lets an error travel back from a worker process: the default calls ``__init__`` with the
+        rendered message, which fails and leaves a ``multiprocessing.Pool`` waiting for ever."""
+        return _blank, (type(self), self.args), *super().__reduce__()[2:]
+
     def _render(self) -> str:
         text = f"[{self.code}] {self.message_zh} / {self.message_en}"
         if self.hint_zh or self.hint_en:
             text += f" (修正建議 Hint: {self.hint_zh} / {self.hint_en})"
         return text
+
+
+def _blank(cls: type[QCSOPEError], args: tuple[Any, ...]) -> QCSOPEError:
+    """還原用：不呼叫 ``__init__`` 的錯誤，屬性由 pickle 補上 / for unpickling: an error made without
+    ``__init__``; pickle then restores its attributes."""
+    return cls.__new__(cls, *args)
 
 
 class QHDLError(QCSOPEError):

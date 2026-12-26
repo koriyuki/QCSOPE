@@ -1,7 +1,7 @@
 # Bug 清單（第二輪）· Bug List, Round 2
 
-**[中]** 2026-12-25 由 9 個代理逐條對照 `spec.md`、複查[第一輪](bug.md)的修復並重新找 bug。每一筆都附重現方式；修復者先重現、再試著推翻，才動手修改。編號前綴 R2 在測試與 commit 中使用（例如 R2-D-01）。內文的行號是審查時的版本（3afa3d8）。
-**[EN]** Compiled on 2026-12-25 by nine agents who checked `spec.md` clause by clause, re-checked the fixes of [round 1](bug.md) and looked for new bugs. Every entry was reproduced; the fixer reproduced and tried to refute each one again before changing code. Tests and commits use the prefix R2. Line numbers refer to 3afa3d8; `/home/user/audit2/…` and bare script names are scratch files outside the repository.
+**[中]** 2026-12-25 由 9 個代理逐條對照 `spec.md`、複查[第一輪](bug.md)的修復並重新找 bug；修復後再由 2 個代理獨立複核（R2-V-*）。每一筆都附重現方式；修復者先重現、再試著推翻，才動手修改。編號前綴 R2 在測試與 commit 中使用（例如 R2-D-01）。內文的行號是審查時的版本（3afa3d8）。
+**[EN]** Compiled on 2026-12-25 by nine agents who checked `spec.md` clause by clause, re-checked the fixes of [round 1](bug.md) and looked for new bugs; two more agents then reviewed the fixes (R2-V-*). Every entry was reproduced; the fixer reproduced and tried to refute each one again before changing code. Tests and commits use the prefix R2. Line numbers refer to 3afa3d8; `/home/user/audit2/…` and bare script names are scratch files outside the repository.
 
 ## 統計 · Summary
 
@@ -16,9 +16,10 @@
 | 真實硬體整合 Real-hardware integration | 2 | 5 | 3 | 10 |
 | 指令列、儀表板、文件 CLI, dashboard, docs | 2 | 5 | 10 | 17 |
 | 外掛、測試、CI Plug-ins, tests, CI | 1 | 5 | 5 | 11 |
-| **合計 Total** | 12 | 45 | 64 | 121 |
+| 複核修復時找到 Found when the fixes were reviewed | 1 | 2 | 2 | 5 |
+| **合計 Total** | 13 | 47 | 66 | 126 |
 
-狀態 Status: fixed 52、open 69
+狀態 Status: fixed 126
 
 A-18 與 C-04、G-09 與 H-17 是兩位審查者各自發現的同一個問題 / were found twice.
 
@@ -31,13 +32,14 @@ A-18 與 C-04、G-09 與 H-17 是兩位審查者各自發現的同一個問題 /
 | R2-B-01 | High | 量子點不可區分度 M 在 L1 與 L2 定義不同，HOM 可見度差約 g2 | fixed |
 | R2-D-01 | High | `multiplexing="auto"` 在排程前就決定 M，之後誤報 COMP-E060 | fixed |
 | R2-D-03 | High | 沒有使用 §10.3 的 Rx 分解規則，`rx` 多花 3 個節點，預設編譯甚至失敗 | fixed |
-| R2-E-01 | High | 故障注入在模型不含該效應的精度層級默默無效 | open |
-| R2-E-02 | High | FBQC 路線的 `model_uncertainty` 把校正不確定度抵銷掉 | open |
-| R2-G-01 | High | 儀器查詢途中按 Ctrl-C，之後的讀值都錯位成別的通道 | open |
-| R2-G-04 | High | 電光驅動值的單位不是 "V" 時，跳過安全限制直接送到 FPGA | open |
-| R2-H-01 | High | 重複使用 `--out` 時，頁面顯示上一次電路的結果 | open |
-| R2-H-02 | High | 切換資料包後，已存的 bundle 變成另一個裝置並誤報雜湊不符 | open |
-| R2-I-01 | High | 超導裝置用 `ideal` 預設時，結果仍明顯錯誤且沒有警告 | open |
+| R2-E-01 | High | 故障注入在模型不含該效應的精度層級默默無效 | fixed |
+| R2-E-02 | High | FBQC 路線的 `model_uncertainty` 把校正不確定度抵銷掉 | fixed |
+| R2-G-01 | High | 儀器查詢途中按 Ctrl-C，之後的讀值都錯位成別的通道 | fixed |
+| R2-G-04 | High | 電光驅動值的單位不是 "V" 時，跳過安全限制直接送到 FPGA | fixed |
+| R2-H-01 | High | 重複使用 `--out` 時，頁面顯示上一次電路的結果 | fixed |
+| R2-H-02 | High | 切換資料包後，已存的 bundle 變成另一個裝置並誤報雜湊不符 | fixed |
+| R2-I-01 | High | 超導裝置用 `ideal` 預設時，結果仍明顯錯誤且沒有警告 | fixed |
+| R2-V-03 | High | 把執行存進已有別的執行的資料夾時，會刪掉使用者自己的檔案（H-01 的修復引起） | fixed |
 | R2-A-03 | Medium | 列出的校正檔屬於另一顆晶片時被默默丟掉，沒有 QHDL-E014 | fixed |
 | R2-A-04 | Medium | `from_qasm3` 不接受 11 個 stdgates 閘與大多數 `if` 寫法 | fixed |
 | R2-A-05 | Medium | `fbqc`、`gate_model` 參照不存在的元件也能通過 validate，之後噴 KeyError | fixed |
@@ -57,37 +59,39 @@ A-18 與 C-04、G-09 與 H-17 是兩位審查者各自發現的同一個問題 /
 | R2-D-05 | Medium | 前饋光子找不到最短延遲線時，不會改用較長的空閒延遲線 | fixed |
 | R2-D-06 | Medium | 排程之後沒有重新檢查 `max_photon_loss` | fixed |
 | R2-D-07 | Medium | 直接路線的預估成功率忽略 SPDC 的預告機率（高估近一倍） | fixed |
-| R2-E-03 | Medium | 加權結果用 Wald 而非 Wilson 區間，涵蓋率只有 64% | open |
-| R2-E-04 | Medium | 兩個 overlay 同名時，bundle 默默遺失一個 | open |
-| R2-E-05 | Medium | 覆寫 bundle 後殘留上一次的 noise_budget.json 與 qec/ | open |
-| R2-E-06 | Medium | 可續跑的執行沒把 compile_options 寫進 manifest | open |
-| R2-E-07 | Medium | 先注入相位漂移再設定晶片溫度，該元件的溫度變化會遺失 | open |
-| R2-E-09 | Medium | 加權結果的 `class_fraction` 與 `accepted_fraction` 互相矛盾 | open |
-| R2-E-12 | Medium | `load_result` 接受任何 schema 版本 | open |
-| R2-F-01 | Medium | `state_tomography(settings=…, shots=N)` 默默忽略 settings | open |
-| R2-F-05 | Medium | QEC 資源報告漏算 6-ring 組裝，trace 卻稱已計入 | open |
-| R2-F-06 | Medium | `qcsope qec` 沒有告知裝置高於閾值 | open |
-| R2-F-07 | Medium | 預設實驗 E4 沒有量到 H 閘輸出的相干性 | open |
-| R2-G-02 | Medium | 電極離波導 500 µm、加熱器放錯位置，LVS 仍回報 0 個問題 | open |
-| R2-G-03 | Medium | 閉環校正結束後加熱器仍開著（回答「否」或 Ctrl-C 也一樣） | open |
-| R2-G-05 | Medium | 嚴格模式仍默默使用替代的 PDK 與 3D 外形 | open |
-| R2-G-06 | Medium | 載板比封裝還大，組裝檢查仍說可以組裝 | open |
-| R2-G-07 | Medium | 機櫃放得下 UPS 但放不下下一台時，`assemble` 永不結束 | open |
-| R2-H-03 | Medium | 選到損壞的執行時，頁面仍留著上一個執行的圖表 | open |
-| R2-H-04 | Medium | QEC 動畫沒取消，把舊執行的錯誤畫到新執行上 | open |
-| R2-H-05 | Medium | Device 頁的參數面板仍是上一個裝置的元件 | open |
-| R2-H-06 | Medium | 什麼都沒量到的校正仍把 twin 等級升到 V3 | open |
-| R2-H-07 | Medium | 「高於閾值」等結果警告在命令列與儀表板都看不到 | open |
-| R2-I-02 | Medium | 外掛的 noise budget 漏掉主要的誤差來源 | open |
-| R2-I-03 | Medium | 殘餘 ZZ 耦合沒有補償，註解卻說有 | open |
-| R2-I-04 | Medium | 外掛的 provenance 漏列實際模擬的元件與效應 | open |
-| R2-I-05 | Medium | 多光子基元缺少規格要求的 1% 擾動測試 | open |
-| R2-I-06 | Medium | 理想閘防護可以被繞過，部分理想矩陣不在 `gatedefs` | open |
+| R2-E-03 | Medium | 加權結果用 Wald 而非 Wilson 區間，涵蓋率只有 64% | fixed |
+| R2-E-04 | Medium | 兩個 overlay 同名時，bundle 默默遺失一個 | fixed |
+| R2-E-05 | Medium | 覆寫 bundle 後殘留上一次的 noise_budget.json 與 qec/ | fixed |
+| R2-E-06 | Medium | 可續跑的執行沒把 compile_options 寫進 manifest | fixed |
+| R2-E-07 | Medium | 先注入相位漂移再設定晶片溫度，該元件的溫度變化會遺失 | fixed |
+| R2-E-09 | Medium | 加權結果的 `class_fraction` 與 `accepted_fraction` 互相矛盾 | fixed |
+| R2-E-12 | Medium | `load_result` 接受任何 schema 版本 | fixed |
+| R2-F-01 | Medium | `state_tomography(settings=…, shots=N)` 默默忽略 settings | fixed |
+| R2-F-05 | Medium | QEC 資源報告漏算 6-ring 組裝，trace 卻稱已計入 | fixed |
+| R2-F-06 | Medium | `qcsope qec` 沒有告知裝置高於閾值 | fixed |
+| R2-F-07 | Medium | 預設實驗 E4 沒有量到 H 閘輸出的相干性 | fixed |
+| R2-G-02 | Medium | 電極離波導 500 µm、加熱器放錯位置，LVS 仍回報 0 個問題 | fixed |
+| R2-G-03 | Medium | 閉環校正結束後加熱器仍開著（回答「否」或 Ctrl-C 也一樣） | fixed |
+| R2-G-05 | Medium | 嚴格模式仍默默使用替代的 PDK 與 3D 外形 | fixed |
+| R2-G-06 | Medium | 載板比封裝還大，組裝檢查仍說可以組裝 | fixed |
+| R2-G-07 | Medium | 機櫃放得下 UPS 但放不下下一台時，`assemble` 永不結束 | fixed |
+| R2-H-03 | Medium | 選到損壞的執行時，頁面仍留著上一個執行的圖表 | fixed |
+| R2-H-04 | Medium | QEC 動畫沒取消，把舊執行的錯誤畫到新執行上 | fixed |
+| R2-H-05 | Medium | Device 頁的參數面板仍是上一個裝置的元件 | fixed |
+| R2-H-06 | Medium | 什麼都沒量到的校正仍把 twin 等級升到 V3 | fixed |
+| R2-H-07 | Medium | 「高於閾值」等結果警告在命令列與儀表板都看不到 | fixed |
+| R2-I-02 | Medium | 外掛的 noise budget 漏掉主要的誤差來源 | fixed |
+| R2-I-03 | Medium | 殘餘 ZZ 耦合沒有補償，註解卻說有 | fixed |
+| R2-I-04 | Medium | 外掛的 provenance 漏列實際模擬的元件與效應 | fixed |
+| R2-I-05 | Medium | 多光子基元缺少規格要求的 1% 擾動測試 | fixed |
+| R2-I-06 | Medium | 理想閘防護可以被繞過，部分理想矩陣不在 `gatedefs` | fixed |
+| R2-V-01 | Medium | 裝置的 fusion 模組很少時，自動 M 仍會漏掉可行的 M 並誤報 COMP-E030（D-01 殘留） | fixed |
+| R2-V-04 | Medium | 修改載入結果的 manifest 再存檔，會刪掉該執行自己的文件（E-13 殘留） | fixed |
 | R2-A-08 | Low | 校正檔的未知欄位回報 E013，而不是規格的 E012 | fixed |
 | R2-A-09 | Low | 校正條件（如晶片溫度）既沒檢查也沒保存 | fixed |
 | R2-A-10 | Low | `psd_model: table` 能通過驗證，但沒有實作 | fixed |
 | R2-A-11 | Low | 兩個隨附裝置與 §5.2 預設值不同，文獻參數表也不完整 | fixed |
-| R2-A-12 | Low | 程式裡 327 個帶錯誤碼的錯誤有 231 個沒有修正提示 | open |
+| R2-A-12 | Low | 程式裡 327 個帶錯誤碼的錯誤有 231 個沒有修正提示 | fixed |
 | R2-A-13 | Low | YAML 1.1 的 yes/no/on/off 仍被當成布林值 | fixed |
 | R2-A-14 | Low | 無因次值的等價寫法得到不同雜湊 | fixed |
 | R2-A-15 | Low | 負的或無限大的有效期、無限大的重複率、非十六進位的雜湊被接受 | fixed |
@@ -112,41 +116,43 @@ A-18 與 C-04、G-09 與 H-17 是兩位審查者各自發現的同一個問題 /
 | R2-D-10 | Low | `entangling_route="auto"` 忽略目標函數，且比較不同性質的數字 | fixed |
 | R2-D-11 | Low | 後選擇 PIR 的時槽內偏移是負的 | fixed |
 | R2-D-12 | Low | 熱光模組在穩定時間內被重複用於不同角度 | fixed |
-| R2-E-08 | Low | `model_uncertainty` 對接受率類指標回報統計誤差 0 | open |
-| R2-E-10 | Low | `Job.id` 會重複 | open |
-| R2-E-11 | Low | 規格 §12.4 寫的 `RealBackend(drivers=MockLab(...))` 不能用 | open |
-| R2-E-13 | Low | 載入再存檔時，默默遺失 bundle 內的檔案 | open |
-| R2-E-14 | Low | 有效樣本數很小時，加權 `fidelity_to`、`tvd` 的數值錯誤 | open |
-| R2-E-15 | Low | MockLab 的時間標記洩漏模擬真相 `true_cause` | open |
-| R2-E-16 | Low | `VirtualBackend` 參數順序與規格不同，且不檢查錯誤值 | open |
-| R2-E-17 | Low | 非整數的 shots 與 seed 被截斷 | open |
-| R2-E-18 | Low | 存入別的結果後殘留 job.json，`resume` 會蓋掉新結果 | open |
-| R2-E-19 | Low | 腳本沒有 `__main__` 保護且 `workers=2` 時永不結束 | open |
-| R2-F-02 | Low | `qec_doc(resource=X)` 標示 X，卻計算另一種晶格 | open |
-| R2-F-03 | Low | `threshold_verdict` 對 rhg 使用 6-ring 的閾值 | open |
-| R2-F-04 | Low | 預告機率為 0 時 `device_qec_model` 除以零 | open |
-| R2-F-08 | Low | 多參數掃描只保留最後一個參數的閾值估計 | open |
-| R2-F-09 | Low | 相鄰 seed 的 `shor_factor` 重複使用相同的 shots | open |
-| R2-F-10 | Low | `qec_threshold_report` 無法判定時寫成「否」與「接近閾值」 | open |
-| R2-F-11 | Low | 掃描該精度層級忽略的參數時，默默沒有效果 | open |
-| R2-G-08 | Low | CSV 匯入忽略後面幾列不同的生命週期，停產零件仍顯示供應中 | open |
-| R2-G-09 | Low | `qcsope parts <不存在的型別>` 回報 0 個零件且視為成功 | open |
-| R2-G-10 | Low | `data check` 把沒改過的安全範本算成真實資料 | open |
-| R2-H-08 | Low | `qec --shots inf` 噴原始 Python 錯誤 | open |
-| R2-H-09 | Low | Run 頁對 QEC、校正等執行顯示錯誤的理由 | open |
-| R2-H-10 | Low | 沒有資料的圖表仍畫出虛構的座標軸 | open |
-| R2-H-11 | Low | 已校正的執行，Twin 頁的校正歷史是空的 | open |
-| R2-H-12 | Low | Provenance 頁把 `true_cause` 顯示成數字 | open |
-| R2-H-13 | Low | README 的 fusion 抹除率是舊數字 | open |
-| R2-H-14 | Low | AC-17.8、AC-17.9 的測試命名不符規格 | open |
-| R2-H-15 | Low | `qcsope qec` 的輸出沒有規格要求的 p_L 對 p 曲線 | open |
-| R2-H-16 | Low | Machine 頁不會跟著選取的執行切換 | open |
-| R2-H-17 | Low | 與 G-09 相同（`parts` 的未知型別） | open |
-| R2-I-07 | Low | E6–E8 繞過 VirtualBackend，且缺少規格要求的測試 | open |
-| R2-I-08 | Low | E2 的保真度損失係數不準（與 F-07 同因） | open |
-| R2-I-09 | Low | bench 的 hom_scan 量的是理想分光器，卻標成 literature_2026 | open |
-| R2-I-10 | Low | 外掛元件型別名稱重複時被默默忽略 | open |
-| R2-I-11 | Low | CI 與發布流程未達 §24.4、§24.5、§25.1 | open |
+| R2-E-08 | Low | `model_uncertainty` 對接受率類指標回報統計誤差 0 | fixed |
+| R2-E-10 | Low | `Job.id` 會重複 | fixed |
+| R2-E-11 | Low | 規格 §12.4 寫的 `RealBackend(drivers=MockLab(...))` 不能用 | fixed |
+| R2-E-13 | Low | 載入再存檔時，默默遺失 bundle 內的檔案 | fixed |
+| R2-E-14 | Low | 有效樣本數很小時，加權 `fidelity_to`、`tvd` 的數值錯誤 | fixed |
+| R2-E-15 | Low | MockLab 的時間標記洩漏模擬真相 `true_cause` | fixed |
+| R2-E-16 | Low | `VirtualBackend` 參數順序與規格不同，且不檢查錯誤值 | fixed |
+| R2-E-17 | Low | 非整數的 shots 與 seed 被截斷 | fixed |
+| R2-E-18 | Low | 存入別的結果後殘留 job.json，`resume` 會蓋掉新結果 | fixed |
+| R2-E-19 | Low | 腳本沒有 `__main__` 保護且 `workers=2` 時永不結束 | fixed |
+| R2-F-02 | Low | `qec_doc(resource=X)` 標示 X，卻計算另一種晶格 | fixed |
+| R2-F-03 | Low | `threshold_verdict` 對 rhg 使用 6-ring 的閾值 | fixed |
+| R2-F-04 | Low | 預告機率為 0 時 `device_qec_model` 除以零 | fixed |
+| R2-F-08 | Low | 多參數掃描只保留最後一個參數的閾值估計 | fixed |
+| R2-F-09 | Low | 相鄰 seed 的 `shor_factor` 重複使用相同的 shots | fixed |
+| R2-F-10 | Low | `qec_threshold_report` 無法判定時寫成「否」與「接近閾值」 | fixed |
+| R2-F-11 | Low | 掃描該精度層級忽略的參數時，默默沒有效果 | fixed |
+| R2-G-08 | Low | CSV 匯入忽略後面幾列不同的生命週期，停產零件仍顯示供應中 | fixed |
+| R2-G-09 | Low | `qcsope parts <不存在的型別>` 回報 0 個零件且視為成功 | fixed |
+| R2-G-10 | Low | `data check` 把沒改過的安全範本算成真實資料 | fixed |
+| R2-H-08 | Low | `qec --shots inf` 噴原始 Python 錯誤 | fixed |
+| R2-H-09 | Low | Run 頁對 QEC、校正等執行顯示錯誤的理由 | fixed |
+| R2-H-10 | Low | 沒有資料的圖表仍畫出虛構的座標軸 | fixed |
+| R2-H-11 | Low | 已校正的執行，Twin 頁的校正歷史是空的 | fixed |
+| R2-H-12 | Low | Provenance 頁把 `true_cause` 顯示成數字 | fixed |
+| R2-H-13 | Low | README 的 fusion 抹除率是舊數字 | fixed |
+| R2-H-14 | Low | AC-17.8、AC-17.9 的測試命名不符規格 | fixed |
+| R2-H-15 | Low | `qcsope qec` 的輸出沒有規格要求的 p_L 對 p 曲線 | fixed |
+| R2-H-16 | Low | Machine 頁不會跟著選取的執行切換 | fixed |
+| R2-H-17 | Low | 與 G-09 相同（`parts` 的未知型別） | fixed |
+| R2-I-07 | Low | E6–E8 繞過 VirtualBackend，且缺少規格要求的測試 | fixed |
+| R2-I-08 | Low | E2 的保真度損失係數不準（與 F-07 同因） | fixed |
+| R2-I-09 | Low | bench 的 hom_scan 量的是理想分光器，卻標成 literature_2026 | fixed |
+| R2-I-10 | Low | 外掛元件型別名稱重複時被默默忽略 | fixed |
+| R2-I-11 | Low | CI 與發布流程未達 §24.4、§24.5、§25.1 | fixed |
+| R2-V-02 | Low | 重試的組裝與 edge fusion 撞在同一時槽時，可行的程式被拒絕（D-04 的修復引起） | fixed |
+| R2-V-05 | Low | 設定 `max_resources` 時，束搜尋可能拒絕其實可行的計畫 | fixed |
 
 ## 硬體描述、單位、前端 QHDL, units, front end
 
@@ -295,7 +301,7 @@ A-18 與 C-04、G-09 與 H-17 是兩位審查者各自發現的同一個問題 /
 
 **[EN]** Two thirds of the coded errors have no fix hint
 
-- Status: open
+- Status: fixed
 - Kind: spec-violation
 - Severity: Low
 - Spec: §19.1 requirement (2): every error message has an error code and a fix hint (spec.md:2281-2283)
@@ -879,7 +885,7 @@ A-18 與 C-04、G-09 與 H-17 是兩位審查者各自發現的同一個問題 /
 
 **[EN]** Fault injection silently does nothing at fidelity levels whose model lacks the effect
 
-- Status: open
+- Status: fixed
 - Kind: leftover of SPEC-EXP-003 / spec-violation
 - Severity: High
 - Spec: §18; code's own contract `Target.levels` ("Injecting at another level raises EXP-E001 instead of silently doing nothing")
@@ -892,7 +898,7 @@ A-18 與 C-04、G-09 與 H-17 是兩位審查者各自發現的同一個問題 /
 
 **[EN]** model_uncertainty on the FBQC (T1) route cancels calibration uncertainty
 
-- Status: open
+- Status: fixed
 - Kind: new bug
 - Severity: High
 - Spec: §7.17 rule 3 (1065-1067), AC-09.6
@@ -905,7 +911,7 @@ A-18 與 C-04、G-09 與 H-17 是兩位審查者各自發現的同一個問題 /
 
 **[EN]** Weighted results get a Wald interval, not Wilson; coverage 64 % and zero width at p = 0 or 1
 
-- Status: open
+- Status: fixed
 - Kind: spec-violation
 - Severity: Medium
 - Spec: §13.3 (1954) "with Wilson 95 % CI"
@@ -918,7 +924,7 @@ A-18 與 C-04、G-09 與 H-17 是兩位審查者各自發現的同一個問題 /
 
 **[EN]** Bundle silently loses an overlay when two overlays share a file name
 
-- Status: open
+- Status: fixed
 - Kind: new bug (settles an Unconfirmed item of bug.md)
 - Severity: Medium
 - Spec: §21.1 "exact device copy"
@@ -931,7 +937,7 @@ A-18 與 C-04、G-09 與 H-17 是兩位審查者各自發現的同一個問題 /
 
 **[EN]** Overwriting a bundle leaves the previous run's noise_budget.json and qec/
 
-- Status: open
+- Status: fixed
 - Kind: leftover of ENG-10
 - Severity: Medium
 - Location: qcsope/results/bundle.py:145-154 (`_remove_stale`)
@@ -942,7 +948,7 @@ A-18 與 C-04、G-09 與 H-17 是兩位審查者各自發現的同一個問題 /
 
 **[EN]** Resumable runs write no compile_options into the manifest
 
-- Status: open
+- Status: fixed
 - Kind: spec-violation (sibling of SPEC-API-009)
 - Severity: Medium
 - Spec: §21.1 manifest `compile_options`
@@ -954,7 +960,7 @@ A-18 與 C-04、G-09 與 H-17 是兩位審查者各自發現的同一個問題 /
 
 **[EN]** phase_drift then set_temperature("chip") drops the temperature change on that component
 
-- Status: open
+- Status: fixed
 - Kind: new bug
 - Severity: Medium
 - Location: qcsope/experiment/core/experiment.py:409-420, effects.py `phase_to_temperature`
@@ -966,7 +972,7 @@ A-18 與 C-04、G-09 與 H-17 是兩位審查者各自發現的同一個問題 /
 
 **[EN]** model_uncertainty reports statistical_std = 0 for metrics on acceptance or erasure
 
-- Status: open
+- Status: fixed
 - Kind: new bug
 - Severity: Low
 - Spec: §7.17 rule 3
@@ -978,7 +984,7 @@ A-18 與 C-04、G-09 與 H-17 是兩位審查者各自發現的同一個問題 /
 
 **[EN]** `class_fraction` contradicts `accepted_fraction` on weighted results
 
-- Status: open
+- Status: fixed
 Kind: bug (sibling of ENG-04) · Severity: Medium · Spec: §13.1, §13.3 · Location: qcsope/results/result.py `class_fraction` (~571-577)
 Reproduce: /home/user/audit2/E/t10.py (saved §19.1 Bell result, importance sampled)
 Actual: accepted_fraction = 1.07e-5, but class_fraction("accepted") = 1.0 [0.9998, 1] and class_fraction("aborted_herald") = 0, while probabilities(include_rejected=True)["aborted_herald"] = 0.99999.
@@ -989,7 +995,7 @@ Suggested fix: on weighted results use accepted_fraction / the rejected probabil
 
 **[EN]** `Job.id` is not unique
 
-- Status: open
+- Status: fixed
 Kind: bug · Severity: Low · Spec: §12.1 · Location: qcsope/backends/base.py:59
 Reproduce: t1.py. Actual: 200 jobs in one process -> 4 distinct ids (constant RNG XOR id(result), reused addresses). Expected: distinct ids.
 Suggested fix: uuid4().
@@ -998,7 +1004,7 @@ Suggested fix: uuid4().
 
 **[EN]** `RealBackend(device, drivers=MockLab(...))`, as written in §12.4, fails
 
-- Status: open
+- Status: fixed
 Kind: spec violation (or spec issue) · Severity: Low · Spec: lines 1718/1720 · Location: qcsope/backends/real.py
 Actual: AttributeError 'MockLab' object has no attribute 'mark'; only `MockLab(...).drivers` works. Expected: the documented call works, or the spec says `.drivers`.
 Suggested fix: accept a MockLab in RealBackend, or change the spec.
@@ -1007,7 +1013,7 @@ Suggested fix: accept a MockLab in RealBackend, or change the spec.
 
 **[EN]** `load_result` accepts any schema version
 
-- Status: open
+- Status: fixed
 Kind: spec violation · Severity: Medium · Spec: §21.1 versioning · Location: qcsope/results/bundle.py ~484-486
 Actual: a manifest whose schema is edited to `qcsope.run_manifest/9.9` loads normally (only the prefix is compared). Expected: a clear refusal of an unknown version.
 Suggested fix: compare the major version.
@@ -1016,7 +1022,7 @@ Suggested fix: compare the major version.
 
 **[EN]** load -> save silently drops bundle files
 
-- Status: open
+- Status: fixed
 Kind: bug · Severity: Low · Spec: §21.1 · Location: qcsope/results/bundle.py
 Reproduce: t1.py. Actual: `Result.load(a).save(b)`: b lacks device.qhdl.yaml, realized_device.json and circuit.json, with no message. Expected: a complete copy or a warning.
 Suggested fix: carry the source bundle path and copy these files.
@@ -1025,7 +1031,7 @@ Suggested fix: carry the source bundle path and copy these files.
 
 **[EN]** Weighted `fidelity_to` / `tvd` point values are wrong at small effective sample size
 
-- Status: open
+- Status: fixed
 Kind: bug · Severity: Low · Spec: §13.3 · Location: qcsope/results/result.py `_bootstrap`
 Actual: weights 0.6/0.4 -> fidelity_to({"0": 1}).value = 0.5, TVD 0.5. Expected: 0.6 and 0.4. Negligible at large n_eff.
 Suggested fix: compute the point estimate from the unrounded probabilities; round only in resampling.
@@ -1034,7 +1040,7 @@ Suggested fix: compute the point estimate from the unrounded probabilities; roun
 
 **[EN]** MockLab's tag stream exposes simulation ground truth
 
-- Status: open
+- Status: fixed
 Kind: spec violation · Severity: Low · Spec: §12.4, §13.1 · Location: qcsope/backends/mocklab.py
 Actual: time tags read through the driver API carry `true_cause` (sample [9283,0,0,30] photon/multi). By reading, decode does not use it. Expected: not available through the drivers.
 Suggested fix: strip the column in the driver.
@@ -1043,7 +1049,7 @@ Suggested fix: strip the column in the driver.
 
 **[EN]** `VirtualBackend` constructor: argument order differs from §12.2 and bad values are accepted
 
-- Status: open
+- Status: fixed
 Kind: spec violation · Severity: Low · Spec: §12.2 · Location: qcsope/backends/virtual.py
 Actual: the 5th positional argument is env_batches (spec: workers): VirtualBackend(p,"literature_2026","auto",0,2) -> env_batches=2, workers="auto". sampling="bogus", fabrication="bogus", env_batches=0 and checkpoint_every_s=nan raise nothing. Expected: spec order (or keyword-only) and validation.
 Suggested fix: make the options keyword-only and validate them.
@@ -1052,7 +1058,7 @@ Suggested fix: make the options keyword-only and validate them.
 
 **[EN]** Non-integer shots and seeds are truncated
 
-- Status: open
+- Status: fixed
 Kind: bug (sibling of ENG-13) · Severity: Low · Spec: §12.1 · Location: qcsope/backends/longrun.py, real.py
 Actual: run_resumable(shots=4.9) -> 4 shots, "8" -> 8; RealBackend.run(True) -> 1 shot; seed=1.7 -> 1. Expected: an error, as for VirtualBackend.run.
 Suggested fix: share the validator used by VirtualBackend.run.
@@ -1061,7 +1067,7 @@ Suggested fix: share the validator used by VirtualBackend.run.
 
 **[EN]** Saving another result into a resumable bundle leaves job.json, and `resume` overwrites the new result
 
-- Status: open
+- Status: fixed
 Kind: bug (neighbour of ENG-10) · Severity: Low · Spec: §21.1 · Location: qcsope/results/bundle.py `_remove_stale`
 Actual: after the save, `resume` replaces {'0':7} by the old job's {'00':7,'11':5}, with no message. Expected: save clears job.json/progress.json.
 Suggested fix: treat them as stale files.
@@ -1070,7 +1076,7 @@ Suggested fix: treat them as stale files.
 
 **[EN]** `workers=2` in a script without a `__main__` guard never ends
 
-- Status: open
+- Status: fixed
 Kind: bug · Severity: Low · Spec: §12.2 (workers), §19.1 (error messages) · Location: qcsope/backends/longrun.py:386
 Reproduce: t14.py (unguarded script, workers=2, FBQC Bell, 3000 shots)
 Actual: every spawned worker re-runs the script and dies, the Pool replaces it, and so on; still running at 80 s (killed) with 58 bootstrapping tracebacks. `workers="auto"` is handled by `spawn_safe()`; the docstring says an explicit count is still honoured.
@@ -1083,7 +1089,7 @@ Suggested fix: raise in resolve_workers when workers > 1 and not spawn_safe(), o
 
 **[EN]** `state_tomography(..., settings=…, shots=N)` silently ignores `settings`
 
-- Status: open
+- Status: fixed
 - Kind: new bug
 - Severity: Medium
 - Spec: – (the `settings` argument of the public API; the backend itself rejects settings it cannot apply)
@@ -1096,7 +1102,7 @@ Suggested fix: raise in resolve_workers when workers > 1 and not spawn_safe(), o
 
 **[EN]** `qec_doc(resource=X)` reports p_L of a different lattice than the one it shows
 
-- Status: open
+- Status: fixed
 - Kind: new bug
 - Severity: Low (the CLI never passes `resource`; the Python API does)
 - Location: qcsope/dashboard/reports.py:88 and :118 (`memory_experiment` called without `resource=`)
@@ -1108,7 +1114,7 @@ Suggested fix: raise in resolve_workers when workers > 1 and not spawn_safe(), o
 
 **[EN]** `threshold_verdict` applies the 6-ring threshold to `resource="rhg"`
 
-- Status: open
+- Status: fixed
 - Kind: new bug (settles the round-1 Unconfirmed item)
 - Severity: Low
 - Spec: §15 (QEC-W001/W002)
@@ -1121,7 +1127,7 @@ Suggested fix: raise in resolve_workers when workers > 1 and not spawn_safe(), o
 
 **[EN]** `device_qec_model` divides by zero when a herald probability is 0
 
-- Status: open
+- Status: fixed
 - Kind: new bug
 - Severity: Low
 - Location: qcsope/qec/experiment.py:200 (`math.log(1 - p_h)`)
@@ -1132,7 +1138,7 @@ Suggested fix: raise in resolve_workers when workers > 1 and not spawn_safe(), o
 
 **[EN]** QEC resource report and error model leave out the 6-ring assembly; the counts are too low
 
-- Status: open
+- Status: fixed
 - Kind: spec-violation (new)
 - Severity: Medium
 - Spec: §16.2 and AC-12.5 (photons, sources, fusions), §3 P8 (honest reporting), §14.1
@@ -1146,7 +1152,7 @@ Suggested fix: raise in resolve_workers when workers > 1 and not spawn_safe(), o
 
 **[EN]** `qcsope qec` and its dashboard document never say that the device is above threshold
 
-- Status: open
+- Status: fixed
 - Kind: spec-violation
 - Severity: Medium
 - Spec: §14.1 "If literature parameters are still above threshold, the system MUST report so"
@@ -1159,7 +1165,7 @@ Suggested fix: raise in resolve_workers when workers > 1 and not spawn_safe(), o
 
 **[EN]** Preset E4 does not measure the coherence of the H output; its trend passes on 1e-7 changes
 
-- Status: open
+- Status: fixed
 - Kind: spec-violation (settles the round-1 Unconfirmed item E4)
 - Severity: Medium
 - Spec: §18 table, E4 (spec.md:2237) "polarization coherence |rho_HV| decreases"
@@ -1173,7 +1179,7 @@ Suggested fix: raise in resolve_workers when workers > 1 and not spawn_safe(), o
 
 **[EN]** `memory_experiment(sweep={a:…, b:…})` keeps only the last parameter's `threshold_estimate`
 
-- Status: open
+- Status: fixed
 - Kind: new bug
 - Severity: Low
 - Location: qcsope/qec/experiment.py (loop over `sweep.items()`, `thr = crossing_threshold(...)`)
@@ -1185,7 +1191,7 @@ Suggested fix: raise in resolve_workers when workers > 1 and not spawn_safe(), o
 
 **[EN]** `shor_factor` with neighbouring seeds reuses the same shots
 
-- Status: open
+- Status: fixed
 - Kind: new bug
 - Severity: Low (biases averages over seeds 0,1,2,…)
 - Location: qcsope/algorithms/shor.py:566 (`backend.run(prog, shots_per_run, seed + run)`)
@@ -1197,7 +1203,7 @@ Suggested fix: raise in resolve_workers when workers > 1 and not spawn_safe(), o
 
 **[EN]** `qec_threshold_report` prints "no" and "near threshold" when it could not decide
 
-- Status: open
+- Status: fixed
 - Kind: new bug (settles the round-1 Unconfirmed item)
 - Severity: Low
 - Spec: AC-11.8 (honest threshold report)
@@ -1211,7 +1217,7 @@ Suggested fix: raise in resolve_workers when workers > 1 and not spawn_safe(), o
 
 **[EN]** A sweep or override of a parameter that the part's fidelity level ignores is silently a no-op
 
-- Status: open
+- Status: fixed
 - Kind: leftover of QEC-05 (sibling; also QEC-11)
 - Severity: Low
 - Location: qcsope/qec/experiment.py:1104 (`_check_sweep`), `device_qec_model(overrides=…)`
@@ -1226,7 +1232,7 @@ Suggested fix: raise in resolve_workers when workers > 1 and not spawn_safe(), o
 
 **[EN]** Ctrl-C during an instrument query leaves the TCP/VISA connection one answer behind: every later read-back is another channel's value
 
-- Status: open
+- Status: fixed
 - Kind: new bug (neighbour of INT-01, whose fix covers timeouts only)
 - Severity: High
 - Spec: §12.6.4 rules 3-4 (spec.md:1840); docs/hardware.md §3
@@ -1241,7 +1247,7 @@ Suggested fix: raise in resolve_workers when workers > 1 and not spawn_safe(), o
 
 **[EN]** LVS accepts EO electrodes that are nowhere near the waveguide and an MZI whose external heater sits on the internal arm
 
-- Status: open
+- Status: fixed
 - Kind: leftover of INT-05 (the fix checks that each heater covers *some* waveguide; electrodes and the heater's place are not checked)
 - Severity: Medium
 - Spec: §12.6.3 (spec.md:1820-1822, geometry checked against the QHDL topology, LVS-like); AC-17.6
@@ -1255,7 +1261,7 @@ Suggested fix: raise in resolve_workers when workers > 1 and not spawn_safe(), o
 
 **[EN]** The closed loop ends with the last benchmark's heater powers on, also after "no", Ctrl-C at the prompt or an unapplied alert; `RealBackend.run` does the same when it fails
 
-- Status: open
+- Status: fixed
 - Kind: leftover of INT-34 (only exceptions inside the measuring/verifying blocks restore)
 - Severity: Medium
 - Spec: §12.6.6 rule 1 (spec.md:1883); docs/hardware.md §3 ("touched controls go back to their initial values if anything fails"), docstring of `step()`
@@ -1269,7 +1275,7 @@ Suggested fix: raise in resolve_workers when workers > 1 and not spawn_safe(), o
 
 **[EN]** EO drive values in the timed sequence bypass the safety limits unless their unit is exactly "V"
 
-- Status: open
+- Status: fixed
 - Kind: new bug / spec-violation
 - Severity: High
 - Spec: §12.6.4 rule 3 (spec.md:1840, "every write passes SafetyLimits (… voltage …)"); AC-18.3
@@ -1283,7 +1289,7 @@ Suggested fix: raise in resolve_workers when workers > 1 and not spawn_safe(), o
 
 **[EN]** Strict mode (`fallback: error` / `QCSOPE_DATAPACK_STRICT=1`) still falls back silently to the stand-in PDK and stand-in shapes
 
-- Status: open
+- Status: fixed
 - Kind: spec-violation
 - Severity: Medium
 - Spec: §12.6.7 rule 3 (spec.md:1908-1910, "any missing data is an error")
@@ -1297,7 +1303,7 @@ Suggested fix: raise in resolve_workers when workers > 1 and not spawn_safe(), o
 
 **[EN]** Assembly calls a chip package "valid" although the carrier is larger than the package: a cavity may exceed its container
 
-- Status: open
+- Status: fixed
 - Kind: new bug
 - Severity: Medium
 - Spec: §12.6.8 (spec.md:1915-1917: parts that do not fit their container MUST be HW-E007, an assembly is never forced); AC-17.9
@@ -1311,7 +1317,7 @@ Suggested fix: raise in resolve_workers when workers > 1 and not spawn_safe(), o
 
 **[EN]** `qcsope assemble` never ends when the rack has room for the UPS but not for the next unit
 
-- Status: open
+- Status: fixed
 - Kind: new bug
 - Severity: Medium
 - Spec: §12.6.8 (parts that do not fit MUST be HW-E007)
@@ -1325,7 +1331,7 @@ Suggested fix: raise in resolve_workers when workers > 1 and not spawn_safe(), o
 
 **[EN]** CSV part import silently ignores a lifecycle, profile or date that differs in later rows of the same part
 
-- Status: open
+- Status: fixed
 - Kind: neighbour of INT-26 (duplicate specs are errors now, contradicting part fields are not)
 - Severity: Low
 - Spec: §12.6.2 (importers; lifecycle warnings, AC-17.4)
@@ -1338,7 +1344,7 @@ Suggested fix: raise in resolve_workers when workers > 1 and not spawn_safe(), o
 
 **[EN]** `qcsope parts <unknown type>` answers "0 parts", rc 0
 
-- Status: open
+- Status: fixed
 - Kind: leftover of INT-17 (unknown specs are refused, unknown types are not)
 - Severity: Low
 - Spec: §12.6.2 part search; §19.3
@@ -1350,7 +1356,7 @@ Suggested fix: raise in resolve_workers when workers > 1 and not spawn_safe(), o
 
 **[EN]** `data check` counts the unedited safety template as real data
 
-- Status: open
+- Status: fixed
 - Kind: new bug
 - Severity: Low
 - Spec: §12.6.7 rules 1 and 6 (spec.md:1908-1910: stand-in data labelled; list what still waits for real data)
@@ -1365,7 +1371,7 @@ Suggested fix: raise in resolve_workers when workers > 1 and not spawn_safe(), o
 
 **[EN]** Re-using `--out` keeps documents of the previous run: another circuit's noise budget, results or failure rates are shown as this run's
 
-- Status: open
+- Status: fixed
 - Kind: new bug (gap in the round-1 fix "overwriting a run bundle leaves nothing stale", CHANGELOG ENG-*)
 - Severity: High
 - Spec: §21.1 (a bundle is one run), §20.2
@@ -1380,7 +1386,7 @@ Suggested fix: raise in resolve_workers when workers > 1 and not spawn_safe(), o
 
 **[EN]** A saved bundle changes when another data pack is selected: what-if and `budget` stop with a false "hash does not match"
 
-- Status: open
+- Status: fixed
 - Kind: spec-violation
 - Severity: High
 - Spec: §12.6.7 rule (5) (spec.md:1908/1910): saved run bundles keep their values "whatever pack is active later"
@@ -1393,7 +1399,7 @@ Suggested fix: raise in resolve_workers when workers > 1 and not spawn_safe(), o
 
 **[EN]** Choosing a damaged run leaves the previous run's charts and numbers on the page
 
-- Status: open
+- Status: fixed
 - Kind: leftover of UI-02/UI-14 (the API is fixed, the page is not)
 - Severity: Medium
 - Spec: §20.2
@@ -1406,7 +1412,7 @@ Suggested fix: raise in resolve_workers when workers > 1 and not spawn_safe(), o
 
 **[EN]** The QEC animation is not cancelled: it paints the old run's errors on the newly selected run, or throws
 
-- Status: open
+- Status: fixed
 - Kind: new bug (same class as UI-11)
 - Severity: Medium
 - Spec: §20.2 QEC; "no console error"
@@ -1419,7 +1425,7 @@ Suggested fix: raise in resolve_workers when workers > 1 and not spawn_safe(), o
 
 **[EN]** Device page: the parameter panel keeps a component of the previously selected device
 
-- Status: open
+- Status: fixed
 - Kind: new bug (neighbour of UI-10/UI-11)
 - Severity: Medium
 - Spec: §20.2 Device
@@ -1432,7 +1438,7 @@ Suggested fix: raise in resolve_workers when workers > 1 and not spawn_safe(), o
 
 **[EN]** A calibration that measured nothing raises the twin level to V3-mock (V3 on hardware)
 
-- Status: open
+- Status: fixed
 - Kind: spec-violation
 - Severity: Medium
 - Spec: §4.5 (spec.md:305: V3 = measurement data of the manufactured parts)
@@ -1445,7 +1451,7 @@ Suggested fix: raise in resolve_workers when workers > 1 and not spawn_safe(), o
 
 **[EN]** Result warnings such as QEC-W001 "above threshold" are shown neither by the CLI nor on any dashboard page
 
-- Status: open
+- Status: fixed
 - Kind: new bug
 - Severity: Medium
 - Spec: §15 (spec.md:2099) requires it in the manifest only, which holds; P11 (spec.md:203) asks for warnings on out-of-domain use; no clause says where they are displayed (see Spec issues)
@@ -1458,7 +1464,7 @@ Suggested fix: raise in resolve_workers when workers > 1 and not spawn_safe(), o
 
 **[EN]** `qcsope qec --shots inf` ends in a traceback; `nan`/`abc` give raw English messages
 
-- Status: open
+- Status: fixed
 - Kind: leftover of the UI-14/UI-17 class
 - Severity: Low
 - Spec: §19.1 (2) bilingual errors with code and hint; §19.3
@@ -1470,7 +1476,7 @@ Suggested fix: raise in resolve_workers when workers > 1 and not spawn_safe(), o
 
 **[EN]** Run page gives a false reason for runs that are not circuits
 
-- Status: open
+- Status: fixed
 - Kind: leftover of UI-08
 - Severity: Low
 - Location: web/run.js:41-58, 63
@@ -1481,7 +1487,7 @@ Suggested fix: raise in resolve_workers when workers > 1 and not spawn_safe(), o
 
 **[EN]** Empty charts with invented axes on Noise (T0 budget) and other pages
 
-- Status: open
+- Status: fixed
 - Kind: new bug
 - Severity: Low
 - Location: web/app.js:105 (`what_if` empty); same for `chart-aborts` and both calibration charts with no entries
@@ -1492,7 +1498,7 @@ Suggested fix: raise in resolve_workers when workers > 1 and not spawn_safe(), o
 
 **[EN]** Twin page: calibration history is empty for a run that carries a calibration
 
-- Status: open
+- Status: fixed
 - Kind: spec-violation
 - Severity: Low
 - Spec: §20.2 Twin (spec.md:2335: calibration history and staleness)
@@ -1504,7 +1510,7 @@ Suggested fix: raise in resolve_workers when workers > 1 and not spawn_safe(), o
 
 **[EN]** Provenance shot panel shows `true_cause` as a bare number
 
-- Status: open
+- Status: fixed
 - Kind: new bug
 - Severity: Low
 - Location: qcsope/dashboard/api.py `shot()` (`str(ev.true_cause[i])`), web/pages2.js:453
@@ -1514,7 +1520,7 @@ Suggested fix: raise in resolve_workers when workers > 1 and not spawn_safe(), o
 
 **[EN]** README states an old number: fusion erasure "about 89 %"
 
-- Status: open
+- Status: fixed
 - Kind: new bug (docs)
 - Severity: Low
 - Spec: AC-16.4
@@ -1526,7 +1532,7 @@ Suggested fix: raise in resolve_workers when workers > 1 and not spawn_safe(), o
 
 **[EN]** AC-17.8 and AC-17.9 have no `test_ac_17_8_*` / `test_ac_17_9_*`
 
-- Status: open
+- Status: fixed
 - Kind: spec-violation
 - Severity: Low
 - Spec: §25.1 (spec.md, "AC-NN.k map to test functions test_ac_NN_k_*, runnable with pytest -k ac_NN"); ACs at spec.md:2937-2938
@@ -1536,7 +1542,7 @@ Suggested fix: raise in resolve_workers when workers > 1 and not spawn_safe(), o
 
 **[EN]** `qcsope qec` bundles never contain the p_L vs p curve that the QEC page is specified to show
 
-- Status: open
+- Status: fixed
 - Kind: spec-violation
 - Severity: Low
 - Spec: §20.2 QEC (spec.md, "p_L vs p 曲線（d=3、5）")
@@ -1548,7 +1554,7 @@ Suggested fix: raise in resolve_workers when workers > 1 and not spawn_safe(), o
 
 **[EN]** Machine page does not follow the selected run (the Device page does)
 
-- Status: open
+- Status: fixed
 - Kind: new bug
 - Severity: Low
 - Location: web/machine.js:339-342 (`!kept && …`)
@@ -1559,7 +1565,7 @@ Suggested fix: raise in resolve_workers when workers > 1 and not spawn_safe(), o
 
 **[EN]** `qcsope parts <unknown type>` reports "0 part(s)" with exit code 0
 
-- Status: open
+- Status: fixed
 - Kind: new bug
 - Severity: Low
 - Location: qcsope/cli_hardware.py `_cmd_parts`
@@ -1571,7 +1577,7 @@ Suggested fix: raise in resolve_workers when workers > 1 and not spawn_safe(), o
 
 **[EN]** Superconducting device with `preset="ideal"` (all L0) does not give ideal results by default, with no warning and no calibration routine to fix it
 
-- Status: open
+- Status: fixed
 - Kind: spec-violation
 - Severity: High
 - Spec: §4.4, L0 = "ideal spec" (spec.md:285), sampled fabrication variation belongs to L2 (spec.md:287); AC-15.3 "L0 results are the ideal Bell" (spec.md:2909)
@@ -1585,7 +1591,7 @@ Suggested fix: raise in resolve_workers when workers > 1 and not spawn_safe(), o
 
 **[EN]** Plug-in noise budgets leave the dominant errors out: "all groups ideal" is not the ideal value
 
-- Status: open
+- Status: fixed
 - Kind: spec-violation
 - Severity: Medium
 - Spec: §17 MUST "with all groups ideal, metric = ideal value" (spec.md:2176-2178)
@@ -1598,7 +1604,7 @@ Suggested fix: raise in resolve_workers when workers > 1 and not spawn_safe(), o
 
 **[EN]** Residual ZZ coupling is not compensated, although the code says it is
 
-- Status: open
+- Status: fixed
 - Kind: new bug (settles the round-1 "Unconfirmed" residual_coupling item)
 - Severity: Medium
 - Spec: §5.5, §17
@@ -1611,7 +1617,7 @@ Suggested fix: raise in resolve_workers when workers > 1 and not spawn_safe(), o
 
 **[EN]** Plug-in provenance traces omit components and effects that were simulated
 
-- Status: open
+- Status: fixed
 - Kind: spec-violation
 - Severity: Medium
 - Spec: §9.5 trace content (spec.md:1289ff), §3 P9
@@ -1624,7 +1630,7 @@ Suggested fix: raise in resolve_workers when workers > 1 and not spawn_safe(), o
 
 **[EN]** The mandated 1 % perturbation test (Test A) does not exist for the multi-photon primitives
 
-- Status: open
+- Status: fixed
 - Kind: spec-violation (missing test)
 - Severity: Medium
 - Spec: §24.3 rule 3 (spec.md:2619ff)
@@ -1637,7 +1643,7 @@ Suggested fix: raise in resolve_workers when workers > 1 and not spawn_safe(), o
 
 **[EN]** The ideal-gate proof can be bypassed; ideal CZ/CX matrices live outside `gatedefs`
 
-- Status: open
+- Status: fixed
 - Kind: spec-violation
 - Severity: Medium
 - Spec: §3 P1 "Ideal gate matrices live only in `qcsope.gatedefs`" (spec.md:135-143); §24.3 rule 2
@@ -1650,7 +1656,7 @@ Suggested fix: raise in resolve_workers when workers > 1 and not spawn_safe(), o
 
 **[EN]** E7's M bypasses the engine and the other lab/T2 presets bypass VirtualBackend; the required tests do not exist
 
-- Status: open
+- Status: fixed
 - Kind: spec-violation
 - Severity: Low
 - Spec: §18 MUST "every preset E1–E8 ... through Experiment → VirtualBackend → engines ... (AST and runtime tests)" (spec.md:2228-2230)
@@ -1663,7 +1669,7 @@ Suggested fix: raise in resolve_workers when workers > 1 and not spawn_safe(), o
 
 **[EN]** E2 fidelity loss does not match the wave-plate error it is meant to show
 
-- Status: open
+- Status: fixed
 - Kind: spec-violation (same cause as F-07: merged tomography settings)
 - Severity: Low
 - Spec: §18 table, E2
@@ -1676,7 +1682,7 @@ Suggested fix: raise in resolve_workers when workers > 1 and not spawn_safe(), o
 
 **[EN]** Bench `hom_scan` times an ideal beam splitter but is stamped `literature_2026`
 
-- Status: open
+- Status: fixed
 - Kind: spec-violation
 - Severity: Low
 - Spec: §24.6; AC-16.2; bench.py's own rule (EDR DEF-PHYS-003, "never an ideal device")
@@ -1689,7 +1695,7 @@ Suggested fix: raise in resolve_workers when workers > 1 and not spawn_safe(), o
 
 **[EN]** A plug-in component whose type name already exists is silently ignored
 
-- Status: open
+- Status: fixed
 - Kind: new bug
 - Severity: Low
 - Spec: §5.5
@@ -1702,7 +1708,7 @@ Suggested fix: raise in resolve_workers when workers > 1 and not spawn_safe(), o
 
 **[EN]** CI and release process fall short of §24.4, §24.5 and §25.1
 
-- Status: open
+- Status: fixed
 - Kind: spec-violation
 - Severity: Low
 - Spec: §24.4 (≤ 15 min per job, target), §24.5 (4) coverage −1 %, §25.1 tags and `test_ac_*` names
@@ -1710,3 +1716,88 @@ Suggested fix: raise in resolve_workers when workers > 1 and not spawn_safe(), o
 - Reproduce: read; `git ls-remote --tags origin` (empty)
 - Actual / Expected: (a) the test job allows 80 min and its comments record 29–56 min on Windows; (b) coverage is uploaded, nothing compares it or sets `fail-under`; (c) no cpNN tags on origin and the script stops at cp16; (d) AC-17.8 and AC-17.9 tests are not named `test_ac_*`, so `pytest -k ac_17` misses them; (e) dashboard tests skip, and the job stays green, if Chromium cannot start; there is no "require" flag like QCSOPE_REQUIRE_CPP.
 - Suggested fix: coverage comparison step, a QCSOPE_REQUIRE_CHROMIUM flag, rename the tests, extend the script to cp19; (a) needs sharding or a spec change.
+
+## 複核修復時找到 Found when the fixes were reviewed
+
+### R2-V-01  裝置的 fusion 模組很少時，自動 M 仍會漏掉可行的 M 並誤報 COMP-E030（D-01 殘留）
+
+**[EN]** `multiplexing="auto"` reports COMP-E030 although a feasible M exists
+
+- Status: fixed
+- Kind: leftover of D-01
+- Severity: Medium
+- Spec: §10.5 (spec.md:1475: the compiler solves for the minimal M with predicted success ≥ target)
+- Location: qcsope/compiler/mbqc.py:405-422 (`solve_multiplexing`, loop over stages)
+- Reproduce: `s/false30.py`, `s/edge.py`. `p2_device` with 100 generators and 3 fusion modules of each kind, 8 of each delay
+  line, real electronics, L1 delay lines; `rz(.9,0) cx(0,1) rz(.42,0) cx(0,1) measure_all`.
+- Actual: M = 34…50 compile when given explicitly (best success 0.0310); M ≤ 33 fail ("fusion.II_boosted: need 4 per slot,
+  have 3") and M ≥ 51 fail on generators. auto with target 0.0031 or 0.0248 raises COMP-E030 with the message of M = 1.
+  Also with `fusion_boosting=False`. (Before the batch, the same case failed with COMP-E060, the original D-01.)
+- Expected: M = 34 and M = 46.
+- Cause: a stage (32, 64] is judged by its ends only, `success(hi)` and `success(lo+1)`. The code assumes that limits only
+  tighten with M; here a small M is infeasible too (see V-02), so both ends fail and the whole stage is skipped.
+- Extent: 3 of 42 auto targets on constrained random devices (`s/tight.py`), all from this circuit; the other 39 equal the
+  brute-force minimum. Not seen on the shipped device (256 fusion modules) or with ≥ 4 fusion modules.
+- Suggested fix: if both ends of a stage are infeasible, scan the stage for a feasible M before moving on, then bisect
+  from it. Fixing V-02 removes this trigger but not the assumption.
+
+### R2-V-02  重試的組裝與 edge fusion 撞在同一時槽時，可行的程式被拒絕（D-04 的修復引起）
+
+**[EN]** Retried node assemblies are placed without regard to edge fusions; formerly valid programs are refused
+
+- Status: fixed
+- Kind: new bug (from the D-04 fix)
+- Severity: Low (only with very few fusion modules)
+- Spec: §10.5 / P6 resource scheduling
+- Location: qcsope/compiler/schedule.py:339-349 (`demand` holds generators, switches and `purpose == "merge"` fusions only),
+  350-411 (`busy`); `_check_peak` (219) counts all fusions
+- Reproduce: `s/edge.py`, same device and circuit, explicit M = 20.
+- Actual: node 4's merge attempts occupy slots 0–19 while edge fusions fall into slots 16 and 19; peak 4 > 3 → COMP-E030.
+  The old version accepted M = 1…33 on this device.
+- Expected: an assembly conflicting with an edge fusion is put off, as one conflicting with another assembly is.
+- Suggested fix: enter edge fusions in `busy` as well (or defer them). That a deferral would then fit is inferred from
+  the code, not demonstrated.
+
+### R2-V-03  把執行存進已有別的執行的資料夾時，會刪掉使用者自己的檔案（H-01 的修復引起）
+
+**[EN]** Saving a run into a folder that holds another run deletes the user's own files
+
+- Status: fixed
+- Kind: new bug (introduced by the H-01 / E-18 fix)
+- Severity: High (data loss, no warning)
+- Spec: §21.1; contradicts notes-fixef.md ("Files not on the list (the user's own) are never touched")
+- Location: qcsope/results/bundle.py:94 `RUN_FILES` (globs `overlays/*/*`, `qec/*.json`, `channels/*.npz`, `events/*.npz`, and plain names such as `experiments.json`, `calibration.json`), :167 `_is_same_run`, :214 `clear_other_run`. Also reached from `write_document_bundle` (dashboard/bundle.py:361) and `save_document_run` (results/bundle.py:513).
+- Reproduce: `python h01.py`
+  (a) `proj/` holds the user's `overlays/calibration/chipB.qhdl-cal.yaml` and `qec/mynotes.json`; `r1.save(proj)`, then `r2.save(proj)` with a different run.
+  (b) `web/` holds an unrelated `manifest.json` (`{"name":"app"}`), `experiments.json` and `calibration.json`; `r1.save(web)` once.
+- Actual: (a) the first save keeps both files, the second deletes both. (b) the first save already deletes `experiments.json` and `calibration.json`: any manifest.json that is unreadable or not QCSOPE's counts as "another run". (Overwriting manifest.json and log.jsonl there is not new.)
+- Expected: only files that the previous run wrote are removed.
+- Suggested fix: write the bundle's file list into the manifest and delete exactly that. For older bundles, delete only fixed document names, overlays referenced by the old `device.qhdl.yaml` and npz files named in the old indexes. If manifest.json is not a `qcsope.run_manifest/*` document (or a recognisable legacy one), delete nothing and raise BACK-E003.
+
+### R2-V-04  修改載入結果的 manifest 再存檔，會刪掉該執行自己的文件（E-13 殘留）
+
+**[EN]** Adding a field to a loaded result's manifest makes `save` delete or omit that run's own documents
+
+- Status: fixed
+- Kind: leftover of E-13, widened by the H-01 fix (`noise_budget.json` is now deleted too)
+- Severity: Medium (data loss, but only after editing `Result.manifest`)
+- Spec: §21.1
+- Location: qcsope/results/bundle.py:167 `_is_same_run` (every field of the new manifest must be in the old one with an equal value), :471 `_is_same_run_at`
+- Reproduce: `python ov2.py`: `r = Result.load(z); r.manifest["note"] = "cooldown 7"; r.save(z)`. `python e13.py`: the same, saved to a new folder.
+- Actual: in place, `circuit.json`, `device.qhdl.yaml`, `realized_device.json` and `noise_budget.json` are deleted (the code before the fix deleted the first three and kept noise_budget.json). Into a new folder, the copy lacks circuit.json, device.qhdl.yaml and realized_device.json. No message in either case.
+- Expected: as for an unedited load and save, which keeps everything (checked).
+- Suggested fix: compare a stable run identity (device/program hashes, seed, shots, wall time, plus counts as `_is_same_run_at` already does), not inclusion of the whole manifest.
+
+### R2-V-05  設定 `max_resources` 時，束搜尋可能拒絕其實可行的計畫
+
+**[EN]** The beam search refuses a feasible plan under `max_resources`
+
+- Status: fixed
+- Kind: older bug, found while V-01 was fixed
+- Severity: Low
+- Spec: §10.6
+- Location: qcsope/compiler/plan.py, `PathSelector.select`
+- Reproduce: one qubit, `rx(1.9) rx(.62) ry(1.25) ry(2.84) ry(1.15)`, ideal P2 device, `multiplexing=10`, `max_resources={"detectors": 264}`.
+- Actual: COMP-E060, although a plan with plain fusions fits. The beam keeps the plans with boosted fusions only, and all of them exceed the limit at the last op.
+- Expected: the plan that fits.
+- Fix: partial plans that exceed the limit even with the leanest paths for the remaining ops are dropped at once, as was already done for the target success.

@@ -51,6 +51,10 @@ class Rotation:
         n = math.sqrt(self.w**2 + self.x**2 + self.y**2 + self.z**2)
         return Rotation(self.w / n, self.x / n, self.y / n, self.z / n)
 
+    def inverse(self) -> Rotation:
+        """反旋轉 / the inverse rotation."""
+        return Rotation(self.w, -self.x, -self.y, -self.z)
+
     def apply(self, v: tuple[float, float, float]) -> tuple[float, float, float]:
         """旋轉 Bloch 向量 / rotate a Bloch vector."""
         w, x, y, z = self.w, self.x, self.y, self.z
@@ -117,4 +121,8 @@ def rotation_of(op: LogicalOp) -> Rotation:
         "COMP-E001",
         f"'{name}' 不是單 qubit 閘",
         f"'{name}' is not a single-qubit gate",
+        f"可用：{', '.join([*table, 'rx', 'ry', 'rz', 'u'])}；多 qubit 閘先以 "
+        "qcsope.frontend.prepare_circuit 與原生閘轉換拆解",
+        f"available: {', '.join([*table, 'rx', 'ry', 'rz', 'u'])}; decompose multi-qubit gates first with "
+        "qcsope.frontend.prepare_circuit and the native-gate lowering",
     )

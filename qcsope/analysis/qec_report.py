@@ -16,7 +16,7 @@ from __future__ import annotations
 import math
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
-from typing import Any
+from typing import Any, Literal
 
 import numpy as np
 
@@ -25,10 +25,13 @@ from qcsope.compiler.modules import ModuleInstruments
 from qcsope.hardware import RealizedDevice
 from qcsope.physics import component_params
 from qcsope.qec import DeviceQECModel, device_qec_model, memory_experiment
-from qcsope.qec.experiment import RING6_ERASURE_THRESHOLD, crossing_threshold, threshold_verdict
+from qcsope.qec.errors import ASSEMBLY_ASSUMED_IDEAL
+from qcsope.qec.experiment import ERASURE_THRESHOLDS, crossing_threshold, threshold_verdict
 from qcsope.results import Estimate
 
-__all__ = ["GroupScan", "QECThresholdReport", "qec_threshold_report"]
+__all__ = ["GroupScan", "QECThresholdReport", "improved_model", "qec_threshold_report"]
+
+Verdict = Literal["below", "above", "undecided"]
 
 
 @dataclass(frozen=True, slots=True)
@@ -40,8 +43,12 @@ class GroupScan:
         fractions: 改善比例 x / improvement fractions.
         p_logical: 每個 x 的 {d: p_L} / p_L per distance at each x.
         p_erase / p_flip: 每個 x 的平均邊錯誤率 / mean edge rates at each x.
-        crossing: 閾值交點 x*（None = 掃描範圍內未達到）/ the crossing fraction (None = not reached).
-        reachable: 掃描中是否有任一點低於閾值 / whether any scanned point is below threshold.
+        crossing: 閾值交點 x*（None = 掃描範圍內未達到或無法判定）/ the crossing fraction (None = not reached or
+            undecided).
+        outcome: ``"below"`` = 掃描中有一點低於閾值；``"above"`` = 每一點都高於閾值；``"undecided"`` = 沒有一點確定低於，
+            但也不是每一點都確定高於（shot 數不足）/ ``"below"``: a scanned point is below threshold;
+            ``"above"``: every point is above; ``"undecided"``: none is certainly below, but not all are
+            certainly above (too few shots).
     """
 
     group: str
@@ -50,7 +57,12 @@ class GroupScan:
     p_erase: tuple[float, ...]
     p_flip: tuple[float, ...]
     crossing: Estimate | None
-    reachable: bool
+    outcome: Verdict
+
+    @property
+    def reachable(self) -> bool:
+        """掃描中是否有任一點確定低於閾值 / whether a scanned point is certainly below threshold."""
+        return self.outcome == "below"
 
     def to_json(self) -> dict[str, Any]:
         return {
@@ -60,6 +72,7 @@ class GroupScan:
             "p_erase": list(self.p_erase),
             "p_flip": list(self.p_flip),
             "crossing": None if self.crossing is None else self.crossing.to_json(),
+            "outcome": self.outcome,
             "reachable": self.reachable,
         }
 
@@ -122,10 +135,10 @@ class QECThresholdReport:
             + ", ".join(f"d={d}: {self.nominal[d].value:.4g} ± {self.nominal[d].std_error:.2g}" for d in ds)
             + f"; 未編碼 · unencoded: {self.p_unencoded:.4g}",
             f"- 平均邊 erasure · mean edge erasure: {self.physical.get('mean_p_erase', math.nan):.4g} "
-            f"(6-ring 閾值 · threshold C14 ≈ {RING6_ERASURE_THRESHOLD})",
+            f"({self.resource} 閾值 · threshold ≈ {ERASURE_THRESHOLDS[self.resource]})",
             f"- 平均邊翻轉 · mean edge flip: {self.physical.get('mean_p_flip', math.nan):.4g}",
             "",
-            "| 群組 group | x* (達到閾值所需改善比例 · fraction to threshold) | x = 1 時低於閾值 · below at x = 1 |",
+            "| 群組 group | x* (達到閾值所需改善比例 · fraction to threshold) | 掃描中低於閾值 · below in the scan |",
             "|---|---|---|",
         ]
         for s in self.scans:
@@ -134,12 +147,19 @@ class QECThresholdReport:
                 if s.crossing is None
                 else f"{s.crossing.value:.3g} [{s.crossing.low:.3g}, {s.crossing.high:.3g}]"
             )
-            lines.append(f"| {s.group} | {x} | {'yes' if s.reachable else 'no'} |")
+            lines.append(f"| {s.group} | {x} | {_ANSWER[s.outcome]} |")
         if self.correlated_vs_iid is not None:
             c, i = self.correlated_vs_iid["correlated"], self.correlated_vs_iid["iid"]
             lines += ["", f"- 相關 vs i.i.d. · correlated vs i.i.d.: {c.value:.4g} vs {i.value:.4g}"]
         lines += ["", *[f"- {n}" for n in self.notes]]
         return "\n".join(lines) + "\n"
+
+
+_ANSWER: Mapping[Verdict, str] = {
+    "below": "是 · yes",
+    "above": "否 · no",
+    "undecided": "無法判定，請增加 shots · undecided, use more shots",
+}
 
 
 def _fraction_overrides(rd: RealizedDevice, groups: Sequence[str], x: float) -> dict[str, dict[str, float]]:
@@ -157,8 +177,35 @@ def _fraction_overrides(rd: RealizedDevice, groups: Sequence[str], x: float) -> 
     return out
 
 
-def _verdict(pl: Mapping[int, Estimate], mean_p_erase: float, distances: tuple[int, int]) -> str:
-    return threshold_verdict(pl, mean_p_erase, distances)
+def _outcome(verdicts: Sequence[str]) -> Verdict:
+    """整條掃描的結論 / the conclusion of a whole scan."""
+    if "below" in verdicts:
+        return "below"
+    return "above" if all(v == "above" for v in verdicts) else "undecided"
+
+
+def _scan_groups(rd: RealizedDevice, groups: Sequence[str] | None = None) -> list[str]:
+    """可以用參數改善的群組 / the groups that parameters can improve."""
+    names = groups if groups is not None else applicable_groups(rd, DEFAULT_GROUPS)
+    return [g for g in names if g != "environment_drift"]
+
+
+def improved_model(
+    rd: RealizedDevice, base: DeviceQECModel, x: float, groups: Sequence[str] | None = None
+) -> DeviceQECModel:
+    """誤差群組（預設全部）朝理想值改善比例 ``x`` 後的 QEC 物理輸入；解碼器時序沿用 ``base``。
+    The QEC physics inputs with the error groups (default: all) moved a fraction ``x`` towards their ideal
+    values; the decoder timing stays that of ``base``.
+
+    Raises:
+        ValueError: ``x`` 不在 [0, 1] / ``x`` outside [0, 1].
+    """
+    if not 0.0 <= x <= 1.0:  # 含 NaN / NaN included
+        raise ValueError(f"改善比例必須在 0 與 1 之間 / the fraction must be between 0 and 1, got {x!r}")
+    if x == 0.0:
+        return base
+    ov = _fraction_overrides(rd, _scan_groups(rd, groups), x)
+    return replace_latency(device_qec_model(rd, overrides=ov), base)
 
 
 def _point(
@@ -193,14 +240,10 @@ def qec_threshold_report(
     include_all_groups: bool = True,
 ) -> QECThresholdReport:
     """產生閾值報告（時空體積 d × d × d）/ build the threshold report (spacetime volume d × d × d)."""
-    gs = [
-        g
-        for g in (groups if groups is not None else applicable_groups(rd, DEFAULT_GROUPS))
-        if g != "environment_drift"
-    ]
+    gs = _scan_groups(rd, groups)
     base = device_qec_model(rd, mods=ModuleInstruments(rd, known=rd.known()))
     nominal, pe0, pf0, unenc = _point(rd, base, resource, distances, shots, seed)
-    verdict = _verdict(nominal, pe0, distances)
+    verdict = threshold_verdict(nominal, pe0, distances, resource)
     scans: list[GroupScan] = []
     targets: list[tuple[str, list[str]]] = [(g, [g]) for g in gs]
     if include_all_groups and len(gs) > 1:
@@ -214,8 +257,7 @@ def qec_threshold_report(
                 pes.append(pe0)
                 pfs.append(pf0)
                 continue
-            ov = _fraction_overrides(rd, members, float(x))
-            mdl = replace_latency(device_qec_model(rd, overrides=ov), base)
+            mdl = improved_model(rd, base, float(x), members)
             pl, pe, pf, _ = _point(rd, mdl, resource, distances, shots, seed)
             pls.append(pl)
             pes.append(pe)
@@ -226,8 +268,10 @@ def qec_threshold_report(
         )
         # 掃描中任一點低於閾值即可達（理想端點的 p_L 可能小到 shots 無法分辨兩個碼距）/ reachable if any
         # scanned point is below threshold (at the ideal end p_L can be too small to resolve)
-        reachable = any(_verdict(pl, pe, distances) == "below" for pl, pe in zip(pls, pes, strict=True))
-        if not reachable:
+        outcome = _outcome(
+            [threshold_verdict(pl, pe, distances, resource) for pl, pe in zip(pls, pes, strict=True)]
+        )
+        if outcome != "below":
             cross = None
         scans.append(
             GroupScan(
@@ -237,7 +281,7 @@ def qec_threshold_report(
                 tuple(pes),
                 tuple(pfs),
                 cross,
-                reachable,
+                outcome,
             )
         )
     corr = None
@@ -246,11 +290,13 @@ def qec_threshold_report(
         c = memory_experiment(rd, d0, d0, shots, resource=resource, model=base, seed=seed, correlated=True)  # type: ignore[arg-type]
         i = memory_experiment(rd, d0, d0, shots, resource=resource, model=base, seed=seed, correlated=False)  # type: ignore[arg-type]
         corr = {"correlated": c.p_logical, "iid": i.p_logical}
-    notes = [_conclusion(verdict, pe0, scans)]
-    notes.append(
-        "閾值以本模擬的 6-ring（FCC）syndrome 圖與 union-find 解碼器判定；週期邊界，時空體積 d³ / "
-        "threshold judged with our 6-ring (FCC) syndrome graph and union-find; periodic boundaries, d³ volume."
-    )
+    graph = "RHG (cubic)" if resource == "rhg" else "6-ring (FCC)"
+    notes = [
+        _conclusion(verdict, pe0, ERASURE_THRESHOLDS[resource], scans),
+        f"閾值以本模擬的 {graph} syndrome 圖與 union-find 解碼器判定；週期邊界，時空體積 d³ / "
+        f"threshold judged with our {graph} syndrome graph and union-find; periodic boundaries, d³ volume.",
+        ASSEMBLY_ASSUMED_IDEAL,
+    ]
     return QECThresholdReport(
         device=name or str((rd.device.raw.get("device") or {}).get("name", "")),
         resource=resource,
@@ -269,22 +315,31 @@ def replace_latency(model: DeviceQECModel, base: DeviceQECModel) -> DeviceQECMod
     return model.with_latency(base.latency)
 
 
-def _conclusion(verdict: str, pe: float, scans: Sequence[GroupScan]) -> str:
-    reach = [s.group for s in scans if s.reachable and s.group != "all_groups"]
-    together = any(s.reachable for s in scans if s.group == "all_groups")
+def _conclusion(verdict: str, pe: float, limit: float, scans: Sequence[GroupScan]) -> str:
+    single = [s for s in scans if s.group != "all_groups"]
+    together = [s.outcome for s in scans if s.group == "all_groups"]
     if verdict == "below":
         return "名義參數低於閾值：d = 5 的邏輯錯誤率低於 d = 3 / nominal parameters are below threshold."
-    head = (
-        f"名義參數高於閾值（平均邊 erasure {pe:.3g}，閾值 ≈ {RING6_ERASURE_THRESHOLD}），QEC 無法改善 / "
-        f"nominal parameters are above threshold (mean edge erasure {pe:.3g} vs ≈ {RING6_ERASURE_THRESHOLD}); "
-        "QEC cannot help."
-        if verdict == "above"
-        else "名義參數接近閾值，統計上無法判定 / nominal parameters are near threshold, statistically inconclusive."
-    )
-    if reach:
-        tail = f" 單獨改善即可達到閾值的群組 / groups that reach threshold alone: {', '.join(reach)}."
+    if verdict == "above":
+        head = (
+            f"名義參數高於閾值（平均邊 erasure {pe:.3g}，閾值 ≈ {limit}），QEC 無法改善 / nominal parameters are above "
+            f"threshold (mean edge erasure {pe:.3g} vs ≈ {limit}); QEC cannot help."
+        )
     else:
-        tail = " 沒有任何單一群組的改善足以達到閾值 / no single group reaches threshold on its own."
-    if together:
+        head = (
+            f"這個 shot 數無法判定名義參數高於或低於閾值，請增加 shots（平均邊 erasure {pe:.3g}，閾值 ≈ {limit}）/ this many "
+            f"shots cannot decide whether the nominal parameters are above or below threshold; use more shots "
+            f"(mean edge erasure {pe:.3g} vs ≈ {limit})."
+        )
+    reach = [s.group for s in single if s.outcome == "below"]
+    open_ = [s.group for s in single if s.outcome == "undecided"]
+    tail = ""
+    if reach:
+        tail += f" 單獨改善即可達到閾值的群組 / groups that reach threshold alone: {', '.join(reach)}."
+    if open_:
+        tail += f" shots 不足、無法判定的群組 / groups left undecided by the shots: {', '.join(open_)}."
+    if single and not reach and not open_:
+        tail += " 沒有任何單一群組的改善足以達到閾值 / no single group reaches threshold on its own."
+    if "below" in together:
         tail += " 所有群組一起改善時可達到閾值 / improving all groups together reaches threshold."
     return head + tail

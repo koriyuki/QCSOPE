@@ -50,11 +50,12 @@ def _doc(arch: str) -> dict[str, Any]:
     return dict(prog.physical_ir.to_json())
 
 
-def _bell(arch: str) -> dict[str, float]:
-    prog = _program(arch)
+def _bell(arch: str, seed: int | None = None) -> dict[str, float]:
+    vb = _backend(arch) if seed is None else VirtualBackend(DEVICES[arch], preset="ideal", seed=seed)
+    prog = _program(arch) if seed is None else vb.compile(bell())
     if isinstance(prog, PostselectedProgram):
-        return dict(postselected_exact(_backend(arch), prog).distribution)
-    return dict(_backend(arch).exact(prog))
+        return dict(postselected_exact(vb, prog).distribution)
+    return dict(vb.exact(prog))
 
 
 @pytest.mark.parametrize("arch", sorted(DEVICES))
@@ -89,8 +90,12 @@ def test_ac_15_3_three_different_pirs() -> None:
 
 
 @pytest.mark.parametrize("arch", sorted(DEVICES))
-def test_ac_15_3_l0_bell_is_ideal(arch: str) -> None:
-    p = _bell(arch)
+@pytest.mark.parametrize("seed", [None, 0, 5])
+def test_ac_15_3_l0_bell_is_ideal(arch: str, seed: int | None) -> None:
+    """seed 為 None：數位分身；否則為預設引數（抽樣製程）：L0 不受製程偏差影響（R2-I-01；修正前 transmon 裝置的
+    P(11) 為 0.249 與 0.035）/ seed None: the digital twin; else the default arguments (sampled fabrication),
+    which must not act at L0 (R2-I-01: the transmon device gave P(11) = 0.249 and 0.035)."""
+    p = _bell(arch, seed)
     assert math.isclose(p.get("00", 0.0), 0.5, abs_tol=1e-4)
     assert math.isclose(p.get("11", 0.0), 0.5, abs_tol=1e-4)
     assert p.get("01", 0.0) + p.get("10", 0.0) < 1e-4

@@ -400,6 +400,8 @@ def phase_matching(
             "PHYS-E002",
             f"SPDC 沒有晶體 '{crystal}' 的色散資料（可用：{sorted(_CRYSTALS)}）",
             f"SPDC has no dispersion data for crystal '{crystal}' (available: {sorted(_CRYSTALS)})",
+            "把 design.crystal 改成列出的一種",
+            "set design.crystal to one of the listed crystals",
         )
     mat_name, table = _CRYSTALS[crystal]
     axes = table.get(phase_matching_type)
@@ -409,6 +411,8 @@ def phase_matching(
             f"晶體 '{crystal}' 不支援相位匹配類型 '{phase_matching_type}'（可用：{sorted(table)}）",
             f"crystal '{crystal}' does not support phase matching '{phase_matching_type}' "
             f"(available: {sorted(table)})",
+            "把 design.phase_matching 改成其中之一，或換晶體",
+            "set design.phase_matching to one of them, or change the crystal",
         )
     theta: float | None = None
     if crystal in _BIREFRINGENT:
@@ -424,6 +428,8 @@ def phase_matching(
                     "PHYS-E004",
                     f"BBO {phase_matching_type} 在 λ_p = {lam_p:.4g} m 無法以切角相位匹配",
                     f"BBO {phase_matching_type} cannot be angle phase-matched at λ_p = {lam_p:.4g} m",
+                    "改變 pump_wavelength 或相位匹配類型，或在 design 直接給 cut_angle",
+                    "change pump_wavelength or the phase-matching type, or give cut_angle in design",
                 )
             theta = float(brentq(at, 0.0, 0.5 * math.pi, xtol=1e-14))
         dk0 = _mismatch(mat_name, axes, lam_p, temperature_k, theta)
@@ -433,6 +439,9 @@ def phase_matching(
                 "PHYS-E004",
                 f"極化週期必須為正（得到 {poling_period}）",
                 f"the poling period must be positive (got {poling_period})",
+                "給正的 poling_period，例如 {value: 10, unit: um}；沒有極化的晶體省略它",
+                "give a positive poling_period, e.g. {value: 10, unit: um}, or omit it for an unpoled "
+                "crystal",
             )
         # 週期光柵同時提供 ±2π/Λ；相位匹配由抵消自然失配的那一階達成 / a grating supplies both ±2π/Λ;
         # the order that opposes the natural mismatch does the phase matching
@@ -642,6 +651,9 @@ class SPDCSource(PhysicalComponent):
                     f"{self.id}: the {wave} wavelength {lam:.6g} m is outside the {entry[0]} refractive-index fit "
                     f"range [{lo:.6g}, {hi:.6g}] m; the dispersion is extrapolated",
                     f"{self.id}",
+                    "相位匹配與光子頻譜只能當成估計；波長移到範圍內即可消除此警告",
+                    "treat the phase matching and the photon spectra as estimates; a wavelength inside "
+                    "the range removes the warning",
                 )
             )
         return out

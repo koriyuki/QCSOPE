@@ -8,7 +8,7 @@ from __future__ import annotations
 
 from dataclasses import replace
 
-from qcsope.errors import CompileError
+from qcsope.errors import CompileError, choices
 from qcsope.frontend.circuit import QuantumCircuit
 from qcsope.frontend.ir import GATE_ARITY, LogicalIR, LogicalOp
 
@@ -44,6 +44,8 @@ def prepare_circuit(circuit: QuantumCircuit | LogicalIR) -> LogicalIR:
                 "COMP-E001",
                 f"未知或不支援的邏輯閘 '{op.name}'",
                 f"unknown or unsupported gate '{op.name}'",
+                f"可用的操作：{choices(GATE_ARITY, op.name, 30)}、barrier",
+                f"available operations: {choices(GATE_ARITY, op.name, 30)}, barrier",
             )
     QuantumCircuit.from_ir(circuit)
     return with_measurements(circuit)

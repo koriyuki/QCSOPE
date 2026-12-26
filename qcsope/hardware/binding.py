@@ -21,6 +21,11 @@ runs, worker processes) gives the same values even after another data pack has b
         - {target: det_q0_r0, kind: component, layer: design, field: system_efficiency,
            value: 0.92, ref: "part:Vendor:PN@Rev", origin: real}
 
+沒有東西要套用時，裝置沒有這個區塊；run bundle 的副本寫 ``name: null``（:data:`NOTHING_BOUND`），表示當時已經決定
+不套用，之後選了別的資料包也不會改變它。
+A device to which nothing applied has no such block; the copy in a run bundle says ``name: null``
+(:data:`NOTHING_BOUND`): that was the outcome then, and selecting another pack later does not change it.
+
 優先序 / precedence: 資料表欄位 ≻ preset ≻ QHDL 檔中的值；使用者的 overrides 最優先。
 datasheet fields ≻ presets ≻ values in the QHDL file; explicit overrides win over everything.
 """
@@ -29,6 +34,7 @@ from __future__ import annotations
 
 import copy
 from collections.abc import Callable, Mapping, MutableMapping
+from types import MappingProxyType
 from typing import Any
 
 import numpy as np
@@ -39,6 +45,7 @@ from qcsope.jsontypes import JSONObject, as_list, as_object, as_str
 
 __all__ = [
     "DATA_PACK_KEY",
+    "NOTHING_BOUND",
     "ORIGIN_REAL",
     "ORIGIN_STAND_IN",
     "BindingResolver",
@@ -55,6 +62,8 @@ __all__ = [
 DATA_PACK_KEY = "data_pack"
 ORIGIN_REAL = "real"
 ORIGIN_STAND_IN = "stand_in"
+#: 已儲存的裝置沒有套用任何資料時的 ``data_pack`` 區塊 / the block of a saved device to which no data applied
+NOTHING_BOUND: Mapping[str, Any] = MappingProxyType({"name": None, "origin": None})
 
 #: (文件, 是否套用作用中的資料包) → 新文件；沒有事情要做時回傳 None
 #: (document, apply the active pack?) → the new document, or None when there is nothing to do
@@ -173,7 +182,7 @@ def data_pack_summary(doc: Mapping[str, Any]) -> dict[str, Any] | None:
     The run-manifest summary: the pack, every part's revision and sha256, and how many components use
     real data, stand-in data, or the literature values written in the QHDL file."""
     pack = as_object(doc.get(DATA_PACK_KEY))
-    if not pack:
+    if pack.get("name") is None:  # 沒有區塊，或 NOTHING_BOUND / no block, or NOTHING_BOUND
         return None
     parts = bound_parts(doc)
     n = {ORIGIN_REAL: 0, ORIGIN_STAND_IN: 0}

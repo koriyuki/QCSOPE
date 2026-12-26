@@ -32,8 +32,58 @@ def _index(value: Any, what: str) -> int:
         return operator.index(value)
     except TypeError as exc:
         raise CircuitError(
-            "CIRC-E001", f"{what} 必須是整數：{value!r}", f"{what} must be an integer, got {value!r}"
+            "CIRC-E001",
+            f"{what} 必須是整數：{value!r}",
+            f"{what} must be an integer, got {value!r}",
+            "給整數（Python 或 NumPy 的），例如 1；浮點數先以 int() 轉換",
+            "give an integer (Python or NumPy), e.g. 1; convert a float with int()",
         ) from exc
+
+
+def _sequence(values: Any, code: str, what: str, example: str) -> tuple[Any, ...]:
+    """``values`` 的 tuple；單一數字不是序列 / ``values`` as a tuple; a bare number is not a sequence."""
+    try:
+        return tuple(values)
+    except TypeError as exc:
+        raise CircuitError(
+            code,
+            f"{what} 必須是序列：{values!r}",
+            f"{what} must be a sequence, got {values!r}",
+            f"只有一個時也寫成 tuple，例如 {example}",
+            f"write a tuple even for a single one, e.g. {example}",
+        ) from exc
+
+
+def _angle(name: str, value: Any) -> float:
+    """有限的實數參數 / a finite real parameter."""
+    try:
+        finite = math.isfinite(value)
+    except OverflowError as exc:
+        raise CircuitError(
+            "CIRC-E002",
+            f"{name} 的參數超出 float 的範圍",
+            f"a parameter of {name} is beyond the float range",
+            "先以整數運算取 2π 的餘數，再以 rad 給角度",
+            "reduce the angle modulo 2π in exact arithmetic first, then give it in rad",
+        ) from exc
+    except TypeError as exc:
+        raise CircuitError(
+            "CIRC-E002",
+            f"{name} 的參數不是實數：{value!r}",
+            f"a parameter of {name} is not a real number: {value!r}",
+            "以 rad 給 Python 或 NumPy 的實數，例如 math.pi，而不是 'pi'",
+            "give a real Python or NumPy number in rad, e.g. math.pi and not 'pi'",
+        ) from exc
+    if not finite:
+        raise CircuitError(
+            "CIRC-E002",
+            "角度必須是有限實數",
+            "angles must be finite reals",
+            f"{name} 的參數為 {value}；確認算出角度（rad）的式子沒有除以零或溢位",
+            f"a parameter of {name} is {value}; look for a division by zero or an overflow where the angle "
+            "(rad) is computed",
+        )
+    return float(value)
 
 
 class QuantumCircuit:
@@ -49,9 +99,21 @@ class QuantumCircuit:
         self.n_qubits = _index(n_qubits, "n_qubits")
         self.n_clbits = self.n_qubits if n_clbits is None else _index(n_clbits, "n_clbits")
         if self.n_qubits < 1:
-            raise CircuitError("CIRC-E001", "qubit 數必須 ≥ 1", "need at least one qubit")
+            raise CircuitError(
+                "CIRC-E001",
+                "qubit 數必須 ≥ 1",
+                "need at least one qubit",
+                f"給 n_qubits ≥ 1（目前為 {self.n_qubits}）",
+                f"give n_qubits ≥ 1 (now {self.n_qubits})",
+            )
         if self.n_clbits < 0:
-            raise CircuitError("CIRC-E001", "clbit 數不得為負", "the number of clbits cannot be negative")
+            raise CircuitError(
+                "CIRC-E001",
+                "clbit 數不得為負",
+                "the number of clbits cannot be negative",
+                f"給 n_clbits ≥ 0（目前為 {self.n_clbits}），或省略它，讓 clbit 數等於 qubit 數",
+                f"give n_clbits ≥ 0 (now {self.n_clbits}), or omit it to get as many clbits as qubits",
+            )
         self.name = name
         self._ops: list[LogicalOp] = []
         self._condition: ClassicalCondition | None = None
@@ -76,11 +138,18 @@ class QuantumCircuit:
             CircuitError: CIRC-E001 索引超出範圍或不是整數、clbit 數目錯誤；CIRC-E002 參數數目或數值錯誤 /
                 invalid index or clbit count (E001); wrong parameter count or value (E002).
         """
-        qubits = tuple(_index(q, "qubit") for q in qubits)
-        clbits = tuple(_index(c, "clbit") for c in clbits)
-        arity = GATE_ARITY.get(name)
+        qubits = tuple(_index(q, "qubit") for q in _sequence(qubits, "CIRC-E001", "qubits", "(0,)"))
+        clbits = tuple(_index(c, "clbit") for c in _sequence(clbits, "CIRC-E001", "clbits", "(0,)"))
+        params = _sequence(params, "CIRC-E002", "params", "(math.pi / 2,)")
+        arity = GATE_ARITY.get(name) if isinstance(name, str) else None
         if name != "barrier" and arity is None:
-            raise CircuitError("CIRC-E002", f"未知操作 '{name}'", f"unknown operation '{name}'")
+            raise CircuitError(
+                "CIRC-E002",
+                f"未知操作 '{name}'",
+                f"unknown operation '{name}'",
+                f"可用的操作：{', '.join(sorted(GATE_ARITY))}、barrier",
+                f"available operations: {', '.join(sorted(GATE_ARITY))}, barrier",
+            )
         if arity is not None:
             n_q, n_p = arity
             if len(qubits) != n_q or len(params) != n_p:
@@ -88,13 +157,28 @@ class QuantumCircuit:
                     "CIRC-E002",
                     f"{name} 需要 {n_q} 個 qubit 與 {n_p} 個參數",
                     f"{name} takes {n_q} qubit(s) and {n_p} parameter(s)",
+                    f"目前給了 {len(qubits)} 個 qubit 與 {len(params)} 個參數；append 的順序是 (名稱, "
+                    "qubits, params, clbits)",
+                    f"{len(qubits)} qubit(s) and {len(params)} parameter(s) were given; the order of "
+                    "append is (name, qubits, params, clbits)",
                 )
         for q in qubits:
             if not (0 <= q < self.n_qubits):
-                raise CircuitError("CIRC-E001", f"qubit {q} 超出範圍", f"qubit {q} out of range")
+                raise CircuitError(
+                    "CIRC-E001",
+                    f"qubit {q} 超出範圍",
+                    f"qubit {q} out of range",
+                    f"此電路有 {self.n_qubits} 個 qubit，編號從 0 起；使用其中之一，或加大 n_qubits",
+                    f"the circuit has {self.n_qubits} qubit(s), numbered from 0; use one of them or build "
+                    "the circuit with a larger n_qubits",
+                )
         if len(set(qubits)) != len(qubits):
             raise CircuitError(
-                "CIRC-E001", "同一操作的 qubit 不可重複", "qubits of one operation must differ"
+                "CIRC-E001",
+                "同一操作的 qubit 不可重複",
+                "qubits of one operation must differ",
+                f"目前為 {qubits}；{name} 的每個 qubit 要是不同的編號",
+                f"got {qubits}; give {name} a different index for each of its qubits",
             )
         if len(clbits) != _CLBITS.get(name, 0):
             n_c = _CLBITS.get(name, 0)
@@ -102,25 +186,45 @@ class QuantumCircuit:
                 "CIRC-E001",
                 f"{name} 需要剛好 {n_c} 個 clbit",
                 f"{name} takes {'exactly one clbit' if n_c == 1 else 'no clbit'}",
+                f"目前給了 {len(clbits)} 個；只有 measure 與 rz_if 使用 clbit，古典條件請用 if_bit()",
+                f"{len(clbits)} given; only measure and rz_if take a clbit, and if_bit() makes a classical "
+                "condition",
             )
         for c in clbits:
             if not (0 <= c < self.n_clbits):
-                raise CircuitError("CIRC-E001", f"clbit {c} 超出範圍", f"clbit {c} out of range")
-        for p in params:
-            if not math.isfinite(p):
-                raise CircuitError("CIRC-E002", "角度必須是有限實數", "angles must be finite reals")
+                raise CircuitError(
+                    "CIRC-E001",
+                    f"clbit {c} 超出範圍",
+                    f"clbit {c} out of range",
+                    f"此電路有 {self.n_clbits} 個 clbit，編號從 0 起；使用其中之一，或加大 n_clbits",
+                    f"the circuit has {self.n_clbits} clbit(s), numbered from 0; use one of them or build "
+                    "the circuit with a larger n_clbits",
+                )
+        params = tuple(_angle(name, p) for p in params)
         cond = condition if condition is not None else self._condition
         if name == "barrier":
             cond = None  # 只排序，沒有條件可言 / ordering only: nothing to condition
         elif cond is not None:
+            if not isinstance(cond, ClassicalCondition):
+                raise CircuitError(
+                    "CIRC-E002",
+                    f"condition 必須是 ClassicalCondition（得到 {cond!r}）",
+                    f"condition must be a ClassicalCondition (got {cond!r})",
+                    "寫成 condition=ClassicalCondition(clbit=0, value=1)，或把操作放進 with qc.if_bit(0, 1): 區塊",
+                    "write condition=ClassicalCondition(clbit=0, value=1), or put the operation in a "
+                    "with qc.if_bit(0, 1): block",
+                )
             cond = ClassicalCondition(_index(cond.clbit, "clbit"), _index(cond.value, "value"))
         if cond is not None and not (0 <= cond.clbit < self.n_clbits and cond.value in (0, 1)):
             raise CircuitError(
                 "CIRC-E002",
                 "古典條件需要有效的 clbit 與值 0/1",
                 "a classical condition needs a valid clbit and a value of 0 or 1",
+                f"目前為 clbit {cond.clbit}、值 {cond.value}；此電路有 {self.n_clbits} 個 clbit，編號從 0 起",
+                f"got clbit {cond.clbit} and value {cond.value}; the circuit has {self.n_clbits} clbit(s), "
+                "numbered from 0",
             )
-        self._ops.append(LogicalOp(name, qubits, tuple(float(p) for p in params), clbits, cond))
+        self._ops.append(LogicalOp(name, qubits, params, clbits, cond))
         return self
 
     @contextmanager
@@ -135,7 +239,15 @@ class QuantumCircuit:
                 qc.x(1)
         """
         if self._condition is not None:
-            raise CircuitError("CIRC-E002", "if_bit 區塊不可巢狀", "if_bit blocks cannot be nested")
+            raise CircuitError(
+                "CIRC-E002",
+                "if_bit 區塊不可巢狀",
+                "if_bit blocks cannot be nested",
+                "先結束外層的區塊；要兩個位元都成立時，在量測前以 ccx 把兩個 qubit 的 AND 算到第三個 "
+                "qubit，再以它為條件",
+                "close the outer block first; to require two bits, compute the AND of their qubits onto a "
+                "third qubit with ccx before measuring, and condition on that one",
+            )
         self._condition = ClassicalCondition(_index(clbit, "clbit"), _index(value, "value"))
         try:
             yield self
@@ -259,7 +371,14 @@ class QuantumCircuit:
         clbit count (indices unchanged) and both metadata; self wins on equal keys.
         """
         if other.n_qubits != self.n_qubits:
-            raise CircuitError("CIRC-E001", "qubit 數不同", "qubit counts differ")
+            raise CircuitError(
+                "CIRC-E001",
+                "qubit 數不同",
+                "qubit counts differ",
+                f"self 有 {self.n_qubits} 個、other 有 {other.n_qubits} 個；以相同的 n_qubits 建立兩個電路",
+                f"self has {self.n_qubits} and other has {other.n_qubits}; build both circuits with the "
+                "same n_qubits",
+            )
         qc = self.copy()
         qc.n_clbits = max(self.n_clbits, other.n_clbits)
         qc.metadata = {**other.metadata, **self.metadata}

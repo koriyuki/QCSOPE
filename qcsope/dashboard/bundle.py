@@ -26,8 +26,9 @@ import json
 import math
 import re
 from collections.abc import Callable, Iterable, Mapping
+from functools import partial
 from pathlib import Path
-from typing import Any, Protocol, runtime_checkable
+from typing import TYPE_CHECKING, Any, Protocol, runtime_checkable
 
 import numpy as np
 
@@ -35,10 +36,21 @@ from qcsope.analysis.noise_budget import NoiseBudget
 from qcsope.compiler.mbqc import MBQCProgram
 from qcsope.provenance.manifest import run_manifest
 from qcsope.results import Result
-from qcsope.results.bundle import write_text_atomic
+from qcsope.results.bundle import (
+    check_replaceable,
+    check_schema,
+    record_files,
+    write_run_files,
+    write_text_atomic,
+)
+
+if TYPE_CHECKING:
+    from qcsope.calibration import CalibrationSet
+    from qcsope.hardware import RealizedDevice
 
 __all__ = [
     "BUNDLE_FILES",
+    "CALIBRATION_OVERLAY",
     "EVENTS_PAGE_MAX",
     "SCHEMAS",
     "BundleFileError",
@@ -49,6 +61,7 @@ __all__ = [
     "valid_run_id",
     "with_schema",
     "write_bundle_document",
+    "write_calibration_overlay",
     "write_document_bundle",
     "write_run_bundle",
 ]
@@ -71,6 +84,8 @@ BUNDLE_FILES = {k: f"{k}.json" for k in SCHEMAS} | {
     "provenance": "provenance.jsonl",
     "program": "program.pir.json",
 }
+#: 校正 run 的 overlay，可直接用於 QHDL / the overlay of a calibration run, ready to use with the QHDL
+CALIBRATION_OVERLAY = "calibration.qhdl-cal.yaml"
 #: 由 ``Result.save`` 寫出或由其他文件組成、不能經 ``extra`` 寫入的種類 / kinds written by
 #: ``Result.save`` or assembled from other files, never written through ``extra``
 _DERIVED = frozenset({"manifest", "results", "provenance", "circuit", "program"})
@@ -117,7 +132,7 @@ def jsonable(x: Any) -> Any:
     return str(x)
 
 
-def _write(path: Path, schema: str, doc: Mapping[str, Any]) -> None:
+def _write(path: Path, *, schema: str, doc: Mapping[str, Any]) -> None:
     body = {"schema": schema, **{k: v for k, v in doc.items() if k != "schema"}}
     write_text_atomic(path, json.dumps(jsonable(body), ensure_ascii=False, indent=1, allow_nan=False))
 
@@ -144,24 +159,32 @@ def read_object(path: Path) -> dict[str, Any]:
     return doc
 
 
-def with_schema(doc: dict[str, Any], path: Path) -> dict[str, Any]:
-    """確認有 schema 欄位並原樣傳回 / check for the schema field and return the document.
+def with_schema(doc: dict[str, Any], path: Path, known: str | None = None) -> dict[str, Any]:
+    """確認 schema 欄位並原樣傳回 / check the schema field and return the document.
 
+    Args:
+        known: 必須是這個 schema 與版本；None = 只要有欄位 / the schema and version it must have; None = any.
     Raises:
-        BundleFileError: 缺少 schema 欄位 / no schema field.
+        BundleFileError: 缺少 schema 欄位，或不是 ``known`` / no schema field, or not ``known``.
     """
     if "schema" not in doc:
         raise BundleFileError(f"{path} 缺少 schema 欄位 / has no schema field")
+    if known is not None:
+        try:
+            check_schema(doc, known, path)
+        except ValueError as e:
+            raise BundleFileError(str(e)) from e
     return doc
 
 
-def read_json(path: Path) -> dict[str, Any]:
-    """讀取 bundle 中的 JSON 檔 / read one bundle JSON file.
+def read_json(path: Path, known: str | None = None) -> dict[str, Any]:
+    """讀取 bundle 中的 JSON 檔（``known`` 見 :func:`with_schema`）/ read one bundle JSON file (``known``:
+    see :func:`with_schema`).
 
     Raises:
-        BundleFileError: 讀不到、損壞或缺少 schema 欄位 / unreadable, damaged or without a schema field.
+        BundleFileError: 讀不到、損壞或 schema 不符 / unreadable, damaged, or the wrong schema.
     """
-    return with_schema(read_object(path), path)
+    return with_schema(read_object(path), path, known)
 
 
 def _results_doc(
@@ -237,6 +260,7 @@ def write_run_bundle(
     rid = run_id or f"{result.manifest.get('circuit', 'run')}-{created.strftime('%Y%m%dT%H%M%S')}"
     if not valid_run_id(rid):
         raise ValueError(f"run id 不合法 / invalid run id: {rid!r}")
+    _check_kinds(extra or {})  # 先檢查，資料夾中另一次執行才不會白白移除 / before another run is cleared away
     out = Path(root) / rid
     result.save(
         out,
@@ -252,13 +276,14 @@ def write_run_bundle(
         },
         results_extra=jsonable(_results_doc(result, ideal, success_keys, model_uncertainty)),
     )
+    docs: dict[str, Mapping[str, Any]] = {}
     if noise_budget is not None:
-        nb = noise_budget.to_json() if isinstance(noise_budget, NoiseBudget) else dict(noise_budget)
-        _write(out / BUNDLE_FILES["noise_budget"], SCHEMAS["noise_budget"], nb)
+        docs["noise_budget"] = (
+            noise_budget.to_json() if isinstance(noise_budget, NoiseBudget) else dict(noise_budget)
+        )
     if failure_rates is not None:
-        fr = {**failure_rates, "abort_budget": result.manifest.get("abort_budget", {})}
-        _write(out / BUNDLE_FILES["failure_rates"], SCHEMAS["failure_rates"], fr)
-    docs = dict(extra or {})
+        docs["failure_rates"] = {**failure_rates, "abort_budget": result.manifest.get("abort_budget", {})}
+    docs.update(extra or {})
     ir = ir_views_doc(program) if program is not None else None
     if ir is not None and "ir" not in docs:
         docs["ir"] = ir
@@ -288,11 +313,22 @@ def ir_views_doc(program: Any) -> dict[str, Any] | None:
     }
 
 
-def _write_extra(out: Path, docs: Mapping[str, Mapping[str, Any]]) -> None:
-    for kind, doc in docs.items():
+def _check_kinds(docs: Iterable[str]) -> None:
+    for kind in docs:
         if kind not in SCHEMAS or kind in _DERIVED:
             raise ValueError(f"未知的文件種類 / unknown document kind: {kind!r}")
-        _write(out / BUNDLE_FILES[kind], SCHEMAS[kind], doc)
+
+
+def _write_extra(out: Path, docs: Mapping[str, Mapping[str, Any]]) -> None:
+    """在 bundle 加入或取代它自己的文件 / add documents to a bundle, or replace its own."""
+    _check_kinds(docs)
+    if not docs:
+        return
+    names = [BUNDLE_FILES[k] for k in docs]
+    check_replaceable(out, names)
+    for kind, doc in docs.items():
+        _write(out / BUNDLE_FILES[kind], schema=SCHEMAS[kind], doc=doc)
+    record_files(out, names)
 
 
 def write_bundle_document(bundle: str | Path, kind: str, doc: Mapping[str, Any]) -> Path:
@@ -301,12 +337,27 @@ def write_bundle_document(bundle: str | Path, kind: str, doc: Mapping[str, Any])
 
     Raises:
         ValueError: 文件種類不合法，或不是 bundle 目錄 / invalid kind or not a bundle directory.
+        BackendError: BACK-E003，同名的檔案不是 QCSOPE 寫的，或之後改過 / the file there was not written by
+            QCSOPE, or was changed since.
     """
     out = Path(bundle)
     if not (out / BUNDLE_FILES["manifest"]).is_file():
         raise ValueError(f"{out} 不是 run bundle（缺 manifest.json）/ is not a run bundle (no manifest.json)")
     _write_extra(out, {kind: doc})
     return out / BUNDLE_FILES[kind]
+
+
+def write_calibration_overlay(bundle: str | Path, cal: CalibrationSet, model: RealizedDevice) -> Path:
+    """把校正結果寫成 bundle 的 :data:`CALIBRATION_OVERLAY` / write a calibration as the bundle's
+    :data:`CALIBRATION_OVERLAY`.
+
+    Raises:
+        BackendError: BACK-E003，見 :func:`write_bundle_document` / see :func:`write_bundle_document`.
+    """
+    check_replaceable(bundle, [CALIBRATION_OVERLAY])
+    path = cal.to_yaml(model, Path(bundle) / CALIBRATION_OVERLAY)
+    record_files(bundle, [CALIBRATION_OVERLAY])
+    return path
 
 
 def write_document_bundle(
@@ -330,9 +381,9 @@ def write_document_bundle(
     """
     if not valid_run_id(run_id):
         raise ValueError(f"run id 不合法 / invalid run id: {run_id!r}")
+    _check_kinds(docs)
     created = (now or (lambda: _dt.datetime.now(_dt.UTC)))()
     out = Path(root) / run_id
-    out.mkdir(parents=True, exist_ok=True)
     # 完整的 §21.1 RunManifest（git_commit、python、numpy、platform…；SPEC-API-009）/ the full manifest
     man = {
         **run_manifest(manifest, strict=False),
@@ -343,6 +394,9 @@ def write_document_bundle(
         "status": "done",
         "source": manifest.get("source", "simulation"),
     }
-    _write(out / BUNDLE_FILES["manifest"], SCHEMAS["manifest"], man)
-    _write_extra(out, docs)
+    write_run_files(
+        out,
+        jsonable(man),
+        {BUNDLE_FILES[k]: partial(_write, schema=SCHEMAS[k], doc=doc) for k, doc in docs.items()},
+    )
     return out

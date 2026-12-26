@@ -169,7 +169,14 @@ def solve_modes_1d(
             f = -f
         out.append(ModeSolution(neff, f, np.asarray(x, dtype=float), None, pol))
     if not out:
-        raise PhysicsError("PHYS-E003", "找不到導模", "no guided mode found")
+        raise PhysicsError(
+            "PHYS-E003",
+            "找不到導模",
+            "no guided mode found",
+            f"加厚核心、提高核心與包覆層的折射率差，或縮短波長（目前 {wavelength_m * 1e9:.4g} nm）",
+            "make the core thicker, raise its index above the cladding, or shorten the wavelength (now "
+            f"{wavelength_m * 1e9:.4g} nm)",
+        )
     return out
 
 
@@ -229,14 +236,27 @@ def solve_modes_2d(
             f = -f
         out.append(ModeSolution(neff, f, np.asarray(x, dtype=float), np.asarray(y, dtype=float), pol))
     if not out:
-        raise PhysicsError("PHYS-E003", "找不到導模", "no guided mode found")
+        raise PhysicsError(
+            "PHYS-E003",
+            "找不到導模",
+            "no guided mode found",
+            f"加大核心、提高核心與包覆層的折射率差，或縮短波長（目前 {wavelength_m * 1e9:.4g} nm）",
+            "enlarge the core, raise its index above the cladding, or shorten the wavelength (now "
+            f"{wavelength_m * 1e9:.4g} nm)",
+        )
     return out
 
 
 def overlap(a: ModeSolution, b: ModeSolution) -> float:
     """功率重疊積分 |∫E_a E_b|² / (∫|E_a|² ∫|E_b|²)（同網格）/ power overlap on the same grid."""
     if a.field.shape != b.field.shape:
-        raise PhysicsError("PHYS-E004", "模場網格不同", "mode fields are on different grids")
+        raise PhysicsError(
+            "PHYS-E004",
+            "模場網格不同",
+            "mode fields are on different grids",
+            f"形狀為 {a.field.shape} 與 {b.field.shape}；以相同的 x、y 網格求解兩個模式",
+            f"the shapes are {a.field.shape} and {b.field.shape}; solve both modes on the same x and y grids",
+        )
     num = float(np.sum(a.field * b.field)) ** 2
     den = float(np.sum(a.field**2)) * float(np.sum(b.field**2))
     return num / den

@@ -302,7 +302,13 @@ def build_fusion_network(
             reusing them skips the stabilizer tracking.
     """
     if multiplexing < 1:
-        raise CompileError("COMP-E030", "多工度 M 必須 ≥ 1", "multiplexing M must be ≥ 1")
+        raise CompileError(
+            "COMP-E030",
+            "多工度 M 必須 ≥ 1",
+            "multiplexing M must be ≥ 1",
+            f"目前為 {multiplexing}；1 表示不多工，'auto' 由編譯器選擇",
+            f"got {multiplexing}; 1 means no multiplexing and 'auto' lets the compiler choose",
+        )
     fusion_kind = dict(fusion_kind or {})
     node_module = dict(node_module or {})
     owner = orient_edges(p)

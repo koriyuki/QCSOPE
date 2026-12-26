@@ -207,7 +207,13 @@ def fit_counts(
     x0, box = _start(names, x0, bounds)
     sol = least_squares(resid, x0, bounds=box, x_scale="jac", method="trf")
     if not sol.success:
-        raise FitError("CAL-E001", f"擬合失敗：{sol.message}", f"fit failed: {sol.message}")
+        raise FitError(
+            "CAL-E001",
+            f"擬合失敗：{sol.message}",
+            f"fit failed: {sol.message}",
+            f"提高 shot 數，或把掃描點改到 {'、'.join(names)} 會改變計數的範圍",
+            f"raise the shots, or move the scan points to where the counts depend on {', '.join(names)}",
+        )
     x = np.asarray(sol.x, dtype=float)
     p = np.clip(prob(x), _P_FLOOR, 1.0 - _P_FLOOR)
     w = 1.0 / np.sqrt(n * p * (1.0 - p))
@@ -282,7 +288,13 @@ def multinomial_fit(
     x0, box = _start(names, x0, bounds)
     sol = least_squares(resid, x0, bounds=box, x_scale="jac", method="trf")
     if not sol.success:
-        raise FitError("CAL-E001", f"擬合失敗：{sol.message}", f"fit failed: {sol.message}")
+        raise FitError(
+            "CAL-E001",
+            f"擬合失敗：{sol.message}",
+            f"fit failed: {sol.message}",
+            f"提高 shot 數，或把掃描點改到 {'、'.join(names)} 會改變計數的範圍",
+            f"raise the shots, or move the scan points to where the counts depend on {', '.join(names)}",
+        )
     x = np.asarray(sol.x, dtype=float)
     w = 1.0 / np.sqrt(n_total * np.clip(cells(x), _P_FLOOR, 1.0))
 

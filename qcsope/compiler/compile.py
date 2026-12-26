@@ -48,13 +48,13 @@ from qcsope.compiler.synthesis import (
     synthesize_waveplates,
 )
 from qcsope.engines.t0.network import NetworkBuilder, PortMode
-from qcsope.errors import CompileError
+from qcsope.errors import CompileError, coded_warning
 from qcsope.frontend import LogicalIR, QuantumCircuit, prepare_circuit
 from qcsope.frontend.ir import LogicalOp
 from qcsope.hardware import RealizedDevice
-from qcsope.physics import NOMINAL_ENVIRONMENT, build_component, component_params
 from qcsope.physics.base import DetectorPOVM, SourceEmission
 from qcsope.physics.env_model import EnvironmentModel
+from qcsope.physics.models import source_wavelength
 from qcsope.provenance.trace import ProvenanceTrace
 
 __all__ = [
@@ -65,6 +65,7 @@ __all__ = [
     "QECOptions",
     "compile_circuit",
     "compile_measurement",
+    "compile_readout",
     "source_wavelength",
 ]
 
@@ -310,6 +311,10 @@ def _frontend(circuit: QuantumCircuit | LogicalIR) -> LogicalIR:
                 "COMP-E020",
                 f"{op.name} 需要多 qubit 的 MBQC 編譯器（CP8）；目前只支援單 qubit 電路",
                 f"{op.name} needs the multi-qubit MBQC compiler (CP8); only single-qubit circuits are supported now",
+                "使用含 fbqc 區塊的裝置（例如 devices/photonic/p2_fbqc_small.qhdl.yaml）與 route='mbqc'，或"
+                "含 gate_model 區塊的裝置與 entangling_route='postselected_cz'",
+                "use a device with an fbqc section (e.g. devices/photonic/p2_fbqc_small.qhdl.yaml) and "
+                "route='mbqc', or one with a gate_model section and entangling_route='postselected_cz'",
             )
         if op.name == "reset" and op.condition is None:
             if op.qubits[0] not in touched:
@@ -336,6 +341,9 @@ def _frontend(circuit: QuantumCircuit | LogicalIR) -> LogicalIR:
                 "COMP-E041",
                 "量測後的閘需要 feed-forward（CP8）",
                 "gates after a measurement need feed-forward (CP8)",
+                f"把 '{op.name}' 移到 measure 之前，或使用含 fbqc 區塊的裝置與 route='mbqc'",
+                f"move '{op.name}' before the measurement, or use a device with an fbqc section and "
+                "route='mbqc'",
             )
         if op.name != "barrier":
             touched.update(op.qubits)
@@ -346,6 +354,10 @@ def _frontend(circuit: QuantumCircuit | LogicalIR) -> LogicalIR:
             "COMP-E030",
             f"CP3 的裝置只有一個 qubit（電路有 {ir.n_qubits} 個）",
             f"CP3 devices hold one qubit (circuit has {ir.n_qubits})",
+            "把電路縮為 1 個 qubit，或使用含 fbqc 或 gate_model 區塊的裝置（例如 "
+            "devices/photonic/p2_fbqc_small.qhdl.yaml）",
+            "reduce the circuit to one qubit, or use a device with an fbqc or gate_model section (e.g. "
+            "devices/photonic/p2_fbqc_small.qhdl.yaml)",
         )
     return ir
 
@@ -357,14 +369,6 @@ def _decompose(ir: LogicalIR) -> Rotation:
         if op.name in _SINGLE:
             r = r.then(rotation_of(op))
     return r
-
-
-def source_wavelength(rd: RealizedDevice, source: str) -> float:
-    """光源中心波長 / source centre wavelength."""
-    model = build_component(rd, source)
-    act = model.derive_dynamics(component_params(rd, source), NOMINAL_ENVIRONMENT, 925e-9)
-    assert isinstance(act, SourceEmission)
-    return act.wavelength_m
 
 
 def _control_range(rd: RealizedDevice, mzi: str) -> tuple[float, float]:
@@ -466,8 +470,16 @@ class SynthesisPass(CompilerPass):
             )
         if syn.residual > TOLERANCE:
             ctx.diagnostics.append(
-                f"COMP-W050: 目標態只能近似達到（Bloch 殘差 {syn.residual:.3g}，元件物理極限）/ the target is "
-                f"only approximately reachable (Bloch residual {syn.residual:.3g}, a physical limit of the parts)"
+                coded_warning(
+                    "COMP-W050",
+                    f"目標態只能近似達到（Bloch 殘差 {syn.residual:.3g}，元件物理極限）",
+                    f"the target is only approximately reachable (Bloch residual {syn.residual:.3g}, a physical "
+                    "limit of the parts)",
+                    f"使 {'、'.join(layout.rotator)} 更接近理想（耦合器 50:50、波片延遲準確），或以 "
+                    "max_synthesis_residual 拒絕這種近似；殘差含在結果中",
+                    f"bring {', '.join(layout.rotator)} closer to ideal (couplers at 50:50, exact retardance), or "
+                    "refuse such approximations with max_synthesis_residual; the results contain the residual",
+                )
             )
         return Synthesized(ir, syn)
 
@@ -501,6 +513,10 @@ class SchedulePass(CompilerPass):
         arrival: dict[str, float] = {}
         for label, d in zip(net.modes_out, net.delays_s, strict=True):
             arrival.setdefault(label.split(":", 1)[0], float(d))
+        # 此設定下振幅為 0 的探測器，也在光會到達的時間開窗 / a detector with zero amplitude at these
+        # settings opens its window when light would arrive, too
+        for det, d in nb.path_delays(starts).items():
+            arrival.setdefault(det, d)
         slot_s = 1.0 / known.device.f_rep_hz if known.device.f_rep_hz else 12.5e-9
         windows: dict[str, tuple[float, float]] = {}
         for det in (*layout.detectors, *layout.heralds):
@@ -663,6 +679,26 @@ def compile_measurement(
     )
     ctx = CompileContext.create(device, options or CompileOptions())
     dec = Decomposed(ir, _decompose(ir), theta, phi, "measure")
+    prog, _stages = run_passes(dec, ctx, DIRECT_PASSES[2:])
+    assert isinstance(prog, CompiledProgram)
+    return prog
+
+
+def compile_readout(
+    circuit: QuantumCircuit | LogicalIR, device: RealizedDevice, options: CompileOptions | None = None
+) -> CompiledProgram:
+    """編譯單 qubit 電路，使結果機率對「任何」輸入態都正確：bit 0 對應輸入態 R†|0⟩。
+    Compile a single-qubit circuit so that its outcome probabilities are right for *any* input state: bit 0
+    corresponds to the input state R†|0⟩.
+
+    :func:`compile_circuit` 只保證 |0⟩ 輸入的輸出態 R|0⟩；過程斷層掃描的輸入另由參考光學準備。
+    :func:`compile_circuit` guarantees the output R|0⟩ of the input |0⟩ only; in a process tomography the
+    inputs are prepared by separate reference optics.
+    """
+    ir = _frontend(circuit)
+    rot = _decompose(ir)
+    ctx = CompileContext.create(device, options or CompileOptions())
+    dec = Decomposed(ir, rot, *rot.inverse().bloch_of_zero(), "measure")
     prog, _stages = run_passes(dec, ctx, DIRECT_PASSES[2:])
     assert isinstance(prog, CompiledProgram)
     return prog

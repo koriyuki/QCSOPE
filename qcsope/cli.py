@@ -41,15 +41,22 @@ import contextlib
 import io
 import runpy
 import sys
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 import yaml
 
 from qcsope import __version__
-from qcsope.cli_hardware import add_device_options, add_parsers, open_device
-from qcsope.errors import QCSOPEError
+from qcsope.cli_hardware import (
+    add_device_options,
+    add_parsers,
+    add_routines_option,
+    nothing_calibrated,
+    open_device,
+    seed_value,
+)
+from qcsope.errors import BackendError, QCSOPEError
 from qcsope.jsontypes import as_int
 
 if TYPE_CHECKING:
@@ -86,6 +93,42 @@ def _cmd_validate(args: argparse.Namespace) -> int:
     return 0
 
 
+#: 終端機最多列出的警告數 / the most warnings listed in the terminal
+_MAX_WARNINGS = 10
+
+
+def _print_warnings(manifest: Mapping[str, Any]) -> None:
+    """列出 run 的警告（:func:`~qcsope.provenance.manifest.notable_warnings`）/ list a run's warnings."""
+    from qcsope.provenance.manifest import notable_warnings
+
+    lines = notable_warnings(manifest)
+    for w in lines[:_MAX_WARNINGS]:
+        print(f"  ⚠ {w}")
+    if len(lines) > _MAX_WARNINGS:
+        more = len(lines) - _MAX_WARNINGS
+        print(f"  ⚠ 其餘 {more} 項見 manifest.json / {more} more in manifest.json")
+
+
+def _print_result(path: Path, res: Any) -> None:
+    """一次執行的摘要：接受率、（被接受的 shot 之中）最可能的結果與警告 / a run's summary: the accepted
+    fraction, the most likely outcomes (among accepted shots) and the warnings."""
+    man = res.manifest
+    print(
+        f"✓ {path}: tier {man.get('tier')}, {man.get('shots')} shots, "
+        f"accepted_fraction = {res.accepted_fraction:.4g}"
+    )
+    probs = res.probabilities()
+    if probs:
+        top = sorted(probs.items(), key=lambda kv: -kv[1])[:4]
+        print("  " + ", ".join(f"P({k}) = {v:.4g}" for k, v in top))
+    else:
+        classes = ", ".join(f"{k} {n}" for k, n in res.shot_classes.items() if n)
+        print(
+            f"  沒有任何 shot 被接受，無法估計機率 / no shot was accepted, so there are no probabilities ({classes})"
+        )
+    _print_warnings(man)
+
+
 def _cmd_resume(args: argparse.Namespace) -> int:
     from qcsope.backends.longrun import resume
     from qcsope.dashboard.bundle import write_run_bundle
@@ -96,7 +139,7 @@ def _cmd_resume(args: argparse.Namespace) -> int:
         print("已中斷 / interrupted")
         return 1
     write_run_bundle(bundle.parent, res, run_id=bundle.name, **_page_data(res))
-    print(f"✓ {bundle}: {res.manifest['shots']} shots, accepted_fraction = {res.accepted_fraction:.4g}")
+    _print_result(bundle, res)
     return 0
 
 
@@ -213,12 +256,14 @@ def _device(path: str, preset: str | None) -> Any:
 
 def _bundle_target(out: str) -> tuple[Path, str]:
     from qcsope.dashboard.bundle import valid_run_id
+    from qcsope.results.bundle import check_target
 
     p = Path(out)
     if not valid_run_id(p.name):
         raise _UsageError(
             f"--out 的最後一段必須是合法 run id / the last part of --out must be a run id: {out}"
         )
+    check_target(p)  # 執行之前就檢查，結果才不會存不下 / before the run, so its result is not lost
     return p.parent, p.name
 
 
@@ -249,8 +294,14 @@ def _compile(backend: Any, circuit: Any, multiplexing: int | str | None) -> Any:
     prog = backend.compile(circuit, CompileOptions(multiplexing=multiplexing))  # type: ignore[arg-type]
     if not isinstance(prog, MBQCProgram):
         raise _UsageError(
-            "--multiplexing 只適用於 FBQC 路線（T1 的多 qubit 電路）/ --multiplexing applies only to the FBQC "
-            "route (multi-qubit circuits at T1)"
+            BackendError(
+                "BACK-E003",
+                "--multiplexing 只適用於 FBQC 路線（T1 的多 qubit 電路）",
+                "--multiplexing applies only to the FBQC route (multi-qubit circuits at T1)",
+                "拿掉 --multiplexing，或使用含 fbqc 區塊的裝置，例如 devices/photonic/p2_fbqc_small.qhdl.yaml",
+                "leave out --multiplexing, or use a device with an fbqc section, e.g. "
+                "devices/photonic/p2_fbqc_small.qhdl.yaml",
+            )
         )
     return prog
 
@@ -265,8 +316,13 @@ def _cmd_compile(args: argparse.Namespace) -> int:
     pir = program_physical_ir(prog)
     if pir is None:
         raise _UsageError(
-            f"tier {backend.tier} 不產生 Physical IR（T3 執行邏輯電路）/ tier {backend.tier} has no "
-            "Physical IR (T3 runs the logical circuit)"
+            BackendError(
+                "BACK-E003",
+                f"tier {backend.tier} 不產生 Physical IR（T3 執行邏輯電路）",
+                f"tier {backend.tier} has no Physical IR (T3 runs the logical circuit)",
+                "以 --tier T0 或 T1 編譯；邏輯電路直接以 qcsope run --tier T3 執行",
+                "compile with --tier T0 or T1; run a logical circuit directly with qcsope run --tier T3",
+            )
         )
     out = Path(args.out)
     out.parent.mkdir(parents=True, exist_ok=True)
@@ -311,10 +367,7 @@ def _cmd_run(args: argparse.Namespace) -> int:
     program = qc if circuit_only else _compile(backend, qc, args.multiplexing)
     res = backend.run(program, int(args.shots)).result()
     path = write_run_bundle(root, res, run_id=rid, circuit=qc, device=dev, **_page_data(res))
-    probs = res.probabilities()
-    top = sorted(probs.items(), key=lambda kv: -kv[1])[:4]
-    print(f"✓ {path}: tier {res.manifest.get('tier')}, {int(args.shots)} shots")
-    print("  " + ", ".join(f"P({k}) = {v:.4g}" for k, v in top))
+    _print_result(path, res)
     return 0
 
 
@@ -330,44 +383,98 @@ def _cmd_qec(args: argparse.Namespace) -> int:
     from qcsope.qec import MWPMDecoder, UnionFindDecoder
     from qcsope.qec.decoders import Decoder
 
+    curve = _fractions(args.curve)
+    if args.curve_shots < 1:
+        raise _UsageError(
+            f"--curve-shots 必須是正整數 / --curve-shots must be a positive integer: {args.curve_shots}"
+        )
     root, rid = _bundle_target(args.out)
-    shots = int(float(args.shots))
-    if shots < 1 or shots != float(args.shots):
-        raise _UsageError(f"--shots 必須是正整數 / --shots must be a positive integer: {args.shots}")
+    try:
+        count = float(args.shots)  # 可寫成 1e5 / may be written as 1e5
+    except ValueError:
+        count = 0.0
+    if count < 1 or not count.is_integer():  # inf 與 nan 也不是整數 / neither inf nor nan is an integer
+        raise _UsageError(
+            BackendError(
+                "BACK-E003",
+                "--shots 必須是正整數",
+                f"--shots must be a positive integer: {args.shots}",
+                "例如 --shots 10000 或 --shots 1e5",
+                "e.g. --shots 10000 or --shots 1e5",
+            )
+        )
+    shots = int(count)
     decoder: Decoder = UnionFindDecoder() if args.decoder == "uf" else MWPMDecoder()
     rd = _device(args.device, args.preset).realize(args.seed)
-    doc = qec_doc(rd, args.d, args.rounds, shots, args.seed, decoder=decoder, detail_shots=args.detail_shots)
+    doc = qec_doc(
+        rd,
+        args.d,
+        args.rounds,
+        shots,
+        args.seed,
+        decoder=decoder,
+        detail_shots=args.detail_shots,
+        curve_fractions=curve,
+        curve_shots=args.curve_shots,
+    )
+    manifest = {
+        **rd.manifest_fields(),
+        **literature_manifest_fields(rd.device, doc["result"]["warnings"]),
+        "tier": "T2",
+        "abstraction_level": "syndrome",
+        "shots": shots,
+        "seed": int(args.seed),
+    }
     path = write_document_bundle(
         root,
         rid,
         "qec",
-        {
-            **rd.manifest_fields(),
-            **literature_manifest_fields(rd.device),
-            "tier": "T2",
-            "abstraction_level": "syndrome",
-            "shots": shots,
-            "seed": int(args.seed),
-        },
+        manifest,
         {"qec": doc},
         name=f"qec memory d={args.d}",
     )
     pl = doc["result"]["p_logical"]
     print(f"✓ {path}: d = {args.d}, rounds = {args.rounds}, {shots} shots, decoder {args.decoder}")
     print(f"  p_L = {pl['value']:.4g}  [{pl['low']:.4g}, {pl['high']:.4g}]")
+    for pt in doc["curve"]:
+        c = pt["p_logical"]
+        print(
+            f"  {pt['label']}, d = {pt['d']}: p = {pt['p']:.4g}, p_L = {c['value']:.4g}  "
+            f"[{c['low']:.4g}, {c['high']:.4g}]"
+        )
+    _print_warnings(manifest)
     return 0
+
+
+def _fractions(text: str | None) -> tuple[float, ...]:
+    """``--curve`` 的值：0 與 1 之間、以逗號分隔的數字 / the value of ``--curve``: comma-separated numbers
+    between 0 and 1."""
+    if text is None:
+        return ()
+    try:
+        xs = tuple(float(x) for x in text.split(","))
+    except ValueError:
+        xs = ()
+    if not xs or not all(0.0 <= x <= 1.0 for x in xs):
+        raise _UsageError(
+            f"--curve 必須是 0 與 1 之間、以逗號分隔的數字 / --curve takes comma-separated numbers between 0 and "
+            f"1: {text!r}"
+        )
+    return xs
 
 
 def _cmd_budget(args: argparse.Namespace) -> int:
     from qcsope.analysis import noise_budget
     from qcsope.analysis.what_if import load_bundle_run, result_key
-    from qcsope.dashboard.bundle import write_bundle_document
+    from qcsope.dashboard.bundle import BUNDLE_FILES, write_bundle_document
+    from qcsope.results.bundle import check_replaceable
 
     bundle = Path(args.bundle)
     try:
         run = load_bundle_run(bundle)
     except FileNotFoundError as exc:
         raise _UsageError(str(exc)) from exc
+    check_replaceable(bundle, [BUNDLE_FILES["noise_budget"]])  # 先於計算 / before the computation
     man, qc, backend = run.manifest, run.program, run.backend
     try:
         key = result_key(run, args.metric)
@@ -383,7 +490,13 @@ def _cmd_budget(args: argparse.Namespace) -> int:
 
     if args.exact and isinstance(qc, MBQCProgram):
         raise _UsageError(
-            "FBQC 的 run 沒有精確機率，請拿掉 --exact / FBQC runs have no exact probabilities; drop --exact"
+            BackendError(
+                "BACK-E003",
+                "FBQC 的 run 沒有精確機率",
+                "FBQC runs have no exact probabilities",
+                "拿掉 --exact，並以 --shots 決定抽樣數",
+                "drop --exact and choose the number of samples with --shots",
+            )
         )
     shots = None if args.exact else int(args.shots or as_int(man.get("shots", 10_000)))
     nb = noise_budget(
@@ -403,7 +516,7 @@ def _cmd_calibrate(args: argparse.Namespace) -> int:
     from qcsope.backends.mocklab import MockLab, reveal
     from qcsope.calibration import run_calibration
     from qcsope.cli_hardware import calibrate_with_lab
-    from qcsope.dashboard.bundle import write_document_bundle
+    from qcsope.dashboard.bundle import write_calibration_overlay, write_document_bundle
     from qcsope.dashboard.reports import calibration_report
 
     if args.mocklab and (args.dry_run or args.save_data):
@@ -412,14 +525,20 @@ def _cmd_calibrate(args: argparse.Namespace) -> int:
             "belong to the data pack's lab and cannot be combined with --mocklab"
         )
     root, rid = _bundle_target(args.out)
+    # 量測資料也有自己的 manifest.json / the measurements have a manifest.json of their own
+    if args.save_data and Path(args.save_data).resolve() == (root / rid).resolve():
+        raise _UsageError(
+            f"--save-data 與 --out 必須是不同的資料夾 / --save-data and --out need different folders: {args.out}"
+        )
     dev = _device(args.device, args.preset)
     if not args.mocklab:
         return calibrate_with_lab(args, dev, root, rid)
     lab = MockLab(dev, seed=args.lab_seed)
     model = dev.realize(args.seed).known()
-    routines: Any = "all" if args.routines == "all" else [r for r in args.routines.split(",") if r]
     common = {} if args.shots is None else {"shots": args.shots}
-    cal = run_calibration(lab.drivers, model, routines, seed=args.seed, **common)
+    cal = run_calibration(lab.drivers, model, args.routines, seed=args.seed, **common)
+    if nothing_calibrated(cal):
+        return 1
     path = write_document_bundle(
         root,
         rid,
@@ -433,7 +552,7 @@ def _cmd_calibrate(args: argparse.Namespace) -> int:
         {"calibration": calibration_report(cal, model, reveal(lab).realized)},
         name=f"MockLab calibration {dev.id}",
     )
-    overlay = cal.to_yaml(model, path / "calibration.qhdl-cal.yaml")
+    overlay = write_calibration_overlay(path, cal, model)
     print(f"✓ {path}: {len(cal.results)} routine(s), {len(cal.entries())} parameter(s) → {overlay.name}")
     for w in cal.warnings():
         print(f"  ⚠ {w}")
@@ -492,6 +611,22 @@ def main(argv: Sequence[str] | None = None) -> int:
         dest="detail_shots",
         help="逐 shot 解碼取延遲分布的 shot 數 / shots decoded one by one for the latency histogram",
     )
+    p_qec.add_argument(
+        "--curve",
+        nargs="?",
+        const="0,0.5,0.9,0.95,0.98,1",
+        metavar="X,X,…",
+        help="另外模擬 p_L 對 p 曲線（d = 3、5）：每個 x 是所有誤差朝理想值改善的比例（預設 0,0.5,0.9,0.95,0.98,1）/ also "
+        "simulate p_L against p (d = 3, 5): each x is the fraction by which all errors move towards their "
+        "ideal values (default 0,0.5,0.9,0.95,0.98,1)",
+    )
+    p_qec.add_argument(
+        "--curve-shots",
+        type=int,
+        default=300,
+        dest="curve_shots",
+        help="曲線每一點的 shot 數 / shots per point of the curve",
+    )
     p_qec.add_argument("--out", required=True, help="runs/<run id>")
     p_qec.set_defaults(func=_cmd_qec)
     p_bud = sub.add_parser("budget", help="計算 run 的 noise budget / noise budget of a run")
@@ -509,7 +644,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         help="直接在 MockLab 上校正，不經資料包的儀器 / on MockLab, bypassing the pack's instruments",
     )
     p_cal.add_argument(
-        "--lab-seed", type=int, default=1, dest="lab_seed", help="MockLab 隱藏實體 / hidden lab"
+        "--lab-seed", type=seed_value, default=1, dest="lab_seed", help="MockLab 隱藏實體 / hidden lab"
     )
     p_cal.add_argument(
         "--dry-run",
@@ -527,7 +662,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     p_cal.add_argument(
         "--shots", type=int, default=None, help="每個取樣點的 shot 數（預設依流程）/ shots per point"
     )
-    p_cal.add_argument("--routines", default="all", help="all 或逗號分隔 / all or comma-separated")
+    add_routines_option(p_cal)
     p_cal.add_argument("--out", default="runs/calibration", help="runs/<run id>")
     p_cal.set_defaults(func=_cmd_calibrate)
     p_dash = sub.add_parser("dashboard", help="啟動本機儀表板 / start the local dashboard")
@@ -602,7 +737,7 @@ def _multiplexing_arg(p: argparse.ArgumentParser) -> None:
 
 def _device_args(p: argparse.ArgumentParser) -> None:
     add_device_options(p)
-    p.add_argument("--seed", type=int, default=0)
+    p.add_argument("--seed", type=seed_value, default=0)
 
 
 if __name__ == "__main__":  # pragma: no cover

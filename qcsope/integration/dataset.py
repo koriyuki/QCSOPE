@@ -45,7 +45,7 @@ from typing import Any
 
 from qcsope.backends.drivers import DriverSet
 from qcsope.calibration.session import Counts, LabSession
-from qcsope.errors import HardwareError
+from qcsope.errors import HardwareError, choices
 from qcsope.hardware import Device, RealizedDevice
 
 __all__ = ["DATASET_SCHEMA", "DarkCounts", "MeasurementDataset", "Metrology", "Recorder", "Scan"]
@@ -54,9 +54,9 @@ DATASET_SCHEMA = "1.0"
 _SOURCES = ("hardware", "mocklab", "simulation")
 
 
-def dataset_error(where: str, zh: str, en: str) -> HardwareError:
+def dataset_error(where: str, zh: str, en: str, hint_zh: str, hint_en: str) -> HardwareError:
     """HW-E008。"""
-    return HardwareError("HW-E008", f"{where}：{zh}", f"{where}: {en}")
+    return HardwareError("HW-E008", f"{where}：{zh}", f"{where}: {en}", hint_zh, hint_en)
 
 
 @dataclass(frozen=True, slots=True)
@@ -144,13 +144,21 @@ class MeasurementDataset:
                 "manifest.json",
                 f"資料屬於裝置 '{self.device_id}'，不是 '{device.id}'",
                 f"the data belong to device '{self.device_id}', not '{device.id}'",
+                f"以量測時的裝置檔載入，或以 {device.id} 重新量測",
+                f"load the device file the data were taken with, or measure again on {device.id}",
             )
         for s in self.scans:
             used = {*s.sources, *s.detectors, *(c.split(".", 1)[0] for p in s.points for c in p.controls)}
             unknown = sorted(used - set(device.components))
             if unknown:
                 raise dataset_error(
-                    s.key, f"裝置沒有元件 {unknown}", f"the device has no components {unknown}"
+                    s.key,
+                    f"裝置沒有元件 {unknown}",
+                    f"the device has no components {unknown}",
+                    f"裝置中最接近的 id：{choices(device.components, unknown[0], 4)}；元件改名後要同步更新資"
+                    "料集",
+                    f"closest ids of the device: {choices(device.components, unknown[0], 4)}; rename them "
+                    "in the dataset too if the device has changed",
                 )
 
     # -- files -------------------------------------------------------------------------------------
@@ -211,10 +219,22 @@ class MeasurementDataset:
         """
         root = Path(folder)
         if (root / "manifest.json").exists():
-            raise dataset_error(str(root), "已有資料集，不覆寫", "already holds a dataset; not overwritten")
+            raise dataset_error(
+                str(root),
+                "已有資料集，不覆寫",
+                "already holds a dataset; not overwritten",
+                "選一個新的資料夾；要重做時先把舊的移走",
+                "choose a new folder, or move the old dataset away first",
+            )
         taken = next((p for p in (root, *root.parents) if p.exists()), None)
         if taken is not None and not taken.is_dir():
-            raise dataset_error(str(root), f"{taken} 不是資料夾", f"{taken} is not a folder")
+            raise dataset_error(
+                str(root),
+                f"{taken} 不是資料夾",
+                f"{taken} is not a folder",
+                f"改用不經過 {taken.name} 這個檔案的路徑",
+                f"use a path that does not run through the file {taken.name}",
+            )
 
     def save(self, folder: str | Path) -> MeasurementDataset:
         """寫入資料夾；已有資料集時拒絕覆寫（量測資料無法重來）/ write to a folder; an existing dataset is
@@ -249,6 +269,8 @@ class MeasurementDataset:
                     str(root),
                     f"找不到 '{rel}'（須在資料夾內）",
                     f"'{rel}' not found (must be inside the folder)",
+                    f"把檔案放進 {root}，並在 manifest.json 以相對路徑引用",
+                    f"put the file into {root} and refer to it by a relative path in manifest.json",
                 )
             files[Path(rel).as_posix()] = p.read_bytes()
             return files[Path(rel).as_posix()]
@@ -256,16 +278,32 @@ class MeasurementDataset:
         try:
             doc = json.loads(read("manifest.json").decode("utf-8-sig"))
         except ValueError as exc:
-            raise dataset_error("manifest.json", f"不是 JSON（{exc}）", f"is not JSON ({exc})") from exc
+            raise dataset_error(
+                "manifest.json",
+                f"不是 JSON（{exc}）",
+                f"is not JSON ({exc})",
+                "修正訊息所指的行；資料集由 qcsope calibrate --save-data 寫出時不需手改",
+                "fix the line named in the message; a dataset written by qcsope calibrate --save-data "
+                "needs no hand edits",
+            ) from exc
         if not isinstance(doc, Mapping) or str(doc.get("dataset_schema")) != DATASET_SCHEMA:
             raise dataset_error(
                 "manifest.json",
                 f'需要 dataset_schema "{DATASET_SCHEMA}"',
                 f'needs dataset_schema "{DATASET_SCHEMA}"',
+                f"目前為 {(doc if isinstance(doc, Mapping) else {}).get('dataset_schema')!r}；在最外層的 "
+                f"{{…}} 加上 dataset_schema",
+                f"got {(doc if isinstance(doc, Mapping) else {}).get('dataset_schema')!r}; put "
+                "dataset_schema at the top level of the JSON object",
             )
         if doc.get("source") not in _SOURCES:
             raise dataset_error(
-                "manifest.json", f"source 必須是 {_SOURCES} 之一", f"source must be one of {_SOURCES}"
+                "manifest.json",
+                f"source 必須是 {_SOURCES} 之一",
+                f"source must be one of {_SOURCES}",
+                f"目前為 {doc.get('source')!r}；真實儀器的資料寫 hardware，模擬器的寫 simulation 或 mocklab",
+                f"got {doc.get('source')!r}; data of real instruments are hardware, those of a simulator "
+                "simulation or mocklab",
             )
         try:
             when = str(doc["recorded_at"])
@@ -302,13 +340,28 @@ class MeasurementDataset:
                 "manifest.json",
                 f"欄位缺少或格式錯誤（{type(exc).__name__}: {exc}）",
                 f"missing or malformed field ({type(exc).__name__}: {exc})",
+                "訊息中的名稱是缺少或型別錯誤的鍵；對照 qcsope calibrate --save-data 寫出的 manifest.json",
+                "the message names the missing or malformed key; compare with a manifest.json written by "
+                "qcsope calibrate --save-data",
             ) from exc
         if not out.scans and not out.metrology:
-            raise dataset_error(str(root), "沒有任何掃描或元件量測", "holds no scan and no metrology")
+            raise dataset_error(
+                str(root),
+                "沒有任何掃描或元件量測",
+                "holds no scan and no metrology",
+                "在 scans 或 metrology 至少列出一個檔案",
+                "list at least one file under scans or metrology",
+            )
         keys = [s.key for s in out.scans]
         twice = sorted({k for k in keys if keys.count(k) > 1})
         if twice:
-            raise dataset_error("manifest.json", f"重複的掃描 {twice}", f"duplicate scans {twice}")
+            raise dataset_error(
+                "manifest.json",
+                f"重複的掃描 {twice}",
+                f"duplicate scans {twice}",
+                "每個流程與目標只留一個掃描；把重複量測的點合併到同一個檔案",
+                "keep one scan per routine and target; merge repeated points into one file",
+            )
         return out
 
 
@@ -362,7 +415,13 @@ def _table(body: bytes, name: str) -> list[tuple[int, dict[str, str]]]:
     reader = csv.DictReader(io.StringIO(body.decode("utf-8-sig")))
     rows = [(reader.line_num, r) for r in reader if None in r or any((v or "").strip() for v in r.values())]
     if not rows or any(None in r or None in r.values() for _, r in rows):
-        raise dataset_error(name, "沒有資料列，或欄位數不一致", "has no rows, or rows of unequal length")
+        raise dataset_error(
+            name,
+            "沒有資料列，或欄位數不一致",
+            "has no rows, or rows of unequal length",
+            "每列的欄位數要與標題列相同；檢查多餘的逗號或漏掉的值",
+            "give every row as many columns as the header; look for extra commas or missing values",
+        )
     return rows
 
 
@@ -391,7 +450,14 @@ def _scan(entry: Mapping[str, Any], body: bytes) -> Scan:
             if shots <= 0 or rest < 0 or sum(pats.values()) != shots:
                 raise ValueError("the pattern counts do not add up to shots")
         except (KeyError, ValueError) as exc:
-            raise dataset_error(f"{name}:{i}", str(exc), str(exc)) from exc
+            raise dataset_error(
+                f"{name}:{i}",
+                str(exc),
+                str(exc),
+                "需要整數的 shots、n:<位元> 欄（每個探測器一位，總和 ≤ shots）與 <元件>.<欄位> 控制量",
+                "it needs integer shots, n:<bits> columns (one bit per detector, adding up to at most "
+                "shots) and <component>.<field> controls",
+            ) from exc
         points.append(Counts(detectors, shots, {k: v for k, v in pats.items() if v}, controls))
     window = _positive(entry.get("window_s", 2e-9), "window_s")
     sources = tuple(str(s) for s in entry["sources"])
@@ -411,7 +477,13 @@ def _metrology(body: bytes) -> tuple[Metrology, ...]:
                 Metrology(row["parameter"], value, sigma, row.get("unit") or None, row.get("method") or "")
             )
         except (KeyError, ValueError) as exc:
-            raise dataset_error(f"metrology.csv:{i}", str(exc), str(exc)) from exc
+            raise dataset_error(
+                f"metrology.csv:{i}",
+                str(exc),
+                str(exc),
+                "每列一個不同的 parameter，value 與 uncertainty 為有限數字、uncertainty ≥ 0",
+                "give each row another parameter, with finite numbers for value and an uncertainty ≥ 0",
+            ) from exc
     return tuple(out)
 
 
@@ -523,17 +595,33 @@ class ReplaySession(LabSession):
         found = self._data.find(self._routine, target)
         key = f"{self._routine}:{target}"
         if found is None:
-            raise dataset_error(key, "資料集沒有這個掃描", "the dataset has no such scan")
+            raise dataset_error(
+                key,
+                "資料集沒有這個掃描",
+                "the dataset has no such scan",
+                f"以 qcsope calibrate --save-data 量測 {self._routine}，或在 --routines 中去掉它",
+                f"measure {self._routine} with qcsope calibrate --save-data, or leave it out of --routines",
+            )
         if set(found.sources) != set(sources) or found.detectors != tuple(detectors):
             raise dataset_error(
                 key,
                 f"需要光源 {list(sources)} 與探測器 {list(detectors)}（依此順序）",
                 f"needs sources {list(sources)} and detectors {list(detectors)} (in this order)",
+                f"資料集為 {list(found.sources)} 與 {list(found.detectors)}；以目前的裝置重新量測，或改正 "
+                "manifest.json 的順序",
+                f"the dataset has {list(found.sources)} and {list(found.detectors)}; measure again with "
+                "this device, or correct the order in manifest.json",
             )
         need = {k for p in points for k in p}
         lacking = sorted(need - set.intersection(*(set(p.controls) for p in found.points)))
         if lacking:
-            raise dataset_error(key, f"缺少控制量欄位 {lacking}", f"lacks the control columns {lacking}")
+            raise dataset_error(
+                key,
+                f"缺少控制量欄位 {lacking}",
+                f"lacks the control columns {lacking}",
+                "在掃描的 CSV 為每個控制量加一欄，單位為 SI",
+                "add one column per control to the CSV of the scan, in SI units",
+            )
         self._used.add(key)
         return list(found.points)
 
@@ -542,7 +630,12 @@ class ReplaySession(LabSession):
             if d.routine == self._routine and set(detectors) <= set(d.counts):
                 return {k: d.counts[k] for k in detectors}, d.duration_s
         raise dataset_error(
-            f"{self._routine}:{','.join(detectors)}", "缺少暗計數（darks）", "lacks dark counts (darks)"
+            f"{self._routine}:{','.join(detectors)}",
+            "缺少暗計數（darks）",
+            "lacks dark counts (darks)",
+            "關閉光源量測一次，在 manifest.json 的 darks 記錄計數與 duration_s",
+            "measure once with the sources off and record the counts and duration_s under darks in "
+            "manifest.json",
         )
 
     def restore(self) -> None:

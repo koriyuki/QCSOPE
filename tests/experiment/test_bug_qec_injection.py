@@ -13,13 +13,24 @@ import pytest
 
 from qcsope.backends import VirtualBackend
 from qcsope.experiment import Experiment, ExperimentError
+from qcsope.hardware import load_device
 
-P1 = Path(__file__).resolve().parents[2] / "devices/photonic/p1_single_qubit.qhdl.yaml"
+PHOTONIC = Path(__file__).resolve().parents[2] / "devices/photonic"
+P1 = PHOTONIC / "p1_single_qubit.qhdl.yaml"
 
 
 @cache
-def _backend() -> VirtualBackend:
-    return VirtualBackend(P1, preset="literature_2026", seed=0)
+def _backend(effect: str = "") -> VirtualBackend:
+    """模型含 ``effect`` 的裝置 / a device whose models contain ``effect``.
+
+    E-01：L1 探測器沒有 dead time，P1 晶片沒有受振動影響的光路；在那裡注入已是 EXP-E001 / an L1 detector
+    has no dead time and the P1 chip no path that feels vibration; injecting there is EXP-E001 now.
+    """
+    if effect == "dead_time":
+        l2 = {"det_r0.fidelity": "L2", "det_r1.fidelity": "L2"}
+        return VirtualBackend(load_device(P1, preset="literature_2026", overrides=l2), seed=0)
+    path = PHOTONIC / "b1_polarization.qhdl.yaml" if effect == "vibration_amplitude" else P1
+    return VirtualBackend(path, preset="literature_2026", seed=0)
 
 
 @pytest.mark.parametrize(
@@ -45,7 +56,7 @@ def _backend() -> VirtualBackend:
 def test_bug_qec_12_unphysical_injections_are_refused(
     component: str, effect: str, value: float, unit: str | None, mode: str
 ) -> None:
-    exp = Experiment(_backend()).inject(component, effect, value, unit, mode)  # type: ignore[arg-type]
+    exp = Experiment(_backend(effect)).inject(component, effect, value, unit, mode)  # type: ignore[arg-type]
     with pytest.raises(ExperimentError) as err:
         exp.backend_for()
     assert err.value.code == "EXP-E003"

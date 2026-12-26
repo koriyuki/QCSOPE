@@ -33,12 +33,14 @@ from qcsope.compiler.modules import ModuleInstruments
 from qcsope.compiler.provenance import lattice_trace
 from qcsope.engines.t1 import ExecutablePattern, FuseStep, PrepStep, T1Engine
 from qcsope.engines.t1.engine import KrausInstrument
+from qcsope.errors import coded_warning
 from qcsope.hardware import RealizedDevice
 from qcsope.physics.electronics import FeedForwardTiming, device_feedforward
-from qcsope.physics.models import override_error, override_value_error
+from qcsope.physics.models import component_params, inert_overrides, override_error, override_value_error
 from qcsope.provenance.trace import ApproximationStep, ProvenanceTrace
 from qcsope.qec.decoders import Decoder, UnionFindDecoder, decode_batch
 from qcsope.qec.errors import (
+    ASSEMBLY_ASSUMED_IDEAL,
     ERASE,
     FLIP,
     OK,
@@ -63,6 +65,7 @@ from qcsope.results.result import Estimate
 from qcsope.rng import make_generator
 
 __all__ = [
+    "ERASURE_THRESHOLDS",
     "RING6_ERASURE_THRESHOLD",
     "DeviceQECModel",
     "LogicalFailureSamples",
@@ -76,6 +79,7 @@ __all__ = [
     "lattice_model",
     "logical_failure_samples",
     "memory_experiment",
+    "memory_warnings",
     "per_round",
     "run_memory",
     "threshold_verdict",
@@ -83,6 +87,15 @@ __all__ = [
 
 #: 6-ring 網路的 erasure 閾值（Bartolucci 2023：≈ 12 %；本實作 12.05 %）/ the 6-ring erasure threshold
 RING6_ERASURE_THRESHOLD = 0.1198
+#: 每種資源態的晶格的邊 erasure 閾值（沒有翻轉時）：平均邊 erasure 高於它就一定高於閾值。編碼的 6-ring 是同一個晶格；RHG
+#: 是立方晶格的鍵滲流閾值 0.2488（Barrett & Stace, PRL 105, 200502 (2010)：24.9 %）/ the edge-erasure threshold of
+#: each resource's lattice without flips: a mean edge erasure above it is certainly above threshold. The encoded
+#: 6-ring has the same lattice; RHG is bond percolation on the cubic lattice, 0.2488
+ERASURE_THRESHOLDS: Mapping[str, float] = {
+    "ring6": RING6_ERASURE_THRESHOLD,
+    "ring6_encoded22": RING6_ERASURE_THRESHOLD,
+    "rhg": 0.2488,
+}
 
 
 # ------------------------------------------------------------------------------ device model
@@ -127,6 +140,8 @@ class DeviceQECModel:
     flip_drifts: tuple[tuple[str, float, tuple[tuple[float, FusionOutcomeModel], ...]], ...] = ()
     #: 資源態產生器的 instrument（provenance 用）/ the resource-state generator's instrument (provenance)
     preparation: PreparationInstrument | None = None
+    #: L0 元件忽略的覆寫（:func:`~qcsope.physics.models.inert_overrides`）/ overrides that L0 parts ignore
+    warnings: tuple[str, ...] = ()
 
     def instruments(self) -> tuple[Instrument | PreparationInstrument, ...]:
         """此模型由哪些萃取的 instrument 推導（trace 用）/ the extracted instruments behind this model."""
@@ -197,9 +212,20 @@ def device_qec_model(
     prep = mi.preparation(generator)
     rates = ghz_qubit_pauli_rates(prep)
     p_h = float(prep.herald_prob)
-    m = 1 if p_h >= multiplexing_target else math.ceil(math.log(1 - multiplexing_target) / math.log(1 - p_h))
-    stages = math.ceil(math.log2(m)) if m > 1 else 0
-    eta_sw = float(mi.switch_transmission()) ** stages
+    if p_h <= 0.0:
+        # 永遠沒有預告（例如光源效率 0）：沒有資源態，每個光子都視為遺失，多工也沒有幫助 / never a herald (e.g.
+        # a source of zero efficiency): no resource state exists, every photon counts as lost and
+        # multiplexing does not help
+        m, stages, eta_sw = 1, 0, 0.0
+    else:
+        # log1p：p_h 很小時 1 − p_h 會捨入成 1 / log1p: 1 − p_h rounds to 1 for a tiny p_h
+        m = (
+            1
+            if p_h >= multiplexing_target
+            else math.ceil(math.log1p(-multiplexing_target) / math.log1p(-p_h))
+        )
+        stages = math.ceil(math.log2(m)) if m > 1 else 0
+        eta_sw = float(mi.switch_transmission()) ** stages
     lines = sorted(mi.inv.delay_lines, key=lambda d: d.length_m)
     n_g = lines[0].group_index if lines else 1.468
     # 緩衝與 ModuleInstruments.buffer_transmission 一樣用最短的延遲線 / buffering uses the shortest delay
@@ -298,6 +324,7 @@ def device_qec_model(
         summary=summary,
         flip_drifts=tuple(flip_drifts),
         preparation=prep,
+        warnings=inert_overrides(rd, mi.overrides, mi.env_model.nominal(), mi.wavelength_m),
     )
 
 
@@ -614,9 +641,9 @@ def check_shots(shots: int) -> None:
     """shot 數必須是正整數 / the number of shots must be a positive integer.
 
     Raises:
-        ValueError: ``shots`` < 1 / ``shots`` < 1.
+        ValueError: ``shots`` 不是正整數 / ``shots`` is no positive integer.
     """
-    if shots < 1:
+    if isinstance(shots, bool) or not isinstance(shots, int | np.integer) or shots < 1:
         raise ValueError(f"shots 必須是正整數 / shots must be a positive integer, got {shots!r}")
 
 
@@ -826,11 +853,17 @@ def logical_failure_samples(
     return LogicalFailureSamples(lp, ld, lat, lem)
 
 
-def threshold_verdict(pl: Mapping[int, Estimate], mean_p_erase: float, distances: tuple[int, int]) -> str:
+def threshold_verdict(
+    pl: Mapping[int, Estimate],
+    mean_p_erase: float,
+    distances: tuple[int, int],
+    resource: str = "ring6_encoded22",
+) -> str:
     """低於／高於閾值的判定：兩個碼距的 p_L 以 2.5σ 比較（零計數以 1/n 為標準誤下限）；邊平均
-    erasure 超過 6-ring 閾值或 p_L > 0.5（飽和）時判為高於。
+    erasure 超過該資源態的閾值（:data:`ERASURE_THRESHOLDS`）或 p_L > 0.5（飽和）時判為高於。
     Below/above verdict: p_L at two distances compared at 2.5σ (1/n floor for zero counts); the mean
-    edge erasure above the 6-ring threshold or p_L > 0.5 (saturation) means above.
+    edge erasure above the threshold of the resource (:data:`ERASURE_THRESHOLDS`) or p_L > 0.5
+    (saturation) means above.
 
     Returns:
         ``"below"``、``"above"`` 或 ``"inconclusive"``。
@@ -841,9 +874,36 @@ def threshold_verdict(pl: Mapping[int, Estimate], mean_p_erase: float, distances
     se = math.hypot(se_a, se_b)
     if pl[b].value + 2.5 * se < pl[a].value:
         return "below"
-    if pl[b].value > pl[a].value + 2.5 * se or mean_p_erase >= RING6_ERASURE_THRESHOLD or pl[a].value > 0.5:
+    if (
+        pl[b].value > pl[a].value + 2.5 * se
+        or mean_p_erase >= ERASURE_THRESHOLDS[resource]
+        or pl[a].value > 0.5
+    ):
         return "above"
     return "inconclusive"
+
+
+def memory_warnings(mean_p_erase: float, resource: str) -> tuple[str, ...]:
+    """一次記憶實驗的 manifest 警告：平均邊 erasure 高於閾值時為 QEC-W001，以及模型沒有涵蓋的部分。只看 erasure：
+    低於它不代表低於閾值（翻轉也有影響），判定需要兩個碼距（:func:`threshold_verdict`）。
+    Manifest warnings of one memory experiment: QEC-W001 when the mean edge erasure is above the threshold,
+    and what the model leaves out. Only the erasure is judged: being below it does not mean below threshold
+    (flips count, too); a verdict takes two distances (:func:`threshold_verdict`)."""
+    limit = ERASURE_THRESHOLDS[resource]
+    if mean_p_erase < limit:
+        return (ASSEMBLY_ASSUMED_IDEAL,)
+    return (
+        coded_warning(
+            "QEC-W001",
+            f"above threshold — 平均邊 erasure {mean_p_erase:.4g} 高於 {resource} 的閾值 {limit:g}，增加碼距不會"
+            "降低邏輯錯誤率",
+            f"the mean edge erasure {mean_p_erase:.4g} is above the {resource} threshold {limit:g}; "
+            "a larger distance does not lower the logical error rate",
+            f"降低損耗與 fusion 失敗率，直到平均邊 erasure 低於 {limit:g}",
+            f"lower the loss and the fusion failures until the mean edge erasure is below {limit:g}",
+        ),
+        ASSEMBLY_ASSUMED_IDEAL,
+    )
 
 
 @dataclass(frozen=True, slots=True)
@@ -870,7 +930,12 @@ class QECResult:
         physical_summary: 平均 p_erase、p_flip、光子透射等 / physical summary.
         decoder_latency: 延遲統計 / latency statistics.
         backlog_ok: 吞吐量是否足夠 / whether decoder throughput keeps up.
-        threshold_estimate: 給定 sweep 時由 d=3/d=5 交點估計 / from the d=3 vs d=5 crossing.
+        threshold_estimate: 只掃描一個參數時由 d=3/d=5 交點估計（該參數的 SI 值）；掃描多個參數時為 None，見
+            ``threshold_estimates`` / from the d=3 vs d=5 crossing when one parameter is swept (an SI value of
+            that parameter); None when several are, see ``threshold_estimates``.
+        threshold_estimates: 每個掃描的參數各自的交點（None = 掃描範圍內沒有交點）/ the crossing of each
+            swept parameter (None = no crossing in its range).
+        warnings: 給 manifest 的警告（:func:`memory_warnings`）/ warnings for the manifest.
         sweep: 掃描結果 / sweep results.
         trace: 近似步驟 / approximation steps.
         independence_assumptions: 宣告的獨立性假設（§7.16）/ declared independence assumptions.
@@ -896,6 +961,8 @@ class QECResult:
     #: 完整的 provenance trace（元件、參數、instrument 雜湊、physics → T2 近似鏈；spec §9.5）/ the
     #: full provenance trace (components, parameters, instrument hashes, chain physics → T2)
     provenance: ProvenanceTrace | None = None
+    threshold_estimates: Mapping[str, Estimate | None] = field(default_factory=dict)
+    warnings: tuple[str, ...] = ()
 
     def to_json(self) -> dict[str, Any]:
         return {
@@ -916,6 +983,11 @@ class QECResult:
             "threshold_estimate": None
             if self.threshold_estimate is None
             else self.threshold_estimate.to_json(),
+            "threshold_estimates": {
+                k: None if v is None else v.to_json() for k, v in self.threshold_estimates.items()
+            },
+            "erasure_threshold": ERASURE_THRESHOLDS[self.resource],
+            "warnings": list(self.warnings),
             "sweep": [
                 {
                     "parameter": s.parameter,
@@ -1011,7 +1083,7 @@ def memory_experiment(
     """
     check_shots(shots)
     dec = decoder if decoder is not None else UnionFindDecoder()
-    rng = make_generator(int(seed))
+    rng = make_generator(seed)
     for name, values in (sweep or {}).items():
         _check_sweep(device, name, values)
     mdl = model if model is not None else device_qec_model(device, fusion_kind=fusion_kind)
@@ -1036,15 +1108,16 @@ def memory_experiment(
         "f_clk_decoder_hz": mdl.latency.f_clk_hz,
     }
     points: list[SweepPoint] = []
-    thr: Estimate | None = None
+    thresholds: dict[str, Estimate | None] = {}
     if sweep:
         for name, values in sweep.items():
+            models = [_sweep_model(device, name, float(v), mdl, fusion_kind) for v in values]
+            _check_acts(device, name, values, mdl, models)
             pts = [
                 _sweep_point(
-                    device,
                     name,
                     float(v),
-                    mdl,
+                    m,
                     resource,
                     rounds,
                     shots,
@@ -1053,14 +1126,13 @@ def memory_experiment(
                     correlated,
                     pilot_shots,
                     sweep_distances,
-                    fusion_kind,
                 )
-                for v in values
+                for v, m in zip(values, models, strict=True)
             ]
             points.extend(pts)
             xs = np.array([p.value for p in pts])
             a, b = sweep_distances
-            thr = crossing_threshold(
+            thresholds[name] = crossing_threshold(
                 xs,
                 np.array([p.p_logical[a].value for p in pts]),
                 np.array([p.p_logical[b].value for p in pts]),
@@ -1081,7 +1153,7 @@ def memory_experiment(
         physical_summary=summary,
         decoder_latency=lat,
         backlog_ok=lat.backlog_ok,
-        threshold_estimate=thr,
+        threshold_estimate=next(iter(thresholds.values())) if len(thresholds) == 1 else None,
         sweep=tuple(points),
         correlated=correlated,
         trace=lem.trace,
@@ -1094,6 +1166,8 @@ def memory_experiment(
             lem.trace,
             tuple(lem.independence_assumptions),
         ),
+        threshold_estimates=thresholds,
+        warnings=(*memory_warnings(pe, resource), *mdl.warnings),
     )
 
 
@@ -1127,11 +1201,86 @@ def _check_sweep(device: RealizedDevice, name: str, values: Sequence[float]) -> 
         raise ValueError(f"sweep[{name!r}]: {why}")
 
 
-def _sweep_point(
+def _sweep_model(
+    device: RealizedDevice, name: str, value: float, base: DeviceQECModel, fusion_kind: str
+) -> DeviceQECModel:
+    """掃描參數為 ``value`` 時的物理輸入 / the physics inputs with the swept parameter at ``value``."""
+    if name == "decoder.f_clk_scale":
+        return base.with_latency(base.latency.scaled_clock(value))
+    comp, _, param = name.partition(".")
+    mdl = device_qec_model(device, fusion_kind=fusion_kind, overrides={comp: {param: value}})
+    nominal = _decoder_latency(device_feedforward(device), base.latency.algorithm)
+    if mdl.latency.for_algorithm(base.latency.algorithm) == nominal:
+        return mdl.with_latency(base.latency)  # 掃描不影響解碼器：沿用給定的時序 / keep the given timing
+    if base.latency != nominal:
+        raise ValueError(
+            f"{name} 改變解碼器時序，但呼叫者已指定另一個時序模型；請改掃 decoder.f_clk_scale，或不給 "
+            f"latency / {name} changes the decoder timing, but the caller gave another timing model; "
+            "sweep decoder.f_clk_scale instead, or do not give a latency"
+        )
+    return mdl
+
+
+def _same_physics(a: DeviceQECModel, b: DeviceQECModel) -> bool:
+    """兩組物理輸入的數值是否完全相同 / whether two sets of physics inputs hold exactly the same numbers."""
+
+    def arrays(m: DeviceQECModel) -> list[Any]:
+        fusions = [
+            m.fusion,
+            *(f for _, f in m.drift_nodes or ()),
+            *(f for _, _, nodes in m.flip_drifts for _, f in nodes),
+        ]
+        out: list[Any] = [
+            [*m.prep_pauli, m.false_herald_fraction, m.eta_upstream, m.alpha_db_per_m, m.group_index],
+            [m.layer_period_s, m.drift_std],
+        ]
+        for f in fusions:
+            out.append(f.joint)
+            if f.instrument is not None:  # 編碼 fusion 直接由它組合 / the encoded fusion is built from it
+                out += [k for key in sorted(f.instrument.outcomes) for k in f.instrument.outcomes[key]]
+        return out
+
+    x, y = arrays(a), arrays(b)
+    return (
+        (a.latency, a.chain) == (b.latency, b.chain)
+        and len(x) == len(y)
+        and all(np.array_equal(i, j) for i, j in zip(x, y, strict=True))
+    )
+
+
+def _check_acts(
     device: RealizedDevice,
     name: str,
-    value: float,
+    values: Sequence[float],
     base: DeviceQECModel,
+    models: Sequence[DeviceQECModel],
+) -> None:
+    """不同的數值給出完全相同的物理輸入時報錯：該元件在其精度層級忽略這個參數，曲線沒有意義。
+    An error when different values give exactly the same physics inputs: the part ignores the parameter at
+    its fidelity level, and the curve would mean nothing."""
+    cid, _, param = name.partition(".")
+    if name == "decoder.f_clk_scale":
+        nominal = 1.0
+    else:
+        given = component_params(device, cid).get(param)
+        nominal = math.nan if given is None else float(given.value_si)
+    if all(float(v) == nominal for v in values) or not all(_same_physics(m, base) for m in models):
+        return
+    if math.isnan(nominal) and len({float(v) for v in values}) < 2:
+        return  # 裝置沒有給名義值，無從比較 / the device gives no nominal value to compare with
+    level = device.device.components[cid].fidelity if cid in device.device.components else ""
+    raise ValueError(
+        f"sweep[{name!r}] 對實驗沒有作用：{cid} 的精度層級 {level} 不使用這個參數，或元件不在模擬的路徑上；請提高層級"
+        f"（例如 overrides={{'{cid}.fidelity': 'L1'}}）/ has no effect on the experiment: {cid} at fidelity "
+        f"{level} does not use this parameter, or the part is not on the simulated path; raise the level "
+        f"(e.g. overrides={{'{cid}.fidelity': 'L1'}})"
+    )
+
+
+def _sweep_point(
+    name: str,
+    value: float,
+    mdl: DeviceQECModel,
     resource: Resource,
     rounds: int,
     shots: int,
@@ -1140,22 +1289,7 @@ def _sweep_point(
     correlated: bool,
     pilot_shots: int,
     distances: tuple[int, int],
-    fusion_kind: str,
 ) -> SweepPoint:
-    if name == "decoder.f_clk_scale":
-        mdl = base.with_latency(base.latency.scaled_clock(value))
-    else:
-        comp, _, param = name.partition(".")
-        mdl = device_qec_model(device, fusion_kind=fusion_kind, overrides={comp: {param: value}})
-        nominal = _decoder_latency(device_feedforward(device), base.latency.algorithm)
-        if mdl.latency.for_algorithm(base.latency.algorithm) == nominal:
-            mdl = mdl.with_latency(base.latency)  # 掃描不影響解碼器：沿用給定的時序 / keep the given timing
-        elif base.latency != nominal:
-            raise ValueError(
-                f"{name} 改變解碼器時序，但呼叫者已指定另一個時序模型；請改掃 decoder.f_clk_scale，或不給 "
-                f"latency / {name} changes the decoder timing, but the caller gave another timing model; "
-                "sweep decoder.f_clk_scale instead, or do not give a latency"
-            )
     pls: dict[int, Estimate] = {}
     pe = pf = 0.0
     for dd in distances:
@@ -1254,7 +1388,7 @@ def erasure_only_threshold(
     """
     check_shots(shots)
     dec = decoder if decoder is not None else UnionFindDecoder()
-    rng = make_generator(int(seed))
+    rng = make_generator(seed)
     curves: dict[int, list[Estimate]] = {}
     for s in sizes:
         g = graph_builder(s)

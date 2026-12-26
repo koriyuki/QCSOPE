@@ -76,7 +76,9 @@ def test_spec_env_011_simulated_lab_never_claims_v3_or_real() -> None:
     device = load_device(P1, preset="literature_2026")
     lab = SimulatedLab(device.realize(3), seed=3)
     rb = RealBackend(device, lab.drivers)
-    rb.calibrate(["detector_efficiency"])
+    # 這個裝置沒有 heralded 光源，detector_efficiency 量不到東西 / this device has no heralded source, so
+    # detector_efficiency measures nothing here
+    assert rb.calibrate(["mzi_fringe"], shots=2000).results
     assert rb.calibration[-1].origin == "simulation"
     assert rb.model.twin_level in ("V1", "V2")
     assert rb.twin().realized.twin_level == rb.model.twin_level
@@ -98,7 +100,9 @@ def test_spec_env_011_mocklab_calibration_makes_a_v3_mock_twin() -> None:
     device = load_device(P1, preset="literature_2026")
     lab = MockLab(device, seed=4)
     rb = RealBackend(device, lab.drivers)
-    rb.calibrate(["detector_efficiency"])
+    # 這個裝置沒有 heralded 光源，detector_efficiency 量不到東西 / this device has no heralded source, so
+    # detector_efficiency measures nothing here
+    assert rb.calibrate(["mzi_fringe"], shots=2000).results
     assert rb.calibration[-1].origin == "mocklab"
     assert rb.twin().realized.twin_level == "V3-mock"
     assert rb.run(_ry(), 200).result().manifest["twin_level"] == "V3-mock"

@@ -160,6 +160,8 @@ class DataPack:
                 f"{self.name}/{PACK_FILE}",
                 f"找不到 '{rel}'（路徑須在資料包內）",
                 f"'{rel}' not found (paths must stay inside the pack)",
+                f"把檔案放到 {self.root} 之下，並以相對路徑引用",
+                f"put the file under {self.root} and refer to it by a relative path",
             )
         return p
 
@@ -295,23 +297,65 @@ def _load(path: Path) -> DataPack:
     try:
         doc = load_file(path / PACK_FILE)
     except (OSError, yaml.YAMLError) as exc:
-        raise _error(src, f"無法讀取：{exc}", f"cannot read: {exc}") from exc
+        raise _error(
+            src,
+            f"無法讀取：{exc}",
+            f"cannot read: {exc}",
+            "確認讀取權限與 YAML 語法（以空格縮排）",
+            "check the read permission and the YAML syntax (indented with spaces)",
+        ) from exc
     if not isinstance(doc, Mapping):
-        raise _error(src, "必須是對應表", "must be a mapping")
+        raise _error(
+            src,
+            "必須是對應表",
+            "must be a mapping",
+            "第一層要是 datapack_schema:、name:、origin: 這類「鍵: 值」",
+            "the outermost level holds keys such as datapack_schema:, name: and origin:",
+        )
     extra = sorted(set(doc) - _KEYS)
     if extra:
-        raise _error(src, f"含未知鍵 {extra}", f"unknown keys {extra}")
+        raise _error(
+            src,
+            f"含未知鍵 {extra}",
+            f"unknown keys {extra}",
+            f"可用的鍵：{', '.join(sorted(_KEYS))}",
+            f"available keys: {', '.join(sorted(_KEYS))}",
+        )
     if str(doc.get("datapack_schema", "")).split(".")[0] != "1":
-        raise _error(src, "datapack_schema 必須是 1.x", "datapack_schema must be 1.x")
+        raise _error(
+            src,
+            "datapack_schema 必須是 1.x",
+            "datapack_schema must be 1.x",
+            f"目前為 {doc.get('datapack_schema')!r}；依 1.0 的格式寫檔並設 datapack_schema: '1.0'",
+            f"got {doc.get('datapack_schema')!r}; write the file in the 1.0 format and set "
+            "datapack_schema: '1.0'",
+        )
     if doc.get("name") != path.name:
         raise _error(
-            src, f"name 必須與資料夾名稱 '{path.name}' 相同", f"name must equal the folder name '{path.name}'"
+            src,
+            f"name 必須與資料夾名稱 '{path.name}' 相同",
+            f"name must equal the folder name '{path.name}'",
+            f"目前為 {doc.get('name')!r}；改成 name: {path.name}，或把資料夾改名",
+            f"got {doc.get('name')!r}; set name: {path.name}, or rename the folder",
         )
     origin = doc.get("origin")
     if origin not in (ORIGIN_REAL, ORIGIN_STAND_IN):
-        raise _error(src, "origin 必須是 real 或 stand_in", "origin must be real or stand_in")
+        raise _error(
+            src,
+            "origin 必須是 real 或 stand_in",
+            "origin must be real or stand_in",
+            f"目前為 {origin!r}；有資料表或量測為憑的資料包寫 real，示意的值寫 stand_in",
+            f"got {origin!r}; write real for a pack backed by datasheets or measurements, and stand_in for "
+            "illustrative values",
+        )
     if doc.get("fallback", ORIGIN_STAND_IN) not in (ORIGIN_STAND_IN, "error"):
-        raise _error(src, "fallback 必須是 stand_in 或 error", "fallback must be stand_in or error")
+        raise _error(
+            src,
+            "fallback 必須是 stand_in 或 error",
+            "fallback must be stand_in or error",
+            f"目前為 {doc['fallback']!r}；stand_in 以內建替代零件補上缺少的部分，error 則拒絕",
+            f"got {doc['fallback']!r}; stand_in fills gaps with the built-in parts, error refuses them",
+        )
     for pat, raw in _block(doc, "devices", src).items():
         d = as_mapping(raw, f"{src}: devices['{pat}']", "HW-E010")
         if set(d) - _DEVICE_KEYS:
@@ -319,6 +363,8 @@ def _load(path: Path) -> DataPack:
                 src,
                 f"devices['{pat}'] 只能有 {sorted(_DEVICE_KEYS)}",
                 f"devices['{pat}'] may only hold {sorted(_DEVICE_KEYS)}",
+                f"移除 {sorted(set(d) - _DEVICE_KEYS)}；零件的設定寫在 bindings: 之下",
+                f"remove {sorted(set(d) - _DEVICE_KEYS)}; part settings belong under bindings:",
             )
         _block(d, "pdk", f"{src}: devices['{pat}']")
         for sel, b in _block(d, "bindings", f"{src}: devices['{pat}']").items():
@@ -358,7 +404,13 @@ def _relative(doc: Mapping[str, Any], key: str, where: str) -> None:
     """這個值必須是文字（檔案路徑或零件參照）/ the value has to be text (a file path or a part reference)."""
     v = doc.get(key)
     if v is not None and not isinstance(v, str):
-        raise _error(f"{where}: {key}", f"必須是文字，得到 {v!r}", f"must be text, got {v!r}")
+        raise _error(
+            f"{where}: {key}",
+            f"必須是文字，得到 {v!r}",
+            f"must be text, got {v!r}",
+            "寫成資料包內的路徑（例如 lab.yaml）或零件參照（廠商:型號@版本）",
+            "write a path inside the pack (e.g. lab.yaml) or a part reference (vendor:model@revision)",
+        )
 
 
 def open_pack(name: str) -> DataPack:
@@ -556,8 +608,21 @@ def device_entry(pack: DataPack, device_id: str) -> DeviceEntry:
 
 def device_pdk(pack: DataPack, device_id: str) -> PDKAdapter:
     """裝置的 PDK；資料包沒有指定時為內建的示範製程 / the device's PDK, or the built-in demonstration
-    process when no pack names one."""
+    process when no pack names one.
+
+    Raises:
+        HardwareError: HW-E010，不許退回替代資料（strict）而沒有真實的 PDK / no real PDK although stand-in
+            data are not allowed (strict).
+    """
     found = _pdk(pack, device_entry(pack, device_id), device_id)
+    if pack.strict and (found is None or found[0].origin != ORIGIN_REAL):
+        raise _error(
+            f"{pack.name} → {device_id}",
+            "沒有真實的 PDK",
+            "there is no real PDK",
+            "在 datapack.yaml 的 devices[…].pdk 指定晶圓廠的 PDK，或把 fallback 設為 stand_in",
+            "name the foundry's PDK under devices[…].pdk in datapack.yaml, or set fallback: stand_in",
+        )
     return found[0] if found is not None else demo_pdk()
 
 

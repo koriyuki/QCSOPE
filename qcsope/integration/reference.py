@@ -94,6 +94,10 @@ class ChipUnitary:
                 "HW-E008",
                 f"{p.name}：晶片矩陣無法使用（{type(exc).__name__}: {exc}）",
                 f"{p.name}: unusable chip matrix ({type(exc).__name__}: {exc})",
+                "檔案需要 unitary_schema: '1.0'、matrix（含 row、col、re、im 欄的 CSV）、inputs、qubits 與"
+                " herald",
+                "the file needs unitary_schema: '1.0', matrix (a CSV with the columns row, col, re, im), "
+                "inputs, qubits and herald",
             ) from exc
         return out
 

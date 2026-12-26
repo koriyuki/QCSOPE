@@ -29,3 +29,25 @@ def test_bug_qec_14_lookup_is_not_offered(tmp_path: Path, capsys: pytest.Capture
         main(_argv("lookup", tmp_path / "r" / "lk"))
     assert err.value.code == 2
     assert "invalid choice: 'lookup'" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("shots", ["inf", "nan", "abc", "", "0", "1.5", "1e400"])
+def test_r2_h_08_shots_that_are_no_count_are_a_usage_error(
+    shots: str, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """R2-H-08：`inf` 曾以 traceback 結束，`nan`、`abc` 只有英文原始訊息。
+
+    `inf` used to end in a traceback, `nan` and `abc` in raw English messages.
+    """
+    argv = _argv("mwpm", tmp_path / "r")
+    argv[argv.index("--shots") + 1] = shots
+    assert main(argv) == 2
+    err = capsys.readouterr().err
+    assert f"--shots 必須是正整數 / --shots must be a positive integer: {shots}" in err
+    assert not (tmp_path / "r").exists()
+
+
+def test_r2_h_08_shots_may_use_an_exponent(tmp_path: Path) -> None:
+    argv = _argv("mwpm", tmp_path / "r")
+    argv[argv.index("--shots") + 1] = "1e1"
+    assert main(argv) == 0

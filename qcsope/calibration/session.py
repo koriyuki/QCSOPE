@@ -19,15 +19,24 @@ from functools import partial
 import numpy as np
 from numpy.typing import NDArray
 
-from qcsope.backends.drivers import DriverSet, apply_control, brief, put_back, recording, restore_controls
+from qcsope.backends.base import checked_shots
+from qcsope.backends.drivers import (
+    DriverSet,
+    TimeTagStream,
+    apply_control,
+    brief,
+    put_back,
+    recording,
+    restore_controls,
+)
 from qcsope.compiler.pir import Instruction, PhysicalIR, StaticSetting, photon_sequence
 from qcsope.engines.t0.network import NetworkBuilder, PortMode
-from qcsope.errors import BackendError, HardwareError
+from qcsope.errors import BackendError, HardwareError, choices
 from qcsope.hardware import RealizedDevice
 from qcsope.physics.base import DetectorPOVM, SourceEmission
 from qcsope.physics.env_model import EnvironmentModel
 
-__all__ = ["Counts", "LabSession"]
+__all__ = ["Counts", "LabSession", "count_clicks"]
 
 
 @dataclass(frozen=True, slots=True)
@@ -152,6 +161,10 @@ class LabSession:
         return NetworkBuilder(self.model, rt, env, self.wavelength(source))
 
     # -- measurements ------------------------------------------------------------------------------
+    def _ids(self, near: str, *types: str) -> str:
+        """此裝置中這些型別的元件（修正建議用）/ the components of these types on this device, for fix hints."""
+        return choices((c for c, x in self.model.device.components.items() if x.type in types), near)
+
     def pir(
         self, sources: Sequence[str], detectors: Sequence[str], controls: Mapping[str, float]
     ) -> PhysicalIR:
@@ -162,19 +175,39 @@ class LabSession:
         for sid in sources:
             em = nb.action(sid)
             if not isinstance(em, SourceEmission):
-                raise BackendError("BACK-E002", f"{sid} 不是光源", f"{sid} is not a source")
+                raise BackendError(
+                    "BACK-E002",
+                    f"{sid} 不是光源",
+                    f"{sid} is not a source",
+                    "以 qd_single_photon_source 或 spdc_source 型別的元件作為 sources；此裝置有："
+                    f"{self._ids(sid, 'qd_single_photon_source', 'spdc_source')}",
+                    "use components of type qd_single_photon_source or spdc_source as sources; this "
+                    "device has: "
+                    f"{self._ids(sid, 'qd_single_photon_source', 'spdc_source')}",
+                )
             starts.extend(PortMode(f"{sid}.{m}", em.polarization.get(m, "")) for m in em.modes_out)
             delays.append(em.emission_delay_s)
         net = nb.network(starts)
         arrival: dict[str, list[float]] = {}
         for lab, d in zip(net.modes_out, net.delays_s, strict=True):
             arrival.setdefault(lab.split(":", 1)[0], []).append(float(d))
+        # 此設定下振幅為 0 的探測器，也在光會到達的時間開窗 / a detector with zero amplitude at these settings
+        # opens its window when light would arrive, too
+        for det, d in nb.path_delays(starts).items():
+            arrival.setdefault(det, [d])
         t_emit = float(np.mean(delays)) if delays else 0.0
         windows: dict[str, tuple[float, float]] = {}
         for det in detectors:
             resp = nb.action(det)
             if not isinstance(resp, DetectorPOVM):
-                raise BackendError("BACK-E002", f"{det} 不是探測器", f"{det} is not a detector")
+                raise BackendError(
+                    "BACK-E002",
+                    f"{det} 不是探測器",
+                    f"{det} is not a detector",
+                    f"以 snspd 或 spad 型別的元件作為 detectors；此裝置有：{self._ids(det, 'snspd', 'spad')}",
+                    "use components of type snspd or spad as detectors; this device has: "
+                    f"{self._ids(det, 'snspd', 'spad')}",
+                )
             width = max(self.window_s, 10.0 * resp.jitter_sigma_s)
             windows[det] = (t_emit + float(np.mean(arrival.get(det, [0.0]))), width)
         return PhysicalIR(
@@ -200,6 +233,7 @@ class LabSession:
         shots: int,
     ) -> Counts:
         """設定控制量、觸發並計算點擊樣式 / set controls, trigger and tally click patterns."""
+        shots = checked_shots(shots)
         mark = self.drivers.mark()
         rt0 = self.model.device.runtime_state()
         for path, v in controls.items():
@@ -211,21 +245,10 @@ class LabSession:
         pir = self.pir(sources, detectors, actual)
         self.drivers.timing.configure_sequence(pir)
         with recording(self.drivers):
-            self.drivers.timing.trigger(int(shots))
+            self.drivers.timing.trigger(shots)
         stream = self.drivers.detectors.get_timestamps()
-        self.shots_used += int(shots)
-        clicked = np.zeros((int(shots), len(detectors)), dtype=bool)
-        windows = pir.windows()
-        for j, det in enumerate(detectors):
-            if det not in stream.detector_table:
-                continue
-            k = stream.detector_table.index(det)
-            start, width = windows[det]
-            sel = stream.detector == k
-            t_in_shot = stream.t_click_s[sel] - stream.shot[sel] * stream.slot_s
-            hit = (t_in_shot >= start) & (t_in_shot <= start + width)
-            clicked[stream.shot[sel][hit], j] = True
-        return Counts(tuple(detectors), int(shots), _tally(clicked), actual)
+        self.shots_used += shots
+        return count_clicks(stream, pir, detectors, shots, actual)
 
     def restore(self) -> None:
         """把量測動過的控制量還原為模型的初始 runtime 值（避免殘留的加熱功率經熱串擾影響之後的量測）。
@@ -275,10 +298,39 @@ class LabSession:
         if failed:
             why = "; ".join(f"{name}: {brief(err)}" for name, err in failed.items())
             raise HardwareError(
-                "HW-E003", f"雷射沒有重新開啟：{why}", f"lasers could not be switched on again: {why}"
+                "HW-E003",
+                f"雷射沒有重新開啟：{why}",
+                f"lasers could not be switched on again: {why}",
+                f"確認雷射的連線與安全聯鎖，並在下一次量測前手動開啟 {', '.join(failed)}；暗計數的資料沒有使"
+                "用",
+                f"check the connection and the interlock of the laser, and switch {', '.join(failed)} on "
+                "by hand before the next measurement; the dark counts were not used",
             )
         counts = self.drivers.detectors.get_counts()
         return {d: int(counts.get(d, 0)) for d in detectors}, float(duration_s)
+
+
+def count_clicks(
+    stream: TimeTagStream,
+    pir: PhysicalIR,
+    detectors: Sequence[str],
+    shots: int,
+    controls: Mapping[str, float] | None = None,
+) -> Counts:
+    """時間標記 → 每個 shot 在偵測視窗內的點擊樣式 / time tags → the click pattern of each shot within the
+    detection windows of ``pir``."""
+    clicked = np.zeros((int(shots), len(detectors)), dtype=bool)
+    windows = pir.windows()
+    for j, det in enumerate(detectors):
+        if det not in stream.detector_table:
+            continue
+        k = stream.detector_table.index(det)
+        start, width = windows[det]
+        sel = stream.detector == k
+        t_in_shot = stream.t_click_s[sel] - stream.shot[sel] * stream.slot_s
+        hit = (t_in_shot >= start) & (t_in_shot <= start + width)
+        clicked[stream.shot[sel][hit], j] = True
+    return Counts(tuple(detectors), int(shots), _tally(clicked), dict(controls or {}))
 
 
 def _tally(clicked: NDArray[np.bool_]) -> dict[tuple[bool, ...], int]:

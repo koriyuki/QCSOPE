@@ -22,6 +22,12 @@ __all__ = ["DEMO_RUNS", "write_demo_runs"]
 DEMO_RUNS = ("h-p1", "bell-p2", "qec-p2", "cal-b1", "experiments", "device-p2")
 
 _BELOW = {"bf_d*.fidelity": "L1", "bf_d*.system_efficiency": 0.995}
+#: p_L 對 p 曲線的探測器效率，跨過閾值 / detector efficiencies of the p_L against p curve, across the threshold
+_CURVE = (0.96, 0.97, 0.975, 0.98, 0.985, 0.99, 0.995)
+
+
+#: 示範 run 的 id / the ids of the demo runs
+_RUN_IDS = ("h-p1", "bell-p2", "qec-p2", "cal-b1", "experiments", "device-p2")
 
 
 def write_demo_runs(root: str | Path, progress: Callable[[str], None] | None = None) -> Path:
@@ -29,6 +35,9 @@ def write_demo_runs(root: str | Path, progress: Callable[[str], None] | None = N
 
     Returns:
         ``root``（已建立）/ ``root`` (created).
+    Raises:
+        BackendError: BACK-E003，``root`` 中同名的 run 不能取代；在開始計算之前 / a run of the same name in
+            ``root`` may not be replaced; raised before anything is computed.
     """
     from qcsope.analysis import noise_budget
     from qcsope.analysis.fbqc import fbqc_failure_rates
@@ -42,10 +51,13 @@ def write_demo_runs(root: str | Path, progress: Callable[[str], None] | None = N
     from qcsope.frontend import QuantumCircuit
     from qcsope.hardware import load_device
     from qcsope.physics.literature import literature_manifest_fields
+    from qcsope.results.bundle import check_target
     from qcsope.validation.ideal import ideal_distribution
 
     say = progress or (lambda _m: None)
     out = Path(root)
+    for run_id in _RUN_IDS:
+        check_target(out / run_id)
     out.mkdir(parents=True, exist_ok=True)
 
     say("h-p1: 單光子 H 閘 + noise budget / single-photon H gate + noise budget")
@@ -81,16 +93,21 @@ def write_demo_runs(root: str | Path, progress: Callable[[str], None] | None = N
     )
 
     say("qec-p2: d = 3 表面碼記憶（T2）/ d = 3 surface-code memory (T2)")
-    dev = load_device(device_path("p2_fbqc_small"), preset="ideal", overrides=_BELOW)
+    p2_path = device_path("p2_fbqc_small")
+    dev = load_device(p2_path, preset="ideal", overrides=_BELOW)
     rd = dev.realize(1)
-    q = qec_doc(rd, 3, 3, 200, curve_devices=[("η 0.995", rd)], curve_shots=150)
+    curve = []
+    for eta in _CURVE:
+        ov = {**_BELOW, "bf_d*.system_efficiency": eta}
+        curve.append((f"η {eta:g}", load_device(p2_path, preset="ideal", overrides=ov).realize(1)))
+    q = qec_doc(rd, 3, 3, 200, curve_devices=curve, curve_shots=150)
     write_document_bundle(
         out,
         "qec-p2",
         "qec",
         {
             **rd.manifest_fields(),
-            **literature_manifest_fields(rd.device),
+            **literature_manifest_fields(rd.device, q["result"]["warnings"]),
             "tier": "T2",
             "abstraction_level": "syndrome",
         },

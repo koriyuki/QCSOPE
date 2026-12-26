@@ -26,9 +26,7 @@ import math
 import time
 from collections.abc import Mapping, Sequence
 from pathlib import Path
-from typing import Any, Literal
-
-import numpy as np
+from typing import Any, Literal, get_args
 
 from qcsope.backends.architecture import (
     architecture_of,
@@ -37,7 +35,15 @@ from qcsope.backends.architecture import (
     exact_architecture,
     run_architecture,
 )
-from qcsope.backends.base import BackendCapabilities, Job, QuantumBackend
+from qcsope.backends.base import (
+    BackendCapabilities,
+    Job,
+    QuantumBackend,
+    checked_count,
+    checked_interval,
+    checked_seed,
+    checked_shots,
+)
 from qcsope.backends.executor import (
     BatchPhysics,
     ExecutionSettings,
@@ -67,7 +73,7 @@ from qcsope.compiler.logical_route import LogicalProgram, compile_logical
 from qcsope.compiler.mbqc import MBQCProgram, compile_mbqc
 from qcsope.compiler.pir import PhysicalIR
 from qcsope.compiler.provenance import IID_PRIMITIVE_ENV, op_traces
-from qcsope.errors import BackendError
+from qcsope.errors import BackendError, choices
 from qcsope.experiment.core import Experiment
 from qcsope.frontend import LogicalIR, QuantumCircuit
 from qcsope.hardware import DEFAULT_PRESET, Device, RealizedDevice, load_device
@@ -76,7 +82,7 @@ from qcsope.hardware.registry import get_spec
 from qcsope.physics.env_model import EnvironmentModel
 from qcsope.physics.environment import EnvironmentSample
 from qcsope.physics.literature import literature_manifest_fields
-from qcsope.physics.models import validity_manifest_fields
+from qcsope.physics.models import inert_overrides, validity_manifest_fields
 from qcsope.provenance.manifest import run_manifest
 from qcsope.provenance.version import qcsope_version
 from qcsope.results import B1_LABEL_EN, B1_LABEL_ZH, Result, platform_label_for
@@ -97,6 +103,9 @@ Runnable = (
     | MBQCProgram
     | LogicalProgram
 )
+#: VirtualBackend 的選項值 / option values of VirtualBackend
+Fabrication = Literal["sampled", "known"]
+Sampling = Literal["auto", "direct", "fusions"]
 _MULTI = {"cx", "cz", "ccx", "ccz", "swap", "cswap"}
 #: auto 抽樣：預期接受 shot 少於此數時改用重要性抽樣 / auto sampling threshold (expected accepted shots).
 _MIN_EXPECTED_ACCEPTED = 50.0
@@ -137,6 +146,7 @@ def _reject_settings(settings: ExecutionSettings | None, where: str, supported: 
         "w_min": settings.w_min != d.w_min,
         "spectral_bins": settings.spectral_bins != d.spectral_bins,
         "ideal_fusion": settings.ideal_fusion,
+        "reference": settings.reference is not None,
     }
     bad = [name for name, set_ in given.items() if set_ and name not in supported]
     if bad:
@@ -145,6 +155,8 @@ def _reject_settings(settings: ExecutionSettings | None, where: str, supported: 
             f"{where} 執行不支援 ExecutionSettings 的 {', '.join(bad)}（支援：{', '.join(supported)}）",
             f"{where} execution does not support ExecutionSettings.{', '.join(bad)} "
             f"(supported: {', '.join(supported)})",
+            f"移除 {', '.join(bad)}，或改用支援它的層級（tier）",
+            f"leave out {', '.join(bad)}, or use a tier that supports it",
         )
 
 
@@ -157,12 +169,16 @@ def _check_settings(rd: RealizedDevice, settings: ExecutionSettings | None) -> N
     """
     if settings is None:
         return
+    checked_count("ExecutionSettings.env_batches", settings.env_batches)
     check_overrides(rd, settings.overrides)
     if not 0.0 <= settings.w_min < 1.0:  # 含 NaN / NaN included
         raise BackendError(
             "BACK-E003",
             f"ExecutionSettings.w_min 必須在 0 與 1 之間（得到 {settings.w_min}）",
             f"ExecutionSettings.w_min must be between 0 and 1 (got {settings.w_min})",
+            "使用預設值 1e-7；越小越精確也越慢，0 = 不略過任何光源組態",
+            "use the default 1e-7; a smaller value is more exact and slower, and 0 skips no source "
+            "configuration",
         )
     bad = []
     for cid, level in settings.fidelity.items():
@@ -175,22 +191,12 @@ def _check_settings(rd: RealizedDevice, settings: ExecutionSettings | None) -> N
             "BACK-E003",
             f"ExecutionSettings.fidelity 指向不存在的元件或精度層級：{'; '.join(bad)}",
             f"ExecutionSettings.fidelity names unknown components or fidelity levels: {'; '.join(bad)}",
+            f"寫成 fidelity={{'元件 id': 'L1'}}；此裝置的元件："
+            f"{choices(rd.device.components, bad[0].split(':', 1)[0])}，精度層級為 L0–L3，各型別支援的不同",
+            f"write fidelity={{'component id': 'L1'}}; components of this device: "
+            f"{choices(rd.device.components, bad[0].split(':', 1)[0])}; the levels are L0 to L3, and "
+            "not every type has all of them",
         )
-
-
-def _checked_shots(shots: Any) -> int:
-    """正整數的 shots；不強制轉型 / shots as a positive integer, never coerced.
-
-    Raises:
-        BackendError: BACK-E003。
-    """
-    if isinstance(shots, bool) or not isinstance(shots, int | np.integer) or shots <= 0:
-        raise BackendError(
-            "BACK-E003",
-            f"shots 必須為正整數（得到 {shots!r}）",
-            f"shots must be a positive integer (got {shots!r})",
-        )
-    return int(shots)
 
 
 def device_capabilities(
@@ -234,6 +240,17 @@ class VirtualBackend(QuantumBackend):
             ``"auto"``（裝置有 fbqc 區塊且電路有多 qubit 閘時用 T1）/ T0 multi-photon engine, T1
             MBQC trajectories (CP8), or automatic.
         seed: 實體抽樣與執行的根 seed / root seed for realization and runs.
+        workers: T0 環境批次的平行 worker 數（``multiprocessing`` spawn）；``"auto"`` 在第一批夠慢時
+            用 ``min(CPU 數, 批數)``；結果與 worker 數無關（spec §12.2）；大於 1 時，腳本需要
+            ``if __name__ == "__main__":`` / parallel workers for T0 environment batches and T1 chunks; results do
+            not depend on their number; more than one needs that guard in a script.
+        cache_dir: 通道萃取的磁碟快取（T1 的 fusion／量測 instrument 與 ``extract_measurement``；
+            spec §9.3 步驟 5）；``None`` = 預設 ``~/.qcsope/cache/channels/``（或 ``$QCSOPE_CACHE_DIR``），
+            ``False`` 不快取 / disk cache for channel extraction (None: the default directory, False: off).
+        checkpoint_every_s: T1 執行的存檔間隔：``run()`` 超過此時間時在 ``$QCSOPE_RUNS_DIR``（預設
+            ``~/.qcsope/runs``）建立可 ``qcsope resume`` 的 bundle 並定期存檔；
+            :func:`~qcsope.backends.longrun.run_resumable` 也用它 / checkpoint interval of T1 runs:
+            once ``run()`` outlasts it, a resumable bundle is written under ``$QCSOPE_RUNS_DIR``.
         env_batches: 每次執行的環境抽樣批數 / environment draws per run.
         fabrication: ``"sampled"``（預設）以 ``realize(seed)`` 抽樣製程誤差；``"known"`` 只模擬已知
             部分（數位分身）/ ``"sampled"`` draws fabrication error; ``"known"`` simulates the known
@@ -243,19 +260,9 @@ class VirtualBackend(QuantumBackend):
             （結果帶權重）；``"auto"``（預設）在預期接受 shot 數少於 50 時用 ``"fusions"`` / T1
             sampling: direct, importance sampling of heralds and fusion success (weighted results), or
             automatic (importance sampling when fewer than 50 accepted shots are expected).
-        checkpoint_every_s: T1 執行的存檔間隔：``run()`` 超過此時間時在 ``$QCSOPE_RUNS_DIR``（預設
-            ``~/.qcsope/runs``）建立可 ``qcsope resume`` 的 bundle 並定期存檔；
-            :func:`~qcsope.backends.longrun.run_resumable` 也用它 / checkpoint interval of T1 runs:
-            once ``run()`` outlasts it, a resumable bundle is written under ``$QCSOPE_RUNS_DIR``.
         qec: ``tier="T3"`` 的 QEC 選項（預設 ``QECOptions()``，d = 3）/ QEC options of ``tier="T3"``.
         logical_error_model: 直接使用的 :class:`~qcsope.logical.LogicalErrorModel`（例如理想極限），
             不由裝置推導 / a logical error model to use instead of deriving one (e.g. the ideal limit).
-        workers: T0 環境批次的平行 worker 數（``multiprocessing`` spawn）；``"auto"`` 在第一批夠慢時
-            用 ``min(CPU 數, 批數)``；結果與 worker 數無關（spec §12.2）/ parallel workers for T0
-            environment batches; results do not depend on the number of workers.
-        cache_dir: 通道萃取的磁碟快取（T1 的 fusion／量測 instrument 與 ``extract_measurement``；
-            spec §9.3 步驟 5）；``None`` = 預設 ``~/.qcsope/cache/channels/``（或 ``$QCSOPE_CACHE_DIR``），
-            ``False`` 不快取 / disk cache for channel extraction (None: the default directory, False: off).
     """
 
     def __init__(
@@ -264,16 +271,17 @@ class VirtualBackend(QuantumBackend):
         preset: str | None = DEFAULT_PRESET,
         tier: Literal["auto", "T0", "T1", "T2", "T3"] = "auto",
         seed: int = 0,
-        env_batches: int = 16,
-        keep_events: bool = True,
-        fabrication: Literal["sampled", "known"] = "sampled",
-        calibration: Overlay | Sequence[Overlay] | None = None,
-        sampling: Literal["auto", "direct", "fusions"] = "auto",
-        checkpoint_every_s: float = 600.0,
-        qec: QECOptions | None = None,
-        logical_error_model: Any = None,
         workers: int | Literal["auto"] = "auto",
         cache_dir: CacheDir = None,
+        checkpoint_every_s: float = 600.0,
+        *,
+        env_batches: int = 16,
+        keep_events: bool = True,
+        fabrication: Fabrication = "sampled",
+        calibration: Overlay | Sequence[Overlay] | None = None,
+        sampling: Sampling = "auto",
+        qec: QECOptions | None = None,
+        logical_error_model: Any = None,
     ) -> None:
         if tier not in ("auto", "T0", "T1", "T3"):
             raise BackendError(
@@ -283,6 +291,18 @@ class VirtualBackend(QuantumBackend):
                 "使用 tier='auto'、'T0'、'T1' 或 'T3'",
                 "use tier='auto', 'T0', 'T1' or 'T3'",
             )
+        for name, given, allowed in (
+            ("fabrication", fabrication, get_args(Fabrication)),
+            ("sampling", sampling, get_args(Sampling)),
+        ):
+            if given not in allowed:
+                raise BackendError(
+                    "BACK-E003",
+                    f"{name} 必須是 {'、'.join(allowed)} 之一（得到 {given!r}）",
+                    f"{name} must be one of {', '.join(allowed)} (got {given!r})",
+                    f"省略 {name} 以使用預設值，或寫成 {name}='{allowed[0]}'",
+                    f"leave out {name} for the default, or write {name}='{allowed[0]}'",
+                )
         self.requested_tier = tier
         self.tier = tier if tier in ("T1", "T3") else "T0"
         self.qec = qec if qec is not None else (QECOptions() if tier == "T3" else None)
@@ -290,12 +310,12 @@ class VirtualBackend(QuantumBackend):
         #: model; derived ones live only in the ``_qec_models`` cache, cleared with the device or instance
         self._supplied_model = logical_error_model
         self._qec_models: dict[tuple[QECOptions, str], Any] = {}
-        self.seed = int(seed)
-        self.env_batches = int(env_batches)
+        self.seed = checked_seed(seed)
+        self.env_batches = checked_count("env_batches", env_batches)
         self.keep_events = keep_events
         self.fabrication = fabrication
         self.sampling = sampling
-        self.checkpoint_every_s = float(checkpoint_every_s)
+        self.checkpoint_every_s = checked_interval(checkpoint_every_s)
         resolve_workers(workers, 1, 0.0)  # 立即驗證 / validate now
         self.workers = workers
         self.cache_dir = cache_dir
@@ -305,7 +325,10 @@ class VirtualBackend(QuantumBackend):
         self._model_calibration: tuple[Overlay, ...] = ()
         self._device: Device | None = None
         self._realized: RealizedDevice | None = None
-        self._mods: tuple[tuple[str, int], Any] | None = None
+        #: 控制系統所知的裝置（``calibrate()`` 之前）；None = 模擬實體的已知部分 / the device as the control
+        #: system knows it (before ``calibrate()``); None: the known part of the simulated instance
+        self._control: RealizedDevice | None = None
+        self._mods: tuple[tuple[str, str, int], Any] | None = None
         if device is not None:
             self.configure(device, preset)
 
@@ -317,6 +340,7 @@ class VirtualBackend(QuantumBackend):
         for cal in self._calibration:
             rd = rd.with_calibration(cal, self._device.reference_time)
         self._realized = rd.known() if self.fabrication == "known" else rd
+        self._control = None
         self._model_calibration = ()
         self._qec_models = {}
 
@@ -324,7 +348,7 @@ class VirtualBackend(QuantumBackend):
     def model(self) -> RealizedDevice:
         """控制系統的模型：已知部分 + ``calibrate()`` 的結果（編譯器使用）。
         The control system's model: the known part plus ``calibrate()`` results (used by the compiler)."""
-        rd = self.realized.known()
+        rd = self._control if self._control is not None else self.realized.known()
         for cal in self._model_calibration:
             rd = rd.with_calibration(cal, self.device.reference_time)
         return rd
@@ -340,7 +364,8 @@ class VirtualBackend(QuantumBackend):
 
         lab = SimulatedLab(self.realized, seed=self.seed + 1)
         cal = run_calibration(lab.drivers, self.model, routines, seed=self.seed, **options)
-        self._model_calibration = (*self._model_calibration, cal.to_overlay(self.model))
+        if cal.results:
+            self._model_calibration = (*self._model_calibration, cal.to_overlay(self.model))
         return cal
 
     @property
@@ -419,13 +444,17 @@ class VirtualBackend(QuantumBackend):
             if opts == own:
                 return self._supplied_model
         check_overrides(self.realized, overrides)
+        model = self.model
         env_key = None if environment is None else environment.key()
-        key = (opts, repr((env_key, sorted((c, sorted(v.items())) for c, v in (overrides or {}).items()))))
+        given = sorted((c, sorted(v.items())) for c, v in (overrides or {}).items())
+        key = (opts, repr((env_key, given, model.simulation_hash())))
         if key not in self._qec_models:
             from qcsope.backends.t3 import logical_model_for
 
             fixed = {} if environment is None else {"environment": environment}
-            self._qec_models[key] = logical_model_for(self.realized, opts, overrides or None, **fixed)
+            self._qec_models[key] = logical_model_for(
+                self.realized, opts, overrides or None, known=model, **fixed
+            )
         return self._qec_models[key]
 
     def _run_t3(
@@ -542,9 +571,11 @@ class VirtualBackend(QuantumBackend):
         rd = self.realized
         # 控制量由控制系統的模型反解，含 calibrate() 的結果（spec §12.5）/ controls are inverted with
         # the control system's model, calibrate() results included
-        key = (rd.simulation_hash(), len(self._model_calibration))
+        model = self.model
+        # overlay 可能不改變物理，只改變來源記錄 / an overlay may change the provenance only, not the physics
+        key = (rd.simulation_hash(), model.simulation_hash(), len(self._model_calibration))
         if self._mods is None or self._mods[0] != key:
-            self._mods = (key, ModuleInstruments(rd, known=self.model, cache_dir=self.cache_dir))
+            self._mods = (key, ModuleInstruments(rd, known=model, cache_dir=self.cache_dir))
         return self._mods[1]
 
     def sampling_mode(self, prog: MBQCProgram, shots: int) -> Literal["direct", "fusions"]:
@@ -586,7 +617,7 @@ class VirtualBackend(QuantumBackend):
         ind = (IID_PRIMITIVE_ENV,) if res.independence_assumption else ()
         manifest = {
             **rd.manifest_fields(),
-            **_validity_fields(rd, pir),
+            **_validity_fields(rd, pir, mods.overrides if mods is not None else {}),
             "qcsope_version": qcsope_version(),
             "compiler_version": COMPILER_VERSION,
             "tier": "T1",
@@ -614,6 +645,9 @@ class VirtualBackend(QuantumBackend):
             "compiled_with_known_answer": bool(
                 prog.logical_ir.metadata.get("compiled_with_known_answer", False)
             ),
+            # 在這裡就寫入，續跑與檢查點的 bundle 也有（SPEC-API-009）/ set here, so that resumed runs and
+            # checkpoint bundles have them too
+            "compile_options": prog.options.to_json() if isinstance(prog.options, CompileOptions) else {},
             "program_cost": prog.plan.program_cost.as_dict(),
             "resources": dict(prog.cost.resources),
             "circuit": prog.logical_ir.name,
@@ -655,6 +689,10 @@ class VirtualBackend(QuantumBackend):
         # uncertainties (± of calibrated and measured values) are sampled too
         base = rd.known() if self.fabrication == "known" else rd
         other._realized = base.with_parameter_sample(int(seed))
+        # 控制系統仍用名目的校正值：抽到的「真值」不得進入控制模型，否則會被反解抵消 / the control system
+        # keeps the nominal calibrated values: the drawn "true" values must not enter the control model,
+        # whose inversion would cancel them
+        other._control = self._control if self._control is not None else self.realized.known()
         other.seed = int(seed)
         # 推導的邏輯錯誤模型屬於實體，不得沿用名目實體的快取 / derived logical models belong to the instance
         other._qec_models = {}
@@ -681,6 +719,9 @@ class VirtualBackend(QuantumBackend):
                 "BACK-E003",
                 "這個操作只適用於光量子程式",
                 "this operation applies to photonic programs only",
+                f"對 {program.architecture} 程式使用 run() 與 exact()；這個操作需要光量子裝置的程式",
+                f"use run() and exact() for a {program.architecture} program; this operation needs a "
+                "program of a photonic device",
             )
         out = program if isinstance(program, MBQCProgram | LogicalProgram) else self.compile(program)
         if not isinstance(out, CompiledProgram | PostselectedProgram):
@@ -731,6 +772,9 @@ class VirtualBackend(QuantumBackend):
                     "BACK-E003",
                     "需要電路或 ArchitectureProgram",
                     "a circuit or ArchitectureProgram is needed",
+                    f"傳入 QuantumCircuit，或此後端 compile() 的結果（得到 {type(program).__name__}）",
+                    "pass a QuantumCircuit or the result of compile() of this backend (got "
+                    f"{type(program).__name__})",
                 )
             # settings 不得靜默丟棄：overrides 與固定環境交給 plugin（spec §5.5）/ settings are never
             # dropped: overrides and a fixed environment go to the plug-in
@@ -741,7 +785,7 @@ class VirtualBackend(QuantumBackend):
         prog = self._program(program)
         _reject_settings(
             settings, "T0", ("overrides", "fidelity", "environment", "max_photons", "max_source_occupation",
-                             "w_min", "spectral_bins"),
+                             "w_min", "spectral_bins", "reference"),
         )  # fmt: skip
         return self.exact_physics(prog, settings, env)[0]
 
@@ -782,6 +826,9 @@ class VirtualBackend(QuantumBackend):
                 "BACK-E003",
                 "postselected CZ 程式沒有獨立的量測模組 instrument",
                 "post-selected CZ programs have no separate measurement-module instrument",
+                "使用 exact() 或 run() 的整體機率；單一量測模組的 instrument 請由單 qubit 的直接路線程式萃取",
+                "use the overall probabilities from exact() or run(); extract the instrument of a single "
+                "measurement module from a one-qubit direct-route program",
             )
         rd = self.realized
         pir = prog.physical_ir
@@ -813,7 +860,8 @@ class VirtualBackend(QuantumBackend):
             PIRError: PIR-E002/E003/E005（PIR 與裝置不符 / PIR does not match the device）。
             BackendError: BACK-E002（光路無法組裝）、BACK-E003（shots 不合法 / invalid shots）。
         """
-        shots = _checked_shots(shots)  # 所有架構與層級共用 / shared by every architecture and tier
+        shots = checked_shots(shots)  # 所有架構與層級共用 / shared by every architecture and tier
+        seed = None if seed is None else checked_seed(seed)
         job = self._dispatch(program, shots, seed, settings)
         # 重跑類分析（Result.tomography、noise_budget）與 run bundle 需要電路、程式與後端；任何可執行的
         # 程式都設定（SPEC-ENG-012）/ re-running analyses and the run bundle need the circuit, the
@@ -862,6 +910,10 @@ class VirtualBackend(QuantumBackend):
                     "BACK-E003",
                     "T3 執行邏輯電路（QuantumCircuit 或 LogicalIR），不執行已編譯的物理程式",
                     "T3 runs logical circuits (QuantumCircuit or LogicalIR), not compiled physical programs",
+                    "傳入原本的電路；要執行已編譯的物理程式，請建立 tier='auto' 的後端（得到 "
+                    f"{type(program).__name__}）",
+                    "pass the original circuit; to run a compiled physical program, build a backend with "
+                    f"tier='auto' (got {type(program).__name__})",
                 )
             circ = program
 
@@ -889,6 +941,8 @@ class VirtualBackend(QuantumBackend):
                 f"{self.architecture} 架構只提供 T0（主方程式）模擬（要求 {self.requested_tier}）",
                 f"the {self.architecture} architecture offers T0 (master-equation) simulation only "
                 f"({self.requested_tier} requested)",
+                "建立後端時省略 tier，或使用 tier='T0'",
+                "leave out tier when building the backend, or use tier='T0'",
             )
         prog = program if isinstance(program, ArchitectureProgram) else None
         if prog is None:
@@ -897,6 +951,9 @@ class VirtualBackend(QuantumBackend):
                     "BACK-E003",
                     f"{self.architecture} 後端執行電路或 ArchitectureProgram",
                     f"the {self.architecture} backend runs circuits or ArchitectureProgram objects",
+                    f"傳入 QuantumCircuit，或此後端 compile() 的結果（得到 {type(program).__name__}）",
+                    "pass a QuantumCircuit or the result of compile() of this backend (got "
+                    f"{type(program).__name__})",
                 )
             prog = compile_architecture(program, self.model)
         run_seed = self.seed if seed is None else int(seed)
@@ -918,7 +975,9 @@ class VirtualBackend(QuantumBackend):
 
         def rerun(k: int) -> Result:
             inst = self._instance(k)
-            return run_architecture(fixed, inst.realized, int(shots), run_seed, meta, env, ov)
+            # 系集的每個實體有自己的偏移；警告只留在 manifest / every ensemble member has its own offset:
+            # its warnings stay in the manifest
+            return run_architecture(fixed, inst.realized, int(shots), run_seed, meta, env, ov, quiet=True)
 
         return Job(dataclasses.replace(res, rerun=rerun))
 
@@ -935,7 +994,7 @@ class VirtualBackend(QuantumBackend):
             PIRError: PIR-E002/E003/E005（PIR 與裝置不符 / PIR does not match the device）。
             BackendError: BACK-E002（光路無法組裝）、BACK-E003（shots 不合法 / invalid shots）。
         """
-        shots = _checked_shots(shots)
+        shots = checked_shots(shots)
         if isinstance(program, LogicalProgram):
             # settings 不得靜默丟棄（T3 支援 overrides）/ settings are never dropped silently
             return self._run_t3(program.ir, int(shots), seed, program.qec, settings=settings)
@@ -946,7 +1005,7 @@ class VirtualBackend(QuantumBackend):
         # fusion 的反事實只存在於 FBQC（T1）路線 / the fusion counterfactual exists on the FBQC route only
         _reject_settings(
             opts, "T0", ("overrides", "fidelity", "environment", "max_photons", "max_source_occupation",
-                         "w_min", "spectral_bins"),
+                         "w_min", "spectral_bins", "reference"),
         )  # fmt: skip
         _check_settings(self.realized, opts)
         extra: dict[str, Any] = {}
@@ -986,7 +1045,7 @@ class VirtualBackend(QuantumBackend):
         decoded = decode_events(events, lbits, pir.heralds, pir.windows(), n_clbits, measurements=recs)
         manifest = {
             **rd.manifest_fields(),
-            **_validity_fields(rd, pir),
+            **_validity_fields(rd, pir, opts.overrides, opts.fidelity),
             "qcsope_version": qcsope_version(),
             "compiler_version": COMPILER_VERSION,
             "tier": self.tier,
@@ -1001,6 +1060,7 @@ class VirtualBackend(QuantumBackend):
             "effects": list(effects),
             "overrides": {k: dict(v) for k, v in opts.overrides.items()},
             "fidelity_overrides": dict(opts.fidelity),
+            **({} if opts.reference is None else {"reference_optics": opts.reference.to_json()}),
             "circuit": name,
             "compiled_with_known_answer": known_answer,
             "pir_sha256": hashlib.sha256(pir.dumps().encode("utf-8")).hexdigest(),
@@ -1026,12 +1086,23 @@ class VirtualBackend(QuantumBackend):
         return ExecutionSettings(overrides=overrides, env_batches=self.env_batches)
 
 
-def _validity_fields(rd: RealizedDevice, pir: PhysicalIR) -> dict[str, Any]:
-    """manifest 的模型適用範圍欄位：QHDL 解析期 + 執行期（實際參數、runtime、注入、波長）的 QHDL-W004。
-    Manifest validity fields: parse-time plus run-time QHDL-W004 (effective parameters, runtime,
-    injections, wavelength) — spec §7.17 rule 2."""
+def _validity_fields(
+    rd: RealizedDevice,
+    pir: PhysicalIR,
+    overrides: Mapping[str, Mapping[str, float]],
+    fidelity: Mapping[str, str] | None = None,
+) -> dict[str, Any]:
+    """manifest 的模型適用範圍欄位：QHDL 解析期 + 執行期（實際參數、runtime、注入、波長）的 QHDL-W004，以及 L0 元件
+    忽略的覆寫。Manifest validity fields: parse-time plus run-time QHDL-W004 (effective parameters, runtime,
+    injections, wavelength) — spec §7.17 rule 2 — and the overrides that parts at L0 ignore."""
+    lam = wavelength_of(pir)
+    ignored = (
+        inert_overrides(rd, overrides, EnvironmentModel.from_device(rd).nominal(), lam, fidelity)
+        if overrides
+        else ()
+    )
     return {
-        **validity_manifest_fields(rd, wavelength_of(pir), pir_runtime(rd, pir)),
+        **validity_manifest_fields(rd, lam, pir_runtime(rd, pir)),
         # spec §0 [verify]：裝置用到的未查證常數（SPEC-ENV-010）/ unverified constants the device uses
-        **literature_manifest_fields(rd.device),
+        **literature_manifest_fields(rd.device, ignored),
     }

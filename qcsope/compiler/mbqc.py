@@ -13,7 +13,7 @@ from __future__ import annotations
 import json
 import math
 from collections import Counter
-from collections.abc import Callable, Mapping
+from collections.abc import Mapping
 from dataclasses import dataclass, field, replace
 from typing import Any
 
@@ -162,6 +162,13 @@ def _with_transmission(c: CandidatePath, factor: float) -> CandidatePath:
     ))  # fmt: skip
 
 
+def _relaxed(c: CandidatePath, least: CandidatePath) -> CandidatePath:
+    """成功率取 ``c``、資源與光子損耗取兩者中較少的（:meth:`_Planner.solve` 的寬鬆問題）/ the success of ``c``
+    with the fewer resources and the lower photon loss of the two (the relaxation of :meth:`_Planner.solve`)."""
+    loss = min(c.cost.photon_loss, least.cost.photon_loss)
+    return replace(c, cost=replace(c.cost, photon_loss=loss, resources=least.cost.resources))
+
+
 class _Planner:
     """在給定的多工度 M 下選路徑、建網路並排程（P4.5、P4、P6）/ select the paths, build the network and
     schedule it (P4.5, P4, P6) at a given multiplexing M."""
@@ -197,7 +204,7 @@ class _Planner:
                 self.pieces.setdefault(v, []).append(kind)
         self._byproducts: Mapping[int, tuple[int, tuple[str, ...]]] | None = None
 
-    def solve(self, m: int, *, uncertainty: bool = True) -> _Solution:
+    def solve(self, m: int, *, uncertainty: bool = True, least: int | None = None) -> _Solution:
         """M 下的最佳計畫。先以估計的延遲損耗選路徑並排程，再檢查所有硬限制；不滿足時把每個操作的實際延遲
         透射帶回估計、重新選擇，直到滿足或選不出新的計畫（此時回傳最接近的，``problems`` 非空）。
         The best plan at M. Paths are selected with estimated delay losses and scheduled, then every hard
@@ -205,14 +212,33 @@ class _Planner:
         the estimates and the paths are selected anew, until the constraints hold or no new plan comes
         out (the nearest one is returned, with ``problems``).
 
+        Args:
+            least: 給定時求解 ``least`` … ``m``（同一個開關級數）的寬鬆問題，不是可執行的程式：預告機率取 ``m``
+                的，模組需求取 ``least`` 的，重試時槽取兩者中較少的（重試次數隨 M 先升後降），路徑取成功率最高的。
+                其中任何 M 都不會比它好，所以它達不到目標時這些 M 也都達不到 / when given, solve the
+                relaxation of ``least`` … ``m`` (one number of switch stages), which is no program to run:
+                heralds as at ``m``, modules as at ``least``, the retry slots of whichever needs fewer (the
+                retries first rise with M, then fall) and the most successful paths. No M among them does
+                better, so when it misses the target they all do.
+
         Raises:
             CompileError: 沒有任何計畫可選或可排程 / no plan can be selected or scheduled.
         """
         ctx = replace(self.ctx, multiplexing=m)
+        opts, low = self.opts, ctx
+        if least is not None:
+            low = replace(self.ctx, multiplexing=least)
+            opts = replace(self.most, min_success_probability=opts.min_success_probability)
         gen = FBQCPathGenerator(self.model, uncertainty)
         cands = [list(gen.candidates(op, ctx)) for op in self.parts if not op.empty]
+        if low is not ctx:
+            fewest = [list(gen.candidates(op, low)) for op in self.parts if not op.empty]
+            cands = [
+                [_relaxed(c, d) for c, d in zip(cs, ds, strict=True)]
+                for cs, ds in zip(cands, fewest, strict=True)
+            ]
         raw = {(c.logical_op_index, c.id): c.cost for cs in cands for c in cs}
-        selector = PathSelector(ctx.inv.counts(), m)
+        selector = PathSelector(ctx.inv.counts(), low.multiplexing)
         factor: dict[int, float] = {}
         tried: set[tuple[str, ...]] = set()
         best: _Solution | None = None
@@ -220,7 +246,7 @@ class _Planner:
             seen = [[_with_transmission(c, factor.get(c.logical_op_index, 1.0)) for c in cs] for cs in cands]
             try:
                 try:
-                    plan = selector.select(seen, self.opts)
+                    plan = selector.select(seen, opts)
                 except CompileError:
                     # 估計值達不到目標：排程的延遲可能較短，試成功率最高的計畫；其他原因在此再次拋出 / the
                     # estimate misses the target: the scheduled delays may be shorter, so try the most
@@ -231,7 +257,7 @@ class _Planner:
                     break
                 tried.add(key)
                 sol = self._schedule(
-                    replace(plan, objective=self.opts.optimization_objective), ctx, uncertainty
+                    replace(plan, objective=self.opts.optimization_objective), ctx, low, uncertainty
                 )
             except CompileError:
                 if best is None:
@@ -248,8 +274,12 @@ class _Planner:
         assert best is not None
         return best
 
-    def _schedule(self, plan: PhysicalPlan, ctx: PathSearchContext, uncertainty: bool) -> _Solution:
-        """P4 與 P6，並以排程的實際延遲重算成本 / P4 and P6, with the costs at the scheduled delays."""
+    def _schedule(
+        self, plan: PhysicalPlan, ctx: PathSearchContext, low: PathSearchContext, uncertainty: bool
+    ) -> _Solution:
+        """P4 與 P6，並以排程的實際延遲重算成本；``low`` 只在寬鬆問題中與 ``ctx`` 不同（見 :meth:`solve`）/ P4
+        and P6, with the costs at the scheduled delays; ``low`` differs from ``ctx`` in a relaxation only
+        (see :meth:`solve`)."""
         pattern, node_op, model = ctx.pattern, self.node_op, self.model
         choice = {p.logical_op_index: photonic_choice(p) for p in plan.chosen}
         # -- P4 ----------------------------------------------------------------------------------
@@ -266,12 +296,12 @@ class _Planner:
         merge = {v: choice[node_op[v]].fusion for v in pattern.nodes if node_op.get(v) in choice}
         # 節點組裝的重試次數（與成本模型相同的選擇，§10.5）/ node-assembly retries (the cost model's choice)
         retries = {
-            v: model.node_retries(ctx, v, kinds, merge.get(v, "II"))
+            v: min(model.node_retries(c, v, kinds, merge.get(v, "II")) for c in (ctx, low))
             for v, kinds in self.pieces.items()
             if len(kinds) > 1
         }
         net = build_fusion_network(
-            pattern, multiplexing=ctx.multiplexing, fusion_kind=fusion_kind, merge_kind="II",
+            pattern, multiplexing=low.multiplexing, fusion_kind=fusion_kind, merge_kind="II",
             node_module=node_module, node_merge_kind=merge, retries=retries, byproducts=self._byproducts,
         )  # fmt: skip
         self._byproducts = net.byproducts
@@ -290,6 +320,13 @@ class _Planner:
             replace(p, cost=model.evaluate(p, self.by_op[p.logical_op_index], ctx, delays, uncertainty))
             for p in plan.chosen
         )
+        if low is not ctx:
+            final = tuple(
+                _relaxed(
+                    p, replace(p, cost=model.evaluate(p, self.by_op[p.logical_op_index], low, delays, False))
+                )
+                for p in final
+            )
         cost = combine_costs(c.cost for c in final)
         res = {
             **cost.resources,
@@ -349,19 +386,24 @@ def solve_multiplexing(planner: _Planner) -> int:
     shot success reaches the target (spec §10.5).
 
     每個 M 都重新選路徑並排程：最佳路徑與延遲損耗都隨 M 改變（例如 M 夠大時 boosted fusion 才划算）。在同一個
-    開關級數（2^{k−1} < M ≤ 2^k）內成功率隨 M 不減：預告機率上升、重試次數與其緩衝減少，而光子的可用時間（因此
-    feed-forward 與等待的延遲）不隨重試次數改變；只有多一級開關或模組不足時可能下降。所以逐級檢查該級最大的 M，達到目標
-    後在該級內二分。
+    開關級數（2^{k−1} < M ≤ 2^k）內，只要硬體不必排隊，成功率隨 M 不減：預告機率上升、重試的組裝更容易成功，而光子
+    的可用時間（因此 feed-forward 與等待的延遲）不隨重試次數改變。所以逐級檢查該級最大的 M，達到目標後在該級內二分。
+    硬體不足或使用者限制資源、光子損耗時沒有這種單調性，可行的 M 甚至可以只在一級的中間（V-01）：M 越大同時需要的模組
+    越多，M 越小重試占用的時槽越多。這時改以寬鬆問題（:meth:`_Planner.solve` 的 ``least``）判斷一段 M 是否可能達到目標，可能時才分成兩半。
     Paths are selected and scheduled anew at every M, because the best paths and the delay losses change
     with it (boosted fusion only pays off once M is large, say). Within one number of switch stages
-    (2^{k−1} < M ≤ 2^k) the success never falls with M: the herald probability rises, the retries and
-    their buffering shrink, and when the photons are available (hence every feed-forward and waiting
-    delay) does not depend on the retries; only an extra stage or a shortage of modules can lower it. So
-    test the largest M of each stage count and, once one reaches the target, bisect within it.
+    (2^{k−1} < M ≤ 2^k), and as long as nothing queues for hardware, the success never falls with M: the
+    herald probability rises, the retried assemblies succeed more often, and when the photons are available
+    (hence every feed-forward and waiting delay) does not depend on the retries. So test the largest M of
+    each stage count and, once one reaches the target, bisect within it.
+    With too little hardware, or user limits on resources or photon loss, nothing is monotonic, and the
+    feasible M may even lie strictly inside a stage count (V-01): a larger M needs more modules at once, a
+    smaller one retries for more slots. A range of M is then judged by its relaxation (``least`` of
+    :meth:`_Planner.solve`) and halved only if that reaches the target.
 
     Raises:
-        CompileError: COMP-E030，裝置的產生器不足以達到目標 / not enough generators; 任何 M 都沒有可行路徑
-            時為 M = 1 的錯誤，被使用者限制擋下時為 COMP-E060 / the error at M = 1 when no M is feasible,
+        CompileError: COMP-E030，裝置的產生器不足以達到目標 / not enough generators; 找不到任何可行的 M
+            時為 M = 1 的錯誤，被使用者限制擋下時為 COMP-E060 / the error at M = 1 when no feasible M turns up,
             COMP-E060 when a user constraint stops the search.
     """
     inv = planner.ctx.inv
@@ -373,63 +415,79 @@ def solve_multiplexing(planner: _Planner) -> int:
     m_max = max(1, min((inv.generators[k][1] for k in kinds if k in inv.generators), default=1))
     errors: dict[int, CompileError] = {}
     seen: dict[int, float] = {}
-    crowded: dict[int, bool] = {}
+    #: 使用者限制的量隨 M 變化時，可能只在某些 M 排除較好的路徑 / user limits on quantities that vary with M may rule
+    #: the better paths out at some M only
+    limited = bool(planner.opts.max_resources) or planner.opts.max_photon_loss is not None
+    #: 成功率不是較小 M 之上限的那些 M / the M whose success is no upper bound for the smaller M
+    uncertain: set[int] = set()
+    #: 寬鬆問題的最高成功率 / the highest success of a relaxation
+    bound = -1.0
 
-    def success(m: int) -> float:
-        """不可行時為 −1 / −1 when infeasible."""
+    def reached(m: int) -> bool:
         if m not in seen:
             try:
                 sol = planner.solve(m, uncertainty=False)
                 if sol.problems and not sol.only_success:
                     raise sol.error()
-                seen[m], crowded[m] = sol.success, sol.schedule.crowded
+                seen[m] = sol.success
+                if sol.schedule.crowded or limited:
+                    uncertain.add(m)
             except CompileError as e:
-                errors[m] = e
-                seen[m] = -1.0
-        return seen[m]
+                errors[m], seen[m] = e, -1.0
+        return seen[m] >= target * (1 - 1e-9)
 
-    def reached(m: int) -> bool:
-        return success(m) >= target * (1 - 1e-9)
+    def possible(lo: int, hi: int) -> bool:
+        """(lo, hi]（同一個開關級數）中是否可能有 M 達到目標 / whether some M in (lo, hi], all of one stage
+        count, may reach the target."""
+        nonlocal bound
+        if reached(hi) or hi - lo == 1:
+            return reached(hi)
+        if hi not in errors and hi not in uncertain:
+            return False
+        try:
+            sol = planner.solve(hi, uncertainty=False, least=lo + 1)
+        except CompileError:
+            return False
+        if sol.only_success:
+            bound = max(bound, sol.success)
+        return not sol.problems
 
-    def smallest(lo: int, hi: int, ok: Callable[[int], bool]) -> int:
-        """ok(hi) 為真時，(lo, hi] 中最小的 M / the smallest M in (lo, hi] given ok(hi)."""
-        while hi - lo > 1:
-            mid = (lo + hi) // 2
-            if ok(mid):
-                hi = mid
-            else:
-                lo = mid
-        return hi
+    def search(lo: int, hi: int) -> int | None:
+        """(lo, hi] 中達到目標的最小 M / the smallest M in (lo, hi] that reaches the target."""
+        if not possible(lo, hi):
+            return None
+        if hi - lo == 1:
+            return hi
+        mid = (lo + hi) // 2
+        return search(lo, mid) or search(mid, hi)
 
     lo = 0
     while lo < m_max:
         hi = min(max(2 * lo, 1), m_max)
-        if success(hi) < 0.0 and success(lo + 1) >= 0.0:
-            # 資源限制隨 M 變緊：取這一級中仍可行的最大 M / resource limits tighten with M: take the largest
-            # feasible M of this stage count
-            hi = smallest(lo + 1, hi, lambda m: success(m) < 0.0) - 1
-        if reached(hi):
-            return smallest(lo, hi, reached)
-        if crowded.get(hi, False):
-            # M 大到模組不夠、組裝被延後時，等待的損耗使成功率下降：也檢查這一級中不必延後的最大 M / once M is
-            # so large that assemblies are put off for want of modules, the waiting costs success: also
-            # test the largest M of this stage count at which none is
-            fits = smallest(lo, hi, lambda m: success(m) < 0.0 or crowded[m]) - 1
-            if fits > lo and reached(fits):
-                return smallest(lo, fits, reached)
-        lo = min(max(2 * lo, 1), m_max)
+        found = search(lo, hi)
+        if found is not None:
+            return found
+        lo = hi
     best = max(seen, key=lambda m: (seen[m], -m))
-    if seen[best] < 0.0:
+    if max(seen[best], bound) < 0.0:
         raise errors[1]
     user = next((e for _m, e in sorted(errors.items()) if e.code == "COMP-E060"), None)
     if user is not None:
         raise user
+    zh, en = (
+        f"最佳 M = {best}，預估成功率 {seen[best]:.3g}",
+        f"best M = {best}, predicted success {seen[best]:.3g}",
+    )
+    if bound > seen[best] * (1 + 1e-9):  # 沒有逐一嘗試每個 M / not every M was tried
+        zh, en = f"任何 M 的預估成功率都不超過 {bound:.3g}", f"no M is predicted to exceed {bound:.3g}"
+        if seen[best] >= 0.0:
+            zh += f"；試過的最佳 M = {best}：{seen[best]:.3g}"
+            en += f"; best M tried = {best}: {seen[best]:.3g}"
     raise CompileError(
         "COMP-E030",
-        f"多工度無法達到目標成功率 {target:.3g}：裝置最多允許 M = {m_max}（最佳 M = {best}，"
-        f"預估成功率 {seen[best]:.3g}）",
+        f"多工度無法達到目標成功率 {target:.3g}：裝置最多允許 M = {m_max}（{zh}）",
         f"multiplexing cannot reach the target success {target:.3g}: the device allows at most M = {m_max} "
-        f"(best M = {best}, predicted success {seen[best]:.3g})",
+        f"({en})",
         "降低 min_success_probability、使用 boosted fusion，或增加產生器",
         "lower min_success_probability, use boosted fusion, or add generators",
     )
@@ -461,7 +519,14 @@ def compile_mbqc(
     known = device.known()
     native, pattern = _native_pattern(ir, opts)
     if not pattern_has_gflow(pattern):  # pragma: no cover — P3 只產生有 flow 的圖樣 / P3 always has flow
-        raise CompileError("COMP-E020", "圖樣沒有 gflow", "the pattern has no gflow")
+        raise CompileError(
+            "COMP-E020",
+            "圖樣沒有 gflow",
+            "the pattern has no gflow",
+            "改用 qcsope 由電路產生的圖樣；自訂圖樣要讓每個量測都有修正集合（generalized flow）",
+            "use the pattern qcsope makes from the circuit; in a pattern of your own every measurement "
+            "needs a correction set (generalized flow)",
+        )
     mods = ModuleInstruments(known)
     inv: FBQCInventory = mods.inv
     owner = orient_edges(pattern)

@@ -21,7 +21,7 @@ from typing import Any, Literal
 
 import yaml
 
-from qcsope.errors import HardwareError, QHDLUnitError
+from qcsope.errors import HardwareError, QHDLUnitError, choices
 from qcsope.hardware import ResolvedParam
 from qcsope.hardware.binding import ORIGIN_REAL, ORIGIN_STAND_IN
 from qcsope.hardware.registry import ComponentSpec, get_spec
@@ -193,14 +193,13 @@ def parse_part(
         HardwareError: HW-E006 檔案格式錯誤；HW-E005 不符 profile / malformed file; profile mismatch.
     """
 
-    def bad(zh: str, en: str) -> HardwareError:
-        return HardwareError(
-            "HW-E006",
-            f"{source}：{zh}",
-            f"{source}: {en}",
-            "範例見 qcsope/integration/datapacks/standin/parts",
-            "see qcsope/integration/datapacks/standin/parts for examples",
-        )
+    def bad(
+        zh: str,
+        en: str,
+        hint_zh: str = "範例見 qcsope/integration/datapacks/standin/parts",
+        hint_en: str = "see qcsope/integration/datapacks/standin/parts for examples",
+    ) -> HardwareError:
+        return HardwareError("HW-E006", f"{source}：{zh}", f"{source}: {en}", hint_zh, hint_en)
 
     if not isinstance(doc, Mapping):
         raise bad("零件檔必須是對應表", "a part file must be a mapping")
@@ -210,7 +209,12 @@ def parse_part(
             f"含未知鍵 {extra}（其他資料請放在 extra:）", f"unknown keys {extra} (put other data in extra:)"
         )
     if str(doc.get("part_schema", "")).split(".")[0] != str(PART_SCHEMA_MAJOR):
-        raise bad("part_schema 必須是 1.x", "part_schema must be 1.x")
+        raise bad(
+            "part_schema 必須是 1.x",
+            "part_schema must be 1.x",
+            f"目前為 {doc.get('part_schema')!r}；依 1.0 的格式寫檔並設 part_schema: '1.0'",
+            f"got {doc.get('part_schema')!r}; write the file in the 1.0 format and set part_schema: '1.0'",
+        )
     ds = doc.get("datasheet")
     for key in ("manufacturer", "part_number", "profile"):
         if not isinstance(doc.get(key), str) or not doc[key]:
@@ -218,13 +222,29 @@ def parse_part(
     if ":" in doc["manufacturer"] or "@" in doc["part_number"]:
         raise bad("廠商名不可含 ':'，型號不可含 '@'", "no ':' in the vendor name or '@' in the part number")
     if not isinstance(ds, Mapping) or ds.get("revision") in (None, ""):
-        raise bad("datasheet 需要 revision", "datasheet needs a revision")
+        raise bad(
+            "datasheet 需要 revision",
+            "datasheet needs a revision",
+            "寫出資料表的版本或日期，例如 datasheet: {revision: 2026-03}；它是零件參照 @ 之後的部分",
+            "give the version or date of the datasheet, e.g. datasheet: {revision: 2026-03}; it follows the @ in "
+            "a part reference",
+        )
     lifecycle = doc.get("lifecycle", "active")
     if lifecycle not in _LIFECYCLES:
-        raise bad(f"lifecycle 必須是 {_LIFECYCLES}", f"lifecycle must be one of {_LIFECYCLES}")
+        raise bad(
+            f"lifecycle 必須是 {_LIFECYCLES}",
+            f"lifecycle must be one of {_LIFECYCLES}",
+            f"目前為 {lifecycle!r}；仍在販售的零件可省略 lifecycle",
+            f"got {lifecycle!r}; omit lifecycle for a part that is still on sale",
+        )
     stated = doc.get("origin", origin)
     if stated not in (ORIGIN_REAL, ORIGIN_STAND_IN):
-        raise bad("origin 必須是 real 或 stand_in", "origin must be real or stand_in")
+        raise bad(
+            "origin 必須是 real 或 stand_in",
+            "origin must be real or stand_in",
+            f"目前為 {stated!r}；依資料表填寫的零件寫 real，示意的寫 stand_in",
+            f"got {stated!r}; write real for a part filled in from a datasheet, stand_in for an illustration",
+        )
     specs = doc.get("specs")
     if not isinstance(specs, Mapping):
         raise bad("缺少 specs", "missing specs")
@@ -410,7 +430,13 @@ class PartCatalog:
                 else:
                     docs = _importer(p)(p)
             except (OSError, UnicodeDecodeError, yaml.YAMLError) as exc:
-                raise HardwareError("HW-E006", f"無法讀取 {p}：{exc}", f"cannot read {p}: {exc}") from exc
+                raise HardwareError(
+                    "HW-E006",
+                    f"無法讀取 {p}：{exc}",
+                    f"cannot read {p}: {exc}",
+                    "確認檔案存在，並以 UTF-8 存成合法的 YAML（以空格縮排）",
+                    "make sure the file exists and is saved as valid UTF-8 YAML indented with spaces",
+                ) from exc
             sha = hashlib.sha256(data.replace(b"\r\n", b"\n")).hexdigest()
             for doc in docs:
                 self.add(parse_part(doc, str(p), self.profiles, sha256=sha, origin=origin))
@@ -462,9 +488,10 @@ class PartCatalog:
                 equal), or a glob for ``manufacturer`` / ``part_number`` / ``lifecycle`` / ``origin``.
 
         Raises:
-            HardwareError: HW-E005，該型別沒有這個規格，或比較方式、單位不合 / the type has no such spec,
-                or the comparison or unit does not fit it.
+            HardwareError: HW-E005，不認得的型別、該型別沒有這個規格，或比較方式、單位不合 / an unknown
+                type, a spec the type does not have, or a comparison or unit that does not fit it.
         """
+        self.profiles.latest(component_type)
         for key, want in (constraints or {}).items():
             self._check_constraint(component_type, key, want)
         out = []
@@ -479,7 +506,11 @@ class PartCatalog:
         if key in _TEXT_KEYS:
             if isinstance(want, Mapping):
                 raise HardwareError(
-                    "HW-E005", f"'{key}' 是文字，只能用 =", f"'{key}' is text; only = can be used with it"
+                    "HW-E005",
+                    f"'{key}' 是文字，只能用 =",
+                    f"'{key}' is text; only = can be used with it",
+                    f"寫成 {key}=<文字>，不要用 >= 或 <=",
+                    f"write {key}=<text> instead of >= or <=",
                 )
             return
         profile = self.profiles.latest(component_type)
@@ -499,6 +530,8 @@ class PartCatalog:
                     "HW-E005",
                     f"'{key}' 只能等於 {list(allowed)} 之一",
                     f"'{key}' can only be compared with = to one of {list(allowed)}",
+                    f"{f'寫成例如 {key}={allowed[0]}' if allowed else f'寫成 {key}=<文字>'}，不要用 >= 或 <=",
+                    f"write {f'e.g. {key}={allowed[0]}' if allowed else f'{key}=<text>'} instead of >= or <=",
                 )
             return
         given = want if isinstance(want, Mapping) else {"min": want}
@@ -508,7 +541,11 @@ class PartCatalog:
                     f.parse(given[bound], given.get("unit"))
         except QHDLUnitError as exc:
             raise HardwareError(
-                "HW-E005", f"'{key}' 的條件：{exc.message_zh}", f"condition on '{key}': {exc.message_en}"
+                "HW-E005",
+                f"'{key}' 的條件：{exc.message_zh}",
+                f"condition on '{key}': {exc.message_en}",
+                exc.hint_zh,
+                exc.hint_en,
             ) from exc
 
     def values(self, binding: PartBinding, component_type: str | None = None) -> list[BoundValue]:
@@ -523,6 +560,10 @@ class PartCatalog:
                 "HW-E005",
                 f"零件 {part.ref} 是 {part.component_type}，不能綁定到 {component_type}",
                 f"part {part.ref} is a {part.component_type}; it cannot be bound to a {component_type}",
+                f"可用的 {component_type} 零件："
+                f"{choices(p.ref for p in self.parts.values() if p.component_type == component_type)}",
+                f"available {component_type} parts: "
+                f"{choices(p.ref for p in self.parts.values() if p.component_type == component_type)}",
             )
         return bound_values(part, binding)
 

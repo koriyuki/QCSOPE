@@ -56,14 +56,15 @@ import numpy as np
 from qcsope.channels.extraction import Instrument
 from qcsope.channels.primitives import PreparationInstrument
 from qcsope.compiler.fusion import DETECTORS, FUSION_PRIMITIVE, PHOTONS, HardwareResourceReport
-from qcsope.compiler.modules import DEFAULT_WAVELENGTH_M, ModuleInstruments
+from qcsope.compiler.modules import ModuleInstruments
 from qcsope.compiler.provenance import lattice_trace
 from qcsope.engines.t3.pauli import PauliChannel
+from qcsope.errors import coded_warning
 from qcsope.frontend.ir import LogicalIR, LogicalOp
 from qcsope.hardware import RealizedDevice
 from qcsope.logical.lowering import lower_ir, op_cost
 from qcsope.physics.literature import literature_manifest_fields
-from qcsope.physics.models import excluded_effects, validity_manifest_fields
+from qcsope.physics.models import excluded_effects, source_wavelength, validity_manifest_fields
 from qcsope.provenance.manifest import run_manifest
 from qcsope.provenance.trace import ApproximationStep, ProvenanceTrace
 from qcsope.provenance.vocabulary import check_effects
@@ -80,6 +81,7 @@ from qcsope.qec.blocks import (
     sample_block_readout,
 )
 from qcsope.qec.decoders import Decoder, MWPMDecoder, UnionFindDecoder
+from qcsope.qec.errors import ASSEMBLY_ASSUMED_IDEAL
 from qcsope.qec.experiment import (
     DeviceQECModel,
     LogicalFailureSamples,
@@ -87,6 +89,7 @@ from qcsope.qec.experiment import (
     device_qec_model,
     lattice_model,
     logical_failure_samples,
+    memory_warnings,
     threshold_verdict,
 )
 from qcsope.qec.lattice import FBQCLattice, Resource, build_fbqc_lattice
@@ -116,8 +119,21 @@ _CYCLES = {"idle": 1.0, "t": 2.0}
 #: size of a 15-to-1 factory (modelling assumption of the same order as Litinski 2019's blocks).
 FACTORY_15TO1_PATCHES = 16
 FACTORY_15TO1_CYCLES = 6.0
-W001 = "QEC-W001: above threshold — 邏輯錯誤模型由高於閾值的參數得到 / the logical error model comes from above-threshold parameters"
-W002 = "QEC-W002: threshold inconclusive — 碼距 d 與 d+2 的差異不顯著 / d vs d+2 not significant"
+W001 = coded_warning(
+    "QEC-W001",
+    "above threshold — 邏輯錯誤模型由高於閾值的參數得到",
+    "the logical error model comes from above-threshold parameters",
+    "先降低損耗與 fusion 失敗率（noise budget 列出最大的來源）；高於閾值時，加大碼距只會使 p_L 變大",
+    "lower the loss and the fusion failures first (the noise budget lists the largest sources); above "
+    "threshold a larger code distance only raises p_L",
+)
+W002 = coded_warning(
+    "QEC-W002",
+    "threshold inconclusive — 碼距 d 與 d+2 的差異不顯著",
+    "d vs d+2 not significant",
+    "提高建立邏輯錯誤模型的 shot 數，直到 d 與 d+2 的信賴區間分開",
+    "use more shots for the logical error model until the confidence intervals of d and d+2 separate",
+)
 _DECODERS: dict[str, type[Decoder]] = {"union_find": UnionFindDecoder, "mwpm": MWPMDecoder}
 _DISTILLATIONS = ("none", "15to1")
 
@@ -132,12 +148,17 @@ class PatchCost:
     """一個邏輯 patch 在一個週期（d 層）內的硬體用量 / hardware use of one patch for one cycle.
 
     Attributes:
-        fusions: 物理 fusion 數（(2,2) 編碼時每個編碼 fusion = 4 個）/ physical fusions.
-        photons: 被 fusion 量測的光子數 / photons consumed by fusions.
+        fusions: 物理 fusion 數：晶格（(2,2) 編碼時每個編碼 fusion = 4 個）加組裝 / physical fusions: the
+            lattice's (4 per encoded fusion) plus the assembly's.
+        photons: GHZ-3 態的光子數，全部由 fusion（RHG 另有單光子量測）消耗 / photons of the GHZ-3 states, all
+            consumed by fusions (and by the single-photon measurements of an RHG lattice).
         resource_states: 資源態數 / resource states.
         generators: 同時運作的 GHZ-3 產生器（光源）數，含多工 / concurrent GHZ-3 generators incl.
             multiplexing.
         multiplexing: 每個 GHZ-3 位置的產生器數 M / generators per GHZ-3 slot.
+        ghz3_states: GHZ-3 態數 / GHZ-3 states.
+        assembly_fusions: 把 GHZ-3 連成資源態的 fusion 數（每個都成功時的下限）/ fusions that join GHZ-3
+            states into resource states (a lower bound: every one succeeds).
     """
 
     fusions: int
@@ -145,15 +166,25 @@ class PatchCost:
     resource_states: int
     generators: int
     multiplexing: int
+    ghz3_states: int = 0
+    assembly_fusions: int = 0
 
     @staticmethod
     def of(lattice: FBQCLattice, multiplexing: int) -> PatchCost:
-        phys = lattice.n_fusions * lattice.photons_per_fusion // 2
-        photons = 2 * phys
+        # RHG 的光子由單 qubit 量測，不是 fusion / an RHG lattice measures its photons one by one
+        own = 0 if lattice.resource == "rhg" else lattice.n_photons // 2
+        ghz3, joins = lattice.n_ghz3, lattice.n_assembly_fusions
+        m = int(multiplexing)
+        per_layer = math.ceil(ghz3 / lattice.rounds)
         rs = max(1, lattice.n_resource_states)
-        ghz_per_cycle = photons // 3
-        per_layer = math.ceil(ghz_per_cycle / lattice.rounds)
-        return PatchCost(phys, photons, rs, per_layer * int(multiplexing), int(multiplexing))
+        return PatchCost(own + joins, 3 * ghz3, rs, per_layer * m, m, ghz3, joins)
+
+    def photons_generated(self, fusion_kind: str) -> int:
+        """光源每個 patch·週期產生的光子數：每次 GHZ-3 嘗試 6 個（成功時留下 3 個）× M，加上每個 boosted fusion 的輔助
+        光子 / photons the sources emit per patch-cycle: 6 per GHZ-3 attempt (3 remain on success) × M, plus
+        the ancillas of each boosted fusion."""
+        anc = PHOTONS[FUSION_PRIMITIVE.get(fusion_kind, "fusion_II")]
+        return PHOTONS["ghz3_heralded"] * self.ghz3_states * self.multiplexing + anc * self.fusions
 
 
 @dataclass(frozen=True, slots=True)
@@ -234,11 +265,10 @@ class LogicalErrorModel:
 
     def warnings(self) -> tuple[str, ...]:
         """Result manifest 的警告（spec §15）/ warnings for the result manifest."""
-        if self.verdict == "above":
-            return (W001,)
-        if self.verdict == "inconclusive":
-            return (W002,)
-        return ()
+        if self.verdict == "ideal":
+            return ()
+        coded = {"above": (W001,), "inconclusive": (W002,)}.get(self.verdict, ())
+        return (*coded, ASSEMBLY_ASSUMED_IDEAL)
 
     # -- per-op noise ------------------------------------------------------------------------------
     def cycles(self, key: str) -> float:
@@ -375,13 +405,16 @@ class LogicalErrorModel:
             cycles=cycles,
             machine_time_s=cycles * self.cycle_s,
             photons=patch_cycles * p.photons,
-            photons_generated=patch_cycles * p.photons * p.multiplexing,
+            photons_generated=patch_cycles * p.photons_generated(self.fusion_kind),
             fusions=patch_cycles * p.fusions,
             resource_states=patch_cycles * p.resource_states,
             sources=peak * p.generators,
             t_count=t_count,
             magic_states=magic,
             distillation=self.distillation,
+            ghz3_states=patch_cycles * p.ghz3_states,
+            assembly_fusions=patch_cycles * p.assembly_fusions,
+            not_modelled=(ASSEMBLY_ASSUMED_IDEAL,),
         )
 
     # -- provenance --------------------------------------------------------------------------------
@@ -573,8 +606,8 @@ def _bundle(
         "seed": int(seed),
         "shots_requested": s.shots,
         "shots_completed": s.shots,
-        **literature_manifest_fields(device.device),
-        **validity_manifest_fields(device, DEFAULT_WAVELENGTH_M),  # spec §7.17
+        **literature_manifest_fields(device.device, memory_warnings(float(pe.mean()), lattice.resource)),
+        **validity_manifest_fields(device, source_wavelength(device)),  # spec §7.17
         "wall_time_s": wall_time_s,
         # 每個 shot 一層一個 pump 週期 / one pump period per layer per shot
         "simulated_machine_time_s": s.shots * lattice.rounds * layer_period_s,
@@ -628,6 +661,7 @@ def _block_bundle(
     layer_period_s: float,
     instruments: Sequence[Instrument | PreparationInstrument],
     lattice_steps: Sequence[ApproximationStep],
+    warnings: tuple[str, ...],
 ) -> str:
     """邏輯區塊 T2 模擬的 run bundle / run bundle of a logical-block simulation."""
     manifest = {
@@ -647,8 +681,8 @@ def _block_bundle(
         "seed": int(seed),
         "shots_requested": shots,
         "shots_completed": shots,
-        **literature_manifest_fields(device.device),
-        **validity_manifest_fields(device, DEFAULT_WAVELENGTH_M),  # spec §7.17
+        **literature_manifest_fields(device.device, warnings),
+        **validity_manifest_fields(device, source_wavelength(device)),  # spec §7.17
         "wall_time_s": wall_time_s,
         "simulated_machine_time_s": shots * block.layers * layer_period_s,
     }
@@ -808,7 +842,7 @@ def build_logical_error_model(
         dec = decoder if decoder is not None else UnionFindDecoder()
     mi = mods if mods is not None else ModuleInstruments(device, known=device.known())
     mdl = model if model is not None else device_qec_model(device, fusion_kind=fusion_kind, mods=mi)
-    rng = make_generator(int(seed))
+    rng = make_generator(seed)
     root = Path(run_dir)
     lat = build_fbqc_lattice(d, d, resource)
     lat2 = build_fbqc_lattice(d + 2, d + 2, resource)
@@ -824,7 +858,7 @@ def build_logical_error_model(
     b1, pl1 = _bundle(root, device, s1, lat, dec, seed, fusion_kind, w1, period, used, applied)
     b2, pl2 = _bundle(root, device, s2, lat2, dec, seed, fusion_kind, w2, period, used, applied)
     pe, pf = s1.lattice_model.marginals()
-    verdict = threshold_verdict({d: pl1, d + 2: pl2}, float(pe.mean()), (d, d + 2))
+    verdict = threshold_verdict({d: pl1, d + 2: pl2}, float(pe.mean()), (d, d + 2), resource)
 
     r = _rates(s1)
     # H、S、CNOT：邏輯區塊的 T2 模擬（SPEC-QEC-005）/ T2 simulations of the logical blocks
@@ -877,6 +911,7 @@ def build_logical_error_model(
             mdl.layer_period_s,
             (fusion, prep),
             tuple(s1.lattice_model.trace),
+            memory_warnings(float(pe.mean()), resource),
         )
     idle = block_ch["idle"]
     p_inj, attempts, meas = _injection_error(mi, mdl.prep_pauli)

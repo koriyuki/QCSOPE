@@ -28,7 +28,6 @@ import datetime as _dt
 import hashlib
 import json
 import math
-import multiprocessing
 import os
 import re
 import time
@@ -39,7 +38,8 @@ from typing import Any
 
 import numpy as np
 
-from qcsope.backends.executor import ExecutionSettings, resolve_workers
+from qcsope.backends.base import checked_count, checked_interval, checked_seed, checked_shots
+from qcsope.backends.executor import ExecutionSettings, resolve_workers, spawned
 from qcsope.compiler.compile import CompileOptions
 from qcsope.compiler.mbqc import MBQCProgram
 from qcsope.engines.t1 import T1Engine, T1Result
@@ -50,7 +50,7 @@ from qcsope.hardware.overlays import Overlay
 from qcsope.jsontypes import JSONValue
 from qcsope.physics.environment import EnvironmentSample
 from qcsope.results import Result
-from qcsope.results.bundle import save_result, write_text_atomic
+from qcsope.results.bundle import check_target, record_files, save_result, write_text_atomic
 from qcsope.results.result import RunOrigin
 from qcsope.rng import make_generator
 
@@ -205,11 +205,28 @@ def _read_document(bundle: Path, name: str, schema: str) -> dict[str, Any]:
     try:
         doc = json.loads((bundle / name).read_text("utf-8"))
     except FileNotFoundError as e:
-        raise BackendError("BACK-E003", f"{bundle} 沒有 {name}", f"{bundle} has no {name}") from e
+        raise BackendError(
+            "BACK-E003",
+            f"{bundle} 沒有 {name}",
+            f"{bundle} has no {name}",
+            "給 run_resumable 建立的資料夾（內有 job.json 與 progress.json）；一般執行的結果以 "
+            "Result.load() 讀取",
+            "give a folder made by run_resumable (it holds job.json and progress.json); read the result "
+            "of an ordinary run with Result.load()",
+        ) from e
     except (OSError, ValueError) as e:  # JSONDecodeError、UnicodeDecodeError 是 ValueError
         raise _damaged(name, str(e)) from e
     if not isinstance(doc, dict) or doc.get("schema") != schema:
-        raise BackendError("BACK-E003", f"{name} 的 schema 不符", f"{name} has the wrong schema")
+        raise BackendError(
+            "BACK-E003",
+            f"{name} 的 schema 不符",
+            f"{name} has the wrong schema",
+            f"需要 {schema}，檔案為 {doc.get('schema') if isinstance(doc, dict) else type(doc).__name__}；以"
+            "寫入它的 QCSOPE 版本續跑，或在新的資料夾重新執行",
+            f"needed {schema}, the file has "
+            f"{doc.get('schema') if isinstance(doc, dict) else type(doc).__name__}; resume with the QCSOPE "
+            "version that wrote it, or run again in a new folder",
+        )
     return doc
 
 
@@ -383,10 +400,8 @@ def _run_chunks(
                 )
                 for c in todo
             ]
-            with multiprocessing.get_context("spawn").Pool(n_workers) as pool:
-                for part in pool.imap(
-                    _t1_chunk, jobs
-                ):  # 依序回收：存檔總是前綴 / in order: saves are prefixes
+            with spawned(n_workers) as run_all:
+                for part in run_all(_t1_chunk, jobs):  # 依序回收：存檔總是前綴 / in order: saves are prefixes
                     done(part)
         else:
             for c in todo:
@@ -406,6 +421,7 @@ def _run_chunks(
         "chunks": n_chunks,
         "seed_sequence_spawn_key": list(_SPAWN),
         "resumed": bool(progress.get("resumed", False)),
+        "pir_sha256": str(job["pir_sha256"]),
     }
     if where:
         extra["checkpoint_bundle"] = str(where[0])
@@ -428,6 +444,7 @@ def _run_chunks(
         # 檢查點目錄完成時即是完整的 §21.1 Run Bundle（job.json、progress.json 之外）
         # (SPEC-API-004) / a finished checkpoint directory is a complete §21.1 run bundle
         save_result(final, where[0], log=({"event": "resumable_run_done", "chunks": n_chunks},))
+        record_files(where[0], ("job.json", "progress.json"))
     return final  # type: ignore[no-any-return]
 
 
@@ -461,10 +478,9 @@ def run_resumable(
         BackendError: BACK-E003（shots 或區塊大小不合法、程式不是 MBQC、``bundle`` 已有另一次執行）/
             invalid shots or chunk size, not an MBQC program, or ``bundle`` already holds a run.
     """
-    if int(shots) <= 0 or int(chunk_shots) <= 0:
-        raise BackendError(
-            "BACK-E003", "shots 與 chunk_shots 必須為正", "shots and chunk_shots must be positive"
-        )
+    shots, chunk_shots = checked_shots(shots), checked_count("chunk_shots", chunk_shots)
+    run_seed = backend.seed if seed is None else checked_seed(seed)
+    every = backend.checkpoint_every_s if checkpoint_every_s is None else checked_interval(checkpoint_every_s)
     out = Path(bundle)
     if (out / "job.json").exists():
         raise BackendError(
@@ -482,6 +498,7 @@ def run_resumable(
             "使用新的資料夾",
             "use a new folder",
         )
+    check_target(out)  # 使用者的同名檔案 / files of the user's with the same names
     opts = options or CompileOptions()
     prog = backend.compile(circuit, opts)
     if not isinstance(prog, MBQCProgram):
@@ -489,14 +506,16 @@ def run_resumable(
             "BACK-E003",
             "可續跑的執行只支援 T1 / MBQC 程式",
             "resumable runs support T1 / MBQC programs only",
+            "這個程式以 VirtualBackend.run() 執行；要能續跑，請使用含 fbqc 區塊的裝置與 "
+            "CompileOptions(route='mbqc')",
+            "run this program with VirtualBackend.run(); to be able to resume, use a device with an fbqc "
+            "section and CompileOptions(route='mbqc')",
         )
     out.mkdir(parents=True, exist_ok=True)
-    run_seed = backend.seed if seed is None else int(seed)
-    job = job_document(backend, prog, int(shots), run_seed, int(chunk_shots), int(max_live), settings)
+    job = job_document(backend, prog, shots, run_seed, chunk_shots, int(max_live), settings)
     _write_atomic(out / "job.json", job)
     progress = _new_progress(job)
     _write_atomic(out / "progress.json", progress)
-    every = backend.checkpoint_every_s if checkpoint_every_s is None else float(checkpoint_every_s)
     return _run_chunks(
         backend,
         prog,
@@ -601,6 +620,9 @@ def job_document(
             "model_calibration": [_overlay_json(ov) for ov in backend._model_calibration],
         },
         "realized": backend.realized.state_json(),
+        # 控制模型不是實體的已知部分時（模型不確定度的實體）/ when the control model is not the known part
+        # of the instance (model-uncertainty instances)
+        "control": None if backend._control is None else backend._control.state_json(),
         "circuit": prog.logical_ir.to_json(),
         "options": _options_json(opts),
         "shots": int(shots),
@@ -699,6 +721,7 @@ def resume(
     """
     from qcsope.backends.virtual import VirtualBackend
 
+    every = checked_interval(checkpoint_every_s)
     out = Path(bundle)
     job = _read_document(out, "job.json", JOB_SCHEMA)
     progress = read_progress(out)
@@ -728,7 +751,12 @@ def resume(
                 "BACK-E003",
                 "重建的裝置實體與原本執行的不同，無法續跑",
                 "the rebuilt device instance differs from the one the run started on; cannot resume",
+                "以寫入 job.json 的 QCSOPE 版本續跑，或在新的資料夾以 run_resumable 重新執行",
+                "resume with the QCSOPE version that wrote job.json, or start again in a new folder with "
+                "run_resumable",
             )
+    if job.get("control") is not None:
+        backend._control = backend.realized.with_state(job["control"])
     opts = CompileOptions(**job["options"])
     prog = backend.compile(LogicalIR.from_json(job["circuit"]), opts)
     sha = hashlib.sha256(prog.physical_ir.dumps().encode("utf-8")).hexdigest()
@@ -737,6 +765,9 @@ def resume(
             "BACK-E003",
             "重新編譯的 PIR 與原本的不同（編譯器或裝置已改變），無法續跑",
             "the recompiled PIR differs from the original (compiler or device changed); cannot resume",
+            "以寫入 job.json 的 QCSOPE 版本續跑，或在新的資料夾以 run_resumable 重新執行",
+            "resume with the QCSOPE version that wrote job.json, or start again in a new folder with "
+            "run_resumable",
         )
     progress["resumed"] = True
     return _run_chunks(
@@ -745,7 +776,7 @@ def resume(
         out,
         job,
         progress,
-        checkpoint_every_s=float(checkpoint_every_s),
+        checkpoint_every_s=every,
         stop_after_chunks=stop_after_chunks,
         t0=time.perf_counter(),
     )

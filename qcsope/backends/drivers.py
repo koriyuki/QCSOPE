@@ -30,12 +30,14 @@ from abc import ABC, abstractmethod
 from collections.abc import Callable, Iterable, Iterator, Mapping, MutableMapping, Sequence
 from contextlib import contextmanager, suppress
 from dataclasses import dataclass, field
+from functools import partial
+from typing import Protocol
 
 import numpy as np
 from numpy.typing import NDArray
 
-from qcsope.compiler.pir import PhysicalIR
-from qcsope.errors import BackendError, HardwareError, QCSOPEError
+from qcsope.compiler.pir import PhysicalIR, eo_volts
+from qcsope.errors import BackendError, HardwareError, QCSOPEError, choices
 from qcsope.results.events import EventBatch
 
 __all__ = [
@@ -55,9 +57,11 @@ __all__ = [
     "apply_control",
     "apply_pir",
     "brief",
+    "check_pir",
     "put_back",
     "recording",
     "restore_controls",
+    "restored_on_failure",
 ]
 
 TimeTagStream = EventBatch
@@ -226,6 +230,15 @@ class DriverSet:
     waveplates: Mapping[str, WaveplateDriver] = field(default_factory=dict)
     laser: LaserDriver | None = None
 
+    def check(self, path: str, value: float) -> None:
+        """寫入前的檢查，什麼都不送出；沒有安全限制的驅動不檢查 / the checks of a write, sending nothing; drivers
+        without safety limits have none.
+
+        Raises:
+            HardwareError: 這次寫入會被拒絕 / this write would be refused.
+        """
+        return None
+
     def reported(self, path: str, requested: float) -> float:
         """儀器回報的控制量（SI）；沒有讀回時為要求的值 / the control value the instrument reports (SI), or the
         requested one when nothing is read back."""
@@ -252,12 +265,15 @@ def _need(driver: object | None, kind: str, path: str) -> object:
             "BACK-E004",
             f"設定 '{path}' 需要 {kind} 驅動，但實驗室沒有提供",
             f"setting '{path}' needs a {kind} driver, which the lab does not provide",
+            f"在實驗室檔為 '{path.split('.', 1)[0]}' 加入 {kind} 驅動的通道，或把該驅動加進 DriverSet",
+            f"add a channel of a {kind} driver for '{path.split('.', 1)[0]}' to the lab file, or add that "
+            "driver to the DriverSet",
         )
     return driver
 
 
-def apply_control(drivers: DriverSet, path: str, value: float) -> None:
-    """把一個靜態控制量（``元件.欄位``，SI 值）交給對應的驅動 / route one static control to its driver.
+def _setter(drivers: DriverSet, path: str) -> Callable[[float], None]:
+    """寫入 ``元件.欄位`` 的函式；還沒有寫入 / the function that writes ``component.field``; nothing is written yet.
 
     Raises:
         BackendError: BACK-E004，沒有對應的驅動或不支援的欄位 / no driver or unsupported field.
@@ -266,50 +282,102 @@ def apply_control(drivers: DriverSet, path: str, value: float) -> None:
     if fld in ("internal_phase.power", "external_phase.power"):
         heater = _need(drivers.heater, "heater", path)
         assert isinstance(heater, HeaterDriver)
-        heater.set_power(f"{cid}.{fld.split('.', 1)[0]}", value)
-    elif fld == "power":
+        return partial(heater.set_power, f"{cid}.{fld.split('.', 1)[0]}")
+    if fld == "power":
         heater = _need(drivers.heater, "heater", path)
         assert isinstance(heater, HeaterDriver)
-        heater.set_power(cid, value)
-    elif fld == "voltage":
+        return partial(heater.set_power, cid)
+    if fld == "voltage":
         eo = _need(drivers.eo, "EO", path)
         assert isinstance(eo, EODriver)
-        eo.set_voltage(cid, value)
-    elif fld == "stark_voltage":
+        return partial(eo.set_voltage, cid)
+    if fld == "stark_voltage":
         tuning = _need(drivers.tuning, "source-tuning", path)
         assert isinstance(tuning, SourceTuningDriver)
-        tuning.set_voltage(cid, value)
-    elif fld == "delay_stage":
+        return partial(tuning.set_voltage, cid)
+    if fld == "delay_stage":
         delay = _need(drivers.delay, "delay-stage", path)
         assert isinstance(delay, DelayStageDriver)
-        delay.set_position(cid, value)
-    elif fld == "average_power":
+        return partial(delay.set_position, cid)
+    if fld == "average_power":
         laser = _need(drivers.laser, "laser", path)
         assert isinstance(laser, LaserDriver)
-        laser.set_power(cid, value)
-    elif fld == "fast_axis_angle":
+        return partial(laser.set_power, cid)
+    if fld == "fast_axis_angle":
         mount = drivers.waveplates.get(cid)
         if mount is None:
-            raise BackendError("BACK-E004", f"'{cid}' 沒有旋轉台驅動", f"'{cid}' has no mount driver")
-        mount.set_angle(value)
-    else:
-        raise BackendError(
-            "BACK-E004",
-            f"沒有驅動能執行靜態設定 '{path}'",
-            f"no driver can apply the static setting '{path}'",
-            "真實機器只能設定致動器量（功率、電壓、角度、位置）",
-            "a real machine can only set actuator quantities (power, voltage, angle, position)",
-        )
+            raise BackendError(
+                "BACK-E004",
+                f"'{cid}' 沒有旋轉台驅動",
+                f"'{cid}' has no mount driver",
+                f"在實驗室檔為 '{cid}' 加入旋轉台的通道，或加進 DriverSet 的 waveplates；目前有："
+                f"{choices(drivers.waveplates, cid)}",
+                f"add a rotation-mount channel for '{cid}' to the lab file, or add it to the waveplates of "
+                f"the DriverSet; now present: {choices(drivers.waveplates, cid)}",
+            )
+        return mount.set_angle
+    raise BackendError(
+        "BACK-E004",
+        f"沒有驅動能執行靜態設定 '{path}'",
+        f"no driver can apply the static setting '{path}'",
+        "真實機器只能設定致動器量（功率、電壓、角度、位置）",
+        "a real machine can only set actuator quantities (power, voltage, angle, position)",
+    )
+
+
+def apply_control(drivers: DriverSet, path: str, value: float) -> None:
+    """把一個靜態控制量（``元件.欄位``，SI 值）交給對應的驅動 / route one static control to its driver.
+
+    Raises:
+        BackendError: BACK-E004，沒有對應的驅動或不支援的欄位 / no driver or unsupported field.
+    """
+    _setter(drivers, path)(value)
+
+
+def check_pir(drivers: DriverSet, pir: PhysicalIR) -> None:
+    """:func:`apply_pir` 會不會被拒絕；什麼都不寫入 / whether :func:`apply_pir` would be refused; nothing is written.
+
+    Raises:
+        BackendError: BACK-E004，沒有對應的驅動、不支援的欄位或指令 / no driver, unsupported field or instruction.
+        PIRError: PIR-E003，EO 指令的單位不是電壓 / the unit of an EO instruction is not a voltage.
+        HardwareError: HW-E001 超出安全限制；HW-E009 不在人工確認的範圍內 / outside the safety limits; not
+            covered by the human approval.
+    """
+    values = []
+    for st in pir.static_settings:
+        path = f"{st.component}.{st.field}"
+        _setter(drivers, path)
+        values.append((path, st.value))
+    for ins in pir.instructions:
+        if ins.op == "set_switch" and ins.value is not None:
+            _need(drivers.switch, "switch", ins.target)
+        elif ins.op not in ("trigger_source", "set_switch", "detect_window", "set_eo_phase"):
+            raise BackendError(
+                "BACK-E004",
+                f"序列器不支援指令 '{ins.op}'",
+                f"the sequencer does not support '{ins.op}'",
+                "序列器只執行 trigger_source、set_switch、set_eo_phase 與 detect_window；以本版的編譯器重新"
+                "編譯電路，不要手改 PIR 的 op",
+                "the sequencer runs only trigger_source, set_switch, set_eo_phase and detect_window; "
+                "compile the circuit again with this version instead of editing the ops of the PIR",
+            )
+        elif (volts := eo_volts(ins)) is not None:
+            values.append((f"{ins.target}.voltage", volts))
+    for path, value in values:
+        drivers.check(path, value)
 
 
 def apply_pir(drivers: DriverSet, pir: PhysicalIR) -> None:
-    """把 PIR 交給實驗室：靜態設定 → 慢速驅動；開關時序 → SwitchDriver；整份 → 序列器。
+    """把 PIR 交給實驗室：靜態設定 → 慢速驅動；開關時序 → SwitchDriver；整份 → 序列器。整份檢查過
+    （:func:`check_pir`）才開始寫入，所以被拒絕的 PIR 什麼都不會送出。
     Hand a PIR to the lab: static settings → slow drivers; switch timing → SwitchDriver; the whole
-    program → the sequencer.
+    program → the sequencer. All of it is checked (:func:`check_pir`) before the first write, so nothing of a
+    refused PIR is sent.
 
     Raises:
-        BackendError: BACK-E004。
+        QCSOPEError: 見 :func:`check_pir` / see :func:`check_pir`.
     """
+    check_pir(drivers, pir)
     for st in pir.static_settings:
         apply_control(drivers, f"{st.component}.{st.field}", st.value)
     switch: dict[str, tuple[list[int], list[float]]] = {}
@@ -318,10 +386,6 @@ def apply_pir(drivers: DriverSet, pir: PhysicalIR) -> None:
             slots, states = switch.setdefault(ins.target, ([], []))
             slots.append(ins.slot)
             states.append(float(ins.value))
-        elif ins.op not in ("trigger_source", "detect_window", "set_eo_phase"):
-            raise BackendError(
-                "BACK-E004", f"序列器不支援指令 '{ins.op}'", f"the sequencer does not support '{ins.op}'"
-            )
     for ch, (slots, states) in switch.items():
         sw = _need(drivers.switch, "switch", ch)
         assert isinstance(sw, SwitchDriver)
@@ -383,6 +447,34 @@ def restore_controls(drivers: DriverSet, initial: MutableMapping[str, float]) ->
             "在儀器上手動關閉，或排除連線問題後再還原一次",
             "switch them off at the instrument, or fix the connection and restore again",
         )
+
+
+class _Restorable(Protocol):
+    """動過控制量、可以還原的物件 / something that moved controls and can put them back."""
+
+    @property
+    def touched(self) -> tuple[str, ...]: ...
+
+    def restore(self) -> None: ...
+
+
+@contextmanager
+def restored_on_failure(owner: _Restorable) -> Iterator[None]:
+    """失敗或中斷（Ctrl-C）時把 ``owner`` 動過的控制量寫回初始值，並把結果附在原本的錯誤上。
+    On a failure or an interrupt (Ctrl-C) put the controls ``owner`` moved back to their initial values, and
+    attach the outcome to the original error."""
+    try:
+        yield
+    except BaseException as exc:
+        moved = ", ".join(owner.touched)
+        try:
+            owner.restore()
+        except Exception as err:
+            exc.add_note(f"⚠ {err}")
+        else:
+            if moved:
+                exc.add_note(f"✓ 動過的控制量都已還原 / every touched control was restored: {moved}")
+        raise
 
 
 def _not_restored(initial: Mapping[str, float]) -> tuple[str, str]:

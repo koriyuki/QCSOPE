@@ -60,7 +60,7 @@ def bench() -> Assembly:
 
 
 @pytest.mark.parametrize("path", PHOTONIC, ids=lambda p: p.name.split(".")[0])
-def test_every_photonic_device_becomes_a_machine(path: Path) -> None:
+def test_ac_17_9_every_photonic_device_becomes_a_machine(path: Path) -> None:
     dev = load_device(path)
     asm = assemble(dev)
     assert asm.valid, [c.message_en for c in asm.conflicts]
@@ -78,7 +78,7 @@ def test_every_photonic_device_becomes_a_machine(path: Path) -> None:
     assert asm.to_json() == assemble(dev).to_json()
 
 
-def test_the_lab_bench_has_the_expected_equipment() -> None:
+def test_ac_17_9_the_lab_bench_has_the_expected_equipment() -> None:
     asm = bench()
     kinds = {b.kind for b in asm.bodies}
     assert {"rack", "unit", "system", "cryostat", "chip", "element", "support"} <= kinds
@@ -91,7 +91,7 @@ def test_the_lab_bench_has_the_expected_equipment() -> None:
     assert {b.shape_origin for b in asm.bodies} == {"stand_in"}
 
 
-def test_overlapping_fixed_positions_are_reported_not_fixed(
+def test_ac_17_9_overlapping_fixed_positions_are_reported_not_fixed(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     # 冷凍機（560 mm 寬）固定在機架右側，重疊 50 mm / the cryostat is pinned 50 mm into the rack
@@ -110,13 +110,13 @@ def test_overlapping_fixed_positions_are_reported_not_fixed(
         asm.raise_if_invalid()
 
 
-def test_mated_faces_are_not_a_collision(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_ac_17_9_mated_faces_are_not_a_collision(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     fixed = {"cryo0": {"position": mm(580 - 0.09, 0, 0)}, "rack:1": {"position": mm(0, 0, 0)}}
     real_pack(tmp_path, monkeypatch, {"fixed": fixed})
     assert bench().valid
 
 
-def test_a_part_must_fit_its_container(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_ac_17_9_a_part_must_fit_its_container(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     real_pack(tmp_path, monkeypatch, mount="cold", size=mm(40, 40, 400))
     (c,) = bench().conflicts
     assert c.kind == "no_space"
@@ -124,7 +124,9 @@ def test_a_part_must_fit_its_container(tmp_path: Path, monkeypatch: pytest.Monke
     assert "400" in c.message_en
 
 
-def test_short_fibres_are_reported_with_the_shortage(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_ac_17_9_short_fibres_are_reported_with_the_shortage(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     # 光源固定在 4 m 外，QHDL 的光纖只有 1 m / the source is pinned 4 m away but the fibres are 1 m long
     real_pack(tmp_path, monkeypatch, {"fixed": {"system:1": {"position": mm(-4000, 0, 0)}}})
     short = [c for c in bench().conflicts if c.kind == "fiber_short"]
@@ -133,7 +135,7 @@ def test_short_fibres_are_reported_with_the_shortage(tmp_path: Path, monkeypatch
     assert "QHDL" in short[0].hint_zh
 
 
-def test_rack_slots_can_be_fixed_and_collide(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_ac_17_9_rack_slots_can_be_fixed_and_collide(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     real_pack(tmp_path, monkeypatch, {"fixed": {"chip_drawer": {"rack": 1, "u": 30}}})
     asm = bench()
     z = asm.body("chip_drawer").position[2]
@@ -144,7 +146,9 @@ def test_rack_slots_can_be_fixed_and_collide(tmp_path: Path, monkeypatch: pytest
     assert ("overlap", frozenset({"chip_drawer", "support:tec:1"})) in kinds
 
 
-def test_unknown_fixed_bodies_and_keys_are_errors(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_ac_17_9_unknown_fixed_bodies_and_keys_are_errors(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     real_pack(tmp_path, monkeypatch, {"fixed": {"no_such": {"position": mm(0, 0, 0)}}})
     assert any("no_such" in c.message_en for c in bench().conflicts)
     real_pack(tmp_path, monkeypatch, {"racks": 3})
@@ -152,7 +156,9 @@ def test_unknown_fixed_bodies_and_keys_are_errors(tmp_path: Path, monkeypatch: p
         bench()
 
 
-def test_real_cad_replaces_the_stand_in_shape(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_ac_17_9_real_cad_replaces_the_stand_in_shape(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     mech = {"mount": "cold", "size": mm(20, 18, 30), "model": "det.stl", "model_unit": "mm", "model_up": "z"}
     d = real_pack(tmp_path, monkeypatch, **mech)
     (d / "det.stl").write_bytes(stl_box(20, 18, 30))
@@ -165,7 +171,7 @@ def test_real_cad_replaces_the_stand_in_shape(tmp_path: Path, monkeypatch: pytes
     check_pack(d)
 
 
-def test_cad_in_the_wrong_unit_is_an_error(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_ac_17_9_cad_in_the_wrong_unit_is_an_error(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     mech = {"mount": "cold", "size": mm(20, 18, 30), "model": "det.stl", "model_unit": "m", "model_up": "z"}
     d = real_pack(tmp_path, monkeypatch, **mech)
     (d / "det.stl").write_bytes(stl_box(20, 18, 30))
@@ -176,7 +182,7 @@ def test_cad_in_the_wrong_unit_is_an_error(tmp_path: Path, monkeypatch: pytest.M
         check_pack(d)
 
 
-def test_step_files_are_converted(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_ac_17_9_step_files_are_converted(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     pytest.importorskip("cascadio")
     mech = {"mount": "cold", "size": mm(20, 18, 30), "model": "det.step"}
     d = real_pack(tmp_path, monkeypatch, **mech)
@@ -186,7 +192,7 @@ def test_step_files_are_converted(tmp_path: Path, monkeypatch: pytest.MonkeyPatc
     assert next(iter(asm.models.values())).size == pytest.approx((0.020, 0.018, 0.030), abs=1e-6)
 
 
-def test_cli_reports_conflicts_with_exit_code_1(
+def test_ac_17_9_cli_reports_conflicts_with_exit_code_1(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     out = tmp_path / "machine.json"

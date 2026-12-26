@@ -40,6 +40,7 @@ from qcsope.hardware import RealizedDevice, ResolvedParam, RuntimeState
 from qcsope.hardware.canonical import sha256_of
 from qcsope.physics.base import DetectorPOVM
 from qcsope.physics.environment import NOMINAL_ENVIRONMENT, EnvironmentSample
+from qcsope.physics.models import source_wavelength
 from qcsope.provenance.trace import ApproximationStep, ProvenanceTrace
 from qcsope.provenance.version import qcsope_version
 from qcsope.results.decode import SHOT_CLASSES, classify_clicks
@@ -322,7 +323,7 @@ def extract_measurement(
     rails: tuple[str, str],
     runtime: RuntimeState | None = None,
     env: EnvironmentSample = NOMINAL_ENVIRONMENT,
-    wavelength_m: float = 925e-9,
+    wavelength_m: float | None = None,
     windows: Mapping[str, tuple[float, float]] | None = None,
     overrides: Mapping[str, Mapping[str, float]] | None = None,
     seed: int = 0,
@@ -346,6 +347,8 @@ def extract_measurement(
             parameter, or give an unphysical value.
     """
     check_overrides(rd, overrides)
+    if wavelength_m is None:
+        wavelength_m = source_wavelength(rd, overrides=overrides)
     key = sha256_of(
         {
             "kind": "single_photon_measurement",
@@ -430,7 +433,7 @@ def extract_rotation(
     out_ports: tuple[str, str],
     runtime: RuntimeState | None = None,
     env: EnvironmentSample = NOMINAL_ENVIRONMENT,
-    wavelength_m: float = 925e-9,
+    wavelength_m: float | None = None,
     overrides: Mapping[str, Mapping[str, float]] | None = None,
     seed: int = 0,
     cache_dir: CacheDir = None,
@@ -458,6 +461,8 @@ def extract_rotation(
             rail carries more than one polarization mode, or invalid ``overrides``.
     """
     check_overrides(rd, overrides)
+    if wavelength_m is None:
+        wavelength_m = source_wavelength(rd, overrides=overrides)
     key = sha256_of(
         {
             "kind": "single_photon_rotation",

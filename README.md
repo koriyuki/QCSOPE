@@ -128,8 +128,8 @@ rep = qec_threshold_report(rd, name="literature_2026")      # 是否低於閾值
 print(rep.to_markdown())                                    # below threshold? + per-group 1D scans
 ```
 
-**[中]** 6-ring fusion 網路的 syndrome 圖以 FCC 晶格實作（鍵滲流閾值 0.1202 與論文的 11.98 % 一致）；每個 fusion 的 XX／ZZ 結果由 fusion instrument 推導，(2,2) Shor 編碼 fusion 以 4 個物理 fusion 精確列舉。以 `literature_2026` 參數，每個 fusion 結果的 erasure 約 89 %，遠高於閾值，報告會如實說明。
-**[EN]** The 6-ring network's syndrome graph is realized as an FCC lattice (bond-percolation threshold 0.1202, matching the paper's 11.98 %); each fusion's XX/ZZ outcomes come from the fusion instrument, and the (2,2)-Shor encoded fusion is an exact enumeration over 4 physical fusions. With `literature_2026` parameters each fusion outcome is erased about 89 % of the time, far above threshold, and the report says so.
+**[中]** 6-ring fusion 網路的 syndrome 圖以 FCC 晶格實作（鍵滲流閾值 0.1202 與論文的 11.98 % 一致）；每個 fusion 的 XX／ZZ 結果由 fusion instrument 推導，(2,2) Shor 編碼 fusion 以 4 個物理 fusion 精確列舉。以 `literature_2026` 參數，單一物理 fusion 的每個結果約有 90 % 被 erase，編碼 fusion 更高，約 99.95 %（上面印出的 `mean_p_erase`），遠高於閾值，報告會如實說明。
+**[EN]** The 6-ring network's syndrome graph is realized as an FCC lattice (bond-percolation threshold 0.1202, matching the paper's 11.98 %); each fusion's XX/ZZ outcomes come from the fusion instrument, and the (2,2)-Shor encoded fusion is an exact enumeration over 4 physical fusions. With `literature_2026` parameters each outcome of one physical fusion is erased about 90 % of the time and each outcome of the encoded fusion even more often, about 99.95 % (the `mean_p_erase` printed above), far above threshold, and the report says so.
 
 ### 有 QEC 的演算法 · Algorithms with QEC (T3)
 
@@ -222,8 +222,8 @@ qcsope qec --device devices/photonic/p2_fbqc_small.qhdl.yaml --d 3 --rounds 3 --
 qcsope calibrate --device devices/photonic/b1_polarization.qhdl.yaml --mocklab --routines all --out runs/cal
 ```
 
-**[中]** 電路檔可以是 `.qasm`（OpenQASM 3 子集：`qubit`、`bit`、stdgates.inc、`measure`、`reset`、`if`，其餘拋出 `QASMUnsupported`）或 `.py`（模組層級的 `QuantumCircuit`，名為 `circuit`／`qc` 者優先）。`run` 的 bundle 含 `circuit.json` 與套用 preset 後的 `device.qhdl.yaml`，`budget` 由它們重跑。
-**[EN]** Circuit files are `.qasm` (OpenQASM 3 subset: `qubit`, `bit`, stdgates.inc, `measure`, `reset`, `if`; anything else raises `QASMUnsupported`) or `.py` (a module-level `QuantumCircuit`, `circuit` / `qc` first). A `run` bundle holds `circuit.json` and the preset-applied `device.qhdl.yaml`, from which `budget` re-runs.
+**[中]** 電路檔可以是 `.qasm`（OpenQASM 3 子集：`qubit`、`bit`、stdgates.inc、`measure`、`reset`、`if`，其餘拋出 `QASMUnsupported`）或 `.py`（模組層級的 `QuantumCircuit`，名為 `circuit`／`qc` 者優先）。`run` 的 bundle 含 `circuit.json` 與套用 preset 後的 `device.qhdl.yaml`，`budget` 由它們重跑。`--out` 可以重複使用：前一次執行的檔案會被取代，你自己加入或改過的檔案不會；它們會被當成新執行的文件時，指令以 BACK-E003 結束，不寫入任何東西。
+**[EN]** Circuit files are `.qasm` (OpenQASM 3 subset: `qubit`, `bit`, stdgates.inc, `measure`, `reset`, `if`; anything else raises `QASMUnsupported`) or `.py` (a module-level `QuantumCircuit`, `circuit` / `qc` first). A `run` bundle holds `circuit.json` and the preset-applied `device.qhdl.yaml`, from which `budget` re-runs. `--out` may be used again: the files of the earlier run are replaced, files that you added or changed are not; when one of them would pass for a document of the new run, the command stops with BACK-E003 and writes nothing.
 
 ```python
 from qcsope.hardware import load_device
@@ -261,6 +261,7 @@ qcsope data use my_lab                       # 一次切換；或用儀表板右
 ruff check . && ruff format --check .   # 風格 style
 mypy                                    # --strict on qcsope/
 lint-imports                            # 架構合約 architecture contracts (spec §23.4)
+lint-imports plugins/importlinter.toml  # 同上，架構 plug-ins（需先安裝）/ same for the architecture plug-ins (installed)
 pytest -m "not slow" -n auto            # 測試 tests；pytest -k ac_01 只跑 CP1 驗收 / CP1 acceptance only
 ```
 

@@ -31,7 +31,7 @@ from typing import Any
 
 import yaml
 
-from qcsope.errors import HardwareError, QHDLUnitError
+from qcsope.errors import HardwareError, QHDLUnitError, choices
 from qcsope.hardware import Device
 from qcsope.hardware.binding import ORIGIN_REAL, ORIGIN_STAND_IN, bound_parts
 from qcsope.hardware.diagnostics import Diagnostic
@@ -52,6 +52,7 @@ from qcsope.integration.mechanical import (
     Cavity,
     MechanicalSpec,
     Vec3,
+    cavity_flaw,
     load_cad,
     parse_mechanical,
     parse_vector,
@@ -294,6 +295,9 @@ def _merge(base: Mapping[str, Any], own: Mapping[str, Any], where: str) -> dict[
                 "HW-E007",
                 f"{where}{k} 含未知鍵 {extra}（可用：{sorted(old)}）",
                 f"{where}{k}: unknown keys {extra} (known: {sorted(old)})",
+                f"改正拼字或移除 {', '.join(extra)}；只寫要改的欄位，其他沿用內建值",
+                f"correct the spelling or remove {', '.join(extra)}; state only what you change, the rest "
+                "keeps its built-in value",
             )
         out[k] = _merge(old, new, f"{where}{k}.")
     return out
@@ -321,12 +325,18 @@ def _settings(pack: DataPack, entry: DeviceEntry) -> dict[str, Any]:
             "HW-E007",
             f"{p.name}：組裝檔無法讀取（{exc}）",
             f"{p.name}: cannot read the assembly file ({exc})",
+            "確認 datapack.yaml 中 assembly 的路徑，以及檔案是合法的 YAML",
+            "check the assembly path in datapack.yaml and that the file is valid YAML",
         ) from exc
     doc = as_mapping(doc, p.name, "HW-E007")
     extra = sorted(set(doc) - ({*out, "fixed", "layout"} - {"_origin"}))
     if extra:
         raise HardwareError(
-            "HW-E007", f"{p.name}：組裝檔含未知鍵 {extra}", f"{p.name}: unknown assembly keys {extra}"
+            "HW-E007",
+            f"{p.name}：組裝檔含未知鍵 {extra}",
+            f"{p.name}: unknown assembly keys {extra}",
+            f"可用的鍵：{choices({*out, 'fixed', 'layout'} - {'_origin'}, extra[0], 20)}",
+            f"available keys: {choices({*out, 'fixed', 'layout'} - {'_origin'}, extra[0], 20)}",
         )
     origin = dict(out.pop("_origin"))
     for k, v in doc.items():
@@ -347,8 +357,12 @@ def check_assembly_file(pack: DataPack, rel: str) -> None:
     _settings(pack, DeviceEntry(assembly=rel))
 
 
-def _bad(where: str, zh: str, en: str) -> HardwareError:
-    return HardwareError("HW-E007", f"{where} {zh}", f"{where} {en}")
+def _mm(size: Vec3) -> str:
+    return " × ".join(f"{x * 1e3:g}" for x in size)
+
+
+def _bad(where: str, zh: str, en: str, hint_zh: str, hint_en: str) -> HardwareError:
+    return HardwareError("HW-E007", f"{where} {zh}", f"{where} {en}", hint_zh, hint_en)
 
 
 _SUPPORT_KEYS = frozenset({"id", "label", "mount", "size", "shape", "per", "every", "link"})
@@ -358,14 +372,38 @@ def _check_settings(cfg: Mapping[str, Any], where: str) -> None:
     """檢查合併後的組裝設定 / check the merged settings."""
     for key in ("rack", "table", "chip_package", "shelf"):
         if min(parse_vector(cfg[key]["size"], f"{where}{key}.size")) <= 0:
-            raise _bad(f"{where}{key}.size", "必須大於 0", "must be positive")
+            raise _bad(
+                f"{where}{key}.size",
+                "必須大於 0",
+                "must be positive",
+                "給三邊的外尺寸，例如 {value: [600, 800, 2000], unit: mm}",
+                "give the three outer dimensions, e.g. {value: [600, 800, 2000], unit: mm}",
+            )
     usable = parse_vector(cfg["rack"]["usable"], f"{where}rack.usable")
     size = parse_vector(cfg["rack"]["size"], f"{where}rack.size")
     if min(usable) <= 0 or any(u > s + CONTACT_M for u, s in zip(usable, size, strict=True)):
-        raise _bad(f"{where}rack.usable", "必須大於 0 且不大於 size", "must be positive and fit inside size")
+        raise _bad(
+            f"{where}rack.usable",
+            "必須大於 0 且不大於 size",
+            "must be positive and fit inside size",
+            f"size 為 {_mm(size)}、usable 為 {_mm(usable)} mm；usable 是扣掉門板與支柱後的內部空間",
+            f"size is {_mm(size)} and usable {_mm(usable)} mm; usable is the room inside, without doors "
+            "and posts",
+        )
     _whole(cfg["rack"]["units"], f"{where}rack.units")
     for key in ("chip_package", "shelf"):
-        _cavity(cfg[key]["cavity"], f"{where}{key}.cavity")
+        room = _cavity(cfg[key]["cavity"], f"{where}{key}.cavity")
+        flaw = cavity_flaw(room, parse_vector(cfg[key]["size"], f"{where}{key}.size"))
+        if flaw is not None:
+            raise _bad(
+                f"{where}{key}",
+                *flaw,
+                hint_zh=f"改正 {key}.cavity（內部可用空間）或加大 {key}.size（外尺寸）",
+                hint_en=(
+                    f"correct {key}.cavity (the usable room inside) or enlarge {key}.size (the outer "
+                    "dimensions)"
+                ),
+            )
     for name, raw in (
         ("table.margin", cfg["table"]["margin"]),
         ("chip_package.carrier_margin", cfg["chip_package"]["carrier_margin"]),
@@ -375,24 +413,62 @@ def _check_settings(cfg: Mapping[str, Any], where: str) -> None:
         try:
             low = _len(raw) < 0
         except QHDLUnitError as exc:
-            raise _bad(f"{where}{name}", f"：{exc.message_zh}", f"- {exc.message_en}") from exc
+            raise _bad(
+                f"{where}{name}",
+                f"：{exc.message_zh}",
+                f"- {exc.message_en}",
+                "寫成長度，例如 {value: 20, unit: mm}",
+                "write a length, e.g. {value: 20, unit: mm}",
+            ) from exc
         if low:
-            raise _bad(f"{where}{name}", "不可為負", "must not be negative")
+            raise _bad(
+                f"{where}{name}",
+                "不可為負",
+                "must not be negative",
+                "給 0 或正的長度；它是零件之間的距離或預留量",
+                "give zero or a positive length: it is a distance or an allowance",
+            )
     support = cfg.get("support") or []
     if not isinstance(support, list):
-        raise _bad(f"{where}support", "必須是清單", "must be a list")
+        raise _bad(
+            f"{where}support",
+            "必須是清單",
+            "must be a list",
+            "每項以 - 開頭，例如 - {id: pump, mount: floor, size: {value: [400, 400, 500], unit: mm}}",
+            "start every item with -, e.g. - {id: pump, mount: floor, size: {value: [400, 400, 500], "
+            "unit: mm}}",
+        )
     seen: set[str] = set()
     for i, raw in enumerate(support, 1):
         s = as_mapping(raw, f"{where}support[{i}]", "HW-E007")
         name = f"{where}support[{s.get('id') or i}]"
         extra = sorted(set(s) - _SUPPORT_KEYS)
         if extra or not s.get("id") or str(s["id"]) in seen:
-            raise _bad(name, f"需要不重複的 id；未知鍵 {extra}", f"needs a unique id; unknown keys {extra}")
+            raise _bad(
+                name,
+                f"需要不重複的 id；未知鍵 {extra}",
+                f"needs a unique id; unknown keys {extra}",
+                f"給每個設備不同的 id；可用的鍵：{', '.join(sorted(_SUPPORT_KEYS))}",
+                f"give every unit an id of its own; available keys: {', '.join(sorted(_SUPPORT_KEYS))}",
+            )
         seen.add(str(s["id"]))
         if min(parse_vector(s.get("size"), f"{name}.size")) <= 0:
-            raise _bad(f"{name}.size", "必須大於 0", "must be positive")
+            raise _bad(
+                f"{name}.size",
+                "必須大於 0",
+                "must be positive",
+                "給設備三邊的外尺寸，例如 {value: [400, 400, 500], unit: mm}",
+                "give the three outer dimensions of the unit, e.g. {value: [400, 400, 500], unit: mm}",
+            )
         if s.get("mount") not in ("rack", "floor"):
-            raise _bad(f"{name}.mount", "必須是 rack 或 floor", "must be rack or floor")
+            raise _bad(
+                f"{name}.mount",
+                "必須是 rack 或 floor",
+                "must be rack or floor",
+                f"目前為 {s.get('mount')!r}；裝在機架裡寫 rack，放在地上寫 floor",
+                f"got {s.get('mount')!r}; write rack for a rack unit and floor for one that stands on the "
+                "floor",
+            )
         per = s.get("per", "machine")
         if per not in ("machine", "chip", "cryostat", "rack") and not (
             isinstance(per, list) and per and all(get_spec(str(t)) is not None for t in per)
@@ -401,6 +477,9 @@ def _check_settings(cfg: Mapping[str, Any], where: str) -> None:
                 f"{name}.per",
                 f"必須是 machine、chip、cryostat、rack 或元件型別的清單，得到 {per!r}",
                 f"must be machine, chip, cryostat, rack or a list of component types, got {per!r}",
+                "每台機器一個寫 machine；每個元件一個則寫型別清單，例如 per: [snspd]",
+                "write machine for one per machine, or a list of types for one per component, e.g. per: "
+                "[snspd]",
             )
         _whole(s.get("every", 1), f"{name}.every")
     for bid, raw in as_mapping(cfg.get("fixed"), f"{where}fixed", "HW-E007").items():
@@ -414,6 +493,8 @@ def _check_settings(cfg: Mapping[str, Any], where: str) -> None:
                     f"{name}.yaw",
                     f"必須是角度（度），得到 {yaw!r}",
                     f"must be an angle in degrees, got {yaw!r}",
+                    "寫成不加單位的數字，例如 yaw: 90",
+                    "write a number without unit, e.g. yaw: 90",
                 )
         elif set(f) == {"rack", "u"}:
             _whole(f["rack"], f"{name}.rack")
@@ -423,14 +504,29 @@ def _check_settings(cfg: Mapping[str, Any], where: str) -> None:
                 name,
                 f"必須是 {{position, yaw}} 或 {{rack, u}}，得到 {sorted(f)}",
                 f"must be {{position, yaw}} or {{rack, u}}, got {sorted(f)}",
+                "地面設備寫 {position: {value: [1, 0, 0], unit: m}, yaw: 90}，機架設備寫 {rack: 1, u: 10}",
+                "write {position: {value: [1, 0, 0], unit: m}, yaw: 90} for the floor, or {rack: 1, u: "
+                "10} for a rack unit",
             )
     if cfg.get("layout") is not None and not isinstance(cfg["layout"], str):
-        raise _bad(f"{where}layout", "必須是 GDS 檔的路徑", "must be the path of a GDS file")
+        raise _bad(
+            f"{where}layout",
+            "必須是 GDS 檔的路徑",
+            "must be the path of a GDS file",
+            "寫成資料包內的檔名，例如 layout: chip.gds；沒有版圖時移除 layout",
+            "write a file name inside the pack, e.g. layout: chip.gds, or remove layout when there is none",
+        )
 
 
 def _whole(v: Any, where: str) -> None:
     if isinstance(v, bool) or not isinstance(v, int) or v < 1:
-        raise _bad(where, f"必須是 1 以上的整數，得到 {v!r}", f"must be an integer of at least 1, got {v!r}")
+        raise _bad(
+            where,
+            f"必須是 1 以上的整數，得到 {v!r}",
+            f"must be an integer of at least 1, got {v!r}",
+            "編號與數量都由 1 起算，例如 1",
+            "numbers and counts start at 1, e.g. 1",
+        )
 
 
 def _len(raw: Any) -> float:
@@ -442,7 +538,13 @@ def _cavity(raw: Mapping[str, Any], where: str) -> Cavity:
     try:
         return Cavity(room, _len({"value": raw.get("base", 0), "unit": raw["unit"]}))
     except QHDLUnitError as exc:
-        raise _bad(f"{where}.base", f"：{exc.message_zh}", f"- {exc.message_en}") from exc
+        raise _bad(
+            f"{where}.base",
+            f"：{exc.message_zh}",
+            f"- {exc.message_en}",
+            "base 與 cavity 使用同一個 unit，寫成單一數字，例如 base: 5",
+            "base shares the unit of the cavity: write one number, e.g. base: 5",
+        ) from exc
 
 
 # ---------------------------------------------------------------------------- geometry
@@ -536,6 +638,7 @@ class _Builder:
         self.gap = _len(self.cfg["gap"])
         self.fixed: Mapping[str, Mapping[str, Any]] = self.cfg.get("fixed") or {}
         self._shape_cache: dict[tuple[str, str], _Shape] = {}
+        self._not_real: dict[str, None] = {}  # 用到的替代外型 / the stand-in shapes in use
         self._cryo_ids: list[str] = []
         self._n_racks = 0
 
@@ -563,10 +666,39 @@ class _Builder:
                     f"taken from {part.ref}"
                 )
             spec = parse_mechanical(part.mechanical, f"{Path(part.source).name}: mechanical")
+            if part.origin != ORIGIN_REAL and spec.mounts != (
+                "chip",
+            ):  # 晶片上的由版圖決定 / from the layout
+                real = bound is not None and bound.origin == ORIGIN_REAL
+                self._not_real[bound.ref if bound is not None and real else f"type:{ctype}"] = None
             return _Shape(spec, bound or part, part.origin, self._model(part, spec))
         raise HardwareError(
-            "HW-E007", f"型別 {ctype} 沒有外型資料", f"no mechanical shape for component type {ctype}"
+            "HW-E007",
+            f"型別 {ctype} 沒有外型資料",
+            f"no mechanical shape for component type {ctype}",
+            f"在資料包的 shapes: 為 {ctype} 指定一個有 mechanical 區塊的零件",
+            f"name a part with a mechanical block for {ctype} under shapes: in the data pack",
         )
+
+    def _block(self, key: str) -> str:
+        """組裝檔某個區塊的來源 / the origin of a block of the assembly file."""
+        origin = str(self.cfg["_origin"][key])
+        if origin != ORIGIN_REAL:
+            self._not_real[f"assembly.{key}"] = None
+        return origin
+
+    def _need_real(self) -> None:
+        """不許退回替代資料時，列出所有沒有真實外型的項目（spec §12.6.7）/ when stand-in data are not allowed,
+        list everything whose shape is not real (spec §12.6.7). Raises: HardwareError (HW-E010)."""
+        if self.pack.strict and self._not_real:
+            names = ", ".join(self._not_real)
+            raise HardwareError(
+                "HW-E010",
+                f"{self.pack.name} → {self.dev.id}：{len(self._not_real)} 項沒有真實外型：{names}",
+                f"{self.pack.name} → {self.dev.id}: {len(self._not_real)} items have no real shape: {names}",
+                "在零件檔填 mechanical、在 assembly 檔填對應的區塊，或把 fallback 設為 stand_in",
+                "add mechanical to the part files and the blocks to the assembly file, or set fallback: stand_in",
+            )
 
     def _model(self, part: PartDefinition, spec: MechanicalSpec) -> str | None:
         if spec.model is None:
@@ -615,7 +747,13 @@ class _Builder:
                 break
             moved += 1
             if moved > 2000:
-                raise HardwareError("HW-E007", f"{b.id} 找不到空位", f"no free floor space for {b.id}")
+                raise HardwareError(
+                    "HW-E007",
+                    f"{b.id} 找不到空位",
+                    f"no free floor space for {b.id}",
+                    f"移除或移開附近以 fixed 固定的設備；{b.id} 需要 {_mm(b.size)} mm 的空間",
+                    f"remove or move the fixed units near it; {b.id} needs {_mm(b.size)} mm of room",
+                )
             here = replace(here, position=(here.position[0] + step, y, 0.0))
         return self.add(here)
 
@@ -685,6 +823,7 @@ class _Builder:
                 )
             )  # fmt: skip
         self._unused_places()
+        self._need_real()
         return Assembly(
             dev.id, tuple(self.bodies.values()), tuple(self.links), tuple(self.conflicts), tuple(self.log),
             chip, self.models,
@@ -883,8 +1022,9 @@ class _Builder:
             slots = _slots(s.spec.size, cav)
             bid = f"shelf:{len(out) + 1}"
             shelf = Body(
-                bid, "unit", "光纖延遲線層架 / fibre delay shelf", size, (0.0, 0.0, 0.0), "shelf", cavity=cav
-            )
+                bid, "unit", "光纖延遲線層架 / fibre delay shelf", size, (0.0, 0.0, 0.0), "shelf", cavity=cav,
+                shape_origin=self._block("shelf"),
+            )  # fmt: skip
             if not slots:
                 self._no_space([left[0]], shelf, "線圈放不進層架", "the spool does not fit the shelf")
                 left = left[1:]
@@ -906,7 +1046,7 @@ class _Builder:
         drawer = Body(
             "chip_drawer", "unit", "光子晶片模組 / photonic chip module",
             parse_vector(cfg["size"], "chip_package.size"), (0.0, 0.0, 0.0), "chip_drawer",
-            components=tuple(ids), cavity=cav, shape_origin=self.cfg["_origin"]["chip_package"],
+            components=tuple(ids), cavity=cav, shape_origin=self._block("chip_package"),
         )  # fmt: skip
         carrier = Body(
             "chip_carrier", "element", "溫控載板 / temperature-controlled carrier",
@@ -934,7 +1074,7 @@ class _Builder:
         return Body(
             f"support:{s['id']}:{k}", "support", str(s.get("label", s["id"])),
             parse_vector(s["size"], f"support.{s['id']}.size"), (0.0, 0.0, 0.0), str(s.get("shape", "instrument")),
-            shape_origin=self.cfg["_origin"]["support"],
+            shape_origin=self._block("support"),
         )  # fmt: skip
 
     def _support_units(self, cryo: Mapping[str, Body], chip: bool) -> list[tuple[Body, int]]:
@@ -997,12 +1137,30 @@ class _Builder:
         def free(r: int, u: int, k: int) -> bool:
             return u + k <= n_u and not any(taken[r][u : u + k])
 
-        auto = [(b, inner) for b, inner in units if place(b) is None]
+        room = n_u  # 空機架扣掉每架一台的設備 / an empty rack less the units every rack has
+        for b in per_rack:
+            room -= height(b) if height(b) <= room else 0
+        new_rack()
+        auto = []
+        for b, inner in units:
+            if place(b) is not None:
+                continue
+            if height(b) <= room:
+                auto.append((b, inner))
+                continue
+            host = Body("rack:1", "rack", "", size, (0, 0, 0))
+            if height(b) > n_u:
+                self._no_space([b.id], host, "設備比機架高", "taller than a rack")
+            else:
+                self._no_space(
+                    [b.id],
+                    host,
+                    f"設備高 {height(b)}U，機架扣掉每架必備的設備後只剩 {room}U",
+                    f"the unit is {height(b)}U high; a rack has {room}U left beside the units every rack holds",
+                )
         while len(taken) <= max((r for r, *_ in fixed), default=-1):
             new_rack()
         for b, inner in [a for a in auto if a[0].id in self.prefer]:
-            if not taken:
-                new_rack()
             k = height(b)
             aim = (self.prefer[b.id] - cav.base_m - b.size[2] / 2) / _U
             open_u = [u for u in range(n_u) if free(0, u, k)]
@@ -1018,11 +1176,6 @@ class _Builder:
         cursor = 0
         for b, inner in auto:
             k = height(b)
-            if k > n_u:
-                self._no_space(
-                    [b.id], Body("rack:1", "rack", "", size, (0, 0, 0)), "設備比機架高", "taller than a rack"
-                )
-                continue
             spot: int | None = None
             while spot is None:
                 # 留 1U 走線與散熱空間；放不下時才緊貼 / keep 1U for cables and air, else pack tightly
@@ -1041,7 +1194,7 @@ class _Builder:
         row = [
             Body(f"rack:{i + 1}", "rack", "19 吋機架 / 19-inch rack", size,
                  ((i + 0.5) * size[0] - width / 2, 0.0, 0.0), "rack", cavity=cav,
-                 shape_origin=self.cfg["_origin"]["rack"])
+                 shape_origin=self._block("rack"))
             for i in range(len(taken))
         ]  # fmt: skip
         for rack in row:
@@ -1071,7 +1224,14 @@ class _Builder:
             moved = [replace(r, position=(r.position[0] + dx, 0.0, 0.0)) for r in racks]
             if all(_overlap(r, o) <= CONTACT_M for r in moved for o in others):
                 return dx
-        raise HardwareError("HW-E007", "機架找不到空位", "no free floor space for the racks")
+        raise HardwareError(
+            "HW-E007",
+            "機架找不到空位",
+            "no free floor space for the racks",
+            "左右 100 m 內都被 fixed 固定的設備擋住；移開它們，或也以 {rack, u} 固定機架內的設備",
+            "fixed units block every place within 100 m on both sides; move some of them away from the "
+            "row of racks",
+        )
 
     # -- floor-standing support, table -------------------------------------------------------------
     def _support_floor(self, cryo: Mapping[str, Body], chip: bool) -> list[tuple[Body, str | None]]:
@@ -1090,7 +1250,7 @@ class _Builder:
         size = parse_vector(self.cfg["table"]["size"], "table.size")
         return Body("table", "table", "光學桌 / optical table", size, (0.0, 0.0, 0.0), "table",
                     cavity=Cavity((size[0], size[1], 1.0), size[2]),
-                    shape_origin=self.cfg["_origin"]["table"])  # fmt: skip
+                    shape_origin=self._block("table"))  # fmt: skip
 
     def _raw(self, cid: str) -> Mapping[str, Any]:
         """元件在 QHDL 中的原始內容 / the component as written in the QHDL."""
@@ -1413,10 +1573,18 @@ class _Builder:
                 for b in members:
                     if b.position[2] < -CONTACT_M:
                         self.conflicts.append(
-                            Conflict("outside", (b.id,), -b.position[2] * 1e3,
-                                     f"{b.id} 低於地面 {-b.position[2] * 1e3:.1f} mm",
-                                     f"{b.id} is {-b.position[2] * 1e3:.1f} mm below the floor")
-                        )  # fmt: skip
+                            Conflict(
+                                "outside",
+                                (b.id,),
+                                -b.position[2] * 1e3,
+                                f"{b.id} 低於地面 {-b.position[2] * 1e3:.1f} mm",
+                                f"{b.id} is {-b.position[2] * 1e3:.1f} mm below the floor",
+                                f"把 fixed 中的 z 提高 {-b.position[2] * 1e3:.1f} mm；position 是底面中心，"
+                                "z = 0 為地面",
+                                f"raise z in its fixed position by {-b.position[2] * 1e3:.1f} mm; position "
+                                "is the centre of the base and z = 0 the floor",
+                            )
+                        )
                 continue
             host = self.bodies[parent]
             for b in members:
@@ -1454,7 +1622,9 @@ def assemble(device: Device, pack: DataPack | None = None) -> Assembly:
     Args:
         pack: 預設為作用中的資料包 / default: the active data pack.
     Raises:
-        HardwareError: HW-E005／E006／E007，零件檔或組裝檔格式錯誤 / a malformed part or assembly file.
+        HardwareError: HW-E005／E006／E007，零件檔或組裝檔格式錯誤；HW-E010，資料包不許退回替代資料而缺少真實的
+            外型或 PDK / a malformed part or assembly file; a missing real shape or PDK when the pack does not
+            allow stand-in data.
     """
     pack = pack if pack is not None else active_pack()
     first = _Builder(device, pack).run()

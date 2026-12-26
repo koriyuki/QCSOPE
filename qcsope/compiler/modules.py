@@ -58,12 +58,9 @@ from qcsope.physics.environment import (
     TabulatedPSDProcess,
     TelegraphProcess,
 )
+from qcsope.physics.models import source_wavelength
 
-__all__ = ["DEFAULT_WAVELENGTH_M", "FBQCInventory", "ModuleInstruments", "inventory"]
-
-#: FBQC 模組萃取 instrument 的預設工作波長（QD 光源的典型值）/ default working wavelength of the FBQC
-#: module instruments (typical QD source)
-DEFAULT_WAVELENGTH_M = 925e-9
+__all__ = ["FBQCInventory", "ModuleInstruments", "inventory"]
 
 C_LIGHT = 299_792_458.0
 #: 跨實例的萃取快取（鍵含 ``simulation_hash``）/ cross-instance extraction cache keyed by ``simulation_hash``.
@@ -194,6 +191,9 @@ def inventory(rd: RealizedDevice) -> FBQCInventory:
             "COMP-E010",
             f"FBQC 路線只支援 dual-rail 編碼，裝置為 '{encoding}'",
             f"the FBQC route supports dual-rail encoding only; the device uses '{encoding}'",
+            "把 device.encoding.primary 改成 dual_rail；偏振編碼的裝置只能執行單 qubit 電路",
+            "set device.encoding.primary to dual_rail; a device with another encoding runs single-qubit "
+            "circuits only",
         )
     if not isinstance(raw, Mapping):
         raise CompileError(
@@ -316,7 +316,7 @@ class ModuleInstruments:
         self,
         rd: RealizedDevice,
         known: RealizedDevice | None = None,
-        wavelength_m: float = DEFAULT_WAVELENGTH_M,
+        wavelength_m: float | None = None,
         env_points: int = 5,
         overrides: Mapping[str, Mapping[str, float]] | None = None,
         cache_dir: CacheDir = None,
@@ -337,7 +337,12 @@ class ModuleInstruments:
         self._ov_key = repr(sorted((c, sorted(v.items())) for c, v in self.overrides.items()))
         self.known = known if known is not None else rd.known()
         self.inv = inventory(rd)
-        self.wavelength_m = wavelength_m
+        # 光子的實際波長，與控制系統以為的波長（合成控制量用）/ the photons' actual wavelength and the one the
+        # control system assumes when it synthesizes controls
+        self.wavelength_m = (
+            wavelength_m if wavelength_m is not None else source_wavelength(rd, overrides=self.overrides)
+        )
+        self.known_wavelength_m = wavelength_m if wavelength_m is not None else source_wavelength(self.known)
         self.env_model = EnvironmentModel.from_device(rd)
         self._env_nominal = self.env_model.nominal()
         self.fixed_environment = environment
@@ -396,6 +401,9 @@ class ModuleInstruments:
                 "COMP-E020",
                 f"FBQC 模組參照不存在的光源：{', '.join(missing)}",
                 f"the FBQC modules refer to missing photon sources: {', '.join(missing)}",
+                f"在 components: 加入名為 {', '.join(missing)} 的光源，或改正 fbqc 區塊中 source 的名稱",
+                f"add sources named {', '.join(missing)} under components:, or correct the source names in "
+                "the fbqc block",
             )
         return tuple(sorted(found))
 
@@ -755,7 +763,7 @@ class ModuleInstruments:
                 ctrl[f"{prefix}_ps.target_phase"] = math.remainder(-a - off, 2 * math.pi) % (2 * math.pi)
             else:
                 pm = f"{prefix}_pm"
-                eo = synthesize_eo_pm(self.known, pm, -a, self.wavelength_m, env=self._env_nominal)
+                eo = synthesize_eo_pm(self.known, pm, -a, self.known_wavelength_m, env=self._env_nominal)
                 residual = max(residual, float(eo.residual))
                 ctrl.update({f"{c}.{f}": v for c, f, v, _u in eo.settings})
         self._ctrl[key] = ctrl
@@ -777,7 +785,7 @@ class ModuleInstruments:
             if control in params:
                 params[control] = replace(params[control], value_si=0.0)
             act = build_component(self.known, cid).derive_dynamics(
-                params, self._env_nominal, self.wavelength_m
+                params, self._env_nominal, self.known_wavelength_m
             )
             assert isinstance(act, ModeTransfer)
             self._xsyn[key] = float(np.angle(act.matrix[0, 0]))
@@ -788,13 +796,24 @@ class ModuleInstruments:
         if mzi not in self._xsyn:
             try:
                 self._xsyn[mzi] = synthesize_mzi(
-                    self.known, mzi, math.pi / 2, 0.0, self.wavelength_m, rng, self._env_nominal, "measure"
+                    self.known,
+                    mzi,
+                    math.pi / 2,
+                    0.0,
+                    self.known_wavelength_m,
+                    rng,
+                    self._env_nominal,
+                    "measure",
                 )
             except PhysicsError as e:
                 raise CompileError(
                     "COMP-E050",
                     f"{mzi} 無法合成 X 基底量測：{e.message_zh}",
                     f"cannot synthesize the X-basis measurement on {mzi}: {e.message_en}",
+                    f"需要 θ = π/2 的驅動；放寬 {mzi} 的 control.internal_phase range，或提高其加熱器的 "
+                    "thermal_resistance",
+                    f"it needs a drive for θ = π/2: widen the control.internal_phase range of {mzi}, or "
+                    "raise the thermal_resistance of its heater",
                 ) from e
         return self._xsyn[mzi]
 

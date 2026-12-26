@@ -107,6 +107,10 @@ def coupler_theta(
                     "PHYS-E001",
                     "L1 耦合器需要擬合參數 kappa0/kappa_gap0/decay_length，或波導幾何以自動擬合",
                     "an L1 coupler needs kappa0/kappa_gap0/decay_length, or the waveguide geometry to fit them",
+                    "在 design 給這三個擬合值，或以 cross_section 指向 waveguide template；都沒有時使用 "
+                    "fidelity L0",
+                    "give the three fit values in design, or name a waveguide template in cross_section; "
+                    "without either use fidelity L0",
                 )
             # 擬合點取到 10 nm / 1 nm 網格，使製程抽樣共用同一擬合 / fit point snapped to a 10 nm / 1 nm
             # grid so fabrication samples share one fit
@@ -119,6 +123,10 @@ def coupler_theta(
                 "PHYS-E001",
                 f"{fidelity} 耦合器需要波導幾何（waveguide template）",
                 f"an {fidelity} coupler needs the waveguide geometry (waveguide template)",
+                "以 cross_section 指向含 width、height、core 的 waveguide template，或改用有 kappa0 擬合的"
+                " L1",
+                "name a waveguide template with width, height and core in cross_section, or use L1 with a "
+                "kappa0 fit",
             )
         solve = _kappa_l3 if fidelity == "L3" else _kappa_l2
         kappa = solve(geometry, gap_m, wavelength_m, temperature_k)
@@ -159,6 +167,13 @@ def fit_from_params(params: ParamMap, prefix: str = "") -> CouplerFit | None:
     )
 
 
+#: ``excess_loss`` 是量到的總額外損耗，所以耦合器內的傳播損耗不另外計算；波導 template 只提供截面 /
+#: ``excess_loss`` is the measured total, so propagation loss inside the coupler is not counted again; the
+#: waveguide template supplies the cross-section only
+_LOSS_ZH = "excess_loss 是總額外損耗，含耦合器內的傳播損耗"
+_LOSS_EN = "excess_loss is the total excess loss, including propagation inside the coupler"
+
+
 class DirectionalCoupler(PhysicalComponent):
     """定向耦合器模型 / directional-coupler model."""
 
@@ -174,14 +189,14 @@ class DirectionalCoupler(PhysicalComponent):
         "L0": ValidityDomain(assumptions_zh=("理想 50:50",), assumptions_en=("ideal 50:50",)),
         "L1": ValidityDomain(
             ranges={"gap": (100e-9, 1.5e-6)},
-            assumptions_zh=("指數 κ(gap) 擬合",),
-            assumptions_en=("exponential κ(gap) fit",),
+            assumptions_zh=("指數 κ(gap) 擬合", _LOSS_ZH),
+            assumptions_en=("exponential κ(gap) fit", _LOSS_EN),
             references=("Yariv1973",),
         ),
         "L2": ValidityDomain(
             ranges={"gap": (100e-9, 1.5e-6), "wavelength": (400e-9, 2.0e-6)},
-            assumptions_zh=("弱耦合耦合模理論", "有效折射率法超模"),
-            assumptions_en=("weak-coupling coupled-mode theory", "effective-index supermodes"),
+            assumptions_zh=("弱耦合耦合模理論", "有效折射率法超模", _LOSS_ZH),
+            assumptions_en=("weak-coupling coupled-mode theory", "effective-index supermodes", _LOSS_EN),
             references=("Yariv1973",),
         ),
         "L3": ValidityDomain(
@@ -190,11 +205,13 @@ class DirectionalCoupler(PhysicalComponent):
                 "耦合模理論",
                 "2D 半向量有限差分超模（quasi-TE）",
                 "忽略彎曲段（θ_bend）以外的過渡區",
+                _LOSS_ZH,
             ),
             assumptions_en=(
                 "coupled-mode theory",
                 "2D semi-vectorial finite-difference supermodes (quasi-TE)",
                 "transitions beyond θ_bend neglected",
+                _LOSS_EN,
             ),
             references=("Yariv1973",),
         ),

@@ -23,11 +23,11 @@ from typing import Any
 
 import yaml
 
-from qcsope.errors import HardwareError, QHDLUnitError
+from qcsope.errors import HardwareError, QHDLUnitError, choices
 from qcsope.hardware.diagnostics import DiagnosticList
 from qcsope.hardware.fieldparse import parse_layer
 from qcsope.hardware.qhdl_parser import set_dotted
-from qcsope.hardware.registry import Layer, get_spec
+from qcsope.hardware.registry import REGISTRY, Layer, get_spec
 from qcsope.hardware.yamlio import load_file
 from qcsope.units import parse_quantity
 
@@ -57,6 +57,8 @@ def as_mapping(raw: Any, where: str, code: str) -> dict[str, Any]:
             code,
             f"{where} 必須是對應表（鍵: 值），得到 {got}",
             f"{where} must be a mapping (key: value), got {got}",
+            "改寫成 {鍵: 值}，或縮排的「鍵: 值」；沒有內容時移除這一項",
+            "write {key: value} or indented key: value lines, or remove the entry when it is empty",
         )
     return {str(k): v for k, v in raw.items()}
 
@@ -71,7 +73,11 @@ def check_fields(ctype: str, layer: Layer, values: Mapping[str, Any], where: str
     spec = get_spec(ctype)
     if spec is None:
         raise HardwareError(
-            code, f"{where}：未知的元件型別 '{ctype}'", f"{where}: unknown component type '{ctype}'"
+            code,
+            f"{where}：未知的元件型別 '{ctype}'",
+            f"{where}: unknown component type '{ctype}'",
+            f"最接近的型別：{choices(REGISTRY, ctype, 4)}",
+            f"closest types: {choices(REGISTRY, ctype, 4)}",
         )
     nested: dict[str, Any] = {}
     for name, value in values.items():
@@ -214,16 +220,27 @@ class CapabilityProfile:
         return unknown, warnings
 
     def _check_one(self, name: str, f: ProfileField, raw: Any, source: str) -> None:
-        def bad(zh: str, en: str) -> HardwareError:
-            return HardwareError("HW-E005", f"{source} 的 '{name}' {zh}", f"'{name}' in {source} {en}")
+        def bad(zh: str, en: str, hint_zh: str, hint_en: str) -> HardwareError:
+            return HardwareError(
+                "HW-E005", f"{source} 的 '{name}' {zh}", f"'{name}' in {source} {en}", hint_zh, hint_en
+            )
 
         if not f.numeric:
             v = raw.get("typ") if isinstance(raw, Mapping) else raw
             if f.dimension == "bool" and not isinstance(v, bool):
-                raise bad("必須是 true/false", "must be true/false")
+                raise bad(
+                    "必須是 true/false",
+                    "must be true/false",
+                    f"目前為 {v!r}；不加引號寫 true 或 false",
+                    f"got {v!r}; write true or false without quotes",
+                )
             if f.dimension == "enum" and v not in f.choices:
                 raise bad(
-                    f"的值 {v!r} 不在 {list(f.choices)}", f"value {v!r} is not one of {list(f.choices)}"
+                    f"的值 {v!r} 不在 {list(f.choices)}",
+                    f"value {v!r} is not one of {list(f.choices)}",
+                    f"改成 {', '.join(f.choices)} 其中之一；資料表的用語不同時選意義相同的",
+                    f"use one of {', '.join(f.choices)}, the closest in meaning when the datasheet words "
+                    "it differently",
                 )
             return
         given = raw if isinstance(raw, Mapping) else {"typ": raw}
@@ -239,27 +256,59 @@ class CapabilityProfile:
                 )
         pts = spec_points(raw)
         if not pts:
-            raise bad("沒有 typ、min 或 max", "has no typ, min or max")
+            raise bad(
+                "沒有 typ、min 或 max",
+                "has no typ, min or max",
+                "至少給資料表寫出的一點，例如 {typ: 0.9} 或 {max: 100, unit: 1/s}",
+                "give at least the point that the datasheet states, e.g. {typ: 0.9} or {max: 100, unit: 1/s}",
+            )
         unit = given.get("unit")
         try:
             vals = {k: f.parse(v, unit) for k, v in pts.items()}
         except QHDLUnitError as exc:
-            raise bad(f"單位錯誤：{exc.message_zh}", f"has a unit error: {exc.message_en}") from exc
+            raise bad(
+                f"單位錯誤：{exc.message_zh}",
+                f"has a unit error: {exc.message_en}",
+                exc.hint_zh,
+                exc.hint_en,
+            ) from exc
         self._check_physical(name, f, vals, bad)
         order = [vals[k] for k in ("min", "typ", "max") if k in vals]
         if order != sorted(order):
-            raise bad("必須滿足 min ≤ typ ≤ max", "must satisfy min ≤ typ ≤ max")
+            raise bad(
+                "必須滿足 min ≤ typ ≤ max",
+                "must satisfy min ≤ typ ≤ max",
+                f"目前為 {', '.join(f'{k} = {vals[k]:g}' for k in ('min', 'typ', 'max') if k in vals)}（"
+                "SI）；確認數值沒有填錯欄",
+                f"got {', '.join(f'{k} = {vals[k]:g}' for k in ('min', 'typ', 'max') if k in vals)} (SI); "
+                "see whether a value is in the wrong column",
+            )
 
     def _check_physical(
-        self, name: str, f: ProfileField, vals: Mapping[str, float], bad: Callable[[str, str], HardwareError]
+        self,
+        name: str,
+        f: ProfileField,
+        vals: Mapping[str, float],
+        bad: Callable[[str, str, str, str], HardwareError],
     ) -> None:
         """有限、整數規格為整數，且對應的 QHDL 欄位接受這個值 / finite, whole for integer specs, and
         accepted by the QHDL field it maps to."""
         for k, v in vals.items():
             if not math.isfinite(v):
-                raise bad(f"的 {k} 不是有限值", f"has a {k} that is not finite")
+                raise bad(
+                    f"的 {k} 不是有限值",
+                    f"has a {k} that is not finite",
+                    f"資料表沒有寫上限或下限時，省略 {k}，不要填 inf 或 nan",
+                    f"leave {k} out when the datasheet states no such limit, instead of inf or nan",
+                )
             if f.dimension == "integer" and v != int(v):
-                raise bad(f"的 {k} 必須是整數，得到 {v:g}", f"needs an integer {k}, got {v:g}")
+                raise bad(
+                    f"的 {k} 必須是整數，得到 {v:g}",
+                    f"needs an integer {k}, got {v:g}",
+                    f"這是個數，不是比例或平均；填 {round(v)} 或查資料表",
+                    f"this is a count, not a ratio or an average: give {round(v)}, or look it up in the "
+                    "datasheet",
+                )
         spec = get_spec(self.component_type)
         target = (f.maps_to or "").partition(".")[2]
         physical = spec.design_fields[target].physical if spec is not None and target else None
@@ -270,6 +319,8 @@ class CapabilityProfile:
                 raise bad(
                     f"的 {k} = {v:g}（SI）不符物理範圍 {physical}",
                     f"has {k} = {v:g} (SI), outside the physical range {physical}",
+                    "對照資料表的單位；百分比要寫成 0 到 1 的小數",
+                    "compare the unit with the datasheet; write a percentage as a fraction from 0 to 1",
                 )
 
 
@@ -291,21 +342,36 @@ def spec_points(raw: Any) -> dict[str, float]:
 def parse_profile(doc: Any, source: str) -> CapabilityProfile:
     """由 YAML 物件建立 profile / build a profile from a YAML object. Raises: HardwareError (HW-E005)."""
 
-    def bad(zh: str, en: str) -> HardwareError:
-        return HardwareError("HW-E005", f"{source}：{zh}", f"{source}: {en}")
+    def bad(zh: str, en: str, hint_zh: str, hint_en: str) -> HardwareError:
+        return HardwareError("HW-E005", f"{source}：{zh}", f"{source}: {en}", hint_zh, hint_en)
 
     if not isinstance(doc, Mapping) or not isinstance(doc.get("profile"), str):
-        raise bad("profile 檔需要 profile 欄位", "a profile file needs a profile key")
+        raise bad(
+            "profile 檔需要 profile 欄位",
+            "a profile file needs a profile key",
+            "加上例如 profile: snspd/1.0",
+            "add e.g. profile: snspd/1.0",
+        )
 
     def block(key: str) -> dict[str, Any]:
         return as_mapping(doc.get(key), f"{source}: {key}", "HW-E005")
 
     ctype, major, minor = split_profile_name(doc["profile"])
     if doc.get("component_type") != ctype:
-        raise bad("component_type 與 profile 名稱不符", "component_type does not match the profile name")
+        raise bad(
+            "component_type 與 profile 名稱不符",
+            "component_type does not match the profile name",
+            f"目前為 {doc.get('component_type')!r}；改成 component_type: {ctype}",
+            f"got {doc.get('component_type')!r}; write component_type: {ctype}",
+        )
     spec = get_spec(ctype)
     if spec is None:
-        raise bad(f"未知的元件型別 '{ctype}'", f"unknown component type '{ctype}'")
+        raise bad(
+            f"未知的元件型別 '{ctype}'",
+            f"unknown component type '{ctype}'",
+            f"最接近的型別：{choices(REGISTRY, ctype, 4)}",
+            f"closest types: {choices(REGISTRY, ctype, 4)}",
+        )
     maps = block("maps_to")
     fields: dict[str, ProfileField] = {}
     for part, required in (("required", True), ("optional", False)):
@@ -329,11 +395,20 @@ def parse_profile(doc: Any, source: str) -> CapabilityProfile:
         layer, _, qfield = f.maps_to.partition(".")
         if layer != "design" or qfield not in spec.design_fields:
             raise bad(
-                f"'{name}' 映射到不存在的欄位 '{f.maps_to}'", f"'{name}' maps to unknown field '{f.maps_to}'"
+                f"'{name}' 映射到不存在的欄位 '{f.maps_to}'",
+                f"'{name}' maps to unknown field '{f.maps_to}'",
+                f"寫成 design.<欄位>；可用的欄位：{choices(spec.design_fields, qfield)}",
+                f"write design.<field>; available fields: {choices(spec.design_fields, qfield)}",
             )
     stray = sorted(set(maps) - set(fields))
     if stray:
-        raise bad(f"maps_to 含未宣告的欄位 {stray}", f"maps_to names undeclared fields {stray}")
+        raise bad(
+            f"maps_to 含未宣告的欄位 {stray}",
+            f"maps_to names undeclared fields {stray}",
+            f"在 required 或 optional 宣告它們，或從 maps_to 移除；已宣告：{choices(fields, stray[0])}",
+            "declare them under required or optional, or remove them from maps_to; declared: "
+            f"{choices(fields, stray[0])}",
+        )
     return CapabilityProfile(ctype, major, minor, fields, source)
 
 
@@ -354,7 +429,11 @@ class ProfileRegistry:
                 doc = load_file(f)
             except (OSError, yaml.YAMLError) as exc:
                 raise HardwareError(
-                    "HW-E005", f"{f.name}：無法讀取（{exc}）", f"{f.name}: cannot be read ({exc})"
+                    "HW-E005",
+                    f"{f.name}：無法讀取（{exc}）",
+                    f"{f.name}: cannot be read ({exc})",
+                    "確認讀取權限與 YAML 語法（以空格縮排）",
+                    "check the read permission and the YAML syntax (indented with spaces)",
                 ) from exc
             self.add(parse_profile(doc, f.name))
 
@@ -366,6 +445,8 @@ class ProfileRegistry:
                 "HW-E005",
                 f"型別 '{component_type}' 沒有 capability profile",
                 f"no capability profile for type '{component_type}'",
+                f"可用：{', '.join(self.types())}",
+                f"available: {', '.join(self.types())}",
             )
         return max(found, key=lambda p: (p.major, p.minor))
 

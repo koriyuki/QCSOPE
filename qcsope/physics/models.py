@@ -21,15 +21,17 @@ from __future__ import annotations
 import difflib
 import math
 from collections.abc import Callable, Iterable, Mapping, Sequence
-from dataclasses import replace
+from dataclasses import astuple, is_dataclass, replace
 from typing import Any
 
-from qcsope.errors import PhysicsError, QHDLError
+import numpy as np
+
+from qcsope.errors import PhysicsError, QHDLError, choices
 from qcsope.hardware import RealizedDevice, ResolvedParam, RuntimeState
 from qcsope.hardware.model import FieldValue, TemplateDecl
 from qcsope.hardware.registry import LAYERS, ComponentSpec, Layer, get_spec, load_plugins
-from qcsope.hardware.registry.plugins import ComponentPlugin, plugin_objects
-from qcsope.physics.base import PhysicalComponent
+from qcsope.hardware.registry.plugins import ComponentPlugin, add_unique, plugin_objects
+from qcsope.physics.base import PhysicalComponent, SourceEmission
 from qcsope.physics.components.demux import ActiveDemux
 from qcsope.physics.components.eo import EOPhaseModulator, EOSwitch
 from qcsope.physics.components.fiber import FiberCoupler, FiberDelayLine
@@ -42,20 +44,24 @@ from qcsope.physics.detectors import SNSPD, SPAD
 from qcsope.physics.electronics import FPGAController, RealtimeDecoder, TimeTagger
 from qcsope.physics.em.coupler import DirectionalCoupler
 from qcsope.physics.em.waveguide import Waveguide
+from qcsope.physics.environment import NOMINAL_ENVIRONMENT, EnvironmentSample
 from qcsope.physics.sources import QuantumDotSource, SPDCSource
 from qcsope.physics.sources.laser import PulsedLaser
 from qcsope.physics.stages import CryostatStage, RotationStage
 
 __all__ = [
+    "DEFAULT_WAVELENGTH_M",
     "MODEL_REGISTRY",
     "PHYSICS_MODELS",
     "build_component",
     "component_params",
     "component_settings",
     "excluded_effects",
+    "inert_overrides",
     "load_model_plugins",
     "model_validity_warnings",
     "physics_model",
+    "source_wavelength",
     "validity_manifest_fields",
 ]
 
@@ -211,6 +217,65 @@ def override_value_error(rd: RealizedDevice, component_id: str, params: Mapping[
     return ", ".join(bad) or None
 
 
+def inert_overrides(
+    rd: RealizedDevice,
+    overrides: Mapping[str, Mapping[str, float]],
+    env: EnvironmentSample,
+    wavelength_m: float,
+    fidelity: Mapping[str, str] | None = None,
+) -> tuple[str, ...]:
+    """L0 元件忽略的覆寫，每個（型別, 參數）一行警告：理想元件不讀損耗與雜訊參數，覆寫後元件作用完全不變。
+    Overrides that parts at L0 ignore, one warning line per (type, parameter): ideal parts do not read loss and
+    noise parameters, so the component action stays exactly the same.
+
+    Args:
+        fidelity: 單次執行的精度層級（元件 id → 層級）/ per-run fidelity levels (component id → level).
+    """
+    found: dict[tuple[str, str], list[str]] = {}
+    for cid, given in overrides.items():
+        comp = rd.device.components.get(cid)
+        if comp is None or {comp.fidelity, (fidelity or {}).get(cid, "L0")} != {"L0"}:
+            continue
+        params = component_params(rd, cid)
+        try:
+            model = build_component(rd, cid)
+            base = model.derive_dynamics(params, env, wavelength_m)
+            for name, value in given.items():
+                if name in params and params[name].value_si == float(value):
+                    continue
+                moved = model.derive_dynamics(
+                    component_params(rd, cid, overrides={cid: {name: value}}), env, wavelength_m
+                )
+                if type(base) is type(moved) and _identical(_plain(base), _plain(moved)):
+                    found.setdefault((comp.type, name), []).append(cid)
+        except PhysicsError:
+            continue  # 沒有光學模型的元件（例如電子元件）由使用它的程式讀參數 / parts without an optical model
+    return tuple(
+        f"[override] {t}.{name}: L0 的元件忽略這個覆寫 / parts at L0 ignore this override: "
+        + ", ".join(ids[:3])
+        + (f" (+{len(ids) - 3})" if len(ids) > 3 else "")
+        for (t, name), ids in sorted(found.items())
+    )
+
+
+def _plain(action: Any) -> Any:
+    """元件作用的內容，展開成 tuple / the content of a component action as nested tuples."""
+    return astuple(action) if is_dataclass(action) and not isinstance(action, type) else action
+
+
+def _identical(a: Any, b: Any) -> bool:
+    """兩份內容的數值是否完全相同 / whether two contents hold exactly the same numbers."""
+    if type(a) is not type(b):
+        return False
+    if isinstance(a, np.ndarray):
+        return bool(np.array_equal(a, b))
+    if isinstance(a, Mapping):
+        return a.keys() == b.keys() and all(_identical(a[k], b[k]) for k in a)
+    if isinstance(a, tuple | list):
+        return len(a) == len(b) and all(_identical(x, y) for x, y in zip(a, b, strict=True))
+    return bool(a == b)
+
+
 def _near(names: Sequence[str]) -> str:
     return f"; close: {', '.join(names)}" if names else ""
 
@@ -226,6 +291,10 @@ def component_params(
     ``overrides``（元件 id → 參數 → SI 值）是單次執行的覆寫（noise budget 的理想化；spec §5.5、§17）：
     被覆寫的參數取覆寫值（``source_ref="override"``），不寫回裝置 / per-run overrides (component id →
     parameter → SI value): an overridden parameter takes the override value, never written back.
+
+    L0 是理想元件規格（spec §4.4）：抽樣的製程偏差屬於較高層級，所以 L0 元件的參數取設計（已知）值 / L0 is
+    the ideal spec (spec §4.4): sampled fabrication deviations belong to the higher levels, so an L0
+    component takes the design (known) value.
     """
     out = _component_params(rd, component_id, runtime)
     for name, value in ((overrides or {}).get(component_id) or {}).items():
@@ -236,6 +305,33 @@ def component_params(
             else ResolvedParam(f"{component_id}.{name}", float(value), None, "runtime", "override")
         )
     return out
+
+
+#: 沒有光源的裝置的工作波長 / working wavelength of a device without a source
+DEFAULT_WAVELENGTH_M = 925e-9
+_SOURCE_TYPES = ("qd_single_photon_source", "spdc_source")
+
+
+def source_wavelength(
+    rd: RealizedDevice,
+    source: str | None = None,
+    overrides: Mapping[str, Mapping[str, float]] | None = None,
+) -> float:
+    """光源的中心波長，即光路的工作波長 / a source's centre wavelength, at which the optics work.
+
+    ``source`` 為 None 或不在裝置中時取第一個光源（依 id 排序）；沒有光源時為 :data:`DEFAULT_WAVELENGTH_M` /
+    with ``source`` None or not on the device, the first source by id; without any source,
+    :data:`DEFAULT_WAVELENGTH_M`.
+    """
+    comps = rd.device.components
+    if source is None or source not in comps:
+        source = min((cid for cid, c in comps.items() if c.type in _SOURCE_TYPES), default=None)
+    if source is None:
+        return DEFAULT_WAVELENGTH_M
+    params = component_params(rd, source, overrides=overrides)
+    act = build_component(rd, source).derive_dynamics(params, NOMINAL_ENVIRONMENT, DEFAULT_WAVELENGTH_M)
+    assert isinstance(act, SourceEmission)
+    return float(act.wavelength_m)
 
 
 def _component_params(
@@ -262,6 +358,14 @@ def _component_params(
                 out[key] = ResolvedParam(
                     f"{prefix}{key}", tv.value_si, tv.uncertainty_si, "design", tv.source_ref
                 )
+    if comp.fidelity == "L0":
+        sampled = [name for name, rp in out.items() if rp.source_layer == "fabrication_sampled"]
+        known = rd.known().params(component_id) if sampled else {}
+        for name in sampled:
+            if name in known:
+                out[name] = known[name]
+            else:  # 只有偏差、沒有名義值的參數：L0 沒有偏差 / a pure deviation: none at L0
+                del out[name]
     return out
 
 
@@ -285,7 +389,7 @@ def load_model_plugins() -> None:
                     raise TypeError(
                         f"plug-in model {name!r} is not a PhysicalComponent subclass / 不是 PhysicalComponent"
                     )
-                MODEL_REGISTRY.setdefault(name, cls)
+                add_unique(MODEL_REGISTRY, name, cls, "component model")
     for name, fn in plugin_objects("qcsope.physics_models").items():
         PHYSICS_MODELS.setdefault(name, fn)
     _PLUGINS_LOADED = True
@@ -299,7 +403,14 @@ def physics_model(name: str) -> Callable[..., Any]:
     """
     load_model_plugins()
     if name not in PHYSICS_MODELS:
-        raise PhysicsError("PHYS-E002", f"未知的物理模型 '{name}'", f"unknown physics model '{name}'")
+        raise PhysicsError(
+            "PHYS-E002",
+            f"未知的物理模型 '{name}'",
+            f"unknown physics model '{name}'",
+            f"安裝在 qcsope.physics_models 註冊它的 plugin；目前有：{choices(PHYSICS_MODELS, name)}",
+            "install the plug-in that registers it in qcsope.physics_models; now present: "
+            f"{choices(PHYSICS_MODELS, name)}",
+        )
     return PHYSICS_MODELS[name]
 
 
@@ -319,6 +430,10 @@ def build_component(rd: RealizedDevice, component_id: str) -> PhysicalComponent:
             "PHYS-E002",
             f"型別 '{comp.type}' 尚無物理模型（尚未建模）",
             f"type '{comp.type}' has no physics model yet (not modelled yet)",
+            f"把 {component_id} 改成有物理模型的型別，或安裝在 qcsope.components 註冊 '{comp.type}' 的 "
+            "plugin",
+            f"change {component_id} to a type that has a physics model, or install a plug-in that "
+            f"registers '{comp.type}' in qcsope.components",
         )
     model = cls(component_id, comp.fidelity, component_settings(rd, component_id))
     templates = {head: tmpl.type for head, _, tmpl in _walk_templates(rd, comp.layer("design"), "", 1)}

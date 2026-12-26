@@ -157,8 +157,8 @@
       "description": "已解析的零件與資料包（由程式寫入，spec §12.6）/ resolved parts and data pack (written by the software, spec §12.6)",
       "required": ["name", "origin"],
       "properties": {
-        "name": {"type": "string"},
-        "origin": {"enum": ["stand_in", "real"]},
+        "name": {"type": ["string", "null"], "description": "null：沒有套用任何資料 / no data applied"},
+        "origin": {"enum": ["stand_in", "real", null]},
         "parts": {"type": "object"},
         "fields": {"type": "array", "items": {"type": "object", "required": ["target", "field", "value", "ref"]}}
       }

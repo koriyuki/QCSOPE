@@ -53,6 +53,8 @@ class ActiveDemux(PhysicalComponent):
                 "PHYS-E004",
                 f"{self.id}: route {route} 超出 0..{n - 1}",
                 f"{self.id}: route {route} not in 0..{n - 1}",
+                f"輸出由 0 起編號；加大 n_outputs（目前 {n}）或改 route",
+                f"outputs are numbered from 0; raise n_outputs (now {n}) or change the route",
             )
         il_db = (
             0.0 if self.fidelity == "L0" else (self._opt(params, "stage_loss") or 0.0) * self.n_stages(params)

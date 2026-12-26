@@ -52,7 +52,7 @@ from qcsope.backends.drivers import (
 )
 from qcsope.backends.lab import SimulatedLab
 from qcsope.backends.mocklab import MockLab
-from qcsope.errors import HardwareError
+from qcsope.errors import HardwareError, choices
 from qcsope.hardware import Device, RuntimeState
 from qcsope.hardware.yamlio import load_file
 from qcsope.integration.datapack import DataPack, active_pack
@@ -179,8 +179,8 @@ class LabConnection:
         self.close()
 
 
-def _bad(source: str, zh: str, en: str) -> HardwareError:
-    return HardwareError("HW-E010", f"{source}：{zh}", f"{source}: {en}")
+def _bad(source: str, zh: str, en: str, hint_zh: str, hint_en: str) -> HardwareError:
+    return HardwareError("HW-E010", f"{source}：{zh}", f"{source}: {en}", hint_zh, hint_en)
 
 
 def _tolerance(source: str, ins: Mapping[str, Any]) -> float:
@@ -196,6 +196,9 @@ def _tolerance(source: str, ins: Mapping[str, Any]) -> float:
             f"'{ins.get('id')}' 的 readback_tolerance 必須是 ≥ 0 的有限數字，得到 {v!r}（安全範圍的比例，例如 0.01 = 1 %）",
             f"'{ins.get('id')}': readback_tolerance must be a finite number ≥ 0, got {v!r} (a fraction of the "
             "safe range, e.g. 0.01 = 1 %)",
+            f"移除 readback_tolerance 以使用預設的 {READBACK_TOLERANCE:g}，或填儀器規格的讀回誤差",
+            f"remove readback_tolerance to use the default {READBACK_TOLERANCE:g}, or give the read-back "
+            "error of the instrument",
         )
     return float(v)
 
@@ -210,21 +213,51 @@ def load_lab_file(path: str | Path) -> dict[str, list[dict[str, Any]]]:
     try:
         doc = load_file(p)
     except (OSError, yaml.YAMLError) as exc:
-        raise _bad(p.name, f"無法讀取（{exc}）", f"cannot be read ({exc})") from exc
+        raise _bad(
+            p.name,
+            f"無法讀取（{exc}）",
+            f"cannot be read ({exc})",
+            "確認 datapack.yaml 中 drivers 的路徑，以及檔案是合法的 YAML",
+            "check the drivers path in datapack.yaml and that the file is valid YAML",
+        ) from exc
     if not isinstance(doc, Mapping) or str(doc.get("lab_schema")) != LAB_SCHEMA:
-        raise _bad(p.name, f'需要 lab_schema: "{LAB_SCHEMA}"', f'needs lab_schema: "{LAB_SCHEMA}"')
+        raise _bad(
+            p.name,
+            f'需要 lab_schema: "{LAB_SCHEMA}"',
+            f'needs lab_schema: "{LAB_SCHEMA}"',
+            "在檔案最上層加上這一行；舊格式的檔案要先改寫",
+            "add this line at the top level of the file, and convert a file in an older format first",
+        )
     devices = doc.get("devices") or {}
     if not isinstance(devices, Mapping):
-        raise _bad(p.name, "devices 必須是對應表", "devices must be a mapping")
+        raise _bad(
+            p.name,
+            "devices 必須是對應表",
+            "devices must be a mapping",
+            "寫成 devices: 底下縮排的 <裝置 id>: {instruments: [...]}",
+            "write indented <device id>: {instruments: [...]} lines under devices:",
+        )
     out: dict[str, list[dict[str, Any]]] = {}
     for pat, entry in devices.items():
         instruments = entry.get("instruments") if isinstance(entry, Mapping) else None
         if not isinstance(instruments, list) or not instruments:
-            raise _bad(p.name, f"'{pat}' 需要 instruments 清單", f"'{pat}' needs an instruments list")
+            raise _bad(
+                p.name,
+                f"'{pat}' 需要 instruments 清單",
+                f"'{pat}' needs an instruments list",
+                f"在 '{pat}' 之下加上 instruments:，每台儀器一項，以 - 開頭",
+                f"put instruments: under '{pat}', with one item per instrument that starts with -",
+            )
         seen: set[str] = set()
         for ins in instruments:
             if not isinstance(ins, Mapping):
-                raise _bad(p.name, f"'{pat}' 的儀器必須是對應表", f"'{pat}': an instrument must be a mapping")
+                raise _bad(
+                    p.name,
+                    f"'{pat}' 的儀器必須是對應表",
+                    f"'{pat}': an instrument must be a mapping",
+                    "寫成例如 - {id: tagger, driver: <驅動>, address: tcp://192.168.0.5:5025}",
+                    "write e.g. - {id: tagger, driver: <driver>, address: tcp://192.168.0.5:5025}",
+                )
             iid = str(ins.get("id", ""))
             known = {"id", "driver", "part", "address", "channels", "options", "readback_tolerance"}
             extra = sorted(set(ins) - known)
@@ -233,12 +266,29 @@ def load_lab_file(path: str | Path) -> dict[str, list[dict[str, Any]]]:
                     p.name,
                     f"儀器 '{iid}' 需要唯一的 id 與 address（未知鍵 {extra}）",
                     f"instrument '{iid}' needs a unique id and an address (unknown keys {extra})",
+                    f"可用的鍵：{', '.join(sorted(known))}；address 例如 tcp://192.168.0.5:5025 或 "
+                    "sim://mocklab",
+                    f"available keys: {', '.join(sorted(known))}; an address reads e.g. "
+                    "tcp://192.168.0.5:5025 or sim://mocklab",
                 )
             for key in ("channels", "options"):
                 if not isinstance(ins.get(key) or {}, Mapping):
-                    raise _bad(p.name, f"'{iid}' 的 {key} 必須是對應表", f"'{iid}': {key} must be a mapping")
+                    raise _bad(
+                        p.name,
+                        f"'{iid}' 的 {key} 必須是對應表",
+                        f"'{iid}': {key} must be a mapping",
+                        f"{'寫成例如 channels: {snspd0: 1}' if key == 'channels' else '寫成縮排的「鍵: 值」，內容見該驅動的說明'}",
+                        f"{'write e.g. channels: {snspd0: 1}' if key == 'channels' else 'write indented key: value lines; the driver documents them'}",
+                    )
             if not ins.get("driver") and not ins.get("part"):
-                raise _bad(p.name, f"'{iid}' 需要 driver 或 part", f"'{iid}' needs driver or part")
+                raise _bad(
+                    p.name,
+                    f"'{iid}' 需要 driver 或 part",
+                    f"'{iid}' needs driver or part",
+                    "driver 填 `qcsope lab drivers` 列出的名稱，或以 part 填零件參照，由程式找驅動",
+                    "give a name from `qcsope lab drivers` as driver, or a part reference as part, for "
+                    "which the driver is looked up",
+                )
             _tolerance(p.name, ins)
             seen.add(iid)
         out[str(pat)] = [dict(i) for i in instruments]
@@ -259,7 +309,13 @@ def _instruments_for(pack: DataPack, device: Device) -> list[dict[str, Any]]:
     by_device = load_lab_file(pack.path(str(rel)))
     hits = [p for p in by_device if fnmatch.fnmatchcase(device.id, p)]
     if not hits:
-        raise _bad(f"{pack.name}/{rel}", f"沒有裝置 '{device.id}'", f"no entry for device '{device.id}'")
+        raise _bad(
+            f"{pack.name}/{rel}",
+            f"沒有裝置 '{device.id}'",
+            f"no entry for device '{device.id}'",
+            f"在 devices: 加入 '{device.id}'；檔案中的樣式：{choices(by_device, device.id)}",
+            f"add '{device.id}' under devices:; patterns in the file: {choices(by_device, device.id)}",
+        )
     return by_device[max(hits, key=lambda p: len(p.replace("*", "").replace("?", "")))]
 
 
@@ -382,6 +438,8 @@ def _plan(
                         iid,
                         f"{kind.__name__} 已由 '{kinds[kind]}' 提供，一個實驗室只能有一台",
                         f"{kind.__name__} is already provided by '{kinds[kind]}'; a lab has exactly one",
+                        f"移除 '{kinds[kind]}' 或 '{iid}'，只留一台",
+                        f"remove either '{kinds[kind]}' or '{iid}'",
                     )
                 kinds[kind] = iid
         valid = [(k, c) for k in plugin.implements for c in needs.get(k, ())]
@@ -394,6 +452,10 @@ def _plan(
                 iid,
                 "真實儀器必須寫明 channels（元件通道 → 儀器通道）",
                 "a real instrument must state channels (component channel → instrument channel)",
+                f"加上例如 channels: {{{valid[0][1]}: 1}}；需要接線的元件通道："
+                f"{choices(c for _, c in valid)}",
+                f"add e.g. channels: {{{valid[0][1]}: 1}}; component channels to wire: "
+                f"{choices(c for _, c in valid)}",
             )
         else:
             channels = {}
@@ -403,9 +465,18 @@ def _plan(
                 iid,
                 f"裝置沒有通道 {unknown}（可用：{[c for _, c in valid]}）",
                 f"the device has no channels {unknown} (available: {[c for _, c in valid]})",
+                "channels 的左邊是元件通道、右邊是儀器通道；確認沒有寫反，也沒有拼錯",
+                "the component channel stands on the left and the instrument channel on the right; look "
+                "for a swap or a typo",
             )
         if len(set(channels.values())) != len(channels):
-            raise _bad(iid, "兩個元件接到同一個儀器通道", "two components share one instrument channel")
+            raise _bad(
+                iid,
+                "兩個元件接到同一個儀器通道",
+                "two components share one instrument channel",
+                f"每個元件通道對應一個不同的儀器通道：{channels}",
+                f"map every component channel to an instrument channel of its own: {channels}",
+            )
         for key in valid:
             if key[1] in channels:
                 if key in owner:
@@ -413,12 +484,20 @@ def _plan(
                         iid,
                         f"'{key[1]}' 已接到 '{owner[key]}'",
                         f"'{key[1]}' is already wired to '{owner[key]}'",
+                        f"從 '{owner[key]}' 或 '{iid}' 的 channels 移除 '{key[1]}'",
+                        f"remove '{key[1]}' from the channels of '{owner[key]}' or of '{iid}'",
                     )
                 owner[key] = iid
         out.append((ins, plugin, channels))
     for kind in (TimingController, PhotonDetectorDriver):
         if kind not in kinds:
-            raise _bad("instruments", f"缺少 {kind.__name__}", f"no instrument provides a {kind.__name__}")
+            raise _bad(
+                "instruments",
+                f"缺少 {kind.__name__}",
+                f"no instrument provides a {kind.__name__}",
+                "加入一台提供它的儀器；`qcsope lab drivers` 列出各驅動提供的介面",
+                "add an instrument that provides it; `qcsope lab drivers` lists what each driver offers",
+            )
     return out
 
 
@@ -429,6 +508,8 @@ def _checked(plugin: DriverPlugin, driver: Any) -> Any:
             "HW-E002",
             f"驅動 '{plugin.name}' 沒有實作 {lacking}",
             f"driver '{plugin.name}' does not implement {lacking}",
+            "在驅動類別加上這些介面的方法，或從 implements 移除它們",
+            "add the methods of these interfaces to the driver class, or drop them from implements",
         )
     return driver
 
@@ -438,12 +519,22 @@ def _backing(address: str, device: Device, needs: Mapping[type, tuple[str, ...]]
     if target == "mocklab":
         seed = opts.get("seed", "1")
         if not seed.isdigit():
-            raise transport_error(address, "seed 必須是整數", "seed must be an integer")
+            raise transport_error(
+                address,
+                "seed 必須是整數",
+                "seed must be an integer",
+                f"目前為 '{seed}'；寫成例如 sim://mocklab?seed=1",
+                f"got '{seed}'; write e.g. sim://mocklab?seed=1",
+            )
         return MockLab(device, seed=int(seed)).drivers
     if target == "memory":
         return MemoryLab(needs[PhotonDetectorDriver], needs[WaveplateDriver]).drivers
     raise transport_error(
-        address, "需要 sim://mocklab 或 sim://memory", "needs sim://mocklab or sim://memory"
+        address,
+        "需要 sim://mocklab 或 sim://memory",
+        "needs sim://mocklab or sim://memory",
+        "mocklab 模擬整個實驗；memory 只記住寫入的值，用於檢查接線設定",
+        "mocklab simulates the whole experiment; memory only keeps what is written, to test the wiring setup",
     )
 
 

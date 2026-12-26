@@ -38,7 +38,7 @@ from qcsope.algorithms.revsynth import append_mct, modmul_permutation, tbs
 from qcsope.frontend import QuantumCircuit
 from qcsope.jsontypes import JSONObject, as_float
 from qcsope.results import Result
-from qcsope.rng import make_generator
+from qcsope.rng import child_seed, make_generator
 from qcsope.validation.ideal import ideal_distribution
 
 __all__ = [
@@ -563,7 +563,7 @@ def shor_factor(
         )  # fmt: skip
 
     for run in range(1, max_runs + 1):
-        res = backend.run(prog, shots_per_run, seed + run).result()
+        res = backend.run(prog, shots_per_run, child_seed(seed, _SHOR_STREAM, run)).result()
         manifest = res.manifest
         manifests.append(manifest)
         conditioned = conditioned or manifest.get("sampling") == "fusions"

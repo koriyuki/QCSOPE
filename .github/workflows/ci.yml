@@ -45,11 +45,13 @@ jobs:
       - name: mypy --strict (CP15 plug-ins and tools)
         run: mypy plugins/qcsope-superconducting/src plugins/qcsope-trapped-ion/src tools/lint_shared_interfaces.py
       - name: lint-imports
-        run: lint-imports
+        run: |
+          lint-imports
+          lint-imports plugins/importlinter.toml
       - name: shared interfaces are architecture-neutral (AC-15.4)
         run: python tools/lint_shared_interfaces.py
       - name: mypy --strict (CP16 tools)
-        run: mypy tools/mojo_audit.py tools/gen_conformance.py tools/run_examples.py tools/gen_api_docs.py
+        run: mypy tools/mojo_audit.py tools/gen_conformance.py tools/run_examples.py tools/gen_api_docs.py tools/check_coverage.py
       - name: Mojo readiness audit, spec §23.5 rules 1–7 (AC-16.3)
         run: python tools/mojo_audit.py
       - name: docs/api.md is up to date (AC-16.4)
@@ -62,7 +64,9 @@ jobs:
     # CP10 Shor compiles lengthen the fast tier; Windows py3.11 measured ~29 min, so 30 min cancelled it
     # 較慢的 Windows runner 光是 pytest 就要 56 分鐘（PR #81 全部通過後在 60 分鐘被取消）/ slow Windows runners
     # need 56 min for pytest alone (PR #81: cancelled at 60 min after every test had passed)
-    timeout-minutes: 80
+    # 同一個 commit 在快的 Windows runner 要 59 分鐘，慢的在 80 分鐘時才跑到 72–87 %（PR #86，沒有失敗）/ the same
+    # commit takes 59 min on a fast Windows runner and was at 72-87 % after 80 min on slow ones (PR #86, no failure)
+    timeout-minutes: 120
     strategy:
       fail-fast: false
       matrix:
@@ -97,6 +101,11 @@ jobs:
           QCSOPE_REQUIRE_CPP: "1"
           QCSOPE_FORBID_IDEAL: "1"
         run: pytest -m "not slow and not perf" -n auto --timeout=600 --cov=qcsope --cov-report=term --cov-report=xml
+      # 下限＝上一版 main 的行覆蓋率 − 1 %：PR #84 的 main 執行在四個矩陣組合都是 31663/33353 = 94.93 %。
+      # 覆蓋率上升後要跟著調高 / floor = line coverage of the previous main − 1 %: the main run of PR #84 has
+      # 31663/33353 = 94.93 % in all four matrix legs. Raise it when the coverage rises
+      - name: line coverage floor (spec §24.5 (4))
+        run: python tools/check_coverage.py coverage.xml --floor 93.9
       - name: pytest performance budgets (serial, no coverage; spec §24.6)
         run: pytest -m "perf and not slow" -p no:xdist --timeout=600
       - name: Upload coverage
@@ -188,6 +197,7 @@ jobs:
         run: pytest tests/dashboard -p no:xdist --timeout=900 -rs -s
         env:
           QCSOPE_BENCH_OUT: bench-dashboard-3d.json
+          QCSOPE_REQUIRE_CHROMIUM: "1"
       - name: Upload 3D frame-time bench (spec §24.4)
         if: always()
         uses: actions/upload-artifact@v4

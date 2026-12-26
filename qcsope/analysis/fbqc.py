@@ -211,9 +211,7 @@ def group_device_overrides(rd: RealizedDevice, groups: Iterable[str]) -> dict[st
 
 
 def _conditional(res: T1Result, keys: Sequence[str]) -> Estimate:
-    p, se = res.conditional(keys)
-    n = int(res.effective_samples())
-    return Estimate(p, max(0.0, p - _Z95 * se), min(1.0, p + _Z95 * se), se, n, "weighted")
+    return Estimate.weighted_proportion(*res.conditional(keys), res.effective_samples())
 
 
 def _simulate(
@@ -242,7 +240,7 @@ def _simulate(
         mi = ModuleInstruments(rd, known=rd.known(), overrides=ov)
         cache[gkey] = mi
     exe, _ = executable_pattern(prog, rd, mi, sample_env="environment_drift" not in groups)
-    eng = T1Engine(rng=make_generator(int(seed)))
+    eng = T1Engine(rng=make_generator(seed))
     res = eng.run_pattern(
         exe,
         shots,

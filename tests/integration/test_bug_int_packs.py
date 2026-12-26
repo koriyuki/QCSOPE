@@ -23,7 +23,7 @@ from qcsope.hardware import load_device
 from qcsope.hardware.binding import bound_parts
 from qcsope.integration import PartCatalog, open_pack
 from qcsope.integration.dataset import _metrology
-from qcsope.integration.readiness import check_pack
+from qcsope.integration.readiness import check_pack, init_pack, readiness
 
 BENCH = device_path("p1_lab_bench")
 DET = "TestVendor:DET-1@A"
@@ -420,6 +420,67 @@ def test_bug_int_26_a_spec_given_twice_is_refused(tmp_path: Path) -> None:
         _import(tmp_path, "g.csv", (HEAD + ROWS + again).encode())
     assert ei.value.code == "HW-E006"
     assert "row 6" in str(ei.value)
+
+
+def _csv(*lines: tuple[str, str, str]) -> bytes:
+    """每列的 profile、date、lifecycle / the profile, date and lifecycle of each row."""
+    rows = [row.split(",") for row in ROWS.splitlines()]
+    for row, (profile, date, lifecycle) in zip(rows, lines, strict=True):
+        row[3:6] = [date, profile, lifecycle]
+    return (HEAD + "".join(",".join(row) + "\n" for row in rows)).encode()
+
+
+@pytest.mark.parametrize(
+    ("third", "column"),
+    [
+        (("mzi/1.0", "", ""), "profile"),
+        (("snspd/1.0", "2027-02-01", ""), "date"),
+        (("snspd/1.0", "", "active"), "lifecycle"),
+    ],
+)
+def test_r2_g_08_rows_that_contradict_each_other_about_the_part_are_refused(
+    third: tuple[str, str, str], column: str, tmp_path: Path
+) -> None:
+    said, blank = ("snspd/1.0", "2027-01-15", "obsolete"), ("snspd/1.0", "", "")
+    with pytest.raises(HardwareError, match=f"row 4: {column} of Acme:X-1@C") as ei:
+        _import(tmp_path, "h.csv", _csv(said, blank, third, blank))
+    assert ei.value.code == "HW-E006"
+
+
+def test_r2_g_08_a_column_about_the_part_may_be_given_in_any_row(tmp_path: Path) -> None:
+    blank = ("snspd/1.0", "", "")
+    cat = _import(tmp_path, "i.csv", _csv(blank, ("snspd/1.0", "2027-01-15", "obsolete"), blank, blank))
+    part = cat.get("Acme:X-1")
+    assert (part.lifecycle, part.provenance.date) == ("obsolete", "2027-01-15")
+    assert _import(tmp_path, "j.csv", _csv(blank, blank, blank, blank)).get("Acme:X-1").lifecycle == "active"
+
+
+def test_r2_g_09_an_unknown_part_type_is_an_error(capsys: pytest.CaptureFixture[str]) -> None:
+    assert main(["parts", "nosuch"]) == 1
+    out = capsys.readouterr()
+    assert "HW-E005" in out.err
+    assert "snspd, spad" in out.err  # 列出可用的型別 / the known types are listed
+    assert main(["parts", "spad"]) == 0
+
+
+def test_r2_g_10_an_unedited_safety_template_is_not_real_data(tmp_path: Path) -> None:
+    root = init_pack("tpl", tmp_path)
+    template = (root / "templates" / "safety.yaml.txt").read_text(encoding="utf-8")
+    config = (root / "datapack.yaml").read_text(encoding="utf-8")
+    (root / "datapack.yaml").write_text(config + "\nsafety: safety.yaml\n", encoding="utf-8")
+
+    def status(text: str) -> str:
+        (root / "safety.yaml").write_text(text, encoding="utf-8")
+        return {i.key: i.status for i in readiness(check_pack(root)[0])}["safety"]
+
+    cleared = template.replace("origin: stand_in\n", "")
+    edited = cleared.replace("max: 100, unit: mW", "max: 60, unit: mW")
+    assert cleared != template
+    assert edited != cleared
+    assert status(template) == "stand_in"
+    assert status(cleared) == "stand_in"  # 舊版範本的複本 / a copy of the older template
+    assert status(template.replace("max: 100, unit: mW", "max: 60, unit: mW")) == "stand_in"
+    assert status(edited) == "real"
 
 
 def test_bug_int_26_metrology_rows() -> None:

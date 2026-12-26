@@ -17,7 +17,7 @@ from typing import Any
 
 import numpy as np
 
-from qcsope.channels.extractors import ProgramOutcome
+from qcsope.channels.extractors import ProgramOutcome, uncalibrated_frequency_warning
 from qcsope.compiler.dialects import ArchitectureProgram
 from qcsope.hardware import RealizedDevice
 from qcsope.physics.environment import EnvironmentSample
@@ -79,6 +79,12 @@ def simulate(
             effects.update(build_component(rd, cid).effects_included())
     pops = {"trap.mean_phonons_final": float(np.dot(np.arange(cut), phonon))}
     pops["trap.top_level_population"] = float(phonon[-1])
+    # 只有 MS 閘用到聲子模 / only MS gates use the phonon mode
+    assumed = {float(p.op["mode_frequency_hz"]) for p in pulses if p.op["op"] == "ms_gate"}
+    offsets = [
+        uncalibrated_frequency_warning(system.trap, "axial_frequency", system.mode_hz, f, t_end)
+        for f in sorted(assumed)
+    ]
     details: dict[str, Any] = {
         "duration_s": float(doc["metadata"].get("duration_s", t_end)),
         "lamb_dicke": system.eta,
@@ -88,4 +94,5 @@ def simulate(
         tuple(sorted(effects)),
         pops,
         {k: float(v) for k, v in details.items() if isinstance(v, int | float) and math.isfinite(float(v))},
+        tuple(w for w in offsets if w is not None),
     )

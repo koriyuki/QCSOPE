@@ -15,6 +15,7 @@ from qcsope.compiler.compile import (
     QECOptions,
     compile_circuit,
     compile_measurement,
+    compile_readout,
 )
 from qcsope.compiler.entry import compile, predicted_success, route_cost, select_single_qubit_route
 from qcsope.compiler.linear_optics import PostselectedProgram, compile_postselected
@@ -41,6 +42,7 @@ __all__ = [
     "compile_mbqc",
     "compile_measurement",
     "compile_postselected",
+    "compile_readout",
     "decompose_clifford_t",
     "predicted_success",
     "route_cost",

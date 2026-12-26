@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import math
 import time
+import warnings
 from collections.abc import Mapping
 from typing import Any
 
@@ -30,7 +31,7 @@ from qcsope.compiler.dialects import (
 )
 from qcsope.compiler.provenance import STATIC_PLUGIN_ENV, op_traces
 from qcsope.engines.t0.network import override_problems
-from qcsope.errors import BackendError, SimulationError
+from qcsope.errors import BackendError, SimulationError, choices
 from qcsope.hardware import RealizedDevice
 from qcsope.physics.env_model import EnvironmentModel
 from qcsope.physics.environment import EnvironmentSample
@@ -69,6 +70,10 @@ def check_overrides(rd: RealizedDevice, overrides: Mapping[str, Mapping[str, flo
             "BACK-E003",
             f"overrides 指向不存在的元件或參數，或含非物理值：{'; '.join(bad)}",
             f"overrides name unknown components or parameters, or give unphysical values: {'; '.join(bad)}",
+            f"寫成 overrides={{'元件 id': {{'參數': SI 值}}}}；此裝置的元件："
+            f"{choices(rd.device.components, next(iter(overrides or ()), ''))}",
+            f"write overrides={{'component id': {{'parameter': SI value}}}}; components of this device: "
+            f"{choices(rd.device.components, next(iter(overrides or ()), ''))}",
         )
 
 
@@ -99,8 +104,19 @@ def outcome(
             "SIM-E011",
             f"{program.architecture} 萃取器的機率總和為 {total:.9f}（應為 1）",
             f"the {program.architecture} extractor's probabilities sum to {total:.9f} (expected 1)",
+            f"修正 '{program.architecture}' plugin 的 qcsope.channel_extractors：每個結果的機率 ≥ 0 且加總為"
+            f" 1（容許 {_SUM_TOL:g}）；漏能或損失也要算進某個結果",
+            f"fix the qcsope.channel_extractors entry of the '{program.architecture}' plug-in: every "
+            f"outcome needs a probability ≥ 0 and the sum must be 1 (within {_SUM_TOL:g}); count leakage "
+            "and loss in some outcome too",
         )
     return out
+
+
+def _issue(out: ProgramOutcome) -> None:
+    """把萃取器的警告發成 RuntimeWarning / issue the extractor's warnings as RuntimeWarnings."""
+    for text in out.warnings:
+        warnings.warn(text, RuntimeWarning, stacklevel=3)
 
 
 def exact_architecture(
@@ -111,6 +127,7 @@ def exact_architecture(
 ) -> dict[str, float]:
     """位元串 → 機率 / bitstring → probability."""
     out = outcome(program, rd, env, overrides)
+    _issue(out)
     return {k: max(float(v), 0.0) for k, v in sorted(out.probabilities.items())}
 
 
@@ -122,8 +139,13 @@ def run_architecture(
     extra_manifest: Mapping[str, Any] | None = None,
     env: EnvironmentSample | None = None,
     overrides: Mapping[str, Mapping[str, float]] | None = None,
+    *,
+    quiet: bool = False,
 ) -> Result:
     """抽樣 shots 個結果 / sample ``shots`` outcomes (``env``: fixed environment, default nominal).
+
+    萃取器的警告寫入 manifest，並發成 RuntimeWarning（``quiet`` 時只寫入 manifest）/ the extractor's
+    warnings go into the manifest and are issued as RuntimeWarnings (``quiet``: manifest only).
 
     Raises:
         BackendError: BACK-E003，shots 不合法 / invalid shots.
@@ -133,9 +155,13 @@ def run_architecture(
             "BACK-E003",
             f"shots 必須為正整數（得到 {shots!r}）",
             f"shots must be a positive integer (got {shots!r})",
+            "給 shots=1000 之類的整數；浮點數先以 int() 轉換",
+            "give an integer such as shots=1000; convert a float with int()",
         )
     t0 = time.perf_counter()
     out = outcome(program, rd, env, overrides)
+    if not quiet:
+        _issue(out)
     keys = sorted(out.probabilities)
     p = np.array([max(float(out.probabilities[k]), 0.0) for k in keys])
     p /= p.sum()
@@ -156,7 +182,7 @@ def run_architecture(
         "tier": "T0",
         "abstraction_level": "physical",
         "independence_assumptions": [STATIC_PLUGIN_ENV],
-        **literature_manifest_fields(rd.device),
+        **literature_manifest_fields(rd.device, out.warnings),
         # 非光學架構：不檢查波長 / non-optical architecture: no wavelength check
         **validity_manifest_fields(rd, None),
         "seed": int(seed),

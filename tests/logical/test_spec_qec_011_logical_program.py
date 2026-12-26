@@ -95,7 +95,7 @@ def test_spec_qec_011_logical_runs_have_rerun_on_fresh_instances(monkeypatch: py
     be, prog = _prog(supplied=False)
     seen: list[object] = []
 
-    def fake(rd: object, qec: QECOptions, overrides: object = None) -> object:
+    def fake(rd: object, qec: QECOptions, overrides: object = None, *, known: object) -> object:
         seen.append(rd)
         return model()
 
@@ -117,7 +117,7 @@ def test_spec_exp_006_t3_applies_overrides_and_rejects_the_rest(monkeypatch: pyt
     be, prog = _prog(supplied=False)
     got: list[object] = []
 
-    def fake(rd: object, qec: QECOptions, overrides: object = None) -> object:
+    def fake(rd: object, qec: QECOptions, overrides: object = None, *, known: object) -> object:
         got.append(overrides)
         return model()
 

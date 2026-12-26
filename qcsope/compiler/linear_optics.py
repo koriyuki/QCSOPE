@@ -52,7 +52,7 @@ from qcsope.compiler.pir import (
 )
 from qcsope.compiler.synthesis import _param
 from qcsope.engines.t0.network import NetworkBuilder, PortMode
-from qcsope.errors import CompileError
+from qcsope.errors import CompileError, choices, coded_warning
 from qcsope.frontend import LogicalIR, QuantumCircuit, prepare_circuit
 from qcsope.hardware import RealizedDevice
 from qcsope.jsontypes import JSONObject, JSONValue, as_int
@@ -153,12 +153,20 @@ def gate_model_layout(rd: RealizedDevice) -> GateModelLayout:
             "COMP-E020",
             f"gate_model 參照不存在的元件：{', '.join(sorted(set(missing)))}",
             f"gate_model refers to missing components: {', '.join(sorted(set(missing)))}",
+            "在 components 加入這些元件，或把 gate_model 中的名稱改成現有的 id；最接近的名稱："
+            f"{choices(comps, sorted(set(missing))[0])}",
+            "add these components, or change the names in gate_model to existing ids; closest names: "
+            f"{choices(comps, sorted(set(missing))[0])}",
         )
     if not layers or layers[0][0] != "rotation" or layers[-1][0] != "rotation":
         raise CompileError(
             "COMP-E020",
             "gate_model 的第一層與最後一層必須是旋轉層",
             "the first and last gate_model layers must be rotation layers",
+            "在 gate_model.layers 的最前與最後各放一個 kind: rotation 的層；目前的順序為 "
+            f"{', '.join(k for k, _ in layers) or '-'}",
+            "put a layer of kind: rotation first and last in gate_model.layers; the order is now "
+            f"{', '.join(k for k, _ in layers) or '-'}",
         )
     return lay
 
@@ -226,7 +234,11 @@ def _transfer(
     act = build_component(known, cid).derive_dynamics(params, env, lam)
     if not isinstance(act, ModeTransfer):
         raise CompileError(
-            "COMP-E020", f"{cid} 不是被動光學元件", f"{cid} is not a passive optical component"
+            "COMP-E020",
+            f"{cid} 不是被動光學元件",
+            f"{cid} is not a passive optical component",
+            f"把 gate_model 的 cells 中 {cid} 的位置改成 mzi 或相移器元件的 id",
+            f"replace {cid} in the cells of gate_model by the id of an mzi or a phase shifter",
         )
     return np.asarray(act.matrix, dtype=np.complex128)
 
@@ -481,6 +493,8 @@ def compile_postselected(
             "COMP-E030",
             f"電路有 {n} 個 qubit，晶片只有 {lay.n_qubits} 個",
             f"the circuit has {n} qubits, the chip has {lay.n_qubits}",
+            "減少電路的 qubit，或使用 qubit 足夠的晶片或 FBQC 路線（entangling_route='fbqc'）",
+            "use fewer qubits, a chip with enough of them, or the FBQC route (entangling_route='fbqc')",
         )
     cz_cells = [cells[0] for k, cells in lay.layers if k == "cz"]
     if len(czs) > len(cz_cells):
@@ -497,6 +511,9 @@ def compile_postselected(
                 "COMP-E020",
                 f"CZ({a},{b}) 不在晶片的 CZ 格 ({cell['control']},{cell['target']})",
                 f"CZ({a},{b}) does not match the chip's CZ cell ({cell['control']},{cell['target']})",
+                f"把這個 CZ 改作用在 qubit {cell['control']} 與 {cell['target']}，或重新編號電路的 qubit",
+                f"let this CZ act on qubits {cell['control']} and {cell['target']}, or renumber the qubits "
+                "of the circuit",
             )
     env = EnvironmentModel.from_device(known).nominal()
     lam = _wavelength(known, lay.sources[0], env)
@@ -519,8 +536,14 @@ def compile_postselected(
                 ctrl, inf = _synth_rotation(known, str(cell["mzi"]), str(cell["ps"]), u, env, lam)
                 if inf > _MAX_ROTATION_INFIDELITY:
                     diags.append(
-                        f"COMP-W060: {cell['mzi']} 旋轉只能近似（不保真度 {inf:.2e}）/ rotation only approximately "
-                        f"reachable (infidelity {inf:.2e})"
+                        coded_warning(
+                            "COMP-W060",
+                            f"{cell['mzi']} 旋轉只能近似（不保真度 {inf:.2e}）",
+                            f"rotation only approximately reachable (infidelity {inf:.2e})",
+                            f"使 {cell['mzi']} 的兩個耦合器更接近 50:50，或加大加熱功率的 range；誤差含在結果中",
+                            f"bring the two couplers of {cell['mzi']} closer to 50:50 or widen the range of its "
+                            "heater power; the results contain the error",
+                        )
                     )
                 controls.update(ctrl)
                 infs.append(inf)
@@ -537,7 +560,14 @@ def compile_postselected(
                 p, m, resid = _synth_bar(known, cid, frac, env, lam)
                 if resid > 1e-6:
                     diags.append(
-                        f"COMP-W061: {cid} 的分光比殘差 {resid:.2e} / split-ratio residual {resid:.2e}"
+                        coded_warning(
+                            "COMP-W061",
+                            f"{cid} 的分光比殘差 {resid:.2e}",
+                            f"split-ratio residual {resid:.2e}",
+                            f"使 {cid} 的兩個耦合器更接近 50:50，或加大加熱功率的 range；誤差含在結果中",
+                            f"bring the two couplers of {cid} closer to 50:50 or widen the range of its heater "
+                            "power; the results contain the error",
+                        )
                     )
                 controls[f"{cid}.internal_phase.power"] = p
                 controls[f"{cid}.external_phase.power"] = 0.0
@@ -560,10 +590,17 @@ def compile_postselected(
             i_cz += 1
     if len(czs) >= 2:
         diags.append(
-            "COMP-W062: 串接的 postselected CZ：前一個 CZ 的失敗事件（光子聚束）可在後一個 CZ 回到符合子空間，"
-            "符合計數不再保證閘成功 / cascaded post-selected CZs: failure events (photon bunching) of an "
-            "earlier CZ can re-enter the coincidence subspace at a later CZ, so a coincidence no longer "
-            "guarantees the gates succeeded"
+            coded_warning(
+                "COMP-W062",
+                "串接的 postselected CZ：前一個 CZ 的失敗事件（光子聚束）可在後一個 CZ 回到符合子空間，"
+                "符合計數不再保證閘成功",
+                "cascaded post-selected CZs: failure events (photon bunching) of an "
+                "earlier CZ can re-enter the coincidence subspace at a later CZ, so a coincidence no longer "
+                "guarantees the gates succeeded",
+                f"把電路化簡為一個 CZ（目前 {len(czs)} 個），或使用 entangling_route='fbqc'；結果含這些事件",
+                f"simplify the circuit to one CZ (now {len(czs)}), or use entangling_route='fbqc'; the results "
+                "contain these events",
+            )
         )
     pir, accepted, heralded = _schedule(known, lay, controls, measured, czs, ir, env, lam, options)
     prog_cost = _program_cost(
@@ -691,6 +728,10 @@ def _schedule(
     arrival: dict[str, float] = {}
     for label, d in zip(net.modes_out, net.delays_s, strict=True):
         arrival.setdefault(label.split(":", 1)[0], float(d))
+    # 此設定下振幅為 0 的探測器，也在光會到達的時間開窗 / a detector with zero amplitude at these
+    # settings opens its window when light would arrive, too
+    for det, d in nb.path_delays(starts).items():
+        arrival.setdefault(det, d)
     slot_s = 1.0 / known.device.f_rep_hz if known.device.f_rep_hz else 12.5e-9
     width_min = (options or CompileOptions()).detection_window_s
     windows: dict[str, tuple[float, float]] = {}

@@ -37,7 +37,7 @@ from qcsope.hardware.environment import psd_integral, vibration_psd_table
 from qcsope.hardware.registry import get_spec
 from qcsope.jsontypes import JSONValue
 from qcsope.physics.env_model import EnvironmentModel
-from qcsope.physics.models import override_value_error
+from qcsope.physics.models import MODEL_REGISTRY, override_value_error
 from qcsope.units import parse_quantity, si_unit
 
 if TYPE_CHECKING:
@@ -78,6 +78,8 @@ class InjectableBackend(Protocol):
 B = TypeVar("B", bound=InjectableBackend)
 
 Mode = Literal["set", "add", "scale"]
+#: ``set_temperature`` 步驟的效果名稱字首 / effect-name prefix of the ``set_temperature`` steps
+_TEMPERATURE = "temperature:"
 
 
 @dataclass(frozen=True, slots=True)
@@ -216,8 +218,13 @@ class Experiment(Generic[B]):
         """設定溫度（K）：室溫、晶片溫度（偏離 TEC 設定點）或低溫 ε / set a temperature.
 
         Raises:
-            ExperimentError: EXP-E001，未知位置 / unknown location；EXP-E003，負的或非有限的溫度 /
+            ExperimentError: EXP-E001，未知位置，或裝置上全是不含溫度的 L0 元件 / unknown location, or a
+                device of L0 parts only, whose models know no temperature；EXP-E003，負的或非有限的溫度 /
                 negative or non-finite temperature.
+
+        溫度步驟一律先於其他注入套用，所以與呼叫順序無關（例如 ``phase_drift`` 是疊加在晶片溫度上的局部
+        溫升）/ temperature steps are applied before all other injections, so the order of the calls does
+        not matter (``phase_drift``, for example, is a local rise on top of the chip temperature).
         """
         if where not in TEMPERATURE_KEYS:
             raise ExperimentError(
@@ -232,8 +239,11 @@ class Experiment(Generic[B]):
                 "EXP-E003",
                 f"溫度必須是非負的有限值（得到 {kelvin}）",
                 f"temperature must be finite and non-negative (got {kelvin})",
+                "以 K 給 0 以上的溫度；攝氏溫度加 273.15（例如 25 °C = 298.15 K）",
+                "give a temperature ≥ 0 in K; add 273.15 to a Celsius value (e.g. 25 °C = 298.15 K)",
             )
-        self._steps.append(Injection(ENVIRONMENT, f"temperature:{where}", float(kelvin), "set"))
+        self._require_environment(f"{_TEMPERATURE}{where}")
+        self._steps.append(Injection(ENVIRONMENT, f"{_TEMPERATURE}{where}", float(kelvin), "set"))
         return self
 
     def inject(
@@ -262,7 +272,13 @@ class Experiment(Generic[B]):
         """
         eff = self._effect(effect)
         if mode not in ("set", "add", "scale"):
-            raise ExperimentError("EXP-E001", f"未知的 mode '{mode}'", f"unknown mode '{mode}'")
+            raise ExperimentError(
+                "EXP-E001",
+                f"未知的 mode '{mode}'",
+                f"unknown mode '{mode}'",
+                "可用：set（取代）、add（相加）、scale（相乘）",
+                "use one of set (replace), add, scale (multiply)",
+            )
         v = float(value)
         if unit is not None and mode != "scale":
             v = float(parse_quantity({"value": value, "unit": unit}, eff.dimension))
@@ -303,7 +319,9 @@ class Experiment(Generic[B]):
     def realized(self, extra: Sequence[Injection] = ()) -> RealizedDevice:
         """套用全部注入後的實體 / the instance with every injection applied."""
         rd = self._base
-        for inj in (*self._steps, *extra):
+        # 溫度先套用：其他效果的編碼（ΔT、g2 ↔ 脈寬、群延遲）都以當時的溫度換算 / temperatures first: the
+        # encodings of other effects (ΔT, g2 ↔ pulse width, group delay) are evaluated at the temperature
+        for inj in sorted((*self._steps, *extra), key=lambda i: not i.effect.startswith(_TEMPERATURE)):
             rd = self._apply(rd, inj)
         return rd
 
@@ -391,7 +409,10 @@ class Experiment(Generic[B]):
                     "EXP-E001",
                     f"{eff.name} 是環境效果，component 必須是 'environment'",
                     f"{eff.name} is an environment effect; use component 'environment'",
+                    f"寫成 inject('environment', '{eff.name}', …)，而不是 '{component}'",
+                    f"write inject('environment', '{eff.name}', …) and not '{component}'",
                 )
+            self._require_environment(eff.name)
             return []
         comps = self._base.device.components
         types = {t.component_type for t in eff.targets}
@@ -404,7 +425,7 @@ class Experiment(Generic[B]):
         # 每個元件的精度層級都必須含此效果；否則拋出 EXP-E001，不靜默略過（spec §18）
         # every selected component's fidelity level must contain the effect: EXP-E001, never skipped
         for cid in ids:
-            eff._target(self._base, cid)
+            eff.check_measured(self._base, cid)
         if not ids:
             raise ExperimentError(
                 "EXP-E001",
@@ -415,8 +436,37 @@ class Experiment(Generic[B]):
             )
         return sorted(ids)
 
+    def _require_environment(self, effect: str) -> None:
+        """裝置上沒有任何元件的模型會讀這個環境效果時拒絕 / refuse an environment effect that no component
+        model of the device can feel.
+
+        振動需要含 ``vibration_phase_noise`` 的元件；溫度只要求至少一個元件高於 L0（L0 不含溫度）。
+        Vibration needs a part that models ``vibration_phase_noise``; a temperature only needs one part
+        above L0 (L0 models contain no temperature).
+
+        Raises:
+            ExperimentError: EXP-E001.
+        """
+        if effect == "vibration_amplitude":
+            felt = any(
+                "vibration_phase_noise" in MODEL_REGISTRY[c.type].effects_by_level.get(c.fidelity, ())
+                for c in self._base.device.components.values()
+                if c.type in MODEL_REGISTRY
+            )
+        else:
+            felt = any(c.fidelity != "L0" for c in self._base.device.components.values())
+        if not felt:
+            raise ExperimentError(
+                "EXP-E001",
+                f"裝置上沒有元件的模型含 {effect}；注入不會有任何物理作用",
+                f"no component model of this device contains {effect}; the injection would have no "
+                "physical effect",
+                "把相關元件的精度層級調高（L0 是理想元件）",
+                "raise the fidelity level of the parts concerned (L0 parts are ideal)",
+            )
+
     def _apply(self, rd: RealizedDevice, inj: Injection) -> RealizedDevice:
-        if inj.effect.startswith("temperature:"):
+        if inj.effect.startswith(_TEMPERATURE):
             where = inj.effect.split(":", 1)[1]
             key = TEMPERATURE_KEYS[where]
             rd = rd.with_injections(environment={key: inj.value})
