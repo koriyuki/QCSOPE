@@ -57,7 +57,7 @@ from qcsope.frontend.circuit import QuantumCircuit
 from qcsope.frontend.ir import LogicalIR
 from qcsope.hardware import Device, RealizedDevice
 from qcsope.hardware.binding import DATA_PACK_KEY, NOTHING_BOUND
-from qcsope.jsontypes import as_list
+from qcsope.jsontypes import JSONObject, as_list
 from qcsope.provenance.manifest import RUN_MANIFEST_SCHEMA
 from qcsope.provenance.trace import ProvenanceTrace
 from qcsope.results.decode import DecodedShots
@@ -222,9 +222,9 @@ class _Folder:
 
     path: Path
     #: 其中的 manifest（沒有時為 None）/ the manifest in it, or None
-    manifest: dict[str, Any] | None
+    manifest: JSONObject | None
     #: 有記錄的檔案 / the files on record
-    record: dict[str, str]
+    record: Mapping[str, str]
 
     @staticmethod
     def open(d: Path) -> _Folder:
