@@ -206,3 +206,11 @@ def test_spec_env_011_b1_device_is_quasi_phase_matched() -> None:
     p = component_params(rd, "spdc0")
     assert p["poling_period"].value_si == pytest.approx(10.121e-6)
     assert src.phase_matching_efficiency(p) > 0.999
+
+
+def test_ppln_type_ii_uses_an_ordinary_pump() -> None:
+    """鈮酸鋰 type-II 是 o → o + e：6.4 K、1559.3 nm 的極化週期 8.81 µm（Lange 2023，PRA 108, 023701）/ LiNbO3
+    type-II is o → o + e: the working crystal of that paper is poled at 8.81 µm."""
+    lam_p = 1559.3e-9 / 2
+    _, _, dk0, _ = phase_matching("ppln", "type_ii", lam_p, 6.4, 6.4, None, 1e3)  # Λ = 1 km
+    assert 2.0 * math.pi / abs(dk0) == pytest.approx(8.81e-6, rel=0.01)
