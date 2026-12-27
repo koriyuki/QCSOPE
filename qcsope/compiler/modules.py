@@ -742,8 +742,11 @@ class ModuleInstruments:
         Raises:
             CompileError: COMP-E050（合成未收斂）/ synthesis did not converge.
         """
-        a = float(angle) % (2 * math.pi)
-        key = (kind, copy, round(a, 12))
+        # 與 measurement 相同的角度捨入：控制量只由 key 決定，不受哪個呼叫者先來影響（worker 不編譯，續跑從
+        # 中間開始，兩者的順序都不同）/ rounded as in ``measurement``, so the controls depend on the key alone
+        # and not on who asked first (workers do not compile, and a resumed run starts in the middle)
+        a = round(float(angle) % (2 * math.pi), 12)
+        key = (kind, copy, a)
         if key in self._ctrl:
             return self._ctrl[key]
         prefix = self.module_prefix(kind, copy)
