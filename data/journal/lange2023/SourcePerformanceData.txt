@@ -1,0 +1,14 @@
+Source brightness measurement (total counts in 5 s integration time):
+C_si = 37859 +- sqrt(37859) 
+P_trans = (0.0127 +- 0.0005) mW
+
+Klyshko efficiency measurement (total counts in 5 s integration time):
+C_si = 37859 +- sqrt(37859) 
+C_s = 333220 +- sqrt(333220)
+C_i = 231974 +- sqrt(231974)
+
+Heralded autocorrelatin function (total counts in 30 s integration time):
+C_i1i2s = 107 +- sqrt(107)
+C_s = 1995535 +- sqrt(1995535)
+C_i1s = 119498 +- sqrt(119498)
+C_i2s = 104037 +- sqrt(104037)

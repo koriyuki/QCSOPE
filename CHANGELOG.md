@@ -9,6 +9,11 @@
 
 - **所有光子裝置的加熱器熱阻由 1.2e4 改為 3.2e3 K/W，P_π 由 7.9 mW 變為 ≈ 30 mW（925 nm、200 µm）**，與規格 0.2.10 §5.2 一致，也符合一般（非懸空）SiN 相移器的 20–30 mW（Yong 2022）。替代零件 `PS-THERMAL` 與示範 PDK 一併更新；校正平台的互熱阻維持自身的 5 %（600 → 160 K/W）。控制範圍仍是 0–60 mW，現在約等於 2π。**設計雜湊因此改變**：自己的 overlay 要更新 `design_hash` 或重新校正 · **every photonic device's heater resistance goes from 1.2e4 to 3.2e3 K/W, so P_π goes from 7.9 mW to ≈ 30 mW (925 nm, 200 µm)**, as in spec 0.2.10 §5.2 and in the 20–30 mW of ordinary (not suspended) SiN shifters (Yong 2022). The stand-in part `PS-THERMAL` and the demo PDK follow; the calibration bench keeps its mutual resistance at 5 % of the self resistance (600 → 160 K/W). The control range stays 0–60 mW, now about 2π. **Design hashes change**: update `design_hash` in your own overlays or calibrate again
 
+### 期刊原始數據比對 · Comparison with raw journal data
+
+- **`data/journal/` 收錄 11 份公開的量測原始數據**（Nature Photonics、Optica、npj Quantum Information 等），附來源、授權與 SHA-256；`tools/journal_data.py` 下載並核對，`tools/compare_journal_data.py` 用目前的模型重算並把差距寫入 `results.json`。沒有調整任何模型參數 · **`data/journal/` holds 11 published sets of raw measurements** with source, licence and SHA-256; `tools/journal_data.py` fetches and checks them, `tools/compare_journal_data.py` recomputes the quantities with the current models and writes the gaps to `results.json`. No model parameter was changed
+- 已知錯誤（尚未修正）：PPLN 的 `type_ii` 用了 e → e + o，實際晶體是 o → o + e，極化週期差 80 倍 · known error, not fixed here: `type_ii` for PPLN uses e → e + o where real crystals use o → o + e; the poling period is off by a factor of 80
+
 ### 第二輪審查修正（三）：後端、實驗、糾錯、訊息與複核 · Round-2 audit fixes (3): backends, experiments, QEC, messages, review
 
 - **重複使用結果資料夾時不會混到上一次的檔案，也不會刪掉你自己的檔案**：manifest 的 `files` 記錄 QCSOPE 寫的每個檔案與 SHA-256，存入另一次執行時只刪除或取代有記錄且沒改過的檔案。資料夾若是舊版本的 run、不是 QCSOPE 的 `manifest.json`，或含有未完成的可續跑工作，會在寫入前以 BACK-E003 拒絕，請換一個資料夾 · **reusing a result folder neither mixes in files of the previous run nor deletes your own**: `files` in the manifest records every file QCSOPE wrote with its SHA-256, and saving another run removes or replaces only recorded, unchanged files. A folder with a run of an older version, a `manifest.json` that is not QCSOPE's or an unfinished resumable job is refused with BACK-E003 before anything is written: use another folder (R2-H-01, E-04, 05, 18, V-03, V-04)
