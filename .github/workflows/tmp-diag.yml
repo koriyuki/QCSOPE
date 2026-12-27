@@ -42,9 +42,8 @@ jobs:
           set +e +o pipefail
           pip install -q -e ".[dev]" && pip install -q ./cpp
           t() { pytest -q -n 4 --dist each -k "bit_identical or deterministic or worker" tests/backends/test_ac_10_6_resume.py --cov=qcsope --cov-report= "$@" 2>&1 | grep -E "^FAILED|passed" | cut -c1-150; }
-          echo "== traced"; for i in 1 2 3 4 5 6 7 8; do PYTHONPATH=tools/tmp_diag t -p bitplug; done; cat diag.txt || true
-          echo "== baseline"; for i in 1 2 3 4 5 6; do t; done
-          echo "== haswell blas"; for i in 1 2 3 4 5 6; do OPENBLAS_CORETYPE=Haswell t; done
-          echo "== numpy without avx512"; for i in 1 2 3 4 5 6; do NPY_DISABLE_CPU_FEATURES="AVX512F AVX512CD AVX512_SKX AVX512_CLX AVX512_CNL AVX512_ICL AVX512_SPR X86_V4" t; done
-          git fetch -q origin main && git checkout -q origin/main -- devices qcsope
-          echo "== main (old resistance)"; for i in 1 2 3 4 5 6; do t; done
+          printf '\nimport os as _o, sys as _s\nif _o.environ.get("BITS_DIR"):\n    import bits_hook\n    bits_hook.install(_s.modules[__name__])\n' >> qcsope/engines/t1/engine.py
+          mkdir -p "$RUNNER_TEMP/bits"; export BITS_DIR="$(cygpath -w "$RUNNER_TEMP/bits")" PYTHONPATH=tools/tmp_diag
+          for i in 1 2 3 4 5 6 7 8 9 10 11 12 13 14; do t; done
+          cat "$RUNNER_TEMP"/bits/log*.txt | sort | uniq -c | sort -rn | head -3
+          grep -hv "^same" "$RUNNER_TEMP"/bits/log*.txt | head -80
