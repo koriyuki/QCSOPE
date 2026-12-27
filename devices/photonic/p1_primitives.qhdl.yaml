@@ -175,7 +175,7 @@ components:
   - id: bf_ps0
     type: thermo_optic_phase_shifter
     fidelity: L1
-    design: {length: {value: 200, unit: um}, thermal_resistance: {value: 1.2e4, unit: K/W}, time_constant: {value: 10, unit: us}, material: Si3N4}
+    design: {length: {value: 200, unit: um}, thermal_resistance: {value: 3.2e3, unit: K/W}, time_constant: {value: 10, unit: us}, material: Si3N4}
     runtime:
       target_phase: {value: 4.712388980385, unit: rad}
     ports: {in: {kind: optical_in}, out: {kind: optical_out}, heater: {kind: electrical_in}}
@@ -187,7 +187,7 @@ components:
   - id: bf_ps1
     type: thermo_optic_phase_shifter
     fidelity: L1
-    design: {length: {value: 200, unit: um}, thermal_resistance: {value: 1.2e4, unit: K/W}, time_constant: {value: 10, unit: us}, material: Si3N4}
+    design: {length: {value: 200, unit: um}, thermal_resistance: {value: 3.2e3, unit: K/W}, time_constant: {value: 10, unit: us}, material: Si3N4}
     runtime:
       target_phase: {value: 4.712388980385, unit: rad}
     ports: {in: {kind: optical_in}, out: {kind: optical_out}, heater: {kind: electrical_in}}
@@ -204,14 +204,14 @@ components:
   - id: bf_ps2
     type: thermo_optic_phase_shifter
     fidelity: L1
-    design: {length: {value: 200, unit: um}, thermal_resistance: {value: 1.2e4, unit: K/W}, time_constant: {value: 10, unit: us}, material: Si3N4}
+    design: {length: {value: 200, unit: um}, thermal_resistance: {value: 3.2e3, unit: K/W}, time_constant: {value: 10, unit: us}, material: Si3N4}
     runtime:
       target_phase: {value: 4.712388980385, unit: rad}
     ports: {in: {kind: optical_in}, out: {kind: optical_out}, heater: {kind: electrical_in}}
   - id: bf_ps3
     type: thermo_optic_phase_shifter
     fidelity: L1
-    design: {length: {value: 200, unit: um}, thermal_resistance: {value: 1.2e4, unit: K/W}, time_constant: {value: 10, unit: us}, material: Si3N4}
+    design: {length: {value: 200, unit: um}, thermal_resistance: {value: 3.2e3, unit: K/W}, time_constant: {value: 10, unit: us}, material: Si3N4}
     runtime:
       target_phase: {value: 4.712388980385, unit: rad}
     ports: {in: {kind: optical_in}, out: {kind: optical_out}, heater: {kind: electrical_in}}
@@ -223,7 +223,7 @@ components:
   - id: bf_ps4
     type: thermo_optic_phase_shifter
     fidelity: L1
-    design: {length: {value: 200, unit: um}, thermal_resistance: {value: 1.2e4, unit: K/W}, time_constant: {value: 10, unit: us}, material: Si3N4}
+    design: {length: {value: 200, unit: um}, thermal_resistance: {value: 3.2e3, unit: K/W}, time_constant: {value: 10, unit: us}, material: Si3N4}
     runtime:
       target_phase: {value: 3.141592653590, unit: rad}
     ports: {in: {kind: optical_in}, out: {kind: optical_out}, heater: {kind: electrical_in}}
@@ -235,7 +235,7 @@ components:
   - id: bf_ps5
     type: thermo_optic_phase_shifter
     fidelity: L1
-    design: {length: {value: 200, unit: um}, thermal_resistance: {value: 1.2e4, unit: K/W}, time_constant: {value: 10, unit: us}, material: Si3N4}
+    design: {length: {value: 200, unit: um}, thermal_resistance: {value: 3.2e3, unit: K/W}, time_constant: {value: 10, unit: us}, material: Si3N4}
     runtime:
       target_phase: {value: 1.570796326795, unit: rad}
     ports: {in: {kind: optical_in}, out: {kind: optical_out}, heater: {kind: electrical_in}}
@@ -247,14 +247,14 @@ components:
   - id: bf_ps6
     type: thermo_optic_phase_shifter
     fidelity: L1
-    design: {length: {value: 200, unit: um}, thermal_resistance: {value: 1.2e4, unit: K/W}, time_constant: {value: 10, unit: us}, material: Si3N4}
+    design: {length: {value: 200, unit: um}, thermal_resistance: {value: 3.2e3, unit: K/W}, time_constant: {value: 10, unit: us}, material: Si3N4}
     runtime:
       target_phase: {value: 4.712388980385, unit: rad}
     ports: {in: {kind: optical_in}, out: {kind: optical_out}, heater: {kind: electrical_in}}
   - id: bf_ps7
     type: thermo_optic_phase_shifter
     fidelity: L1
-    design: {length: {value: 200, unit: um}, thermal_resistance: {value: 1.2e4, unit: K/W}, time_constant: {value: 10, unit: us}, material: Si3N4}
+    design: {length: {value: 200, unit: um}, thermal_resistance: {value: 3.2e3, unit: K/W}, time_constant: {value: 10, unit: us}, material: Si3N4}
     runtime:
       target_phase: {value: 3.141592653590, unit: rad}
     ports: {in: {kind: optical_in}, out: {kind: optical_out}, heater: {kind: electrical_in}}
@@ -266,7 +266,7 @@ components:
   - id: bf_ps8
     type: thermo_optic_phase_shifter
     fidelity: L1
-    design: {length: {value: 200, unit: um}, thermal_resistance: {value: 1.2e4, unit: K/W}, time_constant: {value: 10, unit: us}, material: Si3N4}
+    design: {length: {value: 200, unit: um}, thermal_resistance: {value: 3.2e3, unit: K/W}, time_constant: {value: 10, unit: us}, material: Si3N4}
     runtime:
       target_phase: {value: 1.570796326795, unit: rad}
     ports: {in: {kind: optical_in}, out: {kind: optical_out}, heater: {kind: electrical_in}}
@@ -278,7 +278,7 @@ components:
   - id: bf_ps9
     type: thermo_optic_phase_shifter
     fidelity: L1
-    design: {length: {value: 200, unit: um}, thermal_resistance: {value: 1.2e4, unit: K/W}, time_constant: {value: 10, unit: us}, material: Si3N4}
+    design: {length: {value: 200, unit: um}, thermal_resistance: {value: 3.2e3, unit: K/W}, time_constant: {value: 10, unit: us}, material: Si3N4}
     runtime:
       target_phase: {value: 4.712388980385, unit: rad}
     ports: {in: {kind: optical_in}, out: {kind: optical_out}, heater: {kind: electrical_in}}
@@ -611,7 +611,7 @@ templates:
   ps_default:
     type: thermo_optic_phase_shifter
     length: {value: 200, unit: um}
-    thermal_resistance: {value: 1.2e4, unit: K/W}
+    thermal_resistance: {value: 3.2e3, unit: K/W}
     time_constant: {value: 10, unit: us}
 
 connections:

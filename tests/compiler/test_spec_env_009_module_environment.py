@@ -27,7 +27,9 @@ from qcsope.hardware import RealizedDevice
 from qcsope.physics.env_model import with_crosstalk
 
 L2 = {"mxt0_mzi.fidelity": "L2", "mxt0_ps.fidelity": "L2"}
-R_TH = 600.0  # K/W：MZI 內部加熱器 → 相鄰的 rail-1 相移器 / internal heater → neighbouring shifter
+# K/W：MZI 內部加熱器 → 相鄰的 rail-1 相移器；故意取得很強 / internal heater → neighbouring shifter, strong on
+# purpose
+R_TH = 2000.0
 
 
 def _thermal(target: str) -> Any:
@@ -103,11 +105,11 @@ def test_spec_env_009_crosstalk_from_another_module() -> None:
     assert float(np.ravel(env.values["mxt0_ps.crosstalk_delta_T"])[0]) == pytest.approx(
         R_TH * power, rel=1e-9
     )
-    # mxt1 的 X 基底功率（約 4 mW）比 mxt0 的小，溫升 ≈ 2.4 K：P(1) 小幅上升 / mxt1's X-basis power
-    # is small (≈ 4 mW), so the rise is ≈ 2.4 K and P(1) goes up slightly
+    # mxt1 的 X 基底功率約 15 mW，溫升約 29 K：P(1) 明顯上升 / mxt1's X-basis power is about 15 mW, so the
+    # rise is about 29 K and P(1) clearly goes up
     p0, p1 = _probs(base), _probs(hot)
     assert p0["1"] < 0.03
-    assert p1["1"] - p0["1"] > 1e-3
+    assert p1["1"] > 0.10
     # mxt1 自己不受影響（串擾單向）/ mxt1 itself is not a target
     plus = np.array([1.0, 1.0]) / np.sqrt(2.0)
     own = ModuleInstruments(hot).measurement("mx_static", 0.0, copy=1)

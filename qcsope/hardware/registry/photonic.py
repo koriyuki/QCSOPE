@@ -467,7 +467,7 @@ _SPECS: list[ComponentSpec] = [
             "Thermo-optic phase shifter: a heater raises the waveguide temperature ΔT = R_th P, changing "
             "the phase through dn/dT. Static settings only (τ_th ≫ slot)."
         ),
-        references=("Arbabi2013",),
+        references=("Arbabi2013", "Yong2022"),
         limitations=("First-order thermal response; MUST NOT be used for feed-forward (COMP-E021).",),
         model_factory="qcsope.physics.components.phase_shifter:ThermoOpticPhaseShifter",
         validity=ValidityDomain(

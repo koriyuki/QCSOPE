@@ -5,6 +5,15 @@
 
 ## [Unreleased]
 
+### 熱光相移器的熱阻 · Thermo-optic shifter resistance
+
+- **所有光子裝置的加熱器熱阻由 1.2e4 改為 3.2e3 K/W，P_π 由 7.9 mW 變為 ≈ 30 mW（925 nm、200 µm）**，與規格 0.2.10 §5.2 一致，也符合一般（非懸空）SiN 相移器的 20–30 mW（Yong 2022）。替代零件 `PS-THERMAL` 與示範 PDK 一併更新；校正平台的互熱阻維持自身的 5 %（600 → 160 K/W）。控制範圍仍是 0–60 mW，現在約等於 2π。**設計雜湊因此改變**：自己的 overlay 要更新 `design_hash` 或重新校正 · **every photonic device's heater resistance goes from 1.2e4 to 3.2e3 K/W, so P_π goes from 7.9 mW to ≈ 30 mW (925 nm, 200 µm)**, as in spec 0.2.10 §5.2 and in the 20–30 mW of ordinary (not suspended) SiN shifters (Yong 2022). The stand-in part `PS-THERMAL` and the demo PDK follow; the calibration bench keeps its mutual resistance at 5 % of the self resistance (600 → 160 K/W). The control range stays 0–60 mW, now about 2π. **Design hashes change**: update `design_hash` in your own overlays or calibrate again
+
+### 結果的位元重現 · Bit-identical results
+
+- **續跑與多 worker 的 T1 執行在所有機器上都位元相同**：約化密度矩陣不再經過 BLAS。OpenBLAS 在部分 CPU（Windows 上的 EPYC 9V74）對相同輸入偶爾差最後一位（1e-16 量級）。T1 約慢 10 % · **resumed and multi-worker T1 runs are bit-identical on every machine**: the reduced density matrix no longer goes through BLAS. On some CPUs (EPYC 9V74 on Windows) OpenBLAS now and then differs in the last bit (about 1e-16) for the same input. T1 is about 10 % slower
+- 量測模組的控制量只由角度決定；以前先問控制量再量測會差 1e-13 · a measurement module's controls depend on the angle alone; asking for the controls before measuring used to change them by 1e-13
+
 ### 期刊原始數據比對 · Comparison with raw journal data
 
 - **`data/journal/` 收錄 11 份公開的量測原始數據**（Nature Photonics、Optica、npj Quantum Information 等），附來源、授權與 SHA-256；`tools/journal_data.py` 下載並核對，`tools/compare_journal_data.py` 用目前的模型重算並把差距寫入 `results.json`。沒有調整任何模型參數 · **`data/journal/` holds 11 published sets of raw measurements** with source, licence and SHA-256; `tools/journal_data.py` fetches and checks them, `tools/compare_journal_data.py` recomputes the quantities with the current models and writes the gaps to `results.json`. No model parameter was changed

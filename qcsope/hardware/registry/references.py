@@ -62,6 +62,7 @@ BIBLIOGRAPHY: Mapping[str, Reference] = {
     "Tomm2021": _r("Tomm et al., Nat. Nanotechnol. 16, 399 (2021)"),
     "WangC2018": _r("Wang (C.) et al., Nature 562, 101 (2018)", needs_verify=True),
     "WangH2017": _r("Wang (H.) et al., Nat. Photon. 11, 361 (2017)", needs_verify=True),
+    "Yong2022": _r("Yong et al., Opt. Express 30, 7225 (2022)"),  # arXiv 2111.07890: P_π 15.9–23.0 mW
     "Zelmon1997": _r("Zelmon, Small & Jundt, J. Opt. Soc. Am. B 14, 3319 (1997)", needs_verify=True),
     "Zhai2022": _r("Zhai et al., Nat. Nanotechnol. 17, 829 (2022)"),  # data/literature/zhai2022.yaml
     # --- 非 spec 條目（未核對者標為 needs_verify）/ not in the spec (needs_verify unless checked) ---

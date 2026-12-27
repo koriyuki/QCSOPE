@@ -10,7 +10,7 @@ datasheet: {revision: "0", date: "2026-12-23", url: "", sha256: ""}   # Harris20
 lifecycle: active
 profile: thermo_optic_phase_shifter/1.0
 specs:
-  thermal_resistance: {typ: 1.2e+4, min: 1.0e+4, max: 1.4e+4, unit: K/W}
+  thermal_resistance: {typ: 3.2e+3, min: 2.7e+3, max: 3.7e+3, unit: K/W}
   time_constant: {typ: 10, max: 20, unit: us}
   max_power: {max: 60, unit: mW}
 interfaces: {electrical: wire_bond}

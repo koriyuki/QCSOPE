@@ -324,27 +324,29 @@ def test_bug_int_39_fits_use_what_the_instrument_really_set(
     assert warning.startswith(f"{CRITICAL} {control}")
 
 
-def test_bug_int_39_within_the_tolerance_calibration_and_runs_share_one_scale(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
+def test_bug_int_39_within_the_tolerance_calibration_and_runs_share_one_scale() -> None:
     """電源低 0.5 %：在允差內，校正與之後的執行都用要求的值，誤差互相抵消 / a supply 0.5 % low is within the
     tolerance: calibration and later runs both use requested values, and the error cancels."""
     device = load_device(CHIP, preset="literature_2026")
-    _mocklab(monkeypatch, lambda v: 0.995 * v, "_Heater")
-    with open_lab(device) as lab:
-        backend = RealBackend(device, lab.drivers)
-        cal = backend.calibrate(["mzi_fringe"], points=21, shots=20_000)
-        control = "mzi_q0.internal_phase.power"
-        asked = [r.value for r in lab.log if r.path == control][:21]
-        assert list(np.asarray(cal.results[0].data["power_w"])) == asked
-        qc = QuantumCircuit(1, 1)
-        qc.ry(math.pi / 2, 0)
-        qc.measure(0, 0)
-        prog = backend.compile(qc)
-        real = backend.run(prog, 100_000).result()
-        exact = {k: v for k, v in backend.twin().exact(prog).items() if set(k) <= {"0", "1"}}  # type: ignore[arg-type]
-        assert real.tvd_to(exact).value < 0.01  # 用讀回的值時為 0.022 / 0.022 with the values read back
-        assert lab.warnings == cal.warnings() == ()
+    ones = []
+    for gain in (1.0, 0.995):
+        with pytest.MonkeyPatch.context() as mp, open_lab(device) as lab:
+            _mocklab(mp, lambda v, gain=gain: gain * v, "_Heater")  # type: ignore[misc]
+            backend = RealBackend(device, lab.drivers)
+            cal = backend.calibrate(["mzi_fringe"], points=21, shots=20_000)
+            control = "mzi_q0.internal_phase.power"
+            asked = [r.value for r in lab.log if r.path == control][:21]
+            assert list(np.asarray(cal.results[0].data["power_w"])) == asked
+            qc = QuantumCircuit(1, 1)
+            qc.ry(math.pi / 2, 0)
+            qc.measure(0, 0)
+            real = backend.run(backend.compile(qc), 400_000).result()
+            ones.append(real.probabilities()["1"])
+            assert lab.warnings == cal.warnings() == ()
+    # 與準確的電源比較，只看電源造成的改變（統計誤差 0.0016）；用讀回的值時為 0.010
+    # compared with an exact supply, so only the supply's effect counts (statistical error 0.0016); it is 0.010
+    # with the values read back
+    assert abs(ones[1] - ones[0]) < 0.005
 
 
 @pytest.mark.parametrize(

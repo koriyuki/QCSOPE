@@ -178,7 +178,7 @@ def ps(cid: str) -> None:
     fidelity: L1
     design:
       length: {{value: 200, unit: um}}
-      thermal_resistance: {{value: 1.2e4, unit: K/W}}
+      thermal_resistance: {{value: 3.2e3, unit: K/W}}
       time_constant: {{value: 10, unit: us}}
       material: Si3N4
     runtime:
@@ -267,7 +267,7 @@ templates:
   ps_default:
     type: thermo_optic_phase_shifter
     length: {value: 200, unit: um}
-    thermal_resistance: {value: 1.2e4, unit: K/W}
+    thermal_resistance: {value: 3.2e3, unit: K/W}
     time_constant: {value: 10, unit: us}
 
 connections:""")
