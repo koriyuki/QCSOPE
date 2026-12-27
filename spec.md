@@ -365,7 +365,7 @@ PhysicalIR + QHDL(+calibration) ──▶ VirtualBackend
 | 主動解多工器 Active demux | `active_demux` | EO 開關樹 + 光纖延遲，將時間序列光子轉為空間平行 · EO switch tree + fiber delays, temporal→spatial | 每級損耗 0.2 dB, 開關時間 5 ns | Wang 2017 `[verify]` |
 | SiN 波導 Waveguide | `waveguide` | 全內反射導波 · guided mode | n_eff(λ), 損耗 0.5 dB/cm `[verify]`, n_g | Luke 2015 (Sellmeier) |
 | 定向耦合器 Directional coupler | `directional_coupler` | 耦合模理論 · coupled-mode theory | gap 300 nm, L_c, κ(λ, gap), 製程 σ_gap 5 nm | — |
-| 熱光相移器 Thermo-optic PS | `thermo_optic_phase_shifter` | dn/dT · thermo-optic effect | dn/dT 2.45e-5 K⁻¹ (SiN) `[verify]`, R_th 1.2e4 K/W, L 200 µm, P_π = λ/(2 L (dn/dT) R_th) ≈ 7.9 mW, τ_th 10 µs | Arbabi 2013 `[verify]` |
+| 熱光相移器 Thermo-optic PS | `thermo_optic_phase_shifter` | dn/dT · thermo-optic effect | dn/dT 2.45e-5 K⁻¹ (SiN) `[verify]`, R_th 3.2e3 K/W, L 200 µm, P_π = λ/(2 L (dn/dT) R_th) ≈ 30 mW at 925 nm, τ_th 10 µs | Arbabi 2013 `[verify]`; Yong 2022 (P_π) |
 | 電光相位調變器 EO phase modulator | `eo_phase_modulator` | Pockels 效應（薄膜 LiNbO₃）· Pockels effect (thin-film LiNbO₃) | V_π 2 V, 頻寬 > 10 GHz, 插入損耗 0.5 dB | Wang (C.) 2018 Nature 562 `[verify]` |
 | EO 開關 EO switch | `eo_switch` | EO-MZI | 消光比 25 dB, 損耗 0.3 dB, 切換 < 1 ns | 同上 same |
 | 光纖延遲線 Fiber delay | `fiber_delay_line` | 單模光纖 · single-mode fiber | 損耗 2 dB/km @925 nm `[verify]`, n_g 1.47, 熱相位漂移 | — |
@@ -569,7 +569,7 @@ templates:                       # reusable parameter blocks, referenced by {ref
   wg_sin_925:  {type: waveguide, width: {value: 700, unit: nm}, height: {value: 300, unit: nm},
                 core: Si3N4, cladding: SiO2, loss: {value: 0.5, unit: dB/cm}}
   ps_default:  {type: thermo_optic_phase_shifter, length: {value: 200, unit: um},
-                thermal_resistance: {value: 1.2e4, unit: K/W}, time_constant: {value: 10, unit: us}}
+                thermal_resistance: {value: 3.2e3, unit: K/W}, time_constant: {value: 10, unit: us}}
 
 connections:
   - {from: qd0.out, to: demux0.in, medium: {type: fiber, length: {value: 1.0, unit: m}}}
@@ -3262,6 +3262,7 @@ Fiber delay           L = c Δt / n_g
 48. Politi, A., Cryan, M. J., Rarity, J. G., Yu, S. & O'Brien, J. L. Silica-on-silicon waveguide quantum circuits. *Science* 320, 646 (2008).
 49. Raghuram, A. P., Mortlock, J. M., Bromley, S. L. & Cornish, S. L. A motorized rotation mount for the switching of an optical beam path in under 20 ms using polarization control. *Rev. Sci. Instrum.* 94, 063201 (2023).
 50. Barrett, S. D. & Stace, T. M. Fault tolerant quantum computation with very high threshold for loss errors. *Phys. Rev. Lett.* 105, 200502 (2010).
+51. Yong, Z. et al. Power-efficient silicon nitride thermo-optic phase shifters for visible light. *Opt. Express* 30, 7225 (2022).
 
 ### G. 修訂紀錄 · Revision History
 
@@ -3278,7 +3279,7 @@ Fiber delay           L = c Δt / n_g
 | 0.2.7 | 2026-12-22 | Plugin override 通道 · plug-in override channel（§5.5）：noise budget 的理想化與單次執行的參數覆寫經 `simulate(program, rd, env, overrides)`、`model(rd, env, overrides)` 與 `component_params(..., overrides=)` 作用在 plugin 架構，不再被拒絕；plugin 可登錄命名空間 noise budget 群組 `ComponentPlugin.noise_groups`；§19.1 Shor 註解改為實際輸出 `(3, 5) 1.0` 並說明 `p_success_per_shot` 是經驗估計 · noise-budget idealizations and per-run parameter overrides reach plug-in architectures through the extractor/model signatures and `component_params(..., overrides=)` instead of being refused; plug-ins may register namespaced noise-budget groups; §19.1 Shor comment shows the real output `(3, 5) 1.0` and explains that `p_success_per_shot` is an empirical estimate (audit SPEC-EXP-006, SPEC-API-002) |
 | 0.2.8 | 2026-12-24 | 真實硬體整合層的補充 · additions to the real-hardware layer：資料包與一鍵切換（§12.6.7）、整機 3D 組裝（§12.6.8）、閉環校正的確認／版本／排程規則（§12.6.6）、overlay `attestation`（§6.3 規則 8）、HW-E001..E010 逐項定義（§27.B）、CLI（§19.3）、Machine 頁（§20.2）、選用套件（§23.2）、AC-17.8 與 17.9 · data packs and the one-step switch, whole-machine assembly, approval / history / scheduling rules of the closed loop, overlay `attestation`, HW error codes one by one, CLI, Machine page, extras, AC-17.8 and 17.9 |
 | 0.2.9 | 2026-12-25 | 一個光學輸出 port 只能接一個輸入 · one optical output port feeds one input：QHDL-E005 補上輸出端的條件（§6.6），與程式現有的檢查一致（bug.md HW-03）· QHDL-E005 now states the output side too, as the code already checks |
-| 0.2.10 | 2026-12-26 | 第二輪審查的更正 · corrections from the round-2 audit (bug-2.md): 介面與目錄改成程式的實際樣子（§7.16、§9.3、§10.1–§10.7、§12.1–§12.2、§13.3、§14.5、§23.1、§23.4）；補上未寫明的規則（§4.4–§4.5、§5.4–§5.5、§6.1–§6.3、§7.3、§7.10、§7.16、§10.5、§10.8、§11、§12.4–§12.6.7、§13.1、§14.1、§15、§18–§21.1、§24.2–§24.4、§27.B）；更正數字（§5.2 P_π、§19.1 範例輸出、§26 R1）· interfaces and the directory tree as they are in the code, rules that were not written down, corrected numbers (§5.2 P_π, §19.1 example output, §26 R1) |
+| 0.2.10 | 2026-12-26 | 第二輪審查的更正 · corrections from the round-2 audit (bug-2.md): 介面與目錄改成程式的實際樣子（§7.16、§9.3、§10.1–§10.7、§12.1–§12.2、§13.3、§14.5、§23.1、§23.4）；補上未寫明的規則（§4.4–§4.5、§5.4–§5.5、§6.1–§6.3、§7.3、§7.10、§7.16、§10.5、§10.8、§11、§12.4–§12.6.7、§13.1、§14.1、§15、§18–§21.1、§24.2–§24.4、§27.B）；更正數字（§5.2 與 §6.1 的 R_th 1.2e4 → 3.2e3 K/W，使算出的 P_π 與原本的 ≈ 30 mW 一致；§19.1 範例輸出；§26 R1）· interfaces and the directory tree as they are in the code, rules that were not written down, corrected numbers (§5.2 and §6.1 R_th 1.2e4 → 3.2e3 K/W, so that the computed P_π agrees with the stated ≈ 30 mW; §19.1 example output; §26 R1) |
 
 ### H. Provenance 受控詞彙 · Provenance Controlled Vocabulary
 
