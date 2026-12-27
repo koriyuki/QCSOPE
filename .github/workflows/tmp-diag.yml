@@ -16,7 +16,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        n: [1, 2, 3, 4, 5, 6, 7, 8]
+        n: [1, 2, 3, 4]
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -28,11 +28,13 @@ jobs:
       - name: cpu
         run: Get-CimInstance Win32_Processor | Format-List Name,NumberOfCores,NumberOfLogicalProcessors
       - name: trace
-        run: python tools/tmp_diag/bits.py
+        run: |
+          python tools/tmp_diag/bits.py
+          python -m coverage run --source=qcsope tools/tmp_diag/bits.py
       - name: the test, repeated
         env:
           QCSOPE_FORBID_IDEAL: "1"
         run: |
           $f = 0
-          1..6 | ForEach-Object { pytest -q -n 4 --dist each -k "bit_identical or deterministic or worker" tests/backends/test_ac_10_6_resume.py --cov=qcsope --cov-report= ; if ($LASTEXITCODE -ne 0) { $f = 1 } }
+          1..2 | ForEach-Object { pytest -q -n 4 --dist each -k "bit_identical or deterministic or worker" tests/backends/test_ac_10_6_resume.py --cov=qcsope --cov-report= ; if ($LASTEXITCODE -ne 0) { $f = 1 } }
           exit $f

@@ -1,6 +1,5 @@
 """Temporary diagnosis of bit differences on Windows (removed before merging)."""
 
-import gc
 import multiprocessing as mp
 import random
 import sys
@@ -74,40 +73,47 @@ def job(a):
     return chunks(*a)
 
 
-def compare(tag, x, y):
-    for c, ((wa, ta), (wb, tb)) in enumerate(zip(x, y, strict=True)):
-        bad = [i for i, (p, q) in enumerate(zip(ta, tb, strict=False)) if p != q]
-        if bad or wa != wb:
-            i = bad[0] if bad else -1
-            p, q = np.frombuffer(ta[i][1]), np.frombuffer(tb[i][1])
-            print(
-                "DIFF", tag, "chunk", c, "first", i, ta[i][0], tb[i][0], "of", len(bad), "weights", wa == wb
-            )
-            if p.shape == q.shape:
-                j = np.nonzero(p != q)[0]
-                print("   at", j[:8], p[j][:4], q[j][:4], "previous", ta[i - 1][0], flush=True)
-            return
-    print("same", tag, flush=True)
-
-
-if __name__ == "__main__":
+def loop(n):
     from fbqc_helpers import p2_backend
 
     from qcsope.algorithms import shor_circuit
     from qcsope.compiler.compile import CompileOptions
 
-    vb = p2_backend("ideal", seed=3)
-    prog = vb.compile(shor_circuit(15, 7, "compiled").to_ir(), CompileOptions(multiplexing=64))
-    a = (vb.realized, vb.model, prog, 6)
-    ref = chunks(*a)
+    ref, lines = None, []
     keep = []
-    for i in range(25):
-        for _ in range(3000):
+    for i in range(n):
+        if i % 2 == 0:
+            vb = p2_backend("ideal", seed=3)
+            prog = vb.compile(shor_circuit(15, 7, "compiled").to_ir(), CompileOptions(multiplexing=64))
+        for _ in range(2000):
             keep.append(bytearray(random.randrange(1, 9000)))
         random.shuffle(keep)
         del keep[: len(keep) // 2]
-        gc.collect()
-        compare(f"process {i}", ref, chunks(*a))
+        got = chunks(vb.realized, vb.model, prog, 6)
+        ref = ref or got
+        lines += diff(f"iteration {i}", ref, got)
+    return ref, lines
+
+
+def diff(tag, x, y):
+    lines = []
+    for c, ((wa, ta), (wb, tb)) in enumerate(zip(x, y, strict=True)):
+        bad = [i for i, (p, q) in enumerate(zip(ta, tb, strict=False)) if p != q]
+        if not bad and wa == wb:
+            continue
+        i = bad[0] if bad else -1
+        p, q = np.frombuffer(ta[i][1]), np.frombuffer(tb[i][1])
+        lines.append(f"DIFF {tag} chunk {c} first {i} {ta[i][0]} of {len(bad)}, same weights {wa == wb}")
+        lines.append("   kinds " + ", ".join(sorted({ta[k][0] for k in bad})))
+        if p.shape == q.shape:
+            j = np.nonzero(p != q)[0]
+            lines.append(f"   at {j[:8]} of {p.shape} {p[j][:4]} {q[j][:4]} previous {ta[i - 1][0]}")
+    return lines or [f"same {tag}"]
+
+
+if __name__ == "__main__":
     with mp.get_context("spawn").Pool(4) as pool:
-        for i, r in enumerate(pool.map(job, [a] * 12, chunksize=1)):
-            compare(f"worker {i}", ref, r)
+        refs = pool.map(loop, [24] * 4, chunksize=1)
+    for k, (ref, lines) in enumerate(refs):
+        print("process", k, *lines, sep="\n  ")
+        print(*diff(f"process 0 against {k}", refs[0][0], ref), sep="\n")
