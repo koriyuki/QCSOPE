@@ -12,29 +12,38 @@ env:
 jobs:
   bits:
     runs-on: windows-latest
-    timeout-minutes: 45
+    timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix:
-        n: [1, 2, 3, 4]
+        n: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
     steps:
+      - name: cpu
+        id: cpu
+        shell: pwsh
+        run: |
+          $n = (Get-CimInstance Win32_Processor).Name
+          echo "CPU $n"
+          if ($n -match "9V74") { echo "hit=yes" >> $env:GITHUB_OUTPUT }
       - uses: actions/checkout@v4
+        if: steps.cpu.outputs.hit == 'yes'
       - uses: actions/setup-python@v5
+        if: steps.cpu.outputs.hit == 'yes'
         with:
           python-version: "3.12"
           cache: pip
           cache-dependency-path: pyproject.toml
-      - run: pip install -e ".[dev]" && pip install ./cpp
-      - name: cpu
-        run: Get-CimInstance Win32_Processor | Format-List Name,NumberOfCores,NumberOfLogicalProcessors
-      - name: trace
-        run: |
-          python tools/tmp_diag/bits.py
-          python -m coverage run --source=qcsope tools/tmp_diag/bits.py
-      - name: the test, repeated
+      - name: runs
+        if: steps.cpu.outputs.hit == 'yes'
+        shell: bash
         env:
           QCSOPE_FORBID_IDEAL: "1"
         run: |
-          $f = 0
-          1..2 | ForEach-Object { pytest -q -n 4 --dist each -k "bit_identical or deterministic or worker" tests/backends/test_ac_10_6_resume.py --cov=qcsope --cov-report= ; if ($LASTEXITCODE -ne 0) { $f = 1 } }
-          exit $f
+          pip install -q -e ".[dev]" && pip install -q ./cpp
+          t() { pytest -q -n 4 --dist each -k "bit_identical or deterministic or worker" tests/backends/test_ac_10_6_resume.py --cov=qcsope --cov-report= "$@" 2>&1 | grep -E "^FAILED|passed" | cut -c1-150; }
+          echo "== traced"; for i in 1 2 3 4 5 6 7 8; do PYTHONPATH=tools/tmp_diag t -p bitplug; done; cat diag.txt || true
+          echo "== baseline"; for i in 1 2 3 4 5 6; do t; done
+          echo "== haswell blas"; for i in 1 2 3 4 5 6; do OPENBLAS_CORETYPE=Haswell t; done
+          echo "== numpy without avx512"; for i in 1 2 3 4 5 6; do NPY_DISABLE_CPU_FEATURES="AVX512F AVX512CD AVX512_SKX AVX512_CLX AVX512_CNL AVX512_ICL AVX512_SPR X86_V4" t; done
+          git fetch -q origin main && git checkout -q origin/main -- devices qcsope
+          echo "== main (old resistance)"; for i in 1 2 3 4 5 6; do t; done
