@@ -41,7 +41,14 @@ from qcsope.engines.t0.fock import FockEngine, LinearOpticalNetwork, MixedInput
 from qcsope.hardware import ResolvedParam
 from qcsope.physics.base import DetectorPOVM
 from qcsope.physics.sources.qd import QuantumDotSource
-from qcsope.physics.sources.spdc import JointSpectrum, SPDCSource, joint_spectral_amplitude, phase_matching
+from qcsope.physics.sources.spdc import (
+    JointSpectrum,
+    SPDCSource,
+    heralded_g2,
+    joint_spectral_amplitude,
+    multimode_pair_distribution,
+    phase_matching,
+)
 
 F = NDArray[np.float64]
 Row = dict[str, Any]
@@ -550,7 +557,7 @@ def lange() -> list[Row]:
     rows = [
         row("lange2023", "poling period (um)", 8.81, 2e6 * math.pi / abs(dk0), "prediction", inputs="wavelengths, 6.4 K",
             published="8.81 (design value of the working crystal)",
-            note="our type_ii table for LiNbO3 uses e -> e + o, for which d_eff = 0; the crystal uses o -> o + e"),
+            note="o -> o + e since the type_ii table for LiNbO3 was corrected; the old values are the diagnosis rows"),
         row("lange2023", "apparent Schmidt number of sqrt(JSI)", float(1 / (lam**2).sum()), _apparent_schmidt(unf, 2 * lam_p),
             "prediction", published="2.72", inputs=inputs,
             note="ours includes the ~1 nm spectrometer resolution, as the raw count matrix does"),
@@ -559,26 +566,27 @@ def lange() -> list[Row]:
         row("lange2023", "heralded g2(0)", g2h, ours_g2, "prediction", sigma=g2h / math.sqrt(c12s),
             published="0.017 ± 0.002", inputs="mean pairs per pulse 5.1e-3 from the separate singles/coincidence run"),
     ]  # fmt: skip
-    # 同一引擎，改用實際晶體的偏振（o → o + e）/ the same engine with the crystal's real polarizations
+    # 修正前的偏振表（e → e + o，d_eff = 0），保留作對照 / the table before the correction, kept for comparison
     from qcsope.physics.sources.spdc import _fwhm_hz_to_sigma, _k_prime, _mismatch
 
-    axes = ("o", "o", "e")
+    axes = ("e", "e", "o")
     k = [
         _k_prime("LiNbO3", a, w, 6.4, None) for a, w in zip(axes, (lam_p, 2 * lam_p, 2 * lam_p), strict=True)
     ]
-    fix = [
+    old = [
         joint_spectral_amplitude(_fwhm_hz_to_sigma(pump), length, k[0] - k[1], k[0] - k[2], filter_sigma=f)
         for f in (None, _fwhm_hz_to_sigma(_hz(2 * lam_p, filt)))
     ]
-    what = "diagnosis: same engine with the polarizations o -> o + e; not what the simulator does today"
+    what = "diagnosis: what the simulator gave before the type_ii table of LiNbO3 was corrected"
     for quantity, ours in (
         ("poling period (um)", 2e6 * math.pi / abs(_mismatch("LiNbO3", axes, lam_p, 6.4, None))),
-        ("apparent Schmidt number of sqrt(JSI)", _apparent_schmidt(fix[0], 2 * lam_p)),
-        ("HOM visibility behind ~1 nm filters", fix[1].exchange_overlap),
+        ("apparent Schmidt number of sqrt(JSI)", _apparent_schmidt(old[0], 2 * lam_p)),
+        ("HOM visibility behind ~1 nm filters", old[1].exchange_overlap),
+        ("heralded g2(0)", heralded_g2(multimode_pair_distribution(mu, old[0].schmidt, 8)[0], eta_h)),
     ):
         ref = next(r for r in rows if r["quantity"] == quantity)
         rows.append(
-            row("lange2023", quantity + " [o -> o + e]", ref["measured"], ours, "diagnosis", sigma=ref["sigma"],
+            row("lange2023", quantity + " [before the fix, e -> e + o]", ref["measured"], ours, "diagnosis", sigma=ref["sigma"],
                 published=ref["published"], inputs=ref["inputs"], note=what)
         )  # fmt: skip
     return rows
