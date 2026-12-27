@@ -652,7 +652,11 @@ class T1Engine:
         mat = np.moveaxis(st.tensor(), axes, list(range(n))).reshape(2**n, -1)
         # 先以約化密度矩陣求各 Kraus 機率，只對抽中的那一個作用（R × d_out × 4^n，而非作用在整個態）/
         # outcome probabilities from the reduced density matrix; only the sampled operator is applied
-        rho = mat @ mat.conj().T
+        # 不用 BLAS：OpenBLAS 的 zgemm 在部分 CPU（Windows 上的 EPYC 9V74）對相同輸入偶爾差最後一位，續跑與多
+        # worker 就不再位元相同（spec §12.2）/ not BLAS: on some CPUs (EPYC 9V74 on Windows) OpenBLAS's zgemm now
+        # and then differs in the last bit for the same input, so resumed and multi-worker runs were not
+        # bit-identical (spec §12.2)
+        rho = np.einsum("ik,jk->ij", mat, mat.conj())
         probs = np.maximum(np.einsum("rij,jk,rik->r", kstack, rho, kstack.conj()).real, 0.0)
         total = float(probs.sum())
         weight = 1.0

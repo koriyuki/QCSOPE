@@ -26,7 +26,9 @@ def install():
             rho = mat @ mat.conj().T
             probs = np.einsum("rij,jk,rik->r", k, rho, k.conj())
             TRACE.append((f"kraus{k.shape}", k.tobytes()))
-            TRACE.append((f"rho{mat.shape}", rho.tobytes()))
+            TRACE.append((f"blas rho{mat.shape}", rho.tobytes()))
+            rho = np.einsum("ik,jk->ij", mat, mat.conj())
+            TRACE.append((f"einsum rho{mat.shape}", rho.tobytes()))
             TRACE.append((f"probs{k.shape}", probs.tobytes()))
         out = real_apply(self, qubits, instr, allow, credit)
         TRACE.append((f"weight{k.shape}", np.float64(out.weight).tobytes()))
