@@ -1,0 +1,348 @@
+datasets:
+  phoquks2025:
+    journal: Nature Photonics 19, 1020 (2025)
+    doi: 10.1038/s41566-025-01682-5
+    repository: https://github.com/dapingq/phoquks (commit 9a045799)
+    licence: MIT
+    content: '6-mode glass photonic chip: programmed unitaries and measured two-photon distributions'
+    files:
+    - path: allkernels_iterations5stateCentw6d6n_photons2N100_results.npy
+      url: https://raw.githubusercontent.com/dapingq/phoquks/9a04579985d6c653b89b3de6b6699ef857067e0c/exp_data/allkernels_iterations5stateCentw6d6n_photons2N100_results.npy
+      sha256: 6d359e0d25b1b9ceca223cd9a76cda3cae167f24dc32b7d4a2993f63fbc49ff0
+      bytes: 68154153
+    - path: allkernels_iterations5stateCentw6d6n_photons2N40_results.npy
+      url: https://raw.githubusercontent.com/dapingq/phoquks/9a04579985d6c653b89b3de6b6699ef857067e0c/exp_data/allkernels_iterations5stateCentw6d6n_photons2N40_results.npy
+      sha256: 36725f1b42d07858c9b174f3bab5f6ae6e3d6e66089cb0006f1b4457b1adbf76
+      bytes: 10943553
+    - path: allkernels_iterations5stateCentw6d6n_photons2N60_results.npy
+      url: https://raw.githubusercontent.com/dapingq/phoquks/9a04579985d6c653b89b3de6b6699ef857067e0c/exp_data/allkernels_iterations5stateCentw6d6n_photons2N60_results.npy
+      sha256: 86e77fc1afd06c1cf5fb0f760985eb58d43aa77b1b4c5db2c5ab2f6bc5d00153
+      bytes: 24573753
+    - path: allkernels_iterations5stateCentw6d6n_photons2N80_results.npy
+      url: https://raw.githubusercontent.com/dapingq/phoquks/9a04579985d6c653b89b3de6b6699ef857067e0c/exp_data/allkernels_iterations5stateCentw6d6n_photons2N80_results.npy
+      sha256: 0a0857afa69cfb5f28ca01ad78ab6b5652b507fd167d5cb7b9bec402409bc9b3
+      bytes: 43643953
+    - path: allkernels_iterations5stateLeftw6d6n_photons2N100_results.npy
+      url: https://raw.githubusercontent.com/dapingq/phoquks/9a04579985d6c653b89b3de6b6699ef857067e0c/exp_data/allkernels_iterations5stateLeftw6d6n_photons2N100_results.npy
+      sha256: f637d0a30bcec6a4e0ec37d1c1b22fbe6c556ef79a1d67d0d8349dc2580bd2e7
+      bytes: 68154203
+    - path: allkernels_iterations5stateLeftw6d6n_photons2N40_results.npy
+      url: https://raw.githubusercontent.com/dapingq/phoquks/9a04579985d6c653b89b3de6b6699ef857067e0c/exp_data/allkernels_iterations5stateLeftw6d6n_photons2N40_results.npy
+      sha256: e4f2ff1364ecbef0956a52d6559d624000b20cd075c76c4e3791588f99a6b46f
+      bytes: 10943603
+    - path: allkernels_iterations5stateLeftw6d6n_photons2N60_results.npy
+      url: https://raw.githubusercontent.com/dapingq/phoquks/9a04579985d6c653b89b3de6b6699ef857067e0c/exp_data/allkernels_iterations5stateLeftw6d6n_photons2N60_results.npy
+      sha256: 18676d8ad453d6f3278ff993a86cd54056085b4e372c5662e04ecce8666d8146
+      bytes: 24573803
+    - path: allkernels_iterations5stateLeftw6d6n_photons2N80_results.npy
+      url: https://raw.githubusercontent.com/dapingq/phoquks/9a04579985d6c653b89b3de6b6699ef857067e0c/exp_data/allkernels_iterations5stateLeftw6d6n_photons2N80_results.npy
+      sha256: 9ac13d4e931c484ca273142da8b4807e3d6885e56f1d00cb0f8e415c6b940a29
+      bytes: 43644003
+  wein2022:
+    journal: Nature Photonics 16, 374 (2022)
+    doi: 10.1038/s41566-022-00979-z
+    repository: https://doi.org/10.6084/m9.figshare.16838248
+    licence: not stated (not redistributed here)
+    content: 'resonantly driven quantum dot: g2 and g2HOM coincidence maps for one pi pulse'
+    files:
+    - path: g2_8ps_sim_d01.txt
+      url: https://ndownloader.figshare.com/files/33944999
+      member: g2 maps/g2_8ps_sim_d01.txt
+      sha256: c4f8fb30cffb5ce1f2a92605b3a03a122e87d7026831c06ac53fe75842eee4a5
+      bytes: 502506
+    - path: g2_8ps_unc_d01.txt
+      url: https://ndownloader.figshare.com/files/33944999
+      member: g2 maps/g2_8ps_unc_d01.txt
+      sha256: ad5aeffc7fd314024edea5acc278cc25c6c48c4cdc52e3c312f44da61ece9aa6
+      bytes: 503597
+    - path: g2HOM_8ps_sim_d01.txt
+      url: https://ndownloader.figshare.com/files/33944999
+      member: g2HOM maps phase averaged/g2HOM_8ps_sim_d01.txt
+      sha256: e4d9145e67958aa7ddb8a6567a67de1ae033b0f4e82c3f9438f0c5f4a2fbf4eb
+      bytes: 502503
+    - path: g2HOM_8ps_unc_d01.txt
+      url: https://ndownloader.figshare.com/files/33944999
+      member: g2HOM maps phase averaged/g2HOM_8ps_unc_d01.txt
+      sha256: ae50cc513e5f11e1e36197c96e78e9da51e9552bd75f6c62d55ca54e080881e3
+      bytes: 502678
+    - path: g2HOM_ISH_all.txt
+      url: https://ndownloader.figshare.com/files/33944999
+      member: g2HOM_ISH_all.txt
+      sha256: be963e371f12d26989c1617b86090a8ca16f261a3fdfc8fba3b350b293e9b3d6
+      bytes: 61466
+  kaplan2023:
+    journal: Nature Photonics 17, 775 (2023)
+    doi: 10.1038/s41566-023-01225-w
+    repository: https://doi.org/10.6084/m9.figshare.22637743
+    licence: CC-BY-4.0
+    content: 'CsPbBr3 nanocrystals: g2 (Fig. 3) and Hong-Ou-Mandel histograms (Fig. 4)'
+    files:
+    - path: Main_Text_Fig3.xlsx
+      url: https://ndownloader.figshare.com/files/40168564
+      sha256: a5328b6666e3c43f56b66ddd37256b8512cef375e61fcd7e98c2101f3b9663dc
+      bytes: 19653
+      committed: true
+    - path: Main_Text_Fig4.xlsx
+      url: https://ndownloader.figshare.com/files/40168567
+      sha256: 0602beda5be9ad3c41efd6e6281144fb32afcbe0bdce071b6a8ba8eedf47d1d5
+      bytes: 2937996
+  schapeler_tmd:
+    journal: APL Quantum 3, 016102 (2026)
+    doi: 10.1063/5.0304127
+    repository: https://doi.org/10.5281/zenodo.18483031
+    licence: CC-BY-4.0
+    content: 'SNSPD click statistics for coherent states: 8-bin multiplexed detector and photon-number-resolving SNSPD'
+    files:
+    - path: tmd_P_8bin.npy
+      url: https://zenodo.org/api/records/18483031/files/8-bin%20TMD.zip/content
+      member: 8-bin TMD/P_8bin.npy
+      sha256: 5e7ee726f8b1b52d38ebd7902d040fa90bd803e649280fcd044e2323e03e039c
+      bytes: 1136
+      committed: true
+    - path: tmd_mpn.npy
+      url: https://zenodo.org/api/records/18483031/files/8-bin%20TMD.zip/content
+      member: 8-bin TMD/mpn.npy
+      sha256: 310ba1d75569cc1ee1bd1923ec9f09757c5d7af6da1baa520ab782c0ed941d8e
+      bytes: 240
+      committed: true
+    - path: pnr_P_EMG_4+.npy
+      url: https://zenodo.org/api/records/18483031/files/PNR%20SNSPD.zip/content
+      member: PNR SNSPD/P_EMG_4+.npy
+      sha256: 9a86795a923850ecabc0f984cfe5438d51e6654041cf3746311dbeb7ced9b013
+      bytes: 5008
+      committed: true
+    - path: pnr_mpn.npy
+      url: https://zenodo.org/api/records/18483031/files/PNR%20SNSPD.zip/content
+      member: PNR SNSPD/mpn.npy
+      sha256: 2d536b79ddd27ffc855c66ab06a40dcdf4ea8d0bc071fb3f545909a7421a506a
+      bytes: 1104
+      committed: true
+  schapeler_arrival:
+    journal: APL Photonics 10, 086113 (2025)
+    doi: 10.1063/5.0273752
+    repository: https://doi.org/10.5281/zenodo.14888685
+    licence: CC-BY-4.0
+    content: SNSPD arrival-time histograms, 122 coherent states, 570000 pulses each
+    files:
+    - path: histograms.npy
+      url: https://zenodo.org/api/records/14888685/files/histograms.npy/content
+      sha256: 32f1749587d27c413b32fc09738f08ff05ab47d3aace40157a12000ef75f39d1
+      bytes: 536928
+      committed: true
+    - path: mpn_incident.npy
+      url: https://zenodo.org/api/records/14888685/files/mpn_incident.npy/content
+      sha256: e1effbbcc6b69ffbe29e21bd11b2bf05a1354c539ae2978fe90d453a19416096
+      bytes: 1104
+      committed: true
+  basel_cascade:
+    journal: Physical Review Letters 137, 073603 (2026)
+    doi: 10.1103/t8sk-b2w4
+    repository: https://doi.org/10.5281/zenodo.21164931
+    licence: CC-BY-4.0
+    content: 'two-photon cascade in an open microcavity: lifetimes, HOM histograms, V(HOM) vs lifetime ratio'
+    files:
+    - path: Figure_2.xlsx
+      url: https://zenodo.org/api/records/21164931/files/Figure_2.xlsx/content
+      sha256: 135cabbc5fbd6ec7d432acfb61cb489b5ece98b0d231d2ec9ced39f7f94309d9
+      bytes: 12208
+      committed: true
+    - path: Figure_4.xlsx
+      url: https://zenodo.org/api/records/21164931/files/Figure_4.xlsx/content
+      sha256: 237dbe53a69d3f583837d677eb7492d5e2090fdec0b29f91ed1c8bf3de0ff164
+      bytes: 13578
+      committed: true
+  vienna_hcf:
+    journal: arXiv:2509.11889
+    doi: 10.48550/arXiv.2509.11889
+    repository: https://doi.org/10.5281/zenodo.18234291
+    licence: CC-BY-4.0
+    content: 'InAs quantum dot: g2 and HOM histograms'
+    files:
+    - path: g2.txt
+      url: https://zenodo.org/api/records/18234291/files/g2.txt/content
+      sha256: 529ada33aa94c071ff19298a6c44d80970095859a5a54eb26a1b38ea0ea2851b
+      bytes: 88228
+      committed: true
+    - path: hom.txt
+      url: https://zenodo.org/api/records/18234291/files/hom.txt/content
+      sha256: 3f273c660e507aa70d90a9af72a75c257b8c45c4f2b32f9912b34522a928998c
+      bytes: 87452
+      committed: true
+  pigtail2025:
+    journal: Nature Communications 16, 7553 (2025)
+    doi: 10.1038/s41467-025-62712-y
+    repository: https://doi.org/10.6084/m9.figshare.28789865
+    licence: not stated (not redistributed here)
+    content: 'fibre-pigtailed quantum dot: g2 and HOM histograms'
+    files:
+    - path: g2_140-D1_08-06_data.txt
+      url: https://ndownloader.figshare.com/files/53656070
+      member: fig4cd/g2_140-D1_08-06_data.txt
+      sha256: 8a509d8b82940d028c2d68034e31a05eff8de6874a867cf7a65d59c62efa4bb6
+      bytes: 49946
+    - path: HOM_140-D1_data.txt
+      url: https://ndownloader.figshare.com/files/53656070
+      member: fig4cd/HOM_140-D1_data.txt
+      sha256: 8f46d7c494fb6d3f8b93ea96f2c65a4404f838741ee4cb7b4477ca5709ac8f62
+      bytes: 50952
+  lange2023:
+    journal: Physical Review A 108, 023701 (2023)
+    doi: 10.1103/PhysRevA.108.023701
+    repository: https://doi.org/10.5281/zenodo.8192694
+    licence: CC-BY-4.0
+    content: 'cryogenic type-II SPDC in Ti:PPLN: joint spectrum, HOM counts, source performance'
+    files:
+    - path: Fig5a_Wavelengths.txt
+      url: https://zenodo.org/api/records/8192694/files/Fig5a_Wavelengths.txt/content
+      sha256: 64d9983ba8d679f98c9c7deadade16100437d6fa7de3baf539024c5397356e8e
+      bytes: 1316
+      committed: true
+    - path: Fig5b_MeasData.txt
+      url: https://zenodo.org/api/records/8192694/files/Fig5b_MeasData.txt/content
+      sha256: a36803f0f303a4f930ae6db29e90454ea1efdd826d7da19c384cc90ff1a796b1
+      bytes: 18814
+      committed: true
+    - path: Fig6a_MeasData.txt
+      url: https://zenodo.org/api/records/8192694/files/Fig6a_MeasData.txt/content
+      sha256: df488f553048dccf09fb7d6784a1d4d17c9bdcb924a3db3ea4625838b1ec5ae0
+      bytes: 2768
+      committed: true
+    - path: SourcePerformanceData.txt
+      url: https://zenodo.org/api/records/8192694/files/SourcePerformanceData.txt/content
+      sha256: 69d077424fcab91af16593b6706756c270f218e63fbc1e30ee4d39a2598a0b71
+      bytes: 499
+      committed: true
+  npjqi2026:
+    journal: npj Quantum Information 12, 89 (2026)
+    doi: 10.1038/s41534-026-01250-x
+    repository: https://doi.org/10.5281/zenodo.18969354
+    licence: CC-BY-4.0
+    content: vibronic spectra measured with coherent light and photon-number-resolving SNSPDs; the ninth molecule, pna (2.3 GB), is left out
+    files:
+    - path: formaldehyde_spectra.npz
+      url: https://zenodo.org/api/records/18969354/files/VibronicSpectra.tar.gz/content
+      member: VibronicSpectra/formaldehyde_spectra.npz
+      sha256: db618e9d37d8851cc84e0f808ad4c2b3adc988d17ca8963e9a7ecac2dfc39786
+      bytes: 81674
+      committed: true
+    - path: formaldehyde_parameters.npz
+      url: https://zenodo.org/api/records/18969354/files/MolecularParameters.tar.gz/content
+      member: MolecularParameters/formaldehyde_parameters.npz
+      sha256: 7064d05c0b480d6d600a13223d9a952c419db70b60180b1bb542c245fb81ce5d
+      bytes: 1458
+      committed: true
+    - path: formic_acid_spectra.npz
+      url: https://zenodo.org/api/records/18969354/files/VibronicSpectra.tar.gz/content
+      member: VibronicSpectra/formic_acid_spectra.npz
+      sha256: ad50fa30524d6e83b1f0bca938120926f2e5a8a46baa6ffa718b4a1f0f18d63c
+      bytes: 106538
+      committed: true
+    - path: formic_acid_parameters.npz
+      url: https://zenodo.org/api/records/18969354/files/MolecularParameters.tar.gz/content
+      member: MolecularParameters/formic_acid_parameters.npz
+      sha256: cf0aabb092fd78603e63a7e8532bb488651daaadca58eb06b94ce3f8051f9d15
+      bytes: 1586
+      committed: true
+    - path: methylene_singlet_spectra.npz
+      url: https://zenodo.org/api/records/18969354/files/VibronicSpectra.tar.gz/content
+      member: VibronicSpectra/methylene_singlet_spectra.npz
+      sha256: 0c288ac9c09270389a918bbdbf3f5e88553df1a128dd1cade4c9a75ac0c99600
+      bytes: 3562
+      committed: true
+    - path: methylene_singlet_parameters.npz
+      url: https://zenodo.org/api/records/18969354/files/MolecularParameters.tar.gz/content
+      member: MolecularParameters/methylene_singlet_parameters.npz
+      sha256: 5bb4a7b4eca43e937124cc23e65521192fc40effba889d65836b95639002207e
+      bytes: 1170
+      committed: true
+    - path: methylene_triplet_spectra.npz
+      url: https://zenodo.org/api/records/18969354/files/VibronicSpectra.tar.gz/content
+      member: VibronicSpectra/methylene_triplet_spectra.npz
+      sha256: 5961cc4888fa11e01d980dc9af41ba9ae2a89e20843607397ff0eedea96c1d71
+      bytes: 13226
+      committed: true
+    - path: methylene_triplet_parameters.npz
+      url: https://zenodo.org/api/records/18969354/files/MolecularParameters.tar.gz/content
+      member: MolecularParameters/methylene_triplet_parameters.npz
+      sha256: 953a03a1328a47cc48c3d9c7d94c012dc5dc4bf97d14ba68a02227c44ceff716
+      bytes: 1170
+      committed: true
+    - path: naphthalene_spectra.npz
+      url: https://zenodo.org/api/records/18969354/files/VibronicSpectra.tar.gz/content
+      member: VibronicSpectra/naphthalene_spectra.npz
+      sha256: 3ae436ef8b50a332f44956ead600f8ce5fb52d08b16c8088f7223c3cd0089cb1
+      bytes: 711882
+      committed: true
+    - path: naphthalene_parameters.npz
+      url: https://zenodo.org/api/records/18969354/files/MolecularParameters.tar.gz/content
+      member: MolecularParameters/naphthalene_parameters.npz
+      sha256: 4125dc95a117962a838f6fbed2880eb3901e20dee4d1c008ffd517ddfdc21445
+      bytes: 20610
+      committed: true
+    - path: p_benzyne_singlet_spectra.npz
+      url: https://zenodo.org/api/records/18969354/files/VibronicSpectra.tar.gz/content
+      member: VibronicSpectra/p_benzyne_singlet_spectra.npz
+      sha256: 5a3d32f7cfe7f3c355ca9a04c13510bdf2f370e87f0cd3a4ca16c77135841622
+      bytes: 20314
+      committed: true
+    - path: p_benzyne_singlet_parameters.npz
+      url: https://zenodo.org/api/records/18969354/files/MolecularParameters.tar.gz/content
+      member: MolecularParameters/p_benzyne_singlet_parameters.npz
+      sha256: 15ac961f4b89068096b366179392d855c2d972913d62e72d973bc7146499f51e
+      bytes: 6210
+      committed: true
+    - path: p_benzyne_triplet_spectra.npz
+      url: https://zenodo.org/api/records/18969354/files/VibronicSpectra.tar.gz/content
+      member: VibronicSpectra/p_benzyne_triplet_spectra.npz
+      sha256: b7abda7a12e690ffef64497e7455b5c758bc414d3d5b4279110304db1efee2ba
+      bytes: 1831930
+    - path: p_benzyne_triplet_parameters.npz
+      url: https://zenodo.org/api/records/18969354/files/MolecularParameters.tar.gz/content
+      member: MolecularParameters/p_benzyne_triplet_parameters.npz
+      sha256: 3f3b479822072ff35aad5cd41e886d9cfed1b8f1914d030a55f6d40213151eef
+      bytes: 6210
+      committed: true
+    - path: pyridazine_spectra.npz
+      url: https://zenodo.org/api/records/18969354/files/VibronicSpectra.tar.gz/content
+      member: VibronicSpectra/pyridazine_spectra.npz
+      sha256: f43ed15cf301710b4989edccef0253dc15a4a72af6cc0b0ef4960719c4ab3a93
+      bytes: 13265898
+    - path: pyridazine_parameters.npz
+      url: https://zenodo.org/api/records/18969354/files/MolecularParameters.tar.gz/content
+      member: MolecularParameters/pyridazine_parameters.npz
+      sha256: 08e1075532847cc1505218c8c564a643e55bcd05507010740b13622a267cdca9
+      bytes: 6210
+      committed: true
+  optica2026:
+    journal: Optica 13, 2371 (2026)
+    doi: 10.1364/OPTICA.604389
+    repository: https://doi.org/10.5281/zenodo.19678966
+    licence: CC-BY-4.0
+    content: '1024-bin multiplexed SNSPD: our reduction (clicks per bin) of 7 of the 125 event files; the originals are 36 GB'
+    reduced_from:
+    - file: event_mat_120.0dB_1.npz
+      sha256: b0a1a2bc930754c9a7f86b3fa80afdee3d7e3bca52bf262c03c46608a2c14375
+      state_index: 0
+    - file: event_mat_42.74dB_1.npz
+      sha256: 0698dff4fc92c11f1d5057ad9d9f16ae7913c49a22eb188feb953a21f0acce8d
+      state_index: 1
+    - file: event_mat_28.48dB_1.npz
+      sha256: e6362b167a2de08e1aefb96d94c94852ad50032c5c69a26ca69d9f467b60d37f
+      state_index: 5
+    - file: event_mat_22.33dB_1.npz
+      sha256: 2a8195ec8e7b146600777de743e224e4c267243a8c9a8ab0ce1fbf7287a3082d
+      state_index: 10
+    - file: event_mat_16.19dB_1.npz
+      sha256: 9e5f7d56e19a057db3024d73688f1660f8005f633998d848531dbc26c83f232e
+      state_index: 20
+    - file: event_mat_9.0dB_1.npz
+      sha256: 0af88c28a16b759dd81103c4642d0ae0760850007b49d2024959ca87055fe760
+      state_index: 45
+    - file: event_mat_0.01dB_1.npz
+      sha256: fa9b8bc8e4d4d464a2236e229fda5a8f4ececc3860841ced9bdedee8c306fb5f
+      state_index: 124
+    files:
+    - path: reduced_clicks.npz
+      sha256: d57156a94cf7067a16fd6d19598d8b17aeda1cd1cff16630248dba63b2954fea
+      bytes: 18566
+      committed: true

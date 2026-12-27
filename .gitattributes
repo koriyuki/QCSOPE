@@ -1,0 +1,5 @@
+# 期刊原始數據：保留原始位元組，否則雜湊值不符 / raw journal data: keep the bytes, the hashes depend on them
+data/journal/** -text
+data/journal/results.json text
+data/journal/manifest.yaml text
+data/journal/README.md text
