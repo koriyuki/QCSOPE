@@ -68,7 +68,9 @@ _SINC_GAUSS = 0.193  # 高斯 apodization 與 sinc 主峰同寬 / Gaussian match
 # 晶體 → (材料, {phase_matching: (pump, signal, idler) 軸}) / crystal → material and axes
 _CRYSTALS: dict[str, tuple[str, dict[str, tuple[str, str, str]]]] = {
     "ppktp": ("KTP", {"type_ii": ("y", "y", "z"), "type_0": ("z", "z", "z"), "type_i": ("z", "y", "y")}),
-    "ppln": ("LiNbO3", {"type_0": ("e", "e", "e"), "type_i": ("e", "o", "o"), "type_ii": ("e", "e", "o")}),
+    # 鈮酸鋰的 type-II 用 d₂₄（= d₁₅）：o 泵浦產生 o 與 e；e → e + o 的 d_eff = 0 / LiNbO3 type-II uses d₂₄
+    # (= d₁₅): an o pump gives o and e; d_eff = 0 for e → e + o
+    "ppln": ("LiNbO3", {"type_0": ("e", "e", "e"), "type_i": ("e", "o", "o"), "type_ii": ("o", "o", "e")}),
     # 雙折射相位匹配（非極化）：e 波的折射率依切角 θ / birefringent (unpoled): the e-wave index depends on θ
     "bbo": ("BBO", {"type_i": ("e", "o", "o"), "type_ii": ("e", "e", "o")}),
 }

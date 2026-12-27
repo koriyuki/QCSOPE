@@ -17,7 +17,7 @@
 ### 期刊原始數據比對 · Comparison with raw journal data
 
 - **`data/journal/` 收錄 11 份公開的量測原始數據**（Nature Photonics、Optica、npj Quantum Information 等），附來源、授權與 SHA-256；`tools/journal_data.py` 下載並核對，`tools/compare_journal_data.py` 用目前的模型重算並把差距寫入 `results.json`。沒有調整任何模型參數 · **`data/journal/` holds 11 published sets of raw measurements** with source, licence and SHA-256; `tools/journal_data.py` fetches and checks them, `tools/compare_journal_data.py` recomputes the quantities with the current models and writes the gaps to `results.json`. No model parameter was changed
-- 已知錯誤（尚未修正）：PPLN 的 `type_ii` 用了 e → e + o，實際晶體是 o → o + e，極化週期差 80 倍 · known error, not fixed here: `type_ii` for PPLN uses e → e + o where real crystals use o → o + e; the poling period is off by a factor of 80
+- **修正 PPLN 的 `type_ii` 偏振**：由 e → e + o（d_eff = 0）改為 o → o + e。與低溫 PPLN 實驗（PRA 108, 023701）比較，極化週期由 721 µm 變為 8.78 µm（實際 8.81 µm），HOM 可見度由 0.968 變為 0.809（量測 0.663，仍高估 22 %，原因未明，沒有調參數）；預告式 g²(0) 由 0.0158 變為 0.0115（量測 0.0172 ± 0.0017），原本的相符是巧合。使用 PPLN type-II 的裝置結果會改變 · **corrected the polarizations of `type_ii` in PPLN**: o → o + e instead of e → e + o (d_eff = 0). Against a cryogenic PPLN experiment (PRA 108, 023701) the poling period goes from 721 to 8.78 µm (real: 8.81 µm) and the HOM visibility from 0.968 to 0.809 (measured 0.663: still 22 % too high, cause unknown, nothing tuned); the heralded g²(0) goes from 0.0158 to 0.0115 (measured 0.0172 ± 0.0017), so the earlier agreement was a coincidence. Results of devices with type-II PPLN change
 
 ### 第二輪審查修正（三）：後端、實驗、糾錯、訊息與複核 · Round-2 audit fixes (3): backends, experiments, QEC, messages, review
 
