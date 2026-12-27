@@ -28,7 +28,7 @@ def test_spec_eng_016_actuator_power_reaches_every_phase(command: float) -> None
     env = EnvironmentModel.from_device(rd).nominal()
     power, residual = actuator_power(rd, "r2_q1_ps", command, env, 925e-9)
     assert residual < 1e-6
-    assert 0.0 <= power < 0.02  # 最小的等效功率（< 2π 的加熱）/ the lowest equivalent power
+    assert 0.0 <= power < 0.06  # 最小的等效功率（< 2π 的加熱）/ the lowest equivalent power
 
 
 @pytest.mark.platform_p1

@@ -93,8 +93,8 @@ def heater_from_params(params: ParamMap, prefix: str, settings: Mapping[str, str
             "PHYS-E001",
             f"熱光相移器需要 {prefix}length 與 {prefix}thermal_resistance",
             f"a thermo-optic shifter needs {prefix}length and {prefix}thermal_resistance",
-            "在相移器的 template 加上缺少的一項，例如 thermal_resistance: {value: 1.2e4, unit: K/W}",
-            "add the missing one to the shifter template, e.g. thermal_resistance: {value: 1.2e4, unit: K/W}",
+            "在相移器的 template 加上缺少的一項，例如 thermal_resistance: {value: 3.2e3, unit: K/W}",
+            "add the missing one to the shifter template, e.g. thermal_resistance: {value: 3.2e3, unit: K/W}",
         )
     dndt = get("dn_dT")
     if dndt is None:

@@ -201,7 +201,7 @@ def static_ps(cid, quarter_turns):
     W(f"""  - id: {cid}
     type: thermo_optic_phase_shifter
     fidelity: L1
-    design: {{length: {{value: 200, unit: um}}, thermal_resistance: {{value: 1.2e4, unit: K/W}}, time_constant: {{value: 10, unit: us}}, material: Si3N4}}
+    design: {{length: {{value: 200, unit: um}}, thermal_resistance: {{value: 3.2e3, unit: K/W}}, time_constant: {{value: 10, unit: us}}, material: Si3N4}}
     runtime:
       target_phase: {{value: {quarter_turns * math.pi / 2:.12f}, unit: rad}}
     ports: {{in: {{kind: optical_in}}, out: {{kind: optical_out}}, heater: {{kind: electrical_in}}}}""")
@@ -287,7 +287,7 @@ for k in (0, 1):
     fidelity: L1
     design:
       length: {{value: 200, unit: um}}
-      thermal_resistance: {{value: 1.2e4, unit: K/W}}
+      thermal_resistance: {{value: 3.2e3, unit: K/W}}
       time_constant: {{value: 10, unit: us}}
       material: Si3N4
     runtime:
@@ -392,7 +392,7 @@ templates:
   ps_default:
     type: thermo_optic_phase_shifter
     length: {value: 200, unit: um}
-    thermal_resistance: {value: 1.2e4, unit: K/W}
+    thermal_resistance: {value: 3.2e3, unit: K/W}
     time_constant: {value: 10, unit: us}
 
 connections:""")

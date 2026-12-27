@@ -53,9 +53,9 @@ def test_thermal_crosstalk_shifts_the_neighbour_phase(bench: object) -> None:
         rt.set("mzi_a.internal_phase.power", p, 0.0)
         env = with_crosstalk(rd, rt, env0)  # type: ignore[arg-type]
         phases.append(m.phases(prm, env, lam)[0])  # type: ignore[attr-defined]
-    expected = 600.0 * 0.01 * cr._heater_dphi_dt(rd, "mzi_b", lam)  # type: ignore[arg-type]
+    expected = 160.0 * 0.01 * cr._heater_dphi_dt(rd, "mzi_b", lam)  # type: ignore[arg-type]
     assert phases[1] - phases[0] == pytest.approx(expected, rel=1e-9)
-    assert abs(expected) > 0.1  # 效應不可忽略 / the effect is not negligible
+    assert abs(expected) > 0.05  # 效應不可忽略 / the effect is not negligible
 
 
 def test_stark_voltage_shifts_centre_frequency(bench: object) -> None:
