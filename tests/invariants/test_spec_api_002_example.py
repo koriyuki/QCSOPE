@@ -13,6 +13,7 @@ with few memory shots and a coarse synthesis error (SPEC-API-002).
 
 from __future__ import annotations
 
+import ast
 import re
 import shutil
 from pathlib import Path
@@ -48,6 +49,15 @@ def _smoke(code: str) -> str:
     assert "noise_budget" not in out
     assert "shor" not in out
     return out
+
+
+def _quoted(line_start: str, pattern: str) -> str:
+    """範例中以 ``line_start`` 開頭的行，其註解中符合 ``pattern`` 的數值 / the value matching ``pattern`` in
+    the comment of the example line that starts with ``line_start``."""
+    line = next(ln for ln in _example().splitlines() if ln.startswith(line_start))
+    m = re.search(pattern, line.split("#", 1)[1])
+    assert m is not None, line
+    return m.group(1)
 
 
 def _run(code: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> dict[str, object]:
@@ -144,11 +154,17 @@ def test_spec_api_002_example_runs_as_written(tmp_path: Path, monkeypatch: pytes
     ns = _run(_example(), tmp_path, monkeypatch)
     res = ns["res"]
     assert isinstance(res, Result)
-    assert res.accepted_fraction == pytest.approx(1.07e-5, rel=0.01)
+    accepted = float(_quoted("print(res.accepted_fraction)", r"([\d.]+e-\d+)"))
+    assert res.accepted_fraction == pytest.approx(accepted, rel=0.01)
     counts = res.counts
+    # 同一個 seed；容差只留給不同平台的捨入 / same seed; the tolerance is for the rounding of other platforms
+    quoted = ast.literal_eval(_quoted("print(res.counts)", r"(\{.*\})"))
+    assert counts == pytest.approx(quoted, abs=20)
     assert (counts["00"] + counts["11"]) / 20_000 > 0.95
-    assert res.fidelity_to({"00": 0.5, "11": 0.5}).value == pytest.approx(0.977, abs=0.01)
+    fidelity = float(_quoted("print(res.fidelity_to", r"value=([\d.]+)"))
+    assert res.fidelity_to({"00": 0.5, "11": 0.5}).value == pytest.approx(fidelity, abs=0.001)
     _check_outputs(ns, tmp_path, 20_000)
     shor = ns["shor"]
     assert tuple(sorted(shor.factors)) == (3, 5)  # type: ignore[attr-defined]
-    assert shor.p_success_per_shot > 0.0  # type: ignore[attr-defined]
+    p = float(_quoted("print(shor.factors", r"\(3, 5\) ([\d.]+)"))
+    assert shor.p_success_per_shot == p  # type: ignore[attr-defined]
