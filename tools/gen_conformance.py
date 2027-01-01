@@ -196,66 +196,6 @@ def cases_frame_inject(rng: np.random.Generator) -> list[Case]:
     return out
 
 
-def _uf_graph(rng: np.random.Generator, rows: int, cols: int, p_err: float, p_er: float) -> Case:
-    """平面網格（左右兩欄連到邊界頂點）/ a grid whose left and right columns touch boundary vertices."""
-    nv = rows * cols + 2
-    left, right = rows * cols, rows * cols + 1
-    edges = []
-    for r in range(rows):
-        for c in range(cols):
-            v = r * cols + c
-            if c + 1 < cols:
-                edges.append((v, v + 1))
-            if r + 1 < rows:
-                edges.append((v, v + cols))
-        edges.append((left, r * cols))
-        edges.append((r * cols + cols - 1, right))
-    e = np.array(edges, dtype=np.int64)
-    err = rng.random(len(e)) < p_err
-    erased = rng.random(len(e)) < p_er
-    err |= erased & (rng.random(len(e)) < 0.5)
-    syn = np.zeros(nv, dtype=bool)
-    for k in np.flatnonzero(err):
-        syn[e[k, 0]] ^= True
-        syn[e[k, 1]] ^= True
-    bnd = np.zeros(nv, dtype=bool)
-    bnd[[left, right]] = True
-    syn[bnd] = False
-    return [("edges", e), ("erased", erased), ("syndrome", syn), ("boundary", bnd)]
-
-
-def cases_uf(rng: np.random.Generator) -> list[Case]:
-    out: list[Case] = [_uf_graph(rng, 3, 3, 0.0, 0.0)]  # 空 syndrome / empty syndrome
-    for rows, cols, pe, pr in (
-        (3, 3, 0.1, 0.0),
-        (5, 4, 0.08, 0.1),
-        (5, 5, 0.05, 0.3),
-        (9, 8, 0.06, 0.1),
-        (13, 12, 0.04, 0.05),
-    ):
-        for _ in range(3):
-            out.append(_uf_graph(rng, rows, cols, pe, pr))
-    # 沒有邊界的環（缺陷成對）/ a ring without boundary (paired defects)
-    ring = np.array([(k, (k + 1) % 8) for k in range(8)], dtype=np.int64)
-    syn = np.zeros(8, dtype=bool)
-    syn[[1, 5]] = True
-    out.append(
-        [
-            ("edges", ring),
-            ("erased", np.zeros(8, dtype=bool)),
-            ("syndrome", syn),
-            ("boundary", np.zeros(8, dtype=bool)),
-        ]
-    )
-    # 沒有頂點、單一頂點、大圖 / no vertex, one vertex, a large graph
-    no_edges = np.zeros((0, 2), dtype=np.int64)
-    for nv in (0, 1):
-        flags = np.zeros(nv, dtype=bool)
-        out.append([("edges", no_edges), ("erased", flags[:0]), ("syndrome", flags), ("boundary", flags)])
-    out.append(_uf_graph(rng, 40, 39, 0.04, 0.05))
-    return out
-
-
 def cases_lindblad(rng: np.random.Generator) -> list[Case]:
     out: list[Case] = []
     for d, k in ((1, 0), (1, 1), (2, 0), (2, 2), (3, 1), (6, 3), (16, 4)):
@@ -401,7 +341,6 @@ GENERATORS: dict[str, Callable[[np.random.Generator], list[Case]]] = {
     "sv_measure_project": cases_sv_measure,
     "frame_cz_layer": cases_frame_cz,
     "frame_inject": cases_frame_inject,
-    "uf_decode": cases_uf,
     "lindblad_rhs": cases_lindblad,
     "sellmeier_n": cases_sellmeier,
     "dilate_lossy": cases_dilate,

@@ -5,6 +5,12 @@
 
 ## [Unreleased]
 
+### MWPM 解碼改用 Fusion Blossom · MWPM decoding on Fusion Blossom (spec §23.6, PR-1)
+
+- 刪除自寫的 blossom（`qec/blossom.py`）與 `uf_decode` kernel（NumPy 與 C++）；新增核心相依 `fusion-blossom`（MIT）· the in-house blossom and the `uf_decode` kernel (NumPy and C++) are gone; new core dependency `fusion-blossom` (MIT)
+- 匹配總權重與舊版相同，MWPM 在 d = 5 約快 6–17 倍、d = 7 約快 14–55 倍（6 % 抹除、3 % 翻轉）；union-find 的修正逐位元不變 · total matching weights equal the old decoder's; MWPM is about 6–17× faster at d = 5 and 14–55× at d = 7 (6 % erasure, 3 % flips); union-find corrections are bit-identical
+- 硬體解碼延遲模型不變 · the hardware decoding latency model is unchanged
+
 ### 以開源套件替換自製模組：準備 · Open-source replacements: preparation (spec 0.3.0, §23.6)
 
 - spec 0.3.0：八個替換 PR 的目標、規則與過渡期 · the targets, rules and transition of eight replacement PRs

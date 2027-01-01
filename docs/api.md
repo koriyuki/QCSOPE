@@ -527,7 +527,6 @@ Core numerical kernels: pure functions over fixed-dtype arrays (spec §8.6, §23
 | `tableau_cz(xs: 'U64', zs: 'U64', r: 'U64', a: 'int', b: 'int') -> 'None'` | function | CZ_ab = H_b CX_ab H_b：r ^= x_a x_b (z_a ⊕ z_b)，z_a ^= x_b，z_b ^= x_a。 |
 | `tableau_h(xs: 'U64', zs: 'U64', r: 'U64', q: 'int') -> 'None'` | function | H_q：r ^= x_q z_q，交換 x_q 與 z_q / r ^= x_q z_q, swap x_q and z_q. |
 | `tableau_s(xs: 'U64', zs: 'U64', r: 'U64', q: 'int') -> 'None'` | function | S_q：r ^= x_q z_q，z_q ^= x_q。 |
-| `uf_decode(…)` | function | 回傳修正 bool[e]：其邊界（端點奇偶）在非邊界頂點上等於 syndrome / the correction bool[e]. |
 
 子模組 / submodules:
 
@@ -538,7 +537,6 @@ Core numerical kernels: pure functions over fixed-dtype arrays (spec §8.6, §23
 - `qcsope.kernels.registry` — Kernel 註冊表：以明確字典把 (名稱, 後端) 對應到實作（spec §23.5 規則 3、6）。
 - `qcsope.kernels.statevector` — 狀態向量 kernel（spec §8.6）：單／雙 qubit 算符與單 qubit 投影量測。
 - `qcsope.kernels.tableau` — Stabilizer tableau kernel（Aaronson–Gottesman，spec §8.6）：H、S、CZ 就地更新。
-- `qcsope.kernels.unionfind` — Union-find 解碼 kernel（spec §8.6 ``uf_decode``；Delfosse–Nickerson 2021，erasure 優先）。
 
 ## `qcsope.calibration`
 
@@ -683,9 +681,8 @@ Analysis: tomography, noise budget and sensitivity (spec §13.3, §17); CP14 rou
 子模組 / submodules:
 
 - `qcsope.qec.blocks` — FBQC 邏輯區塊（spec §15）：由 6-ring fusion 網路的明確圖樣推導 syndrome 圖與邏輯 membrane，再以 T2 抽樣與解碼求邏輯操作的 Pauli 通道。
-- `qcsope.qec.blossom` — 最大權重匹配（Edmonds blossom，Galil 1986 的原始-對偶 O(n³) 形式）。
 - `qcsope.qec.circuit` — 電路層交叉驗證（spec §14.3）：以 T2 完整模擬 6-ring 資源態製備 + fusion 網路（及 RHG 叢集）。
-- `qcsope.qec.decoders` — 解碼器（spec §14.4）：union-find（erasure 優先 + peeling）、MWPM（自寫 blossom）、查表。
+- `qcsope.qec.decoders` — 解碼器（spec §14.4）：union-find（erasure 優先 + peeling）、MWPM（Fusion Blossom）、查表。
 - `qcsope.qec.errors` — 物理 → syndrome 圖錯誤模型（spec §14.2）/ physics → syndrome-graph error model (spec §14.2).
 - `qcsope.qec.experiment` — 記憶實驗、閾值估計與裝置 → syndrome 模型（spec §14.5、§14.6）。
 - `qcsope.qec.graph` — Syndrome 圖（spec §14.2）：節點 = 穩定子檢查，邊 = 一個 fusion 量測結果（或一個資料 qubit）。

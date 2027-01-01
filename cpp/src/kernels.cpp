@@ -303,116 +303,6 @@ void frame_inject(UArr x, UArr z, UArr e, const FArr &probs_in, const UArr &rand
   }
 }
 
-// ---------------------------------------------------------------- union-find decoder
-std::int64_t find(std::vector<std::int64_t> &parent, std::int64_t v) {
-  std::int64_t root = v;
-  while (parent[root] != root) root = parent[root];
-  while (parent[v] != root) {
-    const std::int64_t next = parent[v];
-    parent[v] = root;
-    v = next;
-  }
-  return root;
-}
-
-BArr uf_decode(const IArr &edges_in, const BArr &erased_in, const BArr &syndrome_in, const BArr &boundary_in) {
-  if (edges_in.size() % 2 != 0) throw py::value_error("edges must be i64[e, 2] / edges 須為 i64[e, 2]");
-  const py::ssize_t ne = edges_in.size() / 2;
-  const py::ssize_t nv = boundary_in.size();
-  if (erased_in.size() != ne) throw py::value_error("erased must be bool[e] / erased 須為 bool[e]");
-  if (syndrome_in.size() != nv) throw py::value_error("syndrome must be bool[v] / syndrome 須為 bool[v]");
-  const std::int64_t *ed = edges_in.data();
-  const bool *er = erased_in.data();
-  const bool *bnd = boundary_in.data();
-  std::vector<char> defect(nv);
-  for (py::ssize_t v = 0; v < nv; ++v) defect[v] = syndrome_in.data()[v] && !bnd[v];
-  for (py::ssize_t k = 0; k < 2 * ne; ++k)
-    if (ed[k] < 0 || ed[k] >= nv) throw py::value_error("edge vertex out of range / 邊的頂點超出範圍");
-  std::vector<int> support(ne);
-  for (py::ssize_t k = 0; k < ne; ++k) support[k] = er[k] ? 2 : 0;
-  std::vector<std::int64_t> lab(nv), parent(nv);
-  bool done = false;
-  for (py::ssize_t it = 0; it < 4 * nv + 4; ++it) {
-    for (py::ssize_t v = 0; v < nv; ++v) parent[v] = v;
-    for (py::ssize_t k = 0; k < ne; ++k) {
-      if (support[k] < 2) continue;
-      const std::int64_t a = find(parent, ed[2 * k]), b = find(parent, ed[2 * k + 1]);
-      if (a != b) parent[std::max(a, b)] = std::min(a, b);
-    }
-    for (py::ssize_t v = 0; v < nv; ++v) lab[v] = find(parent, v);
-    std::vector<int> par(nv, 0);
-    std::vector<char> has_b(nv, 0);
-    for (py::ssize_t v = 0; v < nv; ++v) {
-      par[lab[v]] ^= defect[v] ? 1 : 0;
-      if (bnd[v]) has_b[lab[v]] = 1;
-    }
-    std::vector<char> odd(nv);
-    bool any = false;
-    for (py::ssize_t v = 0; v < nv; ++v) {
-      odd[v] = par[lab[v]] == 1 && !has_b[lab[v]];
-      any = any || odd[v];
-    }
-    if (!any) {
-      done = true;
-      break;
-    }
-    for (py::ssize_t k = 0; k < ne; ++k) {
-      if (support[k] >= 2) continue;
-      support[k] = std::min(2, support[k] + int(odd[ed[2 * k]]) + int(odd[ed[2 * k + 1]]));
-    }
-  }
-  if (!done)
-    throw py::value_error("uf_decode: an odd cluster cannot reach a boundary or partner / 無法中和奇叢集");
-  // peeling
-  std::vector<std::vector<std::pair<std::int64_t, std::int64_t>>> adj(nv);
-  for (py::ssize_t k = 0; k < ne; ++k) {
-    if (support[k] < 2) continue;
-    const std::int64_t u = ed[2 * k], v = ed[2 * k + 1];
-    adj[u].emplace_back(k, v);
-    adj[v].emplace_back(k, u);
-  }
-  std::vector<std::int64_t> roots;
-  for (py::ssize_t v = 0; v < nv; ++v)
-    if (bnd[v]) roots.push_back(v);
-  for (py::ssize_t v = 0; v < nv; ++v)
-    if (!bnd[v]) roots.push_back(v);
-  std::vector<char> seen(nv, 0);
-  std::vector<std::int64_t> pedge(nv, -1), pvtx(nv, -1);
-  BArr out(ne);
-  bool *corr = out.mutable_data();
-  for (py::ssize_t k = 0; k < ne; ++k) corr[k] = false;
-  std::vector<char> d(defect);
-  for (std::int64_t root : roots) {
-    if (seen[root] || adj[root].empty()) continue;
-    seen[root] = 1;
-    std::vector<std::int64_t> order{root};
-    std::deque<std::int64_t> queue{root};
-    while (!queue.empty()) {
-      const std::int64_t u = queue.front();
-      queue.pop_front();
-      for (const auto &kv : adj[u]) {
-        const std::int64_t v = kv.second;
-        if (!seen[v]) {
-          seen[v] = 1;
-          pedge[v] = kv.first;
-          pvtx[v] = u;
-          order.push_back(v);
-          queue.push_back(v);
-        }
-      }
-    }
-    for (std::size_t r = order.size(); r-- > 1;) {
-      const std::int64_t v = order[r];
-      if (d[v] && !bnd[v]) {
-        corr[pedge[v]] = !corr[pedge[v]];
-        d[v] = 0;
-        d[pvtx[v]] = !d[pvtx[v]];
-      }
-    }
-  }
-  return out;
-}
-
 // ---------------------------------------------------------------- Lindblad right-hand side
 CArr lindblad_rhs(const CArr &rho_in, const CArr &h_in, const CArr &ls_in) {
   if (rho_in.ndim() != 2 || rho_in.shape(0) != rho_in.shape(1) || rho_in.shape(0) < 1)
@@ -675,8 +565,6 @@ PYBIND11_MODULE(_kernels, m) {
   m.def("frame_cz_layer", &frame_cz_layer, py::arg("x").noconvert(), py::arg("z").noconvert(), py::arg("pairs"));
   m.def("frame_inject", &frame_inject, py::arg("x").noconvert(), py::arg("z").noconvert(), py::arg("e").noconvert(), py::arg("probs"),
         py::arg("rand"));
-  m.def("uf_decode", &uf_decode, py::arg("edges"), py::arg("erased"), py::arg("syndrome"),
-        py::arg("boundary"));
   m.def("lindblad_rhs", &lindblad_rhs, py::arg("rho"), py::arg("h"), py::arg("ls"));
   m.def("permanent_glynn_batch", &permanent_glynn_batch, py::arg("a"));
   m.def("permanent_ryser", &permanent_ryser, py::arg("a"));

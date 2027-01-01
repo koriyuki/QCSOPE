@@ -1215,12 +1215,11 @@ class FrameSimulator:                    # vectorized over shots: frames X,Z: ui
 | `tableau_h / tableau_s / tableau_cz` | `(xs: u64[2n,w], zs: u64[2n,w], r: u64[2n], q...) -> None (in place)` |
 | `frame_cz_layer` | `(X: u64[n,w], Z: u64[n,w], pairs: i64[p,2]) -> None` |
 | `frame_inject` | `(X, Z, E: u64[n,w], probs: f64[n,4], rand: u64[n,w,4]) -> None` |
-| `uf_decode` | `(edges: i64[e,2], erased: bool[e], syndrome: bool[v], boundary: bool[v]) -> bool[e]` |
 | `lindblad_rhs` | `(rho: c128[d,d], H: c128[d,d], L: c128[k,d,d]) -> c128[d,d]` |
 
-**[中]** 下列 kernel 連同 conformance 向量會在對應的 PR 合併時刪除（§23.6）：`uf_decode`（PR-1）、`tableau_*` 與 `frame_*`（PR-2）、`lindblad_rhs`（PR-4）。C++ 套件 `cpp/` 在 PR-5 整包刪除，之後 registry 的後端為 `numpy`、`mojo` 與選配的 `thewalrus`（只提供 `permanent_*`）。
+**[中]** 下列 kernel 連同 conformance 向量會在對應的 PR 合併時刪除（§23.6）：`uf_decode`（PR-1，已刪除）、`tableau_*` 與 `frame_*`（PR-2）、`lindblad_rhs`（PR-4）。C++ 套件 `cpp/` 在 PR-5 整包刪除，之後 registry 的後端為 `numpy`、`mojo` 與選配的 `thewalrus`（只提供 `permanent_*`）。
 
-**[EN]** These kernels and their conformance vectors go when the PR that replaces them merges (§23.6): `uf_decode` (PR-1), `tableau_*` and `frame_*` (PR-2), `lindblad_rhs` (PR-4). PR-5 deletes the C++ package `cpp/`; the registry's backends are then `numpy`, `mojo` and the optional `thewalrus` (`permanent_*` only).
+**[EN]** These kernels and their conformance vectors go when the PR that replaces them merges (§23.6): `uf_decode` (PR-1, done), `tableau_*` and `frame_*` (PR-2), `lindblad_rhs` (PR-4). PR-5 deletes the C++ package `cpp/`; the registry's backends are then `numpy`, `mojo` and the optional `thewalrus` (`permanent_*` only).
 
 ---
 
@@ -2564,7 +2563,7 @@ QCSOPE/
 │   ├── integration/             # outside the Mojo core (§12.6): profiles/, catalog.py, bom.py, pdk.py, layout_io.py, datapack.py,
 │   │                            #   datapacks/, drivers/ (plug-in loader, transports, safety), twin.py, closed_loop.py, assembly.py
 │   ├── results/                 # events.py, decode.py, result.py, bundle.py, resources.py
-│   ├── qec/                     # lattice.py, graph.py, errors.py, decoders.py, blossom.py, blocks.py, experiment.py, latency.py
+│   ├── qec/                     # lattice.py, graph.py, errors.py, decoders.py, blocks.py, experiment.py, latency.py
 │   ├── logical/                 # model.py, lowering.py
 │   ├── algorithms/              # grover.py, shor.py, revsynth.py
 │   ├── analysis/                # noise_budget.py, part_sensitivity.py, tomography.py, comparison.py, what_if.py, qec_report.py
@@ -2745,8 +2744,8 @@ forbidden_modules = stim, fusion_blossom, qutip, openqasm3
 
 | PR | 替換 Replaced | 套件 Package | 刪除 Deleted | 狀態 Status |
 |---|---|---|---|---|
-| PR-0 | — | — | 無 · nothing（規格、基準輸出、授權檢查 · specification, frozen outputs, licence check）| 本 PR · this PR |
-| PR-1 | MWPM 解碼核 · MWPM core | fusion-blossom；pymatching 為參考 · as reference | `qec/blossom.py`、`kernels/unionfind.py` | 待辦 · to do |
+| PR-0 | — | — | 無 · nothing（規格、基準輸出、授權檢查 · specification, frozen outputs, licence check）| 完成 · done |
+| PR-1 | MWPM 解碼核 · MWPM core | fusion-blossom；pymatching 為參考 · as reference | `qec/blossom.py`、`kernels/unionfind.py` | 完成 · done |
 | PR-2 | T2 穩定子與 frame · stabilizers and frames | stim | `kernels/tableau.py`、`kernels/frame.py` | 待辦 · to do |
 | PR-3 | OpenQASM 3 解析器 · parser | openqasm3 | 手寫解析段 · hand-written parsing | 待辦 · to do |
 | PR-4 | 主方程式積分 · master-equation integration | qutip | `kernels/lindblad.py` | 待辦 · to do |

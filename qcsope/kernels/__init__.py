@@ -28,7 +28,6 @@ from qcsope.kernels.registry import (
 )
 from qcsope.kernels.statevector import sv_apply_1q, sv_apply_2q, sv_measure_project
 from qcsope.kernels.tableau import tableau_cz, tableau_h, tableau_s
-from qcsope.kernels.unionfind import uf_decode
 
 #: numpy 參考 kernel（明確字典，spec §23.5 規則 3）/ numpy reference kernels (explicit table)
 NUMPY_KERNELS: dict[str, Callable[..., Any]] = {
@@ -40,7 +39,6 @@ NUMPY_KERNELS: dict[str, Callable[..., Any]] = {
     "sv_measure_project": sv_measure_project,
     "frame_cz_layer": frame_cz_layer,
     "frame_inject": frame_inject,
-    "uf_decode": uf_decode,
     "lindblad_rhs": lindblad_rhs,
     "sellmeier_n": sellmeier_n,
     "dilate_lossy": dilate_lossy,
@@ -77,5 +75,4 @@ __all__ = [
     "tableau_cz",
     "tableau_h",
     "tableau_s",
-    "uf_decode",
 ]
