@@ -7,6 +7,11 @@
 
 每個外掛必須附協定模擬器，讓 :func:`~qcsope.integration.drivers.conformance.check_plugin` 不需硬體就能測試。
 Every plug-in ships a protocol simulator so that ``check_plugin`` can test it without hardware.
+
+使用廠商 SDK 的外掛以 ``transport.sdk(開啟, 關閉)`` 取得連線（位址 ``sdk://<序號>``），模擬器是 :class:`SdkSimulator`；
+範例見 docs/hardware.md。
+A plug-in on a vendor's SDK gets its connection from ``transport.sdk(open, close)`` (address ``sdk://<serial
+number>``), and its simulator is an :class:`SdkSimulator`; docs/hardware.md has an example.
 """
 
 from __future__ import annotations
@@ -21,11 +26,21 @@ from qcsope.backends.drivers import DriverSet
 from qcsope.errors import HardwareError
 from qcsope.integration.drivers.transport import Transport
 
-__all__ = ["DRIVER_API", "GROUP", "DriverPlugin", "Simulator", "driver_plugins", "find_plugin", "load_plugin"]
+__all__ = [
+    "DRIVER_API",
+    "GROUP",
+    "DriverPlugin",
+    "SdkSimulator",
+    "Simulator",
+    "driver_plugins",
+    "find_plugin",
+    "load_plugin",
+]
 
-#: 驅動與核心之間的介面版本；主版本相同且次版本不高於此值的外掛可以使用 / the driver ↔ core interface
-#: version: plug-ins with the same major and a minor no higher than this one are accepted
-DRIVER_API = "1.0"
+#: 驅動與核心之間的介面版本；主版本相同且次版本不高於此值的外掛可以使用。1.1：``offline_only``、``sdk://`` 連線、
+#: ``MonitorDriver`` / the driver ↔ core interface version: plug-ins with the same major and a minor no higher than
+#: this one are accepted. 1.1: ``offline_only``, ``sdk://`` connections, ``MonitorDriver``
+DRIVER_API = "1.1"
 GROUP = "qcsope.drivers"
 
 
@@ -37,6 +52,19 @@ class Simulator(ABC):
         """處理一個指令；查詢回傳答案，寫入回傳 None / handle one command; queries return an answer."""
 
 
+class SdkSimulator(Simulator):
+    """廠商 SDK 的替身 / the stand-in for a vendor's SDK.
+
+    Attributes:
+        device: 有驅動會呼叫的那些方法的物件 / an object with the methods of the SDK that the driver calls.
+    """
+
+    device: Any
+
+    def handle(self, cmd: bytes) -> bytes | None:
+        raise NotImplementedError("SDK 沒有文字協定 / an SDK has no text protocol")
+
+
 class DriverPlugin(ABC):
     """一種儀器的驅動 / the driver of one kind of instrument.
 
@@ -46,6 +74,8 @@ class DriverPlugin(ABC):
         driver_api: 外掛針對的介面版本 / the interface version it was written for.
         supported_parts: 支援的零件（``"Vendor:PN"`` 樣式）/ supported parts as ``"Vendor:PN"`` globs.
         implements: 實作的 §12.3 介面 / the §12.3 interfaces it implements.
+        offline_only: 協定不屬於任何真實儀器，只接受 ``sim://`` 與本機的 TCP 位址 / the protocol belongs to no real
+            instrument: only ``sim://`` and TCP addresses of this computer are accepted.
     """
 
     name: str = ""
@@ -53,6 +83,7 @@ class DriverPlugin(ABC):
     driver_api: str = DRIVER_API
     supported_parts: tuple[str, ...] = ()
     implements: tuple[type, ...] = ()
+    offline_only: bool = False
 
     @abstractmethod
     def create(self, transport: Transport, config: Mapping[str, Any]) -> Any:
@@ -136,6 +167,18 @@ def find_plugin(name: str | None = None, part: str | None = None) -> DriverPlugi
     """
     eps = driver_plugins()
     if name is not None:
+        if (
+            name not in eps and f"mock-{name}" in eps
+        ):  # 改名前的實驗室檔 / a lab file from before the renaming
+            raise HardwareError(
+                "HW-E002",
+                f"驅動 '{name}' 已改名為 'mock-{name}'：它只供離線模擬，不是任何廠商的協定",
+                f"driver '{name}' is now called 'mock-{name}': it is for offline simulation only and not the "
+                "protocol of any vendor",
+                f"sim:// 位址改寫 driver: mock-{name}；真實儀器改用 qcodes-* 或廠商 SDK 的外掛（docs/hardware.md）",
+                f"with a sim:// address write driver: mock-{name}; for a real instrument use qcodes-* or a plug-in "
+                "on the SDK of its vendor (docs/hardware.md)",
+            )
         if name not in eps:
             raise HardwareError(
                 "HW-E002",

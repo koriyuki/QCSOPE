@@ -353,11 +353,15 @@ Measurement datasets (spec §12.6.5): calibration scans, dark counts and compone
 |---|---|---|
 | `DRIVER_API` | constant | `str` |
 | `DriverPlugin()` | class | 一種儀器的驅動 / the driver of one kind of instrument. |
+| `GuardedInstrument(guard: 'Guard') -> 'None'` | class | ``open_lab`` 交出的每個驅動：只有 spec §12.3 介面的方法，每個寫入都經過同一個 :class:`Guard`。 Every driver that ``open_lab`` hands out: it has only the methods of its spec §12.3 interface, and each write goes through the same :class:`Guard`. |
 | `LabConnection(…)` | class | 已開啟的實驗室；離開 ``with`` 時關閉連線 / an open lab; connections close when leaving ``with``. |
 | `Limit(lo: 'float', hi: 'float', source: 'str') -> None` | class | 允許範圍（SI）與來源 / the allowed range (SI) and where it comes from. |
 | `SafetyLimits(limits: 'Mapping[str, Limit]') -> 'None'` | class | 每個可寫入欄位的限制 / the limit of every writable field. |
+| `SdkSimulator()` | class | 廠商 SDK 的替身 / the stand-in for a vendor's SDK. |
+| `SdkTransport(address: 'str', target: 'str') -> 'None'` | class | 廠商 SDK 自己管理的連線：不傳送位元組，只保管 SDK 的物件 / a connection that a vendor's SDK manages: it carries no bytes and only holds the object of the SDK. |
 | `Simulator()` | class | 儀器端的協定模擬器 / the instrument side of a protocol. |
 | `Transport()` | class | 送出與接收位元組 / sends and receives bytes. |
+| `ask_at_terminal(text: 'str') -> 'bool'` | function | 在終端機請人確認；沒有輸入時視為不同意 / ask a person at the terminal; no input means no. |
 | `check_plugin(plugin: 'DriverPlugin') -> 'list[str]'` | function | 檢查一個外掛；回傳問題清單，空清單表示通過 / check one plug-in; an empty list means it passes. |
 | `driver_plugins() -> 'dict[str, EntryPoint]'` | function | 已安裝的驅動（名稱 → entry point，不載入）/ installed drivers (name → entry point, not loaded). |
 | `find_plugin(name: 'str \| None' = None, part: 'str \| None' = None) -> 'DriverPlugin'` | function | 依名稱或零件找驅動；依零件時必須恰好一個符合 / find a driver by name or part (exactly one match). |
@@ -370,8 +374,9 @@ Measurement datasets (spec §12.6.5): calibration scans, dark counts and compone
 - `qcsope.integration.drivers.guard` — 受保護的驅動：每次寫入先檢查安全限制，再記錄儀器回報的狀態（spec §12.6.4 規則 3、4）。
 - `qcsope.integration.drivers.lab` — 由實驗室檔開啟一組儀器（spec §12.6.4）/ open a set of instruments from a lab file (spec §12.6.4).
 - `qcsope.integration.drivers.memory` — 只記住寫入值的實驗室：驅動符合性測試的儀器端 / a lab that only remembers what was written: the instrument side of the driver conformance tests.
+- `qcsope.integration.drivers.mock_scpi` — 模擬儀器的驅動 ``mock-scpi-*``：僅供離線模擬測試，不是任何廠商的協定（spec §12.6.4 規則 6，AC-18.2）。
 - `qcsope.integration.drivers.plugin` — 驅動外掛（spec §12.6.4）/ driver plug-ins (spec §12.6.4).
-- `qcsope.integration.drivers.reference` — 參考驅動：以 SCPI 風格的文字協定控制六類儀器（spec §12.6.4，AC-18.2）。
+- `qcsope.integration.drivers.qcodes_adapter` — QCoDeS 轉接外掛：真實的雷射、電源、加熱器、溫控器與光功率計（spec §12.6.4 規則 6；extra ``[lab]``）。
 - `qcsope.integration.drivers.safety` — 寫入前的安全限制（spec §12.6.4 規則 3）/ safety limits checked before every write (spec §12.6.4 rule 3).
 - `qcsope.integration.drivers.transport` — 儀器連線（spec §12.6.4）/ instrument connections (spec §12.6.4).
 

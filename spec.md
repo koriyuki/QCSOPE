@@ -2745,7 +2745,7 @@ forbidden_modules = stim, pymatching, qutip, openqasm3
 | PR-3 | OpenQASM 3 解析器 · parser | openqasm3 | 手寫解析段 · hand-written parsing | 完成 · done |
 | PR-4 | 主方程式積分 · master-equation integration | qutip | `kernels/lindblad.py` | 完成 · done |
 | PR-5 | C++ kernels | thewalrus（選配 · optional）| `cpp/` | 完成 · done |
-| PR-6 | 內建文字 SCPI 驅動 · built-in text-SCPI drivers | qcodes（選配 · optional）| 正式 entry points `scpi-*` | 待辦 · to do |
+| PR-6 | 內建文字 SCPI 驅動 · built-in text-SCPI drivers | qcodes（選配 · optional）| 正式 entry points `scpi-*` | 完成 · done |
 | PR-7 | 晶片 S 參數與模式求解 · S-parameters, mode solving | scikit-rf、sax（選配 · optional）| 無 · nothing | 待辦 · to do |
 | PR-8 | 版圖產生 · layout generation | gdsfactory、kfactory（非預設 · non-default）| 無；gdstk 版面保留 · nothing; the gdstk layout stays | 待辦 · to do |
 

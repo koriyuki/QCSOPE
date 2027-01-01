@@ -51,7 +51,7 @@ def _memory(device: Path, **tolerance: Any) -> LabConnection:
     """記憶體內的儀器；``tolerance`` 是儀器 → readback_tolerance / instruments in memory; ``tolerance`` maps
     instruments to their readback_tolerance."""
     instruments = [
-        {"id": n, "driver": f"scpi-{n}", "address": "sim://memory"}
+        {"id": n, "driver": f"mock-scpi-{n}", "address": "sim://memory"}
         | ({"readback_tolerance": tolerance[n]} if n in tolerance else {})
         for n in NAMES
     ]
@@ -220,7 +220,7 @@ def test_bug_int_39_the_shipped_labs_do_what_they_are_told(path: Path) -> None:
     """連允差 0 都沒有提醒：只剩單位換算的捨入 / not a single warning even at tolerance 0: only the rounding of
     unit conversions is left."""
     instruments = [
-        {"id": n, "driver": f"scpi-{n}", "address": "sim://mocklab?seed=4", "readback_tolerance": 0}
+        {"id": n, "driver": f"mock-scpi-{n}", "address": "sim://mocklab?seed=4", "readback_tolerance": 0}
         for n in NAMES
     ]
     lab = open_lab(load_device(path), instruments=instruments)
@@ -246,7 +246,7 @@ def _lab_yaml(folder: Path, value: str) -> Path:
     f = folder / "lab.yaml"
     f.write_text(
         'lab_schema: "1.0"\ndevices:\n  "*":\n    instruments:\n'
-        '      - {id: heaters, driver: scpi-heater, address: "sim://mocklab", '
+        '      - {id: heaters, driver: mock-scpi-heater, address: "sim://mocklab", '
         f"readback_tolerance: {value}}}\n",
         encoding="utf-8",
     )
@@ -280,7 +280,7 @@ def test_bug_int_39_a_tolerance_given_in_python_is_checked_too(
 def test_bug_int_39_the_key_reaches_the_guard(value: str, tmp_path: Path) -> None:
     (entry,) = load_lab_file(_lab_yaml(tmp_path, value))["*"]
     assert entry["readback_tolerance"] == float(value)
-    others = [{"id": n, "driver": f"scpi-{n}", "address": "sim://memory"} for n in ("tagger", "fpga")]
+    others = [{"id": n, "driver": f"mock-scpi-{n}", "address": "sim://memory"} for n in ("tagger", "fpga")]
     lab = open_lab(load_device(BENCH), instruments=[entry, *others])
     assert lab.guard.tolerance["mzi_a.internal_phase"] == float(value)
 

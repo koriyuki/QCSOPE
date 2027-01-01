@@ -9,7 +9,7 @@
 
 ```bash
 qcsope data init my_lab            # 建立資料包；templates/ 內有 lab.yaml 與 safety.yaml 範本
-pip install "qcsope[lab]"          # 只有 serial:// 與 visa:// 需要 / only for serial:// and visa://
+pip install "qcsope[lab]"          # qcodes-* 驅動、serial:// 與 visa:// 需要 / for qcodes-* drivers, serial:// and visa://
 qcsope lab drivers                 # 列出並測試已安裝的驅動 / list and test the installed drivers
 ```
 
@@ -34,13 +34,66 @@ Angles that differ by whole turns are the same, and their range counts as one tu
 is reported; a value that is negative or not finite is an error (HW-E010). Raise it for an instrument of coarse
 resolution.
 
+### 選擇驅動 · Choose the drivers
+
+| 儀器 · instrument | 驅動 · driver |
+|---|---|
+| 雷射 · lasers | `qcodes-laser` |
+| 電壓源：EO 調變器、Stark 調諧 · voltage sources: EO modulators, Stark tuning | `qcodes-voltage` |
+| 加熱器 · heaters | `qcodes-heater` |
+| 溫控器、光功率計（唯讀）· temperature controllers, power meters (read only) | `qcodes-monitor` |
+| 時間標記器、序列器、馬達 · time taggers, sequencers, motors | 廠商 SDK 的外掛，見[下面](#寫自己的驅動--writing-a-driver) · a plug-in on the vendor's SDK, see [below](#寫自己的驅動--writing-a-driver) |
+| 離線模擬 · offline simulation | `mock-scpi-*` |
+
+**[中]** `qcodes-*` 經由 [QCoDeS](https://qcodes.github.io/Qcodes/) 控制儀器。每個量是 QCoDeS 類別的一個參數，或手冊上的一對
+`set`、`get` 指令；`{ch}` 是 `channels` 右邊的儀器通道，`{value}` 是數值（可加格式）。單位取自 QCoDeS 參數，或寫在
+`unit`。`mock-scpi-*` 的協定不屬於任何廠商，只接受 `sim://` 與本機的 TCP 位址。
+**[EN]** `qcodes-*` operates instruments through [QCoDeS](https://qcodes.github.io/Qcodes/). Each quantity is a parameter of a
+QCoDeS class, or a pair of `set` and `get` commands from the manual; `{ch}` is the instrument channel, on the right-hand side
+of `channels`, and `{value}` the number, with a format if needed. The unit is the one of the QCoDeS parameter, or is given as
+`unit`. The protocol of `mock-scpi-*` belongs to no vendor: these accept only `sim://` and TCP addresses of this computer.
+
 ```yaml
+      # QCoDeS 的類別：電壓源推動已知的電阻，讀回量到的 V × I
+      # a class of QCoDeS: a voltage source across a known resistance; the measured V × I is read back
       - id: heaters
-        driver: scpi-heater
-        address: tcp://192.168.0.20:5025
-        channels: {mzi_a.internal_phase: 1}
-        readback_tolerance: 0.002          # 安全範圍的 0.2 % / 0.2 % of the safe range
+        driver: qcodes-heater
+        address: visa://TCPIP0::192.168.0.20::inst0::INSTR
+        channels: {mzi_a.internal_phase: 1, mzi_a.external_phase: 2}
+        readback_tolerance: 0.002              # 安全範圍的 0.2 % / 0.2 % of the safe range
+        options:
+          instrument: qcodes.instrument_drivers.Keysight:KeysightN6705B
+          voltage: "ch{ch}.source_voltage"
+          measured_voltage: "ch{ch}.voltage"
+          measured_current: "ch{ch}.current"
+          resistance: {1: 812, 2: 790}         # Ω，先自己量好 / measure it first
+      # 手冊上的指令，不需要 QCoDeS 類別 / commands from the manual; no QCoDeS class is needed
+      - id: pump
+        driver: qcodes-laser
+        address: serial://COM3?baud=115200
+        channels: {pump_laser: 1}
+        options:
+          power: {set: "SOUR{ch}:POW {value:.6f}", get: "SOUR{ch}:POW?", unit: mW}
+          emission: {set: "OUTP{ch} {value}", get: "OUTP{ch}?", states: ["0", "1"]}   # 關、開 / off, on
+      # 唯讀：讀值記錄在每次執行的 manifest（lab_readings）/ read only: recorded in the manifest of every run
+      - id: cryostat
+        driver: qcodes-monitor
+        address: tcp://192.168.0.30:7777
+        options:
+          readings: {chip: {get: "KRDG? A", unit: K}}
 ```
+
+**[中]** 使用真實儀器前請確認：
+**[EN]** Before you use real instruments:
+
+* 供應器的輸出開關不由 QCSOPE 控制：先在面板設為 0 V 再開啟輸出。輸出關著時讀回的功率是 0，會出現嚴重警告。 · QCSOPE does not
+  switch the output of a supply: set 0 V at its front panel, then switch the output on. While it is off the power reads back as 0,
+  which is a critical warning.
+* 有些 QCoDeS 類別在連線時就送出指令（例如重設）。QCSOPE 會擋下並指出是哪一個（HW-E009）；在手冊確認它不改變任何輸出後，才列入
+  `options` 的 `allowed_commands`。 · Some QCoDeS classes send commands while connecting, a reset for instance. QCSOPE refuses and
+  names the command (HW-E009); list it under `allowed_commands` in `options` only once the manual shows that it changes no output.
+* 讀回必須來自儀器。QCoDeS 只記得上一次設定的參數是錯誤（HW-E010），請換成會查詢儀器的參數或指令。 · A read-back must come from
+  the instrument. A parameter for which QCoDeS only remembers the last setting is an error (HW-E010); use one that asks the instrument.
 
 ## 2. 檢查與預演 · Check and rehearse
 
@@ -48,6 +101,22 @@ resolution.
 qcsope data use my_lab
 qcsope lab check --device chip.qhdl.yaml              # 連線並讀身分，不寫入 / connect and identify, write nothing
 qcsope calibrate --device chip.qhdl.yaml --dry-run    # 列出每個會寫入的欄位與範圍，不連線 / list all writes, offline
+```
+
+**[中]** 只要有一台真實儀器，在有人確認之前只能讀取；寫入（電壓、功率、角度、雷射的輸出開關）與指令（開關時序、觸發、同步、開始記錄）
+都會被拒絕（HW-E009）。`qcsope calibrate` 會列出儀器、控制量與安全範圍並詢問，輸入 `yes` 才開始；在 Python 中呼叫 `approve()`。
+確認只在這次連線有效。模擬的實驗室與預演不詢問。真實儀器一律由 `open_lab` 連線；自己組成的 `DriverSet` 沒有這些檢查，執行與校正都會拒絕（HW-E001）。
+**[EN]** As soon as one instrument is real, it can only be read until a person has approved: every write (voltages, powers, angles,
+the emission of a laser) and every command (switch patterns, triggers, synchronising, the start of a recording) is refused
+(HW-E009). `qcsope calibrate` lists the instruments, the controls and their safe ranges, and starts only after `yes`; in Python,
+call `approve()`. The approval holds for this connection only. Simulated labs and rehearsals do not ask. Real instruments are
+always connected by `open_lab`: a `DriverSet` put together by hand has none of these checks, so runs and calibrations refuse it
+(HW-E001).
+
+```python
+with open_lab(device) as lab:          # 這時只能讀取 / read only so far
+    lab.approve()                      # 列出控制量並詢問 / lists the controls and asks
+    result = RealBackend(device, lab.drivers).run(circuit, shots=10_000).result()
 ```
 
 ## 3. 校正並存下資料 · Calibrate and keep the data
@@ -144,12 +213,196 @@ tolerance.
 ## 寫自己的驅動 · Writing a driver
 
 **[中]** 繼承 `qcsope.integration.drivers.DriverPlugin`，以 entry point `qcsope.drivers` 登錄，並附協定模擬器；
-`check_plugin(plugin)` 回傳空清單即通過。範本是 `qcsope/integration/drivers/reference.py`。`get_*` 必須回傳儀器實際
-到達、已穩定的值，不是最後一次要求的值：提醒與校正都以它為準。
-**[EN]** Subclass `qcsope.integration.drivers.DriverPlugin`, register it under the `qcsope.drivers` entry point and
-ship a protocol simulator; `check_plugin(plugin)` must return an empty list. Take
-`qcsope/integration/drivers/reference.py` as a template. `get_*` must return the settled value the instrument really
-reached, not the last request: warnings and calibration rely on it.
+`check_plugin(plugin)` 回傳空清單即通過。以文字指令控制的儀器，範本是 `qcsope/integration/drivers/mock_scpi.py`。
+
+外掛不必也不能自己處理安全檢查：`open_lab` 把每個驅動包成 `GuardedInstrument`，寫入前檢查安全範圍與人工確認，寫入後讀回比對。
+外掛要保證的是下列幾點，`check_plugin` 會逐項測試：
+
+* `create()` 不改變儀器：那時還沒有人確認。需要歸零的馬達先用廠商的軟體歸零。
+* `set_*` 在到位或逾時後才返回；`get_*` 每次都詢問儀器，回傳實際到達、已穩定的值，不是最後一次要求的值。提醒與校正都以它為準。
+* 逾時與無法解讀的回應是 HW-E003，不是一個數字。
+* 數值一律是 SI 單位：W、V、m、rad、s。
+
+**[EN]** Subclass `qcsope.integration.drivers.DriverPlugin`, register it under the `qcsope.drivers` entry point and ship a protocol
+simulator; `check_plugin(plugin)` must return an empty list. For an instrument with text commands take
+`qcsope/integration/drivers/mock_scpi.py` as a template.
+
+A plug-in need not, and cannot, do the safety checks itself: `open_lab` wraps every driver in a `GuardedInstrument`, which checks the
+safe range and the human approval before a write and compares the read-back after it. What the plug-in has to guarantee, and
+`check_plugin` tests, is this:
+
+* `create()` changes nothing at the instrument, since nobody has approved anything yet. Home a motor with the software of its vendor first.
+* `set_*` returns once the value is reached or a timeout has passed; `get_*` asks the instrument each time and returns the settled value
+  it really reached, not the last request. Warnings and calibration rely on it.
+* A timeout, or an answer that makes no sense, is HW-E003 and never a number.
+* All values are in SI units: W, V, m, rad, s.
+
+### 廠商 SDK 的外掛 · Plug-ins on a vendor's SDK
+
+**[中]** 使用廠商 SDK 的驅動是獨立的套件，例如 `qcsope-timetagger`，有自己的版本庫、授權與 CI；QCSOPE 不相依於它。專有的 SDK 與 GPL 套件
+（例如 `pylablib`、`thorlabs-elliptec`）只能是這個外掛的相依套件，外掛的授權要與它們相容。
+
+1. `pyproject.toml` 登錄 entry point；安裝後 `qcsope lab drivers` 就會列出並測試它。
+2. 以 `transport.sdk(開啟, 關閉)` 連線，實驗室檔的位址寫成 `sdk://<序號>`。之後每次使用 SDK 都經過 `call(名稱, 函式)`：例外成為
+   HW-E003，失敗或 Ctrl-C 之後下一次呼叫會重新開啟。
+3. SDK 在「開啟」函式中才匯入，所以沒有 SDK 的電腦與 CI 也能列出並測試外掛。
+4. 模擬器是 `SdkSimulator`，它的 `device` 有驅動會呼叫的那些方法。把 SDK 的呼叫集中在一個小類別，模擬器只需要取代它。
+
+**[EN]** A driver on a vendor's SDK is a package of its own, `qcsope-timetagger` for instance, with its own repository, licence and CI;
+QCSOPE does not depend on it. A proprietary SDK or a GPL package (`pylablib` or `thorlabs-elliptec`, for example) may only be a
+dependency of that plug-in, whose licence has to fit theirs.
+
+1. Register the entry point in `pyproject.toml`; once installed, `qcsope lab drivers` lists and tests it.
+2. Connect with `transport.sdk(open, close)`; the address in the lab file is `sdk://<serial number>`. From then on every use of the SDK
+   goes through `call(name, function)`: exceptions become HW-E003, and after a failure or Ctrl-C the next call opens the device anew.
+3. Import the SDK inside the open function, so that the plug-in can be listed and tested on computers and CI without the SDK.
+4. The simulator is an `SdkSimulator` whose `device` has the methods that the driver calls. Keep the calls of the SDK in one small
+   class: the simulator then only replaces that class.
+
+| 儀器 · instrument | SDK | 注意 · notes |
+|---|---|---|
+| Swabian Time Tagger | `Swabian-TimeTagger`（PyPI，專有授權 · proprietary） | 序列器在每個 shot 開始時送一個脈衝到一個輸入，shot 編號由它決定 · the sequencer sends one pulse to an input at the start of every shot; the shots are numbered by it |
+| Thorlabs Kinesis | 廠商的 Kinesis 軟體，只有 Windows，加上 `pythonnet`（MIT）· the vendor's Kinesis software, Windows only, and `pythonnet` (MIT) | 旋轉台的角度是度，要換成 rad · angles of rotation mounts are in degrees: convert them to rad |
+| Thorlabs Elliptec | 不需要：公開的序列協定 · none: the serial protocol is public | 用 `serial://` 位址的文字外掛 · a text plug-in with a `serial://` address |
+
+```toml
+[project]
+name = "qcsope-timetagger"
+version = "1.0"
+dependencies = ["qcsope", "Swabian-TimeTagger"]
+
+[project.entry-points."qcsope.drivers"]
+swabian-timetagger = "qcsope_timetagger:TimeTaggerPlugin"
+```
+
+**[中]** 完整的範例：Swabian Time Tagger。它通過 `check_plugin`，在模擬晶片上的校正結果與內建的模擬標記器相同；SDK 的呼叫依 2.23 版手冊撰寫，
+還沒有接過真的儀器。觸發電平請先在廠商的軟體設定，或加在 `Tagger.__init__`。
+**[EN]** A complete example: the Swabian Time Tagger. It passes `check_plugin`, and its calibration of the simulated chip equals that of the
+built-in mock tagger; the calls of the SDK follow the manual of version 2.23 and have not met a real instrument yet. Set the trigger levels in
+the vendor's software first, or add them to `Tagger.__init__`.
+
+```python
+"""Swabian Time Tagger：獨立的套件，不屬於 QCSOPE / a package of its own, not part of QCSOPE."""
+
+import numpy as np
+
+from qcsope.backends.drivers import PhotonDetectorDriver
+from qcsope.integration.drivers import DriverPlugin, SdkSimulator
+from qcsope.results.events import CAUSE_UNKNOWN, EventBatch
+
+MAX_TAGS = 50_000_000
+
+
+class Tagger:
+    """SDK 的呼叫都在這裡；模擬器有同樣的方法 / every call of the SDK is here; the simulator has the same methods."""
+
+    def __init__(self, serial):
+        from Swabian import TimeTagger  # 開啟時才匯入，CI 不需要 SDK / imported on opening: CI needs no SDK
+
+        self._sdk, self._tagger = TimeTagger, TimeTagger.createTimeTagger(serial)
+
+    def start(self, inputs):
+        self._stream = self._sdk.TimeTagStream(self._tagger, MAX_TAGS, inputs)
+        self._tagger.sync()  # 返回時已在記錄 / recording once this returns
+
+    def stop(self):
+        self._tagger.sync()  # 儀器中剩下的標記都到齊 / the tags still in the instrument arrive
+        self._stream.stop()
+        tags = self._stream.getData()
+        if tags.hasOverflows or tags.size >= MAX_TAGS:
+            raise RuntimeError("time tags were lost; use fewer shots per run")
+        return tags.getChannels(), tags.getTimestamps()  # 輸入編號與 ps / input numbers and ps
+
+    def close(self):
+        self._sdk.freeTimeTagger(self._tagger)
+
+
+class TaggerDriver(PhotonDetectorDriver):
+    def __init__(self, transport, config):
+        self._sdk = transport.sdk(Tagger, Tagger.close)
+        self._detectors = {int(i): d for d, i in config["channels"].items()}  # 輸入 → 探測器 / input → detector
+        self._sync = int(config.get("sync_input", 8))  # 序列器在每個 shot 開始時的脈衝 / one pulse per shot
+
+    def start(self):
+        self._sdk.call("start", lambda t: t.start([self._sync, *self._detectors]))
+
+    def stop(self):
+        def read(tagger):
+            inputs, ps = tagger.stop()
+            return np.asarray(inputs, np.int64), np.asarray(ps, np.int64)
+
+        self._tags = self._sdk.call("stop", read)
+
+    def get_counts(self):
+        return {d: int(np.sum(self._tags[0] == i)) for i, d in self._detectors.items()}
+
+    def get_timestamps(self):
+        inputs, ps = self._tags
+        shots = ps[inputs == self._sync]
+        period = np.median(np.diff(shots)) if len(shots) > 1 else 1e6
+        shot = np.searchsorted(shots, ps, side="right") - 1
+        click = (inputs != self._sync) & (shot >= 0)
+        inputs, ps, shot = inputs[click], ps[click], shot[click]
+        column = {i: n for n, i in enumerate(self._detectors)}
+        detector = np.array([column[i] for i in inputs.tolist()], np.int32)
+        seconds = 1e-12 * (shot * period + (ps - shots[shot]))
+        cause = np.full(len(shot), CAUSE_UNKNOWN, np.int8)
+        names = tuple(self._detectors.values())
+        return EventBatch(shot, detector, seconds, cause, names, len(shots), 1e-12 * period)
+
+
+class TaggerSimulator(SdkSimulator):
+    """``backing`` 是模擬的實驗室；這裡把它的點擊寫成 Tagger 的標記 / the simulated lab ``backing`` in the tags of Tagger."""
+
+    def __init__(self, backing, config):
+        self.device, self._lab = self, backing.detectors
+        self._inputs = {d: int(i) for d, i in config["channels"].items()}
+        self._sync = int(config.get("sync_input", 8))
+
+    def start(self, inputs):
+        self._lab.start()
+
+    def stop(self):
+        self._lab.stop()
+        ev = self._lab.get_timestamps()
+        clicks = [self._inputs[ev.detector_table[j]] for j in ev.detector]
+        inputs = np.array([self._sync] * ev.n_shots + clicks, np.int64)
+        seconds = np.concatenate([np.arange(ev.n_shots) * ev.slot_s, ev.t_click_s])
+        order = np.argsort(seconds, kind="stable")
+        return inputs[order], np.rint(1e12 * seconds[order]).astype(np.int64)
+
+
+class TimeTaggerPlugin(DriverPlugin):
+    name = "swabian-timetagger"
+    version = "1.0"
+    supported_parts = ("Swabian:TT-*",)
+    implements = (PhotonDetectorDriver,)
+
+    def create(self, transport, config):
+        return TaggerDriver(transport, config)
+
+    def simulator(self, backing, config):
+        return TaggerSimulator(backing, config)
+```
+
+```yaml
+      - id: tagger
+        driver: swabian-timetagger             # 或 part: "Swabian:TT-Ultra" / or part: "Swabian:TT-Ultra"
+        address: sdk://1947000ABC
+        channels: {det_a0: 1, det_a1: 2}
+        options: {sync_input: 8}
+```
+
+**[中]** 在外掛自己的 CI 放這一個測試：
+**[EN]** Put this one test into the plug-in's own CI:
+
+```python
+from qcsope.integration.drivers import check_plugin
+
+
+def test_conformance():
+    assert check_plugin(TimeTaggerPlugin()) == []
+```
 
 ## 硬體測試 · Hardware tests
 
@@ -157,6 +410,6 @@ reached, not the last request: warnings and calibration rely on it.
 QCSOPE_HARDWARE=1 QCSOPE_HARDWARE_PACK=my_lab QCSOPE_HARDWARE_DEVICE=chip.qhdl.yaml pytest -m hardware -s
 ```
 
-**[中]** 會讓每個致動器移動安全範圍的 1 % 再回來。沒有設定 `QCSOPE_HARDWARE=1` 時（包括 CI）一律跳過。
-**[EN]** Moves every actuator by 1 % of its safe range and back. Always skipped without `QCSOPE_HARDWARE=1`,
-including in CI.
+**[中]** 先列出控制量並詢問，再讓每個致動器移動安全範圍的 1 % 然後回來。沒有設定 `QCSOPE_HARDWARE=1` 時（包括 CI）一律跳過。
+**[EN]** Lists the controls and asks first, then moves every actuator by 1 % of its safe range and back. Always skipped without
+`QCSOPE_HARDWARE=1`, including in CI.

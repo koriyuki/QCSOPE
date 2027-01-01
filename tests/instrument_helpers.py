@@ -1,19 +1,27 @@
-"""以 TCP 伺服器組成的實驗室：可以讓某個回應遺失 / a lab made of TCP servers whose answers can get lost."""
+"""測試用的儀器：可以讓某個回應遺失的 TCP 伺服器，以及程式會當成真實儀器驅動的 ``acme-*``。
+Instruments for tests: TCP servers whose answers can get lost, and the drivers ``acme-*``, which the software takes
+for those of real instruments."""
 
 from __future__ import annotations
 
 import socket
+import sys
 import threading
+import types
 from collections.abc import Callable, Mapping
 from contextlib import suppress
+from importlib.metadata import EntryPoint
 from typing import ClassVar
+
+import pytest
 
 from qcsope.backends.drivers import HeaterDriver, SourceTuningDriver
 from qcsope.backends.mocklab import MockLab
 from qcsope.experiment.presets import device_path
 from qcsope.hardware import load_device
 from qcsope.integration import open_pack
-from qcsope.integration.drivers import SafetyLimits, find_plugin, open_lab
+from qcsope.integration.drivers import SafetyLimits, find_plugin, mock_scpi, open_lab
+from qcsope.integration.drivers import plugin as plugin_module
 from qcsope.integration.drivers.lab import wiring
 from qcsope.integration.drivers.safety import load_safety_file
 from qcsope.integration.drivers.transport import TcpTransport
@@ -22,6 +30,22 @@ BENCH = device_path("p1_lab_bench")
 SAFETY = load_safety_file(open_pack("standin").path("safety.yaml"))
 Hook = Callable[["Server", bytes], bool]
 _QUERY = TcpTransport.query
+
+
+def install_acme(monkeypatch: pytest.MonkeyPatch) -> None:
+    """登錄 ``acme-*``：與 ``mock-scpi-*`` 相同的協定，但沒有 ``offline_only``，所以它們的儀器算真實儀器。
+    Register ``acme-*``: the protocol of ``mock-scpi-*`` without ``offline_only``, so their instruments count as real."""
+    module = types.ModuleType("acme_drivers")
+    installed = plugin_module.driver_plugins()
+    for name in mock_scpi.__all__:
+        mock = getattr(mock_scpi, name)
+        own = mock.name.replace("mock-scpi", "acme")
+        setattr(
+            module, name, type(name, (mock,), {"name": own, "offline_only": False, "supported_parts": ()})
+        )
+        installed[own] = EntryPoint(own, f"acme_drivers:{name}", plugin_module.GROUP)
+    monkeypatch.setitem(sys.modules, "acme_drivers", module)
+    monkeypatch.setattr(plugin_module, "driver_plugins", lambda: installed)
 
 
 class Server:
@@ -64,9 +88,10 @@ class Server:
 
 
 class Bench:
-    """每台儀器都是 TCP 伺服器的實驗室 / a lab whose instruments are all TCP servers."""
+    """每台儀器都是 TCP 伺服器的實驗室；``vendor="acme"`` 時算真實儀器 / a lab whose instruments are all TCP servers; they
+    count as real with ``vendor="acme"``."""
 
-    def __init__(self, lose: Mapping[str, Hook]) -> None:
+    def __init__(self, lose: Mapping[str, Hook], vendor: str = "mock-scpi") -> None:
         self.dev = load_device(BENCH, preset="literature_2026")
         self.model = self.dev.realize(0).known()
         self.lab = MockLab(self.dev, seed=4)
@@ -74,7 +99,7 @@ class Bench:
         needs = wiring(self.dev)
         instruments = []
         for name in ("voltage", "heater", "delay", "tagger", "fpga"):
-            plugin = find_plugin(f"scpi-{name}")
+            plugin = find_plugin(f"{vendor}-{name}")
             chans = list(dict.fromkeys(c for k in plugin.implements for c in needs.get(k, ())))
             channels = {c: str(i) for i, c in enumerate(chans, 1)}
             config = {"channels": channels, "tuning_channels": needs[SourceTuningDriver]}

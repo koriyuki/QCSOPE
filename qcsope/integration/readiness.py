@@ -19,7 +19,7 @@ from qcsope.hardware.yamlio import load_file
 from qcsope.integration.assembly import check_assembly_file
 from qcsope.integration.catalog import PartBinding
 from qcsope.integration.datapack import PACK_FILE, DataPack, DeviceEntry, builtin_packs, load_pack
-from qcsope.integration.drivers.lab import load_lab_file
+from qcsope.integration.drivers.lab import load_lab_file, simulated
 from qcsope.integration.drivers.plugin import find_plugin
 from qcsope.integration.drivers.safety import load_safety_file
 from qcsope.integration.drivers.transport import split_address
@@ -133,13 +133,13 @@ def readiness(pack: DataPack) -> list[ReadinessItem]:
         )
     )  # fmt: skip
     lab = pack.doc.get("drivers")
-    simulated, total = _lab_addresses(pack, str(lab)) if lab else (0, 0)
+    fakes, total = _lab_instruments(pack, str(lab)) if lab else (0, 0)
     # 連到模擬器的儀器不算真實 / instruments that are simulators do not count as real
     out.append(
         ReadinessItem(
-            "drivers", "lab", "missing" if not lab else "real" if pack.is_real and not simulated else "stand_in",
+            "drivers", "lab", "missing" if not lab else "real" if pack.is_real and not fakes else "stand_in",
             "儀器連線設定", "instrument connection settings",
-            f"{lab}: {total} 台儀器 / instruments, {simulated} 台模擬 / simulated" if lab else "",
+            f"{lab}: {total} 台儀器 / instruments, {fakes} 台模擬 / simulated" if lab else "",
         )
     )  # fmt: skip
     ref = pack.doc.get("reference") or {}
@@ -165,9 +165,17 @@ def _twin_origins(pack: DataPack, rel: str) -> set[str]:
     return {load_overlay(f).origin for f in files}
 
 
-def _lab_addresses(pack: DataPack, rel: str) -> tuple[int, int]:
-    every = [str(i["address"]) for ins in load_lab_file(pack.path(rel)).values() for i in ins]
-    return sum(split_address(a)[0] == "sim" for a in every), len(every)
+def _lab_instruments(pack: DataPack, rel: str) -> tuple[int, int]:
+    """(模擬的儀器數, 儀器總數) / (simulated instruments, all instruments)."""
+
+    def fake(i: Mapping[str, Any]) -> bool:
+        try:
+            return simulated(find_plugin(i.get("driver"), i.get("part")), str(i["address"]))
+        except HardwareError:  # 驅動還沒安裝 / the driver is not installed yet
+            return split_address(str(i["address"]))[0] == "sim"
+
+    every = [i for ins in load_lab_file(pack.path(rel)).values() for i in ins]
+    return sum(map(fake, every)), len(every)
 
 
 def check_pack(root: str | Path) -> tuple[DataPack, list[str]]:
@@ -325,21 +333,25 @@ _LAB_TEMPLATE = """\
 # 儀器連線：存成資料包的 lab.yaml，並在 datapack.yaml 寫 drivers: lab.yaml
 # Instrument connections: save as lab.yaml in the pack and set drivers: lab.yaml in datapack.yaml
 #
-# 位址 / addresses: tcp://主機:埠 host:port、visa://<resource>、serial:///dev/ttyUSB0?baud=115200（Windows: serial://COM3）
-# 已安裝的驅動 / installed drivers: qcsope lab drivers
+# 位址 / addresses: tcp://主機:埠 host:port、visa://<resource>、serial:///dev/ttyUSB0?baud=115200（Windows: serial://COM3）、
+#   sdk://<序號 serial number>（廠商 SDK 的外掛 / plug-ins on a vendor's SDK）
+# 已安裝的驅動 / installed drivers: qcsope lab drivers；選項與更多範例 / options and more examples: docs/hardware.md
 # 序列器（TimingController）與時間標記器各需要恰好一台 / exactly one sequencer and one time tagger are needed
 lab_schema: "1.0"
 devices:
   my_chip:                                 # QHDL device.id
     instruments:
       - id: heaters
-        driver: scpi-heater                # 或 part: "Vendor:PN" / or part: "Vendor:PN"
+        driver: qcodes-heater              # 需要 / needs: pip install "qcsope[lab]"
         address: tcp://192.168.0.20:5025
         channels: {mzi_a.internal_phase: 1, mzi_a.external_phase: 2}   # 元件通道 → 儀器通道 / component → instrument
-        options: {timeout_s: 5}
+        options:                           # 手冊上的指令，或 QCoDeS 的參數 / commands of the manual, or QCoDeS parameters
+          timeout_s: 5
+          power: {set: "SOUR{ch}:POW {value:.6f}", get: "SOUR{ch}:POW?", unit: mW}
         readback_tolerance: 0.01           # 讀回值可差安全範圍的 1 %，超過為嚴重警告 / critical beyond 1 % of the range
-      - {id: tagger, driver: scpi-tagger, address: "tcp://192.168.0.21:5025", channels: {det_a0: 1, det_a1: 2}}
-      - {id: fpga, driver: scpi-fpga, address: "tcp://192.168.0.22:5025"}
+      # 時間標記器與序列器：填入你安裝的外掛名稱 / time tagger and sequencer: the names of the plug-ins you installed
+      - {id: tagger, driver: my-time-tagger, address: "sdk://1947000ABC", channels: {det_a0: 1, det_a1: 2}}
+      - {id: fpga, driver: my-sequencer, address: "tcp://192.168.0.22:5025"}
 """
 
 _README = """\

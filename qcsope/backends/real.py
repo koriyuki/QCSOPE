@@ -37,8 +37,10 @@ from qcsope.backends.drivers import (
     apply_pir,
     check_pir,
     recording,
+    require_guard,
     restore_controls,
     restored_on_failure,
+    run_source,
 )
 from qcsope.backends.executor import pir_runtime, shot_period, wavelength_of
 from qcsope.backends.virtual import (
@@ -76,21 +78,6 @@ from qcsope.results.decode import DecodedShots, decode_events
 from qcsope.results.result import RunOrigin
 
 __all__ = ["RealBackend", "run_source"]
-
-#: 模擬的實驗室 → manifest ``source`` / simulated labs and their manifest ``source`` (spec §21.1)
-_SIMULATED_LABS = {"MockLab": "mocklab", "SimulatedLab": "simulation"}
-
-
-def run_source(identity: Mapping[str, Any]) -> str:
-    """結果的來源標記（§21.1 ``source``）/ the result's provenance source.
-
-    驅動可在 ``identify()`` 直接回報 ``source``；否則 MockLab → ``"mocklab"``、SimulatedLab →
-    ``"simulation"``，其餘（真實儀器驅動）→ ``"hardware"`` / a driver may report ``source`` itself;
-    otherwise MockLab is ``"mocklab"``, SimulatedLab ``"simulation"`` and any other driver ``"hardware"``.
-    """
-    if "source" in identity:
-        return str(identity["source"])
-    return _SIMULATED_LABS.get(str(identity.get("lab", "")), "hardware")
 
 
 class Lab(Protocol):
@@ -278,7 +265,14 @@ class RealBackend(QuantumBackend):
 
     # -- low-level lab control (spec §12.3) ------------------------------------------------------
     def load(self, pir: PhysicalIR) -> None:
-        """驗證並把 PIR 交給實驗室 / validate and hand a PIR to the lab."""
+        """驗證並把 PIR 交給實驗室 / validate and hand a PIR to the lab.
+
+        Raises:
+            HardwareError: HW-E001，真實儀器沒有經由 ``open_lab`` 連線，或超出安全限制；HW-E009，沒有人工確認 / real
+                instruments that are not connected through ``open_lab``, or values outside the safety limits; no
+                approval by a person.
+        """
+        require_guard(self.drivers)
         validate_pir_against_device(pir, self.device)
         act = self._actuated(pir)
         check_pir(self.drivers, act)
@@ -362,6 +356,7 @@ class RealBackend(QuantumBackend):
         self.drivers.detectors.start()
 
     def trigger(self, shots: int) -> None:
+        require_guard(self.drivers)
         self.drivers.timing.trigger(checked_shots(shots))
 
     def stop(self) -> None:
@@ -422,6 +417,7 @@ class RealBackend(QuantumBackend):
         self.load(pir)
         if settle_s > 0:
             self.drivers.timing.wait(float(settle_s))
+        readings = self.drivers.readings()
         with recording(self.drivers):
             self.trigger(int(shots))
         stream = self.get_timestamps()
@@ -452,6 +448,9 @@ class RealBackend(QuantumBackend):
             "pir_sha256": hashlib.sha256(pir.dumps().encode("utf-8")).hexdigest(),
             "wall_time_s": time.perf_counter() - t0,
             "simulated_machine_time_s": int(shots) * shot_period(pir),
+            # 觸發前溫控器、光功率計的讀值（SI）/ readings of temperature controllers and power meters right before
+            # the trigger (SI)
+            **({"lab_readings": readings} if readings else {}),
         }
         opts = program_options(prog)
         if isinstance(opts, CompileOptions):  # SPEC-API-009

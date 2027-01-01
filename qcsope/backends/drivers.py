@@ -15,10 +15,12 @@ implement them.
     探測器 detector          "<detector>"
 
 spec §12.3 之外的擴充（以 [ext] 標示）：``LaserDriver`` 對應 §12.6.4 的雷射類驅動；``EODriver``、
-``SourceTuningDriver``、``DelayStageDriver`` 給 §12.5 的 eo_vpi、source_tuning、hom_dip 流程使用；``TimingController.trigger`` 接受 shot 數，
-``wait`` 讓實驗室時鐘前進（暗計數量測），``identify`` 回報儀器身分（含 ``twin_level``）。
+``SourceTuningDriver``、``DelayStageDriver`` 給 §12.5 的 eo_vpi、source_tuning、hom_dip 流程使用；``MonitorDriver`` 是唯讀儀器
+（溫控器、光功率計）；``TimingController.trigger`` 接受 shot 數，``wait`` 讓實驗室時鐘前進（暗計數量測），``identify`` 回報儀器身分（含
+``twin_level``）。
 Extensions beyond spec §12.3 (marked [ext]): ``LaserDriver`` is the §12.6.4 laser class; ``EODriver``, ``SourceTuningDriver`` and
-``DelayStageDriver`` serve the §12.5 eo_vpi, source_tuning and hom_dip routines;
+``DelayStageDriver`` serve the §12.5 eo_vpi, source_tuning and hom_dip routines; ``MonitorDriver`` is a read-only instrument (temperature
+controller, optical power meter);
 ``TimingController.trigger`` takes a shot count, ``wait`` advances the lab clock (dark-count runs) and
 ``identify`` reports the instrument identity (incl. ``twin_level``).
 """
@@ -47,6 +49,7 @@ __all__ = [
     "FFRule",
     "HeaterDriver",
     "LaserDriver",
+    "MonitorDriver",
     "PhotonDetectorDriver",
     "SourceTuningDriver",
     "SwitchDriver",
@@ -60,8 +63,10 @@ __all__ = [
     "check_pir",
     "put_back",
     "recording",
+    "require_guard",
     "restore_controls",
     "restored_on_failure",
+    "run_source",
 ]
 
 TimeTagStream = EventBatch
@@ -161,6 +166,16 @@ class LaserDriver(ABC):
     def get_emission(self, channel: str) -> bool: ...
 
 
+class MonitorDriver(ABC):
+    """[ext] 唯讀儀器：溫控器、光功率計。讀值記錄在每次執行的 manifest，不參與控制。
+    A read-only instrument: a temperature controller, an optical power meter. Its readings are recorded in the
+    manifest of every run and control nothing."""
+
+    @abstractmethod
+    def read(self) -> Mapping[str, float]:
+        """名稱 → 目前的讀值（SI）/ name → present reading (SI)."""
+
+
 class PhotonDetectorDriver(ABC):
     """時間標記器 + 探測器 / time tagger and detectors."""
 
@@ -215,6 +230,7 @@ class DriverSet:
         detectors: 探測器（必要）/ detectors (required).
         heater, switch, eo, tuning, delay, laser: 其餘驅動，可省略 / optional drivers.
         waveplates: 波片 id → 旋轉台驅動 / wave-plate id → mount driver.
+        monitors: 儀器 id → 唯讀儀器 / instrument id → read-only instrument.
 
     讀回值由受保護的驅動（``open_lab``）比對；這裡是沒有比對時的答案 / guarded drivers (``open_lab``) compare the
     values read back; the answers here are those of drivers that do not.
@@ -229,6 +245,18 @@ class DriverSet:
     delay: DelayStageDriver | None = None
     waveplates: Mapping[str, WaveplateDriver] = field(default_factory=dict)
     laser: LaserDriver | None = None
+    monitors: Mapping[str, MonitorDriver] = field(default_factory=dict)
+
+    @property
+    def guarded(self) -> bool:
+        """每次寫入是否都經過安全限制、人工確認與讀回（``open_lab``）/ whether every write passes the safety limits, the
+        human approval and the read-back (``open_lab``)."""
+        return False
+
+    def readings(self) -> dict[str, float]:
+        """唯讀儀器目前的讀值（SI），鍵為 ``儀器 id.名稱`` / the present readings (SI) of the read-only
+        instruments, keyed ``instrument id.name``."""
+        return {f"{i}.{name}": float(v) for i, m in self.monitors.items() for name, v in m.read().items()}
 
     def check(self, path: str, value: float) -> None:
         """寫入前的檢查，什麼都不送出；沒有安全限制的驅動不檢查 / the checks of a write, sending nothing; drivers
@@ -257,6 +285,42 @@ class DriverSet:
         """:meth:`deviating` 的每個控制量一則嚴重警告（:data:`~qcsope.errors.CRITICAL`）/ one critical warning for
         every control of :meth:`deviating`."""
         return ()
+
+
+#: 模擬的實驗室 → manifest ``source`` / simulated labs and their manifest ``source`` (spec §21.1)
+_SIMULATED_LABS = {"MockLab": "mocklab", "SimulatedLab": "simulation", "MemoryLab": "simulation"}
+
+
+def run_source(identity: Mapping[str, object]) -> str:
+    """結果的來源標記（§21.1 ``source``）/ the result's provenance source.
+
+    驅動可在 ``identify()`` 直接回報 ``source``；否則 MockLab → ``"mocklab"``，SimulatedLab 與 MemoryLab →
+    ``"simulation"``，其餘（真實儀器驅動）→ ``"hardware"`` / a driver may report ``source`` itself; otherwise MockLab is
+    ``"mocklab"``, SimulatedLab and MemoryLab are ``"simulation"`` and any other driver is ``"hardware"``.
+    """
+    if "source" in identity:
+        return str(identity["source"])
+    return _SIMULATED_LABS.get(str(identity.get("lab", "")), "hardware")
+
+
+def require_guard(drivers: DriverSet) -> None:
+    """真實儀器只能經由 ``open_lab`` 的驅動操作；自己組成的 ``DriverSet`` 沒有安全檢查，只能是模擬的實驗室。
+    Real instruments are operated only through the drivers of ``open_lab``; a ``DriverSet`` put together by hand has no
+    safety checks and must be a simulated lab.
+
+    Raises:
+        HardwareError: HW-E001。
+    """
+    if not drivers.guarded and run_source(drivers.timing.identify()) == "hardware":
+        raise HardwareError(
+            "HW-E001",
+            "真實儀器只能在安全限制、人工確認與讀回的保護下操作，這組驅動沒有",
+            "real instruments are operated only behind safety limits, a person's approval and the read-back, which "
+            "these drivers lack",
+            "以 qcsope.integration.drivers.open_lab(device) 連線；自己的驅動寫成外掛（docs/hardware.md）",
+            "connect with qcsope.integration.drivers.open_lab(device); make your own driver a plug-in "
+            "(docs/hardware.md)",
+        )
 
 
 def _need(driver: object | None, kind: str, path: str) -> object:

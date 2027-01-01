@@ -6,8 +6,9 @@
     QCSOPE_HARDWARE=1 QCSOPE_HARDWARE_PACK=<pack> QCSOPE_HARDWARE_DEVICE=<file.qhdl.yaml> \\
         pytest -m hardware -s
 
-每個致動器只在安全範圍內移動範圍的 1 %，再回到原值。
-Every actuator moves by 1 % of its safe range, inside that range, and returns to where it was.
+先列出會動到的控制量並在終端機詢問（所以需要 ``-s``）。每個致動器只在安全範圍內移動範圍的 1 %，再回到原值。
+It first lists the controls it will move and asks at the terminal (hence ``-s``). Every actuator moves by 1 % of its
+safe range, inside that range, and returns to where it was.
 """
 
 from __future__ import annotations
@@ -31,6 +32,7 @@ def lab() -> Iterator[LabConnection]:
     activate(os.environ["QCSOPE_HARDWARE_PACK"], persist=False)
     device = load_device(os.environ["QCSOPE_HARDWARE_DEVICE"])
     with open_lab(device) as conn:
+        conn.approve()
         yield conn
 
 

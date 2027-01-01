@@ -3,6 +3,15 @@
 Guarded drivers: every write passes the safety limits first, and the state the instrument reports back goes
 into the ``RuntimeState`` (spec §12.6.4 rules 3 and 4).
 
+``open_lab`` 交出的驅動全是 :class:`GuardedInstrument`：類比量與開關（雷射的 ``emission``）先檢查限制與人工確認
+（HW-E009），再送出並讀回。有真實儀器的實驗室在有人確認之前（:meth:`~qcsope.integration.drivers.lab.LabConnection.approve`）
+只能查詢，拒絕所有指令，包括開關時序、觸發、同步與開始記錄；模擬的實驗室不需要確認。
+Every driver that ``open_lab`` hands out is a :class:`GuardedInstrument`: analogue values and switches (a laser's
+``emission``) pass the limits and the human approval (HW-E009) first, then they are sent and read back. Until a
+person has approved (:meth:`~qcsope.integration.drivers.lab.LabConnection.approve`), a lab with real instruments
+only answers queries and refuses every command, including switch patterns, triggers, synchronising and the start of a
+recording; simulated labs need no approval.
+
 同一介面可由多台儀器分擔，依通道轉送 / several instruments may share one interface; calls are routed by
 channel.
 
@@ -18,6 +27,8 @@ a critical warning, and the work goes on::
 serves every channel of an instrument, powers and voltages alike. Angles whole turns apart are the same
 position, and their range counts as one turn at most. The ``RuntimeState`` always holds the value read back;
 a calibration scan switches to it beyond the tolerance (:meth:`~qcsope.calibration.session.LabSession.scan`).
+開關沒有允差：讀回的狀態與要求不同就是嚴重警告 / a switch has no tolerance: a state other than the requested one is a
+critical warning.
 """
 
 from __future__ import annotations
@@ -38,6 +49,7 @@ from qcsope.backends.drivers import (
     FFRule,
     HeaterDriver,
     LaserDriver,
+    MonitorDriver,
     PhotonDetectorDriver,
     SourceTuningDriver,
     SwitchDriver,
@@ -48,13 +60,24 @@ from qcsope.backends.drivers import (
 from qcsope.compiler.pir import PhysicalIR, eo_in_volts, eo_volts
 from qcsope.errors import CRITICAL, BackendError, HardwareError
 from qcsope.hardware import RuntimeState
-from qcsope.integration.drivers.safety import SafetyLimits, with_unit
+from qcsope.integration.drivers.safety import SafetyLimits, is_control, with_unit
 
-__all__ = ["READBACK_TOLERANCE", "Guard", "WriteRecord", "guard_drivers", "guard_of"]
+__all__ = [
+    "READBACK_TOLERANCE",
+    "Guard",
+    "GuardedInstrument",
+    "WriteRecord",
+    "guard_drivers",
+    "guard_of",
+    "only",
+]
 
 #: 沒有另外指定時的讀回允差（安全範圍的比例）；高於一般儀器的解析度與讀回準確度 / the read-back tolerance unless
 #: stated otherwise (a fraction of the safe range); above the usual resolution and read-back accuracy
 READBACK_TOLERANCE = 0.01
+
+#: 不設定類比控制量的指令；人工確認後一律放行 / the commands that set no analogue control; every approval covers them
+_COMMANDS = frozenset({"sequence", "feedforward", "trigger", "synchronize", "wait", "recording"})
 
 _LOG = logging.getLogger("qcsope.lab")
 
@@ -85,9 +108,13 @@ class Guard:
     limits: SafetyLimits
     runtime: RuntimeState = field(default_factory=RuntimeState)
     log: list[WriteRecord] = field(default_factory=list)
-    #: 寫入前的額外關卡（閉環校正的人工確認，AC-19.2）/ an extra gate before writes (the closed loop's
-    #: human approval, AC-19.2)
+    #: 人工確認的範圍：擋下範圍以外的寫入，見 :func:`only` / what a person has approved: it refuses every other
+    #: write, see :func:`only`
     gate: Callable[[str, float | None], None] | None = None
+    #: 有真實儀器：沒有人工確認時拒絕所有寫入 / real instruments: without a person's approval every write is refused
+    real: bool = False
+    #: 接了儀器的元件通道 / the component channels that have an instrument
+    wired: frozenset[str] = frozenset()
     #: 通道 → 讀回允差（安全範圍的比例），其餘用 ``READBACK_TOLERANCE`` / channel → read-back tolerance (a
     #: fraction of the safe range); ``READBACK_TOLERANCE`` for the others
     tolerance: Mapping[str, float] = field(default_factory=dict)
@@ -107,8 +134,32 @@ class Guard:
         """
         cid, _, fld = path.partition(".")
         self.limits.check(cid, fld, float(value))
+        self._approved(path, float(value))
+
+    def _approved(self, path: str, value: float | None) -> None:
         if self.gate is not None:
-            self.gate(path, float(value))
+            self.gate(path, value)
+        elif self.real:
+            raise HardwareError(
+                "HW-E009",
+                f"真實儀器的寫入要先由人確認；{path} 沒有寫入",
+                f"a person must approve writes to real instruments first; {path} was not written",
+                "先呼叫 open_lab() 回傳物件的 approve()，它會列出控制量與範圍並詢問",
+                "call approve() of the object open_lab() returned first; it lists the controls with their ranges "
+                "and asks",
+            )
+
+    def scope(self) -> dict[str, tuple[float, float]]:
+        """可以寫入的控制量（接了儀器，也有安全限制）→ 範圍（SI）；雷射另有輸出開關 ``<雷射>.emission``（0 關、1 開）。
+        The controls that can be written (wired, and with a safety limit) → range (SI); lasers also have the switch
+        ``<laser>.emission`` (0 off, 1 on)."""
+        out = {
+            p: (v.lo, v.hi)
+            for p, v in self.limits.limits.items()
+            if is_control(p) and p.rpartition(".")[0] in self.wired
+        }
+        lasers = [p.removesuffix(".average_power") for p in out if p.endswith(".average_power")]
+        return out | {f"{c}.emission": (0.0, 1.0) for c in lasers}
 
     def write(
         self, path: str, value: float, send: Callable[[float], None], read: Callable[[], float] | None
@@ -129,6 +180,24 @@ class Guard:
         t = self.now()
         self.runtime.set(path, value if back is None else back, t)
         self.log.append(self._record(t, path, value, back))
+
+    def switch(self, path: str, on: bool, send: Callable[[bool], None], read: Callable[[], bool]) -> None:
+        """開關（雷射輸出）：人工確認 → 送出 → 讀回 → 記錄 / a switch (laser emission): approval → send → read back →
+        record.
+
+        Raises:
+            HardwareError: HW-E009 不在人工確認的範圍內（什麼都不送出）；HW-E003 儀器錯誤 / not covered by the
+                human approval (nothing is sent); instrument error.
+        """
+        self._approved(path, float(on))
+        send(on)
+        back = bool(read())
+        t = self.now()
+        self.runtime.set(path, float(back), t)
+        self.log.append(WriteRecord(t, path, float(on), float(back), back is not on))
+        if back is not on:
+            zh, en = ("關閉", "開啟"), ("off", "on")
+            self._warn(path, (zh[on], en[on]), (zh[back], en[back]))
 
     def arrived(self, path: str, read: Callable[[], float]) -> None:
         """馬達到位：讀回並補進那次移動的紀錄 / a motor has arrived: read back and complete the record of that
@@ -156,16 +225,29 @@ class Guard:
         if abs(off) <= tol:
             return WriteRecord(t, path, value, back)
         asked, got, diff, allowed = (with_unit(path, v) for v in (value, back, abs(off), tol))
-        if path not in self._deviations:
-            self._deviations[path] = text = (
-                f"{CRITICAL} {path}：要求 {asked}，儀器讀回 {got}（相差 {diff}，允差 {allowed}）；工作繼續，但結果可能是在"
-                f"錯誤的條件下得到的，請檢查儀器 / {path}: requested {asked}, the instrument reports {got} (off by "
-                f"{diff}, tolerance {allowed}); the work goes on, but its results may come from the wrong "
-                "conditions: check the instrument"
-            )
-            # 量測可能要好幾小時，所以當下就說 / a measurement may take hours, so say it right away
-            _LOG.critical("⚠ %s", text)
+        self._warn(
+            path,
+            (asked, asked),
+            (got, got),
+            f"（相差 {diff}，允差 {allowed}）",
+            f" (off by {diff}, tolerance {allowed})",
+        )
         return WriteRecord(t, path, value, back, True)
+
+    def _warn(
+        self, path: str, asked: tuple[str, str], got: tuple[str, str], more_zh: str = "", more_en: str = ""
+    ) -> None:
+        """記下並立刻說出一個控制量的第一次不符；每對文字是 (中文, 英文) / note the first deviation of a control and
+        say it right away; the pairs are (Chinese, English)."""
+        if path in self._deviations:
+            return
+        self._deviations[path] = text = (
+            f"{CRITICAL} {path}：要求 {asked[0]}，儀器讀回 {got[0]}{more_zh}；工作繼續，但結果可能是在"
+            f"錯誤的條件下得到的，請檢查儀器 / {path}: requested {asked[1]}, the instrument reports {got[1]}{more_en}; "
+            "the work goes on, but its results may come from the wrong conditions: check the instrument"
+        )
+        # 量測可能要好幾小時，所以當下就說 / a measurement may take hours, so say it right away
+        _LOG.critical("⚠ %s", text)
 
     def mark(self) -> int:
         """寫入紀錄目前的位置，用作 ``since`` / the present position in the log, to be used as ``since``."""
@@ -185,9 +267,33 @@ class Guard:
 
     def command(self, name: str, value: float | None = None) -> None:
         """記錄不含類比量的指令 / record a command that sets no analogue quantity."""
-        if self.gate is not None:
-            self.gate(name, value)
+        self._approved(name, value)
         self.log.append(WriteRecord(self.now(), name, value))
+
+
+def only(allowed: Callable[[str, float], bool]) -> Callable[[str, float | None], None]:
+    """人工確認的關卡：放行 ``allowed`` 同意的寫入、關閉雷射輸出，以及不改變類比控制量的指令。
+    The gate of a human approval: it lets through the writes that ``allowed`` agrees to, switching a laser off, and
+    the commands that set no analogue control.
+
+    其餘的寫入是 HW-E009 / every other write is HW-E009.
+    """
+
+    def gate(path: str, value: float | None) -> None:
+        command = path in _COMMANDS or path.endswith(".sequence")
+        off = path.endswith(".emission") and value == 0.0
+        if not command and not off and not (value is not None and allowed(path, value)):
+            raise HardwareError(
+                "HW-E009",
+                f"{path} = {value} 不在人工確認的範圍內，拒絕寫入",
+                f"{path} = {value} is not covered by the approval; the write is refused",
+                "重新確認：閉環校正再執行一次 step()，其他情況呼叫 open_lab() 回傳物件的 approve()；確認之後改變的設定"
+                "也要重新確認",
+                "ask again: run step() of the closed loop once more, or else call approve() of the object open_lab() "
+                "returned; a setting changed after the approval needs a new one",
+            )
+
+    return gate
 
 
 def _finite(path: str, value: float) -> float:
@@ -204,9 +310,18 @@ def _finite(path: str, value: float) -> float:
     return back
 
 
-class _Routed:
-    def __init__(self, guard: Guard, routes: Mapping[str, object]) -> None:
+class GuardedInstrument:
+    """``open_lab`` 交出的每個驅動：只有 spec §12.3 介面的方法，每個寫入都經過同一個 :class:`Guard`。
+    Every driver that ``open_lab`` hands out: it has only the methods of its spec §12.3 interface, and each write goes
+    through the same :class:`Guard`."""
+
+    def __init__(self, guard: Guard) -> None:
         self._g = guard
+
+
+class _Routed(GuardedInstrument):
+    def __init__(self, guard: Guard, routes: Mapping[str, object]) -> None:
+        super().__init__(guard)
         self._routes = dict(routes)
 
     def _to(self, channel: str) -> object:
@@ -262,8 +377,12 @@ class _Laser(_Routed, LaserDriver):
         d = self._driver(channel)
         if on:  # 開啟前確認設定的功率在限制內 / the set power must be within limits before switching on
             self._g.limits.check(channel, "average_power", d.get_power(channel))
-        self._g.command(f"{channel}.emission", float(on))
-        d.set_emission(channel, on)
+        self._g.switch(
+            f"{channel}.emission",
+            on,
+            lambda v: d.set_emission(channel, v),
+            lambda: d.get_emission(channel),
+        )
 
     def get_emission(self, channel: str) -> bool:
         return self._driver(channel).get_emission(channel)
@@ -317,14 +436,14 @@ class _Delay(_Routed, DelayStageDriver):
         return d.get_position(channel)
 
 
-class _Mount(WaveplateDriver):
+class _Mount(GuardedInstrument, WaveplateDriver):
     def __init__(self, guard: Guard, plate: str, driver: WaveplateDriver) -> None:
-        self._g = guard
+        super().__init__(guard)
         self._path = f"{plate}.fast_axis_angle"
         self._d = driver
 
     def connect(self, port: str) -> None:
-        self._d.connect(port)
+        del port  # 連線在 open_lab 時已建立 / open_lab has connected already
 
     def set_angle(self, rad: float) -> None:
         self._g.write(self._path, rad, self._d.set_angle, self._d.get_angle)
@@ -348,28 +467,66 @@ class _Switch(_Routed, SwitchDriver):
         d.load_sequence(channel, slots, states)
 
 
-class _Detectors(PhotonDetectorDriver):
-    """探測器只接收，沒有需要限制的寫入 / detectors only receive; there is nothing to limit."""
+class _Detectors(GuardedInstrument, PhotonDetectorDriver):
+    """開始記錄也要先經人工確認；觸發幾個 shot，標記器就必須記到幾個。
+    Starting a recording needs the approval too; the tagger must have seen as many shots as were triggered."""
 
-    def __init__(self, driver: PhotonDetectorDriver) -> None:
+    def __init__(self, guard: Guard, driver: PhotonDetectorDriver) -> None:
+        super().__init__(guard)
         self._d = driver
+        self._started = False
+        self._shots: int | None = None  # 這次記錄觸發的 shot 數 / shots triggered during this recording
+        self._since = 0
 
     def start(self) -> None:
+        self._g.command("recording")
+        self._started = True
+        self._shots, self._since = None, self._g.mark()
         self._d.start()
 
     def stop(self) -> None:
+        if not self._started:  # 開始被拒絕時，沒有要停止的 / a start that was refused leaves nothing to stop
+            return
         self._d.stop()
+        self._shots = sum(int(r.value or 0) for r in self._g.log[self._since :] if r.path == "trigger")
 
     def get_counts(self) -> Mapping[str, int]:
         return self._d.get_counts()
 
     def get_timestamps(self) -> TimeTagStream:
-        return self._d.get_timestamps()
+        """
+        Raises:
+            HardwareError: HW-E003，標記器記到的 shot 數與觸發的不同 / the tagger saw another number of shots than
+                were triggered.
+        """
+        stream = self._d.get_timestamps()
+        if self._shots is not None and stream.n_shots != self._shots:
+            # 少掉的 shot 會被當成沒有點擊 / missing shots would be read as shots without clicks
+            raise HardwareError(
+                "HW-E003",
+                f"觸發了 {self._shots} 個 shot，時間標記器記到 {stream.n_shots} 個；這次的資料沒有使用",
+                f"{self._shots} shots were triggered and the time tagger saw {stream.n_shots}; these data were not used",
+                "檢查序列器到時間標記器的同步線、它的輸入編號與觸發電平，再執行一次",
+                "check the sync cable from the sequencer to the time tagger, the number of its input and its trigger "
+                "level, then run again",
+            )
+        return stream
 
 
-class _Timing(TimingController):
+class _Monitor(GuardedInstrument, MonitorDriver):
+    """唯讀儀器；讀值必須是有限值 / a read-only instrument, whose readings must be finite."""
+
+    def __init__(self, guard: Guard, instrument: str, driver: MonitorDriver) -> None:
+        super().__init__(guard)
+        self._id, self._d = instrument, driver
+
+    def read(self) -> Mapping[str, float]:
+        return {str(k): _finite(f"{self._id}.{k}", v) for k, v in self._d.read().items()}
+
+
+class _Timing(GuardedInstrument, TimingController):
     def __init__(self, guard: Guard, driver: TimingController, identity: Mapping[str, str]) -> None:
-        self._g = guard
+        super().__init__(guard)
         self._d = driver
         self._identity = dict(identity)
 
@@ -392,9 +549,11 @@ class _Timing(TimingController):
         self._d.trigger(n_shots)
 
     def synchronize(self) -> None:
+        self._g.command("synchronize")
         self._d.synchronize()
 
     def wait(self, seconds: float) -> None:
+        self._g.command("wait", float(seconds))
         self._d.wait(seconds)
 
     def identify(self) -> Mapping[str, str]:
@@ -409,6 +568,10 @@ def guard_of(drivers: DriverSet) -> Guard | None:
 @dataclass(frozen=True, slots=True)
 class _Guarded(DriverSet):
     """讀回值由 ``Guard`` 比對的驅動 / drivers whose read-backs the ``Guard`` compares."""
+
+    @property
+    def guarded(self) -> bool:
+        return guard_of(self) is not None
 
     def check(self, path: str, value: float) -> None:
         g = guard_of(self)
@@ -438,12 +601,14 @@ def guard_drivers(
     detectors: PhotonDetectorDriver,
     routes: Mapping[type, Mapping[str, object]],
     identity: Mapping[str, str],
+    monitors: Mapping[str, MonitorDriver] | None = None,
 ) -> DriverSet:
     """把驅動包成受保護的 ``DriverSet`` / wrap drivers into a guarded ``DriverSet``.
 
     Args:
         routes: 介面 → 通道 → 驅動物件 / interface → channel → driver object.
         identity: ``identify()`` 回報的身分 / the identity reported by ``identify()``.
+        monitors: 儀器 id → 唯讀儀器 / instrument id → read-only instruments.
     """
 
     def get(kind: type) -> Mapping[str, object]:
@@ -455,7 +620,7 @@ def guard_drivers(
         mounts[plate] = _Mount(guard, plate, d)
     return _Guarded(
         timing=_Timing(guard, timing, identity),
-        detectors=_Detectors(detectors),
+        detectors=_Detectors(guard, detectors),
         heater=_Heater(guard, get(HeaterDriver)) if get(HeaterDriver) else None,
         switch=_Switch(guard, get(SwitchDriver)) if get(SwitchDriver) else None,
         eo=_Eo(guard, get(EODriver)) if get(EODriver) else None,
@@ -463,4 +628,5 @@ def guard_drivers(
         delay=_Delay(guard, get(DelayStageDriver)) if get(DelayStageDriver) else None,
         waveplates=mounts,
         laser=_Laser(guard, get(LaserDriver)) if get(LaserDriver) else None,
+        monitors={i: _Monitor(guard, i, m) for i, m in (monitors or {}).items()},
     )

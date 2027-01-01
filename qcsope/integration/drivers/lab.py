@@ -7,10 +7,10 @@
       my_chip:
         instruments:
           - id: heaters
-            driver: scpi-heater                 # 或 part: "Vendor:PN" / or part: "Vendor:PN"
+            driver: qcodes-heater               # 或 part: "Vendor:PN" / or part: "Vendor:PN"
             address: tcp://192.168.0.20:5025
             channels: {mzi_a.internal_phase: 1, mzi_a.external_phase: 2}
-            options: {timeout_s: 5}
+            options: {timeout_s: 5, power: {set: "SOUR{ch}:POW {value}", get: "SOUR{ch}:POW?", unit: W}}
             readback_tolerance: 0.01            # 可省略 / optional
 
 ``channels`` 把元件通道對應到儀器通道，真實儀器必須寫明；模擬器可省略。
@@ -42,6 +42,7 @@ from qcsope.backends.drivers import (
     EODriver,
     HeaterDriver,
     LaserDriver,
+    MonitorDriver,
     PhotonDetectorDriver,
     SourceTuningDriver,
     SwitchDriver,
@@ -56,13 +57,29 @@ from qcsope.errors import HardwareError, choices
 from qcsope.hardware import Device, RuntimeState
 from qcsope.hardware.yamlio import load_file
 from qcsope.integration.datapack import DataPack, active_pack
-from qcsope.integration.drivers.guard import READBACK_TOLERANCE, Guard, WriteRecord, guard_drivers
+from qcsope.integration.drivers.guard import READBACK_TOLERANCE, Guard, WriteRecord, guard_drivers, only
 from qcsope.integration.drivers.memory import MemoryLab
-from qcsope.integration.drivers.plugin import DriverPlugin, Simulator, find_plugin
-from qcsope.integration.drivers.safety import SafetyLimits, load_safety_file
-from qcsope.integration.drivers.transport import Transport, open_transport, split_address, transport_error
+from qcsope.integration.drivers.plugin import DriverPlugin, SdkSimulator, Simulator, find_plugin
+from qcsope.integration.drivers.safety import SafetyLimits, load_safety_file, range_text
+from qcsope.integration.drivers.transport import (
+    SdkTransport,
+    Transport,
+    is_local,
+    open_transport,
+    split_address,
+    transport_error,
+)
 
-__all__ = ["Instrument", "LabConnection", "SimulatorTransport", "load_lab_file", "open_lab", "wiring"]
+__all__ = [
+    "Instrument",
+    "LabConnection",
+    "SimulatorTransport",
+    "ask_at_terminal",
+    "load_lab_file",
+    "open_lab",
+    "simulated",
+    "wiring",
+]
 
 LAB_SCHEMA = "1.0"
 _CHANNELLED = (HeaterDriver, EODriver, SourceTuningDriver, DelayStageDriver, WaveplateDriver, SwitchDriver,
@@ -102,6 +119,13 @@ class SimulatorTransport(Transport):
         self.address = address
         self._sim = simulator
 
+    def sdk(self, open_: Callable[[str], Any], close: Callable[[Any], None]) -> SdkTransport:
+        sim = self._sim
+        if not isinstance(sim, SdkSimulator):
+            return super().sdk(open_, close)
+        # 不開啟真的 SDK / the real SDK is not opened
+        return SdkTransport(self.address, "").sdk(lambda _: sim.device, lambda _: None)
+
     def write(self, cmd: bytes) -> None:
         self._sim.handle(cmd)
 
@@ -114,9 +138,20 @@ class SimulatorTransport(Transport):
         return ans
 
 
+def ask_at_terminal(text: str) -> bool:
+    """在終端機請人確認；沒有輸入時視為不同意 / ask a person at the terminal; no input means no."""
+    print(text)
+    try:
+        return input("輸入 yes 確認，其他則不寫入 / type yes to approve, anything else to refuse: ") == "yes"
+    except EOFError:
+        print()
+        return False
+
+
 @dataclass(frozen=True, slots=True)
 class Instrument:
-    """一台已連線的儀器 / one connected instrument."""
+    """一台已連線的儀器；``simulated`` 也包含 ``offline_only`` 驅動背後的儀器 / one connected instrument;
+    ``simulated`` includes whatever answers an ``offline_only`` driver."""
 
     id: str
     plugin: str
@@ -160,6 +195,45 @@ class LabConnection:
         """讀回值與要求值不符的控制量，每個一則嚴重警告 / a critical warning for every control whose read-back
         differed from the request."""
         return self.guard.warnings()
+
+    def approve(self, ask: Callable[[str], bool] = ask_at_terminal) -> None:
+        """請人確認這次連線可以寫入的控制量；有真實儀器時，在這之前只能讀取，其餘一律是 HW-E009。
+        Ask a person to approve the controls this connection may write; real instruments can only be read before
+        that, and everything else is HW-E009.
+
+        確認涵蓋列出的控制量（在安全範圍內）與不設定它們的指令：開關時序、觸發、同步與開始記錄。它在連線關閉時失效；模擬的
+        實驗室不會詢問。
+        The approval covers the controls listed, within their safe ranges, and the commands that set none of them: switch
+        patterns, triggers, synchronising and the start of a recording. It ends when the connection is closed; a
+        simulated lab is not asked about.
+
+        Args:
+            ask: 把文字拿給人看，回傳他是否同意；預設在終端機詢問 / shows the text to a person and returns whether
+                they agree; the default asks at the terminal.
+        Raises:
+            HardwareError: HW-E009，沒有得到同意，什麼都沒有寫入 / no consent; nothing was written.
+        """
+        if not self.guard.real:
+            return
+        scope = self.guard.scope()
+        lines = [
+            "這次連線會操作真實儀器，可能寫入下列控制量 / this connection operates real instruments and may write "
+            "these controls",
+            *(f"  {i.id}: {i.plugin} @ {i.address}" for i in self.instruments if not i.simulated),
+            *(range_text(path, lo, hi) for path, (lo, hi) in sorted(scope.items())),
+        ]
+        if ask("\n".join(lines)) is not True:
+            raise HardwareError(
+                "HW-E009",
+                "沒有得到確認，沒有寫入任何控制量",
+                "not approved; no control was written",
+                "確認範圍無誤後再執行一次並輸入 yes；範圍太大時先在資料包的 safety 檔收緊",
+                "run it again and type yes once the ranges are right; tighten them in the safety file of the data "
+                "pack if they are too wide",
+            )
+        self.guard.gate = only(
+            lambda path, _value: path in scope
+        )  # 範圍由安全限制檢查 / limits check the range
 
     def close(self) -> None:
         """關閉所有連線（不改變儀器設定）/ close every connection (instrument settings stay)."""
@@ -331,6 +405,9 @@ def open_lab(
     """開啟裝置的實驗室；資料包決定是模擬器還是真實儀器 / open a device's lab; the data pack decides whether
     it is made of simulators or real instruments.
 
+    有真實儀器時只能讀取，直到有人確認（:meth:`LabConnection.approve`）/ with real instruments it can only be read until
+    a person approves (:meth:`LabConnection.approve`).
+
     Args:
         pack: 資料包；預設為作用中的 / the data pack (default: the active one).
         instruments: 直接給定儀器設定，不讀資料包 / instrument settings instead of the pack's.
@@ -353,24 +430,27 @@ def open_lab(
         limits = SafetyLimits.from_device(device, extra)
     needs = wiring(device)
     plan = _plan(instruments, needs)
-    guard = Guard(limits, tolerance={c: _tolerance("instruments", i) for i, _, ch in plan for c in ch})
+    tolerance = {c: _tolerance("instruments", i) for i, _, ch in plan for c in ch}
+    guard = Guard(limits, tolerance=tolerance, wired=frozenset(tolerance))
     wired = {(k, c) for _, plugin, ch in plan for k in plugin.implements for c in ch if c in needs.get(k, ())}
     missing = tuple(
         sorted(f"{k.__name__}:{c}" for k, chans in needs.items() for c in chans if (k, c) not in wired)
     )
     listed = tuple(
-        Instrument(str(i["id"]), pl.name, str(i["address"]), _simulated(str(i["address"])), ch)
+        Instrument(str(i["id"]), pl.name, str(i["address"]), simulated(pl, str(i["address"])), ch)
         for i, pl, ch in plan
     )
     if dry_run:
         lab = SimulatedLab(device.realize(0).known(), identity={"lab": "DryRun", "source": "simulation"})
         return _rehearsal(lab, guard, plan, needs, listed, missing)
 
+    guard.real = not all(i.simulated for i in listed)
     conn = LabConnection(lab_placeholder(), guard, listed, "hardware", False, missing)
     backings: dict[str, DriverSet] = {}
     routes: dict[type, dict[str, object]] = {}
     timing: list[TimingController] = []
     detectors: list[PhotonDetectorDriver] = []
+    monitors: dict[str, MonitorDriver] = {}
     try:
         for ins, plugin, channels in plan:
             address = str(ins["address"])
@@ -397,12 +477,14 @@ def open_lab(
                     timing.append(driver)
                 elif kind is PhotonDetectorDriver:
                     detectors.append(driver)
+                elif kind is MonitorDriver:
+                    monitors[str(ins["id"])] = driver
                 elif kind is not WaveplateDriver:
                     mine = {c: driver for c in channels if c in needs.get(kind, ())}
                     routes.setdefault(kind, {}).update(mine)
         conn.source = _source(listed, backings)
         conn.drivers = guard_drivers(
-            guard, timing[0], detectors[0], routes, _identity(conn.source, timing[0], backings)
+            guard, timing[0], detectors[0], routes, _identity(conn.source, timing[0], backings), monitors
         )
     except BaseException:
         conn.close()
@@ -413,6 +495,11 @@ def open_lab(
 def lab_placeholder() -> DriverSet:
     """連線完成前的空驅動 / the empty drivers used until every connection is open."""
     return MemoryLab().drivers
+
+
+def simulated(plugin: DriverPlugin, address: str) -> bool:
+    """這台儀器是否為模擬器 / whether this instrument is a simulator."""
+    return plugin.offline_only or _simulated(address)
 
 
 def _simulated(address: str) -> bool:
@@ -431,6 +518,17 @@ def _plan(
         plugin = find_plugin(
             str(ins["driver"]) if ins.get("driver") else None, str(ins["part"]) if ins.get("part") else None
         )
+        if plugin.offline_only and not is_local(str(ins["address"])):
+            raise _bad(
+                iid,
+                f"驅動 '{plugin.name}' 只供離線模擬，它的協定不屬於任何真實儀器，不能用在 {ins['address']}",
+                f"driver '{plugin.name}' is for offline simulation only; its protocol belongs to no real "
+                f"instrument and is not sent to {ins['address']}",
+                "真實儀器改用 qcodes-laser、qcodes-voltage、qcodes-heater 或廠商 SDK 的外掛（docs/hardware.md）；"
+                "要離線試跑，位址改為 sim://mocklab",
+                "for a real instrument use qcodes-laser, qcodes-voltage, qcodes-heater or a plug-in on the SDK of "
+                "its vendor (docs/hardware.md); for an offline trial make the address sim://mocklab",
+            )
         for kind in (TimingController, PhotonDetectorDriver):
             if kind in plugin.implements:
                 if kind in kinds:
