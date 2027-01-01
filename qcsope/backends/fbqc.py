@@ -28,7 +28,6 @@ from qcsope.engines.t1 import (
     T1Result,
 )
 from qcsope.hardware import RealizedDevice
-from qcsope.physics.env_model import EnvironmentModel
 from qcsope.results.decode import SHOT_CLASSES, DecodedShots
 from qcsope.rng import make_generator
 
@@ -131,7 +130,10 @@ def executable_pattern(
                 )
             )
     close()
-    env_model = EnvironmentModel.from_device(realized)
+    # 與模組 instrument 同一個環境模型（含覆寫）/ the environment model of the module instruments, overrides included
+    env_model = mi.env_model
+    if environment is None:
+        environment = mi.fixed_environment
     sampler = None
     if environment is not None:
         fixed = environment

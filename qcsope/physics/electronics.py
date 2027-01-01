@@ -38,6 +38,8 @@ __all__ = [
     "LatencyModel",
     "RealtimeDecoder",
     "TimeTagger",
+    "detection_window",
+    "detector_tagger",
     "device_feedforward",
     "total_feedforward_latency",
 ]
@@ -281,6 +283,28 @@ def _readout(rd: RealizedDevice, overrides: _Overrides | None = None) -> tuple[f
                 if best is None or v > best[0]:
                     best = (v, cid)
     return best if best is not None else (DEFAULT_CHAIN_S["readout"], "spec_default")
+
+
+def detector_tagger(rd: RealizedDevice, detector: str) -> ClassicalTiming | None:
+    """探測器接到的時間標記器的時序；沒有接線時取裝置唯一的標記器，否則 None / the timing of the time tagger the
+    detector is wired to; without a wire, the only tagger of the device, else None."""
+    comps = rd.device.components
+    taggers = [cid for cid, c in comps.items() if c.type == "time_tagger"]
+    wired = [
+        x
+        for e in rd.device.connections
+        if e.src.partition(".")[0] == detector and (x := e.dst.partition(".")[0]) in taggers
+    ]
+    found = wired or (taggers if len(taggers) == 1 else [])
+    return _timing(rd, found[0]) if found else None
+
+
+def detection_window(rd: RealizedDevice, detector: str, jitter_sigma_s: float, minimum_s: float) -> float:
+    """偵測視窗寬度：至少 ``minimum_s``，並涵蓋時間戳 ±5σ 的抖動（探測器與時間標記器合計）/ the width of a detection
+    window: at least ``minimum_s``, and wide enough for ±5σ of the time stamps' jitter (detector and tagger)."""
+    tagger = detector_tagger(rd, detector)
+    sigma = jitter_sigma_s if tagger is None else math.hypot(jitter_sigma_s, tagger.jitter_s)
+    return max(minimum_s, 10.0 * sigma)
 
 
 def device_feedforward(

@@ -64,6 +64,7 @@ from qcsope.hardware import RealizedDevice
 from qcsope.physics.base import DetectorPOVM
 from qcsope.physics.components.phase_shifter import first_order_response
 from qcsope.physics.env_model import EnvironmentModel
+from qcsope.physics.models import source_wavelength
 from qcsope.results.decode import FUSION_CHANNEL
 from qcsope.results.events import CAUSE_UNKNOWN, EventBatch
 from qcsope.rng import make_generator
@@ -339,8 +340,11 @@ class SimulatedLab:
         )
 
     def _dark_rates(self) -> dict[str, float]:
-        env = EnvironmentModel.from_device(self._rd).nominal()
-        nb = NetworkBuilder(self._rd, self._rd.device.runtime_state(), env, 925e-9)
+        # 與觸發的 shots 相同：實驗室時間的隱藏漂移 / as for the triggered shots: the hidden drift at lab time
+        drift = self._overrides_at(self._clock_s) if self._overrides_at is not None else {}
+        rd = self._rd.with_run_overrides(drift)
+        env = EnvironmentModel.from_device(rd).nominal()
+        nb = NetworkBuilder(rd, rd.device.runtime_state(), env, source_wavelength(rd))
         out = {}
         for cid in nb.detectors():
             resp = nb.action(cid)

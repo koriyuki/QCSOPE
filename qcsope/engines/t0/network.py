@@ -140,12 +140,12 @@ class NetworkBuilder:
         fidelity: Mapping[str, str] | None = None,
         stage: RotatorStage | None = None,
     ) -> None:
-        self.rd = rd
+        # 光路讀到的每個值都來自同一個實體，覆寫與精度層級也在其中 / every value the network reads comes from
+        # one instance, overrides and fidelity levels included
+        self.rd = rd.with_run_overrides(overrides, fidelity)
         self.runtime = runtime
         self.env = env
         self.wavelength_m = wavelength_m
-        self.overrides = {k: dict(v) for k, v in (overrides or {}).items()}
-        self.fidelity = dict(fidelity or {})
         self._models: dict[str, PhysicalComponent] = {}
         self._actions: dict[str, ComponentAction] = {}
         self._open_outputs: frozenset[str] = frozenset()
@@ -156,23 +156,18 @@ class NetworkBuilder:
         """另一個波長的同一光路：裝置的每個元件重新推導；``stage`` 是消色差的，保持自己的波長 / the same
         optics at another wavelength: every component of the device is re-derived; ``stage`` is achromatic
         and keeps its own wavelength."""
-        return NetworkBuilder(
-            self.rd, self.runtime, self.env, wavelength_m, self.overrides, self.fidelity, self.stage
-        )
+        return NetworkBuilder(self.rd, self.runtime, self.env, wavelength_m, stage=self.stage)
 
     # -- components ------------------------------------------------------------------------------
     def model(self, cid: str) -> PhysicalComponent:
         """元件模型（快取）/ component model (cached)."""
         if cid not in self._models:
-            m = build_component(self.rd, cid)
-            if cid in self.fidelity and self.fidelity[cid] != m.fidelity:
-                m = type(m)(cid, self.fidelity[cid], m.settings)
-            self._models[cid] = m
+            self._models[cid] = build_component(self.rd, cid)
         return self._models[cid]
 
     def params(self, cid: str) -> dict[str, ResolvedParam]:
         """有效參數（含 runtime 與 overrides）/ effective parameters incl. runtime and overrides."""
-        return component_params(self.rd, cid, self.runtime, self.overrides)
+        return component_params(self.rd, cid, self.runtime)
 
     def action(self, cid: str) -> ComponentAction:
         """元件作用（快取）/ component action (cached)."""
@@ -222,7 +217,7 @@ class NetworkBuilder:
                 "length": ResolvedParam("fiber.length", length, None, "design", "connection"),
                 "loss": ResolvedParam(
                     "fiber.loss",
-                    self.overrides.get(FIBER_CONNECTIONS, {}).get(
+                    self.rd.run_overrides.get(FIBER_CONNECTIONS, {}).get(
                         "loss", silica.rayleigh_attenuation(self.wavelength_m)
                     ),
                     None,

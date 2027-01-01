@@ -25,6 +25,7 @@ from __future__ import annotations
 import math
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
+from functools import partial
 from typing import Any
 
 import numpy as np
@@ -51,6 +52,7 @@ from qcsope.engines.t1 import T1Engine, T1Result
 from qcsope.frontend import LogicalIR, QuantumCircuit
 from qcsope.hardware import RealizedDevice
 from qcsope.jsontypes import JSONObject, as_float, as_object, as_str
+from qcsope.physics.environment import EnvironmentSample
 from qcsope.results import Estimate, Result
 from qcsope.rng import make_generator
 from qcsope.validation.ideal import ideal_distribution
@@ -217,6 +219,7 @@ def _conditional(res: T1Result, keys: Sequence[str]) -> Estimate:
 def _simulate(
     prog: MBQCProgram,
     rd: RealizedDevice,
+    known: RealizedDevice,
     groups: Sequence[str],
     keys: Sequence[str],
     shots: int,
@@ -224,6 +227,7 @@ def _simulate(
     cache: dict[tuple[str, ...], ModuleInstruments],
     scaled: Mapping[str, Mapping[str, float]] | None = None,
     scaled_key: str = "",
+    environment: EnvironmentSample | None = None,
 ) -> tuple[Estimate, float]:
     """``groups`` 理想化（``scaled``：額外的參數縮放，敏感度用）後的 P(keys | accepted) 與 accepted
     fraction / P(keys | accepted) and the accepted fraction with ``groups`` idealized (``scaled``:
@@ -234,10 +238,13 @@ def _simulate(
     gkey = (
         *sorted(g for g in groups if g != "environment_drift" and g not in INTRINSIC_GROUPS),
         *((f"scaled:{scaled_key}",) if scaled else ()),
+        *(("set-points",) if "environment_drift" in groups else ()),
     )
     mi = cache.get(gkey)
     if mi is None:
-        mi = ModuleInstruments(rd, known=rd.known(), overrides=ov)
+        mi = ModuleInstruments(
+            rd, known=known, overrides=ov, environment=None if "environment_drift" in groups else environment
+        )
         cache[gkey] = mi
     exe, _ = executable_pattern(prog, rd, mi, sample_env="environment_drift" not in groups)
     eng = T1Engine(rng=make_generator(seed))
@@ -304,6 +311,7 @@ def fbqc_noise_budget(
     keys = _success_keys(ideal_distribution(ir), success_keys)
     prog = program if program is not None else compile_mbqc(ir, backend.model, options)
     rd = backend.realized
+    known = backend.model  # 控制系統的模型，含 calibrate() / the control system's model, calibrate() included
     has_fusions = bool(prog.network.fusions)
     skip_all = excluded_groups(rd, DEFAULT_GROUPS, fusions=has_fusions)
     every = tuple(g for g in DEFAULT_GROUPS if g not in skip_all)
@@ -311,10 +319,12 @@ def fbqc_noise_budget(
     excluded = excluded_groups(rd, asked, fusions=has_fusions)
     gs = tuple(g for g in asked if g not in excluded)
     cache: dict[tuple[str, ...], ModuleInstruments] = {}
-    full, acc_full = _simulate(prog, rd, (), keys, shots, seed, cache)
+    base = backend._base_settings  # 被分析的執行固定了環境時 / when the run under study fixed its environment
+    sim = partial(_simulate, environment=None if base is None else base.environment)
+    full, acc_full = sim(prog, rd, known, (), keys, shots, seed, cache)
     # ideal 永遠把所有群組設為理想（groups 只限制要列出的貢獻）/ ``ideal`` always idealizes every
     # group (``groups`` only limits which contributions are listed)
-    ideal, acc_ideal = _simulate(prog, rd, every, keys, shots, seed, cache)
+    ideal, acc_ideal = sim(prog, rd, known, every, keys, shots, seed, cache)
     contrib: dict[str, Estimate] = {}
     accepted = {"full": acc_full, "ideal": acc_ideal}
     if method == "sensitivity":
@@ -323,20 +333,20 @@ def fbqc_noise_budget(
             up, down = scaled_overrides(rd, name, step), scaled_overrides(rd, name, -step)
             if not up:
                 raise ValueError(f"裝置上沒有非零的 {name} / no non-zero {name} on the device")
-            lo, acc_lo = _simulate(prog, rd, (), keys, shots, seed, cache, down, f"{name}-")
+            lo, acc_lo = sim(prog, rd, known, (), keys, shots, seed, cache, down, f"{name}-")
             if unit_bounded(name) and any(v > 1.0 for pv in up.values() for v in pv.values()):
                 contrib[name] = derivative(full, lo, step, "backward_difference")
             else:
-                hi, _ = _simulate(prog, rd, (), keys, shots, seed, cache, up, f"{name}+")
+                hi, _ = sim(prog, rd, known, (), keys, shots, seed, cache, up, f"{name}+")
                 contrib[name] = derivative(hi, lo, 2.0 * step, "central_difference")
             accepted[name] = acc_lo
     else:
         for g in gs:
             if method == "ablation":
-                e, acc = _simulate(prog, rd, (g,), keys, shots, seed, cache)
+                e, acc = sim(prog, rd, known, (g,), keys, shots, seed, cache)
                 contrib[g] = _diff(e, full)
             else:
-                e, acc = _simulate(prog, rd, tuple(h for h in every if h != g), keys, shots, seed, cache)
+                e, acc = sim(prog, rd, known, tuple(h for h in every if h != g), keys, shots, seed, cache)
                 contrib[g] = _diff(ideal, e)
             accepted[g] = acc
     name = f"P({'|'.join(keys)} | accepted)"
@@ -345,15 +355,22 @@ def fbqc_noise_budget(
 
 # ------------------------------------------------------------------------------- failure rates
 def fbqc_failure_rates(
-    prog: MBQCProgram, rd: RealizedDevice, mods: ModuleInstruments | None = None
+    prog: MBQCProgram,
+    rd: RealizedDevice,
+    mods: ModuleInstruments | None = None,
+    known: RealizedDevice | None = None,
 ) -> dict[str, Any]:
     """各基元的成功率與失敗率（儀表板 Failure rates 頁）/ per-primitive success and failure rates.
 
     fusion 與量測的機率以最大混合輸入態計算（與態無關的平均值）；預告機率為單一產生器與多工後的值。
     Fusion and measurement probabilities use the maximally mixed input (state-averaged); herald
     probabilities are given per generator and after multiplexing.
+
+    Args:
+        known: 控制系統的模型（``backend.model``，含 ``calibrate()`` 的結果），預設 ``rd.known()`` / the control
+            system's model (``backend.model``, ``calibrate()`` included), default ``rd.known()``.
     """
-    mi = mods if mods is not None else ModuleInstruments(rd, known=rd.known())
+    mi = mods if mods is not None else ModuleInstruments(rd, known=known if known is not None else rd.known())
     m = prog.multiplexing
     prep: dict[str, dict[str, float]] = {}
     for r in prog.network.resource_states:

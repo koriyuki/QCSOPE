@@ -44,10 +44,11 @@ from qcsope.channels.primitives import (
 from qcsope.compiler.layout import _DETECTOR_TYPES as DETECTOR_TYPES
 from qcsope.compiler.layout import _SOURCE_TYPES
 from qcsope.compiler.synthesis import synthesize_eo_pm, synthesize_mzi
+from qcsope.engines.t0.network import check_overrides
 from qcsope.errors import CompileError, PhysicsError
 from qcsope.hardware import RealizedDevice, RuntimeState
 from qcsope.jsontypes import JSONObject
-from qcsope.physics import NOMINAL_ENVIRONMENT, EnvironmentSample, build_component, component_params
+from qcsope.physics import EnvironmentSample, build_component, component_params
 from qcsope.physics.base import ModeTransfer
 from qcsope.physics.electronics import FeedForwardTiming, device_feedforward
 from qcsope.physics.env_model import EnvironmentModel, with_crosstalk
@@ -245,6 +246,13 @@ def _primitive_detectors(prim: str) -> tuple[str, ...]:
     return (*ref.detectors, *extra)
 
 
+def _primitive_parts(prim: PrimitiveRef | str) -> tuple[str, ...]:
+    """基元的所有元件，含輔助態產生器的 / every component of a primitive, its ancilla generator's included."""
+    ref = P1_PRIMITIVES[prim] if isinstance(prim, str) else prim
+    extra = P1_PRIMITIVES[ref.ancilla_state].components if ref.ancilla_state in P1_PRIMITIVES else ()
+    return (*ref.components, *extra)
+
+
 def _detector_inventory(
     rd: RealizedDevice,
     gens: Mapping[str, tuple[str, int]],
@@ -283,15 +291,11 @@ def _transmission(
     rd: RealizedDevice,
     cid: str,
     wavelength_m: float,
+    env: EnvironmentSample,
     port: int = 0,
-    overrides: Mapping[str, float] | None = None,
 ) -> float:
-    """元件在名義環境下的功率透射 |S_00|² / power transmission of a component."""
-    params = component_params(rd, cid)
-    for k, v in (overrides or {}).items():
-        if k in params:
-            params[k] = replace(params[k], value_si=float(v), source_layer="runtime")
-    act = build_component(rd, cid).derive_dynamics(params, NOMINAL_ENVIRONMENT, wavelength_m)
+    """元件在 ``env`` 下的功率透射 |S_00|² / power transmission of a component in ``env``."""
+    act = build_component(rd, cid).derive_dynamics(component_params(rd, cid), env, wavelength_m)
     assert isinstance(act, ModeTransfer)
     return float(abs(act.matrix[port, port]) ** 2)
 
@@ -300,7 +304,8 @@ class ModuleInstruments:
     """FBQC 模組的 instrument 提供者（含快取）/ instrument provider for FBQC modules (cached).
 
     Args:
-        rd: 萃取 instrument 的裝置 / device the instruments are extracted from.
+        rd: 萃取 instrument 的裝置 / device the instruments are extracted from；屬性 ``rd`` 已含 ``overrides`` /
+            the attribute ``rd`` includes ``overrides``.
         known: 控制合成用的模型（預設 ``rd.known()``）/ model for control synthesis.
         env_points: 晶片溫度內插網格點數（±4σ）/ chip-temperature interpolation grid points (±4σ).
         overrides: 元件 → 參數 → SI 值，作用在萃取上（noise budget 的理想化）/ per-component SI
@@ -323,7 +328,11 @@ class ModuleInstruments:
         held_controls: Mapping[str, float] | None = None,
         environment: EnvironmentSample | None = None,
     ) -> None:
-        self.rd = rd
+        # 所有讀裝置的程式（instrument、環境過程、延遲線、時序）都用含覆寫的同一個實體 / everything that reads
+        # the device (instruments, environment processes, delay lines, timing) uses one instance, overrides
+        # included
+        check_overrides(rd, overrides)
+        rd = self.rd = rd.with_run_overrides(overrides)
         self._rd_key = rd.simulation_hash()
         self.cache_dir = cache_dir
         # 其他模組加熱器的控制量（跨模組熱串擾，§7.4）；None = 各模組停在角度 0 的偏壓
@@ -333,15 +342,13 @@ class ModuleInstruments:
             # 環境 family 需要至少 2 個格點才能內插並估內插誤差 / an environment family needs at least
             # two grid points to interpolate and estimate the interpolation error
             raise ValueError(f"env_points must be ≥ 2 (got {env_points}) / env_points 至少為 2")
-        self.overrides = {c: dict(v) for c, v in (overrides or {}).items()}
-        self._ov_key = repr(sorted((c, sorted(v.items())) for c, v in self.overrides.items()))
+        self.overrides = {c: dict(v) for c, v in rd.run_overrides.items()}
+        self._ov_key = ""
         self.known = known if known is not None else rd.known()
         self.inv = inventory(rd)
         # 光子的實際波長，與控制系統以為的波長（合成控制量用）/ the photons' actual wavelength and the one the
         # control system assumes when it synthesizes controls
-        self.wavelength_m = (
-            wavelength_m if wavelength_m is not None else source_wavelength(rd, overrides=self.overrides)
-        )
+        self.wavelength_m = wavelength_m if wavelength_m is not None else source_wavelength(rd)
         self.known_wavelength_m = wavelength_m if wavelength_m is not None else source_wavelength(self.known)
         self.env_model = EnvironmentModel.from_device(rd)
         self._env_nominal = self.env_model.nominal()
@@ -352,6 +359,11 @@ class ModuleInstruments:
                 self._env_nominal = environment
                 self._ov_key += repr(environment.key())  # 行程內快取的 key / the in-process cache key
         self.env_points = env_points
+        self._trims: dict[str, float] | None = None
+        self._heat: dict[str, float] | None = None
+        # 串擾溫升與修正值都由控制模型決定，不同的控制模型不得共用行程內快取 / heat and trims follow from the
+        # control model, so different control models must not share the in-process cache
+        self._ov_key += repr((self.known.simulation_hash(), sorted((self.held_controls or {}).items())))
         self._prep: dict[str, PreparationInstrument] = {}
         self._fus: dict[str, Instrument] = {}
         self._meas: dict[tuple[str, int, float], Instrument] = {}
@@ -454,14 +466,7 @@ class ModuleInstruments:
                 comps = (*prim.components, *((prim.source,) if prim.source else ()))
 
                 def at(vals: Mapping[str, float]) -> PreparationInstrument:
-                    return extract_preparation(
-                        self.rd,
-                        prim,
-                        env=self.processes_env(vals),
-                        wavelength_m=self.wavelength_m,
-                        overrides=self.overrides or None,
-                        cache_dir=self.cache_dir,
-                    )
+                    return self._extract_preparation(prim, self.processes_env(vals))
 
             self._fam[key] = self._build_family(
                 comps,
@@ -550,10 +555,10 @@ class ModuleInstruments:
             return environment_changes_primitive(
                 self.rd,
                 prim,
-                self.processes_env(vals),
-                reference=self._env_nominal,
+                self._heated(self.processes_env(vals)),
+                reference=self._heated(self._env_nominal),
                 wavelength_m=self.wavelength_m,
-                overrides=self.overrides or None,
+                actuators=self._trims_of(prim),
             )
 
         return changes
@@ -606,12 +611,68 @@ class ModuleInstruments:
         vals = {k: float(np.ravel(v)[0]) for k, v in self._env_nominal.values.items()}
         for name, value in values.items():
             vals[name] = float(value)
+            for alias, source in self.env_model.aliases.items():
+                if source == name:  # 桌上型裝置的晶片溫度 = 室溫 / tabletop: the chip is at room temperature
+                    vals[alias] = float(value)
             for proc in self.env_model.processes:
                 if proc.name == name:
                     for cid in proc.affects:
                         if cid != "*" and not cid.startswith(name.split(".", 1)[0] + "."):
                             vals[f"{cid}.{name}"] = float(value)
         return EnvironmentSample.of(vals)
+
+    # -- shared physical state of the module extractions ----------------------------------------------
+    def _extract_preparation(self, prim: PrimitiveRef, env: EnvironmentSample) -> PreparationInstrument:
+        return extract_preparation(
+            self.rd,
+            prim,
+            env=self._heated(env),
+            wavelength_m=self.wavelength_m,
+            cache_dir=self.cache_dir,
+            actuators=self._trims_of(prim),
+        )
+
+    def _extract_fusion(self, prim: PrimitiveRef, env: EnvironmentSample) -> Instrument:
+        return extract_instrument(
+            self.rd,
+            prim,
+            env=self._heated(env),
+            wavelength_m=self.wavelength_m,
+            cache_dir=self.cache_dir,
+            actuators=self._trims_of(prim),
+        )
+
+    def _shifter_trims(self) -> dict[str, float]:
+        """fusion 與產生器模組中相移器實際送出的相位指令：QHDL 的目標減去控制系統所知的靜態相位（校正的
+        offset、晶片溫度），與 ``mx_static`` 的相移器相同。沒有靜態相位的不列出。
+        The phase commands really sent to the shifters of the fusion and generator modules: the QHDL target
+        minus the static phase the control system knows (calibrated offset, chip temperature), as for the
+        shifter of ``mx_static``. Shifters without a static phase are left out."""
+        if self._trims is None:
+            prims = [p for p, _ in (*self.inv.fusion.values(), *self.inv.generators.values())]
+            rt = self.rd.device.runtime_state()
+            comps = self.rd.device.components
+            self._trims = {}
+            for cid in sorted({c for p in prims if p in P1_PRIMITIVES for c in _primitive_parts(p)}):
+                path = f"{cid}.target_phase"
+                # 直接以功率驅動的相移器沒有相位指令可修正 / one driven by a power has no command to trim
+                if cid not in comps or comps[cid].type != "thermo_optic_phase_shifter" or not rt.has(path):
+                    continue
+                off = self._static_phase(cid, "target_phase")
+                if off != 0.0:
+                    self._trims[path] = (rt.get(path) - off) % (2 * math.pi)
+        return self._trims
+
+    def _trims_of(self, prim: PrimitiveRef) -> dict[str, float]:
+        parts = set(_primitive_parts(prim))
+        return {k: v for k, v in self._shifter_trims().items() if k.partition(".")[0] in parts}
+
+    def _heated(self, env: EnvironmentSample) -> EnvironmentSample:
+        """``env`` 加上維持通電的加熱器造成的溫升（跨模組熱串擾，spec §7.4）/ ``env`` plus the temperature rises
+        caused by the heaters that stay powered (cross-module thermal crosstalk)."""
+        if not self.rd.crosstalk_links():
+            return env
+        return with_crosstalk(self.rd, self._held_runtime(None), env, self.wavelength_m)
 
     def _nominal_preparation(self, kind: str) -> PreparationInstrument:
         if kind not in self._prep and self.inv.generators[kind][0].startswith("plugin:"):
@@ -625,14 +686,7 @@ class ModuleInstruments:
             prim = self.inv.generators[kind][0]
             self._prep[kind] = _shared(
                 ("prep", self._rd_key, prim, repr(self.wavelength_m), self._ov_key),
-                lambda: extract_preparation(
-                    self.rd,
-                    P1_PRIMITIVES[prim],
-                    env=self._env_nominal,
-                    wavelength_m=self.wavelength_m,
-                    overrides=self.overrides or None,
-                    cache_dir=self.cache_dir,
-                ),
+                lambda: self._extract_preparation(P1_PRIMITIVES[prim], self._env_nominal),
             )
         return self._prep[kind]
 
@@ -648,14 +702,7 @@ class ModuleInstruments:
             prim = self.inv.fusion_primitive(kind)
             self._fus[kind] = _shared(
                 ("fusion", self._rd_key, prim, repr(self.wavelength_m), self._ov_key),
-                lambda: extract_instrument(
-                    self.rd,
-                    P1_PRIMITIVES[prim],
-                    env=self._env_nominal,
-                    wavelength_m=self.wavelength_m,
-                    overrides=self.overrides or None,
-                    cache_dir=self.cache_dir,
-                ),
+                lambda: self._extract_fusion(P1_PRIMITIVES[prim], self._env_nominal),
             )
         return self._fus[kind]
 
@@ -665,14 +712,7 @@ class ModuleInstruments:
         prim = self.inv.fusion_primitive(kind)
         out: Instrument = _shared(
             ("fusion_at", self._rd_key, prim, repr(self.wavelength_m), self._ov_key, repr(env.key())),
-            lambda: extract_instrument(
-                self.rd,
-                P1_PRIMITIVES[prim],
-                env=env,
-                wavelength_m=self.wavelength_m,
-                overrides=self.overrides or None,
-                cache_dir=self.cache_dir,
-            ),
+            lambda: self._extract_fusion(P1_PRIMITIVES[prim], env),
         )
         return out
 
@@ -700,14 +740,7 @@ class ModuleInstruments:
             prim = P1_PRIMITIVES[self.inv.fusion_primitive(kind)]
 
             def at(vals: Mapping[str, float]) -> Instrument:
-                return extract_instrument(
-                    self.rd,
-                    prim,
-                    env=self.processes_env(vals),
-                    wavelength_m=self.wavelength_m,
-                    overrides=self.overrides or None,
-                    cache_dir=self.cache_dir,
-                )
+                return self._extract_fusion(prim, self.processes_env(vals))
 
             self._fam[key] = self._build_family(
                 (*prim.components, *((prim.source,) if prim.source else ())),
@@ -828,7 +861,7 @@ class ModuleInstruments:
             rt.set(k, v, 0.0)
         # 熱串擾（§7.4、§7.16）：此模組與其他模組加熱器造成的溫升 / thermal crosstalk from this
         # module's heaters and from the other modules' held heaters
-        env = with_crosstalk(self.rd, rt, env)
+        env = with_crosstalk(self.rd, rt, env, self.wavelength_m)
         return extract_measurement(
             self.rd,
             ports,
@@ -836,11 +869,10 @@ class ModuleInstruments:
             rt,
             env,
             self.wavelength_m,
-            overrides=self.overrides or None,
             cache_dir=self.cache_dir,
         )
 
-    def _held_runtime(self, prefix: str) -> RuntimeState:
+    def _held_runtime(self, prefix: str | None) -> RuntimeState:
         """萃取 ``prefix`` 模組時的裝置 runtime：其他模組的加熱器維持通電（跨模組熱串擾，spec §7.4、
         §7.16）。Device runtime used when extracting module ``prefix``: the other modules' heaters stay
         powered (cross-module thermal crosstalk).
@@ -855,13 +887,15 @@ class ModuleInstruments:
         links = self.rd.crosstalk_links()
         if not links:
             return rt
+        for k, v in self._shifter_trims().items():
+            rt.set(k, v, 0.0)
         if self.held_controls is not None:
             for k, v in self.held_controls.items():
-                if not k.startswith(f"{prefix}_"):
+                if prefix is None or not k.startswith(f"{prefix}_"):
                     rt.set(k, v, 0.0)
             return rt
         heated = {ln.heater.split(".")[0] for ln in links}
-        seen = {prefix}
+        seen = set() if prefix is None else {prefix}
         for kind, (mods, _n) in sorted(self.inv.measurement.items()):
             for copy, other in enumerate(mods):
                 if other in seen or not any(h.startswith(f"{other}_") for h in heated):
@@ -884,13 +918,15 @@ class ModuleInstruments:
         interpolated on a chip-temperature grid (§9.6)."""
         a = round(float(angle) % (2 * math.pi), 12)
         key = (kind, copy, a)
-        if env is None or not self._temperature_dependent(kind, copy):
+        if env is None or self.fixed_environment is not None or not self._temperature_dependent(kind, copy):
             if key not in self._meas:
                 self._meas[key] = self._extract(kind, copy, a, self._env_nominal)
             return self._meas[key]
         if key not in self._fam:
             t0 = float(self._env_nominal.scalar("chip_temperature", 298.15))
-            sd = self.env_model.std("chip_temperature") or 1e-3
+            # 桌上型裝置的晶片溫度就是室溫 / on a tabletop device the chip temperature is the room temperature
+            source = self.env_model.aliases.get("chip_temperature", "chip_temperature")
+            sd = self.env_model.std(source) or 1e-3
             axis = np.linspace(t0 - 4 * sd, t0 + 4 * sd, self.env_points)
 
             def temp_env(t: float) -> EnvironmentSample:
@@ -926,7 +962,7 @@ class ModuleInstruments:
             rt = self._held_runtime(prefix)
             for k, v in self.controls(kind, a, copy).items():
                 rt.set(k, v, 0.0)
-            env = with_crosstalk(self.rd, rt, self._env_nominal)
+            env = with_crosstalk(self.rd, rt, self._env_nominal, self.wavelength_m)
             self._meas[key] = extract_rotation(
                 self.rd,
                 ports,
@@ -934,7 +970,6 @@ class ModuleInstruments:
                 rt,
                 env,
                 self.wavelength_m,
-                overrides=self.overrides or None,
                 cache_dir=self.cache_dir,
             )
         return self._meas[key]
@@ -945,10 +980,10 @@ class ModuleInstruments:
         if self.inv.switch is None:
             return 1.0
         sw = self.inv.switch[0]
-        return _transmission(self.rd, sw, self.wavelength_m, overrides=self.overrides.get(sw))
+        return _transmission(self.rd, sw, self.wavelength_m, self._env_nominal)
 
     def delay_transmission(self, component: str) -> float:
-        return _transmission(self.rd, component, self.wavelength_m, overrides=self.overrides.get(component))
+        return _transmission(self.rd, component, self.wavelength_m, self._env_nominal)
 
     def settings_json(self) -> dict[str, Any]:
         """萃取所用的覆寫與固定環境（manifest 的 ``execution_settings``；沒有時為空）/ the overrides and fixed
@@ -985,7 +1020,7 @@ class ModuleInstruments:
         # （EDR DEF-PHYS-001）/ the §5.4 chain read from the QHDL components
         ff = self._ff.get(route)
         if ff is None:  # 每條路線讀一次（排程每個跳躍都會查詢）/ read once per route; queried per hop
-            ff = self._ff[route] = device_feedforward(self.rd, route, self.overrides)
+            ff = self._ff[route] = device_feedforward(self.rd, route)
         lat = ff.readout_s + ff.tagger_s + ff.dac_s
         lat += ff.decoder_fixed_s if ff.controller_s == 0.0 else ff.controller_s
         if actuator == "thermo":

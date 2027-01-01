@@ -53,6 +53,7 @@ from qcsope.hardware.environment import (
 )
 from qcsope.hardware.thermal import crosstalk_environment
 from qcsope.physics.base import T_REF_K, EnvironmentAction, ParamMap, PhysicalComponent
+from qcsope.physics.components.phase_shifter import drive_power, heater_from_params
 from qcsope.physics.environment import (
     NOMINAL_ENVIRONMENT,
     EnvironmentProcess,
@@ -63,7 +64,12 @@ from qcsope.physics.environment import (
     TabulatedPSDProcess,
     TelegraphProcess,
 )
-from qcsope.physics.models import build_component
+from qcsope.physics.models import (
+    build_component,
+    component_params,
+    component_settings,
+    source_wavelength,
+)
 
 __all__ = ["DEFAULT_CORRELATION_TIME_S", "EnvironmentModel", "EnvironmentStream", "with_crosstalk"]
 
@@ -389,20 +395,49 @@ class EnvironmentStream:
         return self.model.sample(rng, runtime, now)
 
 
-def with_crosstalk(rd: RealizedDevice, runtime: RuntimeState, env: EnvironmentSample) -> EnvironmentSample:
+def _heater_power(rd: RealizedDevice, shifter: str, runtime: RuntimeState, wavelength_m: float) -> float:
+    """相移器 ``元件[.相移器]`` 的加熱功率；以相位指令驅動的相移器由 P_π 換算 / the heater power of a shifter;
+    for a shifter driven by a phase command it follows from P_π."""
+    cid, _, name = shifter.partition(".")
+    head = f"{name}." if name else ""
+    params = component_params(rd, cid, runtime)
+
+    def get(field_: str) -> float | None:
+        p = params.get(f"{head}{field_}")
+        return None if p is None else p.value_si
+
+    power, target = get("power"), get("target" if name else "target_phase")
+    if target is not None and not power and rd.device.components[cid].fidelity == "L0":
+        power = None  # L0 的 0 W 視為沒有驅動（heater_phase）/ 0 W at L0 counts as undriven
+    build = (
+        f"control.{head}" if name else ""
+    )  # MZI 的加熱器在 control.<相移器>. 下 / where an MZI declares its heaters
+    heater = (
+        heater_from_params(params, build, component_settings(rd, cid))
+        if power is None and target is not None and f"{build}thermal_resistance" in params
+        else None
+    )
+    return drive_power(heater, power, target, get("power_per_pi"), wavelength_m)
+
+
+def with_crosstalk(
+    rd: RealizedDevice, runtime: RuntimeState, env: EnvironmentSample, wavelength_m: float | None = None
+) -> EnvironmentSample:
     """把熱串擾溫升（``thermal`` 區塊 × 加熱功率）加入環境樣本（spec §7.4、§7.16）/ add the thermal-
     crosstalk temperature rises (``thermal`` block × heater powers) to an environment sample.
 
     已有的 ``crosstalk_delta_T`` 鍵（例如測試直接給定）會與計算值相加。
     Existing ``crosstalk_delta_T`` keys (e.g. given directly by a test) are added to.
+
+    Args:
+        wavelength_m: 換算相位指令為功率的波長（預設光源的）/ the wavelength at which phase commands become
+            powers (default: the source's).
     """
     links = rd.crosstalk_links()
     if not links:
         return env
-    powers = {
-        ln.heater: runtime.get(f"{ln.heater}.power") if runtime.has(f"{ln.heater}.power") else 0.0
-        for ln in links
-    }
+    lam = source_wavelength(rd) if wavelength_m is None else wavelength_m
+    powers = {h: _heater_power(rd, h, runtime, lam) for h in {ln.heater for ln in links}}
     vals = dict(env.values)
     for key, dt in crosstalk_environment(links, powers).items():
         base = vals.get(key)

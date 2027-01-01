@@ -93,6 +93,9 @@ def outcome(
         SimulationError: SIM-E011，機率總和不為 1 / probabilities do not sum to one.
     """
     check_overrides(rd, overrides)
+    # 覆寫也在實體裡：直接讀裝置的外掛程式同樣看得到 / the overrides are in the instance as well, so plug-in code
+    # that reads the device directly sees them too
+    rd = rd.with_run_overrides(overrides)
     env = env if env is not None else EnvironmentModel.from_device(rd).nominal()
     out = channel_extractor(program.architecture)(program, rd, env, dict(overrides or {}))
     total = sum(out.probabilities.values())
@@ -184,7 +187,7 @@ def run_architecture(
         "independence_assumptions": [STATIC_PLUGIN_ENV],
         **literature_manifest_fields(rd.device, out.warnings),
         # 非光學架構：不檢查波長 / non-optical architecture: no wavelength check
-        **validity_manifest_fields(rd, None),
+        **validity_manifest_fields(rd.with_run_overrides(overrides), None),
         "seed": int(seed),
         "shots": int(shots),
         "circuit": program.logical_ir.name,
@@ -204,5 +207,7 @@ def run_architecture(
         None,
         pir.to_json(),
         exact=dict(zip(keys, (float(x) for x in p), strict=True)),
-        op_traces=op_traces(program, rd, independence_assumptions=(STATIC_PLUGIN_ENV,)),
+        op_traces=op_traces(
+            program, rd.with_run_overrides(overrides), independence_assumptions=(STATIC_PLUGIN_ENV,)
+        ),
     )

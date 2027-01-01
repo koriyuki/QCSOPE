@@ -92,6 +92,7 @@ _RULES: dict[str, tuple[tuple[str, str, object], ...]] = {
         ("qd_single_photon_source", "cavity_outcoupling_efficiency", 1.0),
         ("qd_single_photon_source", "fiber_coupling_efficiency", 1.0),
         ("qd_single_photon_source", "filter_efficiency", 1.0),
+        ("qd_single_photon_source", "blinking.off_rate", 0.0),  # 永遠在亮態 / always bright
     ),
     "source_multiphoton": (
         ("qd_single_photon_source", "reexcitation_coefficient", 0.0),
@@ -105,16 +106,24 @@ _RULES: dict[str, tuple[tuple[str, str, object], ...]] = {
         # coupling) and the centre-frequency difference between dots
         ("qd_single_photon_source", "phonon.alpha", 0.0),
         ("qd_single_photon_source", "center_frequency_offset", 0.0),
+        # 控制系統不知道的製程波長偏差 / the fabrication deviation of the wavelength, unknown to the control
+        ("qd_single_photon_source", "wavelength", _DESIGN),
+        ("qd_single_photon_source", "stark_tuning_residual", 0.0),
     ),
-    "delay_loss": (("fiber_delay_line", "loss", 0.0),),
+    "delay_loss": (("fiber_delay_line", "loss", 0.0), ("fiber_delay_line", "absorption", 0.0)),
     "waveguide_loss": (
         ("waveguide", "loss", 0.0),
+        ("waveguide", "absorption", 0.0),
         ("waveguide", "cross_section.loss", 0.0),
+        ("waveguide", "cross_section.absorption", 0.0),
         ("mzi", "waveguide.loss", 0.0),
+        ("mzi", "waveguide.absorption", 0.0),
         ("mzi", "coupler_a.excess_loss", 0.0),
         ("mzi", "coupler_b.excess_loss", 0.0),
         ("mzi", "coupler_a.waveguide.loss", 0.0),
         ("mzi", "coupler_b.waveguide.loss", 0.0),
+        ("mzi", "coupler_a.waveguide.absorption", 0.0),
+        ("mzi", "coupler_b.waveguide.absorption", 0.0),
         ("eo_phase_modulator", "insertion_loss", 0.0),
         ("fiber_coupler", "mode_overlap_efficiency", 1.0),
         ("polarizing_beam_splitter", "insertion_loss", 0.0),
@@ -142,6 +151,9 @@ _RULES: dict[str, tuple[tuple[str, str, object], ...]] = {
         ("spad", "timing_jitter_fwhm", 0.0),
         ("snspd", "reset_time", 0.0),
         ("spad", "dead_time", 0.0),
+        ("snspd", "jitter_tail_weight", 0.0),
+        ("spad", "jitter_tail_weight", 0.0),
+        ("time_tagger", "jitter_rms", 0.0),
     ),
 }
 #: 理想值為 1 的參數是 [0, 1] 中的效率；敏感度的 +h 一側不得超過 1 / parameters whose ideal value is 1
@@ -327,10 +339,12 @@ def ideal_settings(rd: RealizedDevice, groups: Iterable[str], env_batches: int =
     fixed_env = None
     for g in gs:
         if g == "environment_drift":
-            fixed_env = EnvironmentModel.from_device(rd).nominal()
             continue
         for cid, pv in group_overrides(rd, g).items():
             ov.setdefault(cid, {}).update(pv)
+    if "environment_drift" in gs:
+        # 理想化後的裝置的設定點 / the set-points of the idealized device
+        fixed_env = EnvironmentModel.from_device(rd.with_run_overrides(ov)).nominal()
     occupation = 1 if "source_multiphoton" in gs and _has_spdc(rd) else None
     return ExecutionSettings(
         overrides=ov,

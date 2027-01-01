@@ -45,10 +45,12 @@ from qcsope.engines.t0.network import NetworkBuilder, PortMode, RotatorStage
 from qcsope.engines.t0.wavepacket import ExponentialWavepacket, GaussianWavepacket, Wavepacket, overlap
 from qcsope.errors import BackendError
 from qcsope.hardware import RealizedDevice, RuntimeState
-from qcsope.physics.base import C_LIGHT, DetectorPOVM, SourceEmission
+from qcsope.physics.base import C_LIGHT, ClassicalTiming, DetectorPOVM, SourceEmission
 from qcsope.physics.detectors.dynamics import apply_memory
+from qcsope.physics.electronics import detector_tagger
 from qcsope.physics.env_model import EnvironmentModel, with_crosstalk
 from qcsope.physics.environment import EnvironmentSample
+from qcsope.physics.models import source_wavelength
 from qcsope.results.decode import SHOT_CLASSES, DecodedShots, classify_clicks, decode_frame
 from qcsope.results.events import CAUSE_AFTERPULSE, CAUSE_DARK, CAUSE_MULTI, CAUSE_PHOTON, EventBatch
 
@@ -59,9 +61,13 @@ __all__ = [
     "batch_physics",
     "environment_samples",
     "exact_outcomes",
+    "operating_wavelength",
     "pir_runtime",
     "resolve_workers",
+    "run_instance",
     "sample_events",
+    "settings_from_json",
+    "settings_to_json",
     "shot_period",
     "simulate_events",
     "spawned",
@@ -110,7 +116,7 @@ class ReferenceOptics:
         runtime = rd.device.runtime_state()
         for path, value in self.controls.items():
             runtime.set(path, float(value), 0.0)
-        env = with_crosstalk(rd, runtime, EnvironmentModel.from_device(rd).nominal())
+        env = with_crosstalk(rd, runtime, EnvironmentModel.from_device(rd).nominal(), wavelength_m)
         a, b = (PortMode(*m) for m in self.entry)
         c, d = (PortMode(*m) for m in self.exit)
         nb = NetworkBuilder(rd, runtime, env, wavelength_m, None, fidelity)
@@ -188,6 +194,70 @@ class BatchPhysics:
     windows: Mapping[str, tuple[float, float]]
     effects: tuple[str, ...] = ()
     below_w_min: float = 0.0
+    #: 探測器 → 它的時間標記器的時序（沒有標記器的不列出）/ detector → the timing of its time tagger (left out
+    #: when there is none)
+    taggers: Mapping[str, ClassicalTiming] = field(default_factory=dict)
+
+
+def settings_to_json(settings: ExecutionSettings | None) -> dict[str, Any] | None:
+    """``ExecutionSettings`` 的 JSON 形式（``job.json`` 與 run manifest），以 :func:`settings_from_json` 還原
+    （spec §12.2）；``reference`` 不寫入（manifest 另有 ``reference_optics``）。
+    ``ExecutionSettings`` as JSON for ``job.json`` and the run manifest, restored by
+    :func:`settings_from_json`; ``reference`` is left out (the manifest's ``reference_optics`` names it)."""
+    if settings is None:
+        return None
+    env = settings.environment
+    return {
+        "overrides": {c: {k: float(v) for k, v in p.items()} for c, p in settings.overrides.items()},
+        "fidelity": dict(settings.fidelity),
+        "environment": None
+        if env is None
+        else {
+            "values": {k: np.asarray(v, dtype=float).tolist() for k, v in env.values.items()},
+            "seed_key": list(env.seed_key),
+        },
+        "env_batches": settings.env_batches,
+        "max_photons": settings.max_photons,
+        "max_source_occupation": settings.max_source_occupation,
+        "w_min": settings.w_min,
+        "spectral_bins": settings.spectral_bins,
+        "ideal_fusion": settings.ideal_fusion,
+    }
+
+
+def settings_from_json(doc: Mapping[str, Any] | None) -> ExecutionSettings | None:
+    """:func:`settings_to_json` 的反函數（較早的檔案缺少的欄位取預設值）/ inverse of :func:`settings_to_json`
+    (fields an older file lacks take their defaults)."""
+    if doc is None:
+        return None
+    default = ExecutionSettings()
+    env_doc = doc.get("environment")
+    env = (
+        None
+        if env_doc is None
+        else EnvironmentSample(
+            {k: np.asarray(v, dtype=np.float64) for k, v in env_doc["values"].items()},
+            tuple(int(x) for x in env_doc["seed_key"]),
+        )
+    )
+    return ExecutionSettings(
+        overrides={c: {k: float(v) for k, v in p.items()} for c, p in doc["overrides"].items()},
+        fidelity=dict(doc.get("fidelity") or {}),
+        environment=env,
+        env_batches=doc.get("env_batches", default.env_batches),
+        max_photons=doc.get("max_photons", default.max_photons),
+        max_source_occupation=doc.get("max_source_occupation", default.max_source_occupation),
+        w_min=doc.get("w_min", default.w_min),
+        spectral_bins=doc.get("spectral_bins", default.spectral_bins),
+        ideal_fusion=doc.get("ideal_fusion", default.ideal_fusion),
+    )
+
+
+def run_instance(rd: RealizedDevice, settings: ExecutionSettings | None) -> RealizedDevice:
+    """一次執行模擬的實體：``rd`` 加上 ``settings`` 的覆寫與精度層級。每個執行入口都先呼叫它，之後的模組只讀回傳的實體 /
+    the instance a run simulates: ``rd`` with the overrides and fidelity levels of ``settings``. Every entry
+    of a run calls it first, and the modules after it read the returned instance only."""
+    return rd if settings is None else rd.with_run_overrides(settings.overrides, settings.fidelity)
 
 
 def pir_runtime(rd: RealizedDevice, pir: PhysicalIR) -> RuntimeState:
@@ -215,6 +285,20 @@ def wavelength_of(pir: PhysicalIR) -> float:
     return float(v) if isinstance(v, int | float) else 925e-9
 
 
+def operating_wavelength(rd: RealizedDevice, pir: PhysicalIR) -> float:
+    """光路求值的波長：被觸發的光源實際發出的波長 / the wavelength at which the optics work: what the triggered
+    source really emits.
+
+    PIR 記的是編譯器所知的波長；製程偏差或單次執行的覆寫會使光源偏離它，分束比、相位與吸收都隨實際的光而變 /
+    the PIR records the wavelength the compiler knew; a fabrication deviation or a per-run override moves the
+    source away from it, and splitting ratios, phases and absorption follow the actual light.
+    """
+    for s in _triggered(pir):
+        if s in rd.device.components:
+            return source_wavelength(rd, s)
+    return wavelength_of(pir)
+
+
 def shot_period(pir: PhysicalIR) -> float:
     """涵蓋所有偵測視窗的 shot 週期（時槽整數倍）/ shot period covering every window (whole slots)."""
     end = max((s + w for s, w in pir.windows().values()), default=pir.slot_s)
@@ -238,11 +322,12 @@ def batch_physics(
         BackendError: BACK-E002，光路無法組裝 / the network cannot be assembled.
     """
     opts = settings or ExecutionSettings()
-    lam = wavelength_m if wavelength_m is not None else wavelength_of(pir)
+    rd = run_instance(rd, opts)
+    lam = wavelength_m if wavelength_m is not None else operating_wavelength(rd, pir)
     runtime = pir_runtime(rd, pir)
-    env = with_crosstalk(rd, runtime, env)
+    env = with_crosstalk(rd, runtime, env, lam)
     stage = None if opts.reference is None else opts.reference.stage(lam, opts.fidelity)
-    nb = NetworkBuilder(rd, runtime, env, lam, opts.overrides, opts.fidelity, stage)
+    nb = NetworkBuilder(rd, runtime, env, lam, stage=stage)
     sources = _triggered(pir)
     if not sources:
         raise BackendError(
@@ -354,8 +439,11 @@ def batch_physics(
     for d in det_ids:
         ds = [float(net.delays_s[m]) for m in range(len(net.modes_out)) if col[m] == det_ids.index(d)]
         arrival[d] = mean_emit + (float(np.mean(ds)) if ds else 0.0)
+    taggers = {d: t for d in det_ids if (t := detector_tagger(rd, d)) is not None}
     effects = sorted(
-        {e for em in emissions for e in em.effects} | {e for r in responses.values() for e in r.effects}
+        {e for em in emissions for e in em.effects}
+        | {e for r in responses.values() for e in r.effects}
+        | ({"timing_jitter"} if any(t.jitter_s > 0.0 for t in taggers.values()) else set())
     )
     return BatchPhysics(
         occ.detectors,
@@ -367,6 +455,7 @@ def batch_physics(
         {d: windows.get(d, (0.0, shot_period(pir))) for d in det_ids},
         tuple(effects),
         occ.below_w_min,
+        taggers,
     )
 
 
@@ -868,6 +957,7 @@ def sample_events(
         first_shot: 此批第一個 shot 的編號（時間戳以此位移）/ index of the batch's first shot.
     """
     n_det = len(phys.detectors)
+    tagger_rng = rng.spawn(1)[0]  # 獨立串流：標記器不改變抽到的光子 / its own stream: photons stay the same
     idx = rng.choice(len(phys.probabilities), size=n_shots, p=phys.probabilities)
     occ = phys.occupations[idx]  # [n, n_det]
     eta = np.array([phys.responses[d].efficiency for d in phys.detectors])
@@ -901,6 +991,14 @@ def sample_events(
             s_j = np.concatenate([s_j[keep], np.floor(ap / period_s).astype(np.int64)])
             t_j = np.concatenate([t_j[keep], ap])
             c_j = np.concatenate([c_j[keep], np.full(ap.size, CAUSE_AFTERPULSE)])
+        tagger = phys.taggers.get(d)
+        if tagger is not None:
+            # 時間標記器：電子抖動與時間格（不影響探測器本身）/ the time tagger: electronic jitter and time bins
+            # (the detector itself is not affected)
+            if tagger.jitter_s > 0.0:
+                t_j = t_j + tagger_rng.normal(0.0, tagger.jitter_s, t_j.size)
+            if tagger.resolution_s > 0.0:
+                t_j = np.round(t_j / tagger.resolution_s) * tagger.resolution_s
         shots_l.append(s_j)
         dets_l.append(np.full(s_j.size, j))
         t_l.append(t_j)
@@ -926,6 +1024,9 @@ def environment_samples(
 
     if settings.environment is not None:
         return [(n_shots, settings.environment)]
+    # 環境過程也讀裝置參數（頻譜擴散、閃爍、低溫 ε、旋轉台…）/ environment processes read device parameters
+    # too (spectral diffusion, blinking, the cryostat ε, rotation stages, ...)
+    rd = run_instance(rd, settings)
     model = EnvironmentModel.from_device(rd)
     stochastic = model.stochastic
     n_b = max(1, min(settings.env_batches, n_shots)) if stochastic else 1

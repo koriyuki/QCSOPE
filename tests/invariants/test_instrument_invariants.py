@@ -13,7 +13,7 @@ import numpy as np
 import pytest
 from cp3_helpers import backend, h_circuit
 
-from qcsope.backends.executor import pir_runtime
+from qcsope.backends.executor import operating_wavelength, pir_runtime
 from qcsope.compiler import compile_measurement
 from qcsope.engines.t0.detection import click_pattern_distribution, detector_occupations
 from qcsope.engines.t0.fock import FockEngine, MixedInput
@@ -52,7 +52,7 @@ def _direct_probabilities(b: object, prog: object, psi: np.ndarray) -> dict[str,
     pir = prog.physical_ir  # type: ignore[attr-defined]
     layout = prog.layout  # type: ignore[attr-defined]
     env = EnvironmentModel.from_device(rd).nominal()
-    nb = NetworkBuilder(rd, pir_runtime(rd, pir), env, float(pir.metadata["wavelength_m"]))
+    nb = NetworkBuilder(rd, pir_runtime(rd, pir), env, operating_wavelength(rd, pir))
     net = nb.network([PortMode(p, pol) for p, pol in layout.rail_ports])
     occ = detector_occupations(
         net, [MixedInput(1.0, (psi.astype(np.complex128),))], FockEngine(2), layout.detectors

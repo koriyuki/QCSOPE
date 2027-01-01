@@ -208,6 +208,7 @@ def device_qec_model(
             (selects the latency model).
     """
     mi = mods if mods is not None else ModuleInstruments(rd, known=rd.known(), overrides=overrides)
+    given, rd = rd, mi.rd  # 含覆寫的實體 / the instance, overrides included
     fus = fusion_outcome_model(mi.fusion(fusion_kind))
     prep = mi.preparation(generator)
     rates = ghz_qubit_pauli_rates(prep)
@@ -243,7 +244,7 @@ def device_qec_model(
     period = 1.0 / f_rep if f_rep else 12.5e-9
     # feed-forward 鏈與解碼器時序全部由 QHDL 元件讀取（§5.4、§7.15；EDR DEF-PHYS-001）/ the whole
     # chain and the decoder timing come from the QHDL components
-    ff = device_feedforward(rd, feedforward_route, mi.overrides)
+    ff = device_feedforward(rd, feedforward_route)
     latency = _decoder_latency(ff, decoder_algorithm)
     chain = FeedForwardChain(
         t_detector_readout_s=ff.readout_s,
@@ -324,7 +325,7 @@ def device_qec_model(
         summary=summary,
         flip_drifts=tuple(flip_drifts),
         preparation=prep,
-        warnings=inert_overrides(rd, mi.overrides, mi.env_model.nominal(), mi.wavelength_m),
+        warnings=inert_overrides(given, mi.overrides, mi.env_model.nominal(), mi.wavelength_m),
     )
 
 

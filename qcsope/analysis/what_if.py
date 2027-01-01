@@ -26,6 +26,7 @@ from typing import Any
 
 from qcsope.analysis.noise_budget import metric_estimate, probability_metric
 from qcsope.backends import ExecutionSettings, VirtualBackend
+from qcsope.backends.executor import settings_from_json
 from qcsope.compiler.compile import CompileOptions
 from qcsope.frontend import LogicalIR, QuantumCircuit
 from qcsope.hardware import RealizedDevice, load_device
@@ -165,6 +166,27 @@ def _rebuild(d: Path) -> BundleRun:
         seed=int(man.get("realize_seed", man.get("seed", 0))),
         env_batches=int(man.get("env_batches", 16)),
     )
+    if "reference_optics" in man:
+        raise ValueError(
+            "斷層掃描的單次量測不能由 bundle 重跑 / a single measurement of a tomography cannot be re-run from its bundle"
+        )
+    for name in ("instance_state", "control_state"):
+        state = man.get(name)
+        if isinstance(state, Mapping):
+            rd = backend.device.realize(backend.seed).with_state(state)
+            if name == "control_state":
+                backend._control = rd
+            else:
+                backend = backend.with_realized(rd)
+    if backend.realized.hash() != man.get("realized_hash", backend.realized.hash()):
+        raise ValueError(
+            "由 bundle 重建的裝置實體與原本執行的不同（較早的版本沒有記下換過的實體），請重新執行 / the instance rebuilt from "
+            "the bundle differs from the one that ran (older versions did not record a replaced instance); run "
+            "it again"
+        )
+    given = man.get("run_settings")
+    if isinstance(given, Mapping):
+        backend = backend._run_view(settings_from_json(given))
     results = _read(d / "results.json", SCHEMA["results"])
     counts = {str(k): int(v) for k, v in (results.get("counts") or {}).items()}
     opts = man.get("compile_options")

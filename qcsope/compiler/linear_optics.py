@@ -59,6 +59,7 @@ from qcsope.jsontypes import JSONObject, JSONValue, as_int
 from qcsope.kernels import kernel
 from qcsope.physics import build_component, component_params
 from qcsope.physics.base import DetectorPOVM, ModeTransfer, SourceEmission
+from qcsope.physics.electronics import detection_window
 from qcsope.physics.env_model import EnvironmentModel
 from qcsope.physics.environment import EnvironmentSample
 from qcsope.provenance.trace import ProvenanceTrace
@@ -738,7 +739,10 @@ def _schedule(
     for det in (*(d for pair in lay.detectors for d in pair), *lay.heralds):
         resp = nb.action(det)
         assert isinstance(resp, DetectorPOVM)
-        windows[det] = (emit + arrival.get(det, 0.0), max(width_min, 10.0 * resp.jitter_sigma_s))
+        windows[det] = (
+            emit + arrival.get(det, 0.0),
+            detection_window(known, det, resp.jitter_sigma_s, width_min),
+        )
     # 同一 clbit 寫兩次時最後寫入者有效；被蓋掉的量測仍須是一個光子（符合條件）/ the last writer of a
     # clbit wins; an overwritten measurement still has to find its photon (a coincidence condition)
     last = {c: q for q, c in measured.items()}  # measured 依程式順序 / measured is in program order

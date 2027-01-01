@@ -5,6 +5,18 @@
 
 ## [Unreleased]
 
+### 第三輪審查修正：模組之間的接線 · Round-3 fixes: the wiring between modules
+
+清單見 `bug-3.md`（21 項）/ the list is in `bug-3.md` (21 items).
+
+- **單次執行的覆寫與精度層級寫入裝置實體，所有模組讀同一個實體**：環境過程、FBQC 的延遲線、開關、時序、QEC 輸入、適用範圍檢查與 provenance 以前會漏掉它們 · **per-run overrides and fidelity levels go into the instance that every module reads**: environment processes, FBQC delay lines, switches, timing, QEC inputs, validity checks and provenance used to miss them (R3-01, 02, 11)
+- **fusion 與產生器模組也有熱串擾、已知偏移的補償與固定環境**；以相位指令驅動的加熱器同樣發熱 · **fusion and generator modules have crosstalk, compensation of known offsets and the fixed environment**; heaters driven by a phase command heat their neighbours too (R3-03, 04, 06–08)
+- **由 bundle 或 `Result` 重跑的分析使用原本的條件**：manifest 新增 `instance_state`、`control_state`、`run_settings`（只在與預設不同時寫入）。what-if、`qcsope budget`、`noise_budget()`、`tomography()` 與 `model_uncertainty()` 不再遺失覆寫、注入、校正與固定環境。實體與 manifest 不符又沒有記錄的舊 bundle 會被拒絕 · **analyses that run again from a bundle or a `Result` use the conditions of the run**: the manifest gains `instance_state`, `control_state` and `run_settings` (written only when they differ from the defaults), so what-if, `qcsope budget`, `noise_budget()`, `tomography()` and `model_uncertainty()` keep overrides, faults, calibration and a fixed environment. An older bundle whose instance cannot be rebuilt is refused (R3-16–18, 20)
+- **時間標記器的 `jitter_rms` 與 `resolution` 影響時間戳與偵測視窗**：有標記器的裝置，同一個 seed 的時間戳與邊緣計數會改變一次 · **the time tagger's `jitter_rms` and `resolution` act on time stamps and detection windows**: on devices with a tagger, time stamps and edge counts for a given seed change once (R3-05)
+- T0 光路以光源實際波長計算；`exact()` 與 `physics()` 接受 `settings.environment`；`extract_measurement` 含熱串擾 · the optics of T0 work at the source's actual wavelength; `exact()` and `physics()` honour `settings.environment`; `extract_measurement` includes crosstalk (R3-09, 10, 19, 21)
+- noise budget 的群組補上 Stark 殘差、閃爍、吸收損耗與標記器抖動；FBQC 的 budget 使用 `calibrate()` 後的控制模型 · the noise-budget groups cover Stark residual, blinking, absorption and tagger jitter; the FBQC budget uses the control model after `calibrate()` (R3-13, 14)
+- `resume()` 新增 `workers` 與 `cache_dir`；實驗室暗計數隨隱藏漂移改變 · `resume()` takes `workers` and `cache_dir`; the lab's dark counts follow the hidden drift (R3-12, 15)
+
 ### 熱光相移器的熱阻 · Thermo-optic shifter resistance
 
 - **所有光子裝置的加熱器熱阻由 1.2e4 改為 3.2e3 K/W，P_π 由 7.9 mW 變為 ≈ 30 mW（925 nm、200 µm）**，與規格 0.2.10 §5.2 一致，也符合一般（非懸空）SiN 相移器的 20–30 mW（Yong 2022）。替代零件 `PS-THERMAL` 與示範 PDK 一併更新；校正平台的互熱阻維持自身的 5 %（600 → 160 K/W）。控制範圍仍是 0–60 mW，現在約等於 2π。**設計雜湊因此改變**：自己的 overlay 要更新 `design_hash` 或重新校正 · **every photonic device's heater resistance goes from 1.2e4 to 3.2e3 K/W, so P_π goes from 7.9 mW to ≈ 30 mW (925 nm, 200 µm)**, as in spec 0.2.10 §5.2 and in the 20–30 mW of ordinary (not suspended) SiN shifters (Yong 2022). The stand-in part `PS-THERMAL` and the demo PDK follow; the calibration bench keeps its mutual resistance at 5 % of the self resistance (600 → 160 K/W). The control range stays 0–60 mW, now about 2π. **Design hashes change**: update `design_hash` in your own overlays or calibrate again

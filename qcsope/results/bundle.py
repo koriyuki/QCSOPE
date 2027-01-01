@@ -629,7 +629,9 @@ def save_result(
     if origin is not None:
         circuit = circuit if circuit is not None else origin.circuit
         backend = origin.backend
-        device = device if device is not None else backend.device
+        if device is None:
+            # 與 manifest 的 device_hash 相同的裝置 / the device whose hash the manifest holds
+            device = backend.device if backend.realized is None else backend.realized.device
         if realized is None:
             realized = backend.realized
             if realized is None and origin.noise_backend is not None:

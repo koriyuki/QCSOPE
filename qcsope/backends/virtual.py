@@ -49,11 +49,13 @@ from qcsope.backends.executor import (
     ExecutionSettings,
     batch_physics,
     exact_outcomes,
+    operating_wavelength,
     pir_runtime,
     resolve_workers,
+    run_instance,
+    settings_to_json,
     shot_period,
     simulate_events,
-    wavelength_of,
 )
 from qcsope.channels.extraction import CacheDir, Instrument, extract_measurement
 from qcsope.compiler import (
@@ -79,7 +81,7 @@ from qcsope.frontend import LogicalIR, QuantumCircuit
 from qcsope.hardware import DEFAULT_PRESET, Device, RealizedDevice, load_device
 from qcsope.hardware.overlays import Overlay
 from qcsope.hardware.registry import get_spec
-from qcsope.physics.env_model import EnvironmentModel
+from qcsope.physics.env_model import EnvironmentModel, with_crosstalk
 from qcsope.physics.environment import EnvironmentSample
 from qcsope.physics.literature import literature_manifest_fields
 from qcsope.physics.models import inert_overrides, validity_manifest_fields
@@ -328,6 +330,11 @@ class VirtualBackend(QuantumBackend):
         #: 控制系統所知的裝置（``calibrate()`` 之前）；None = 模擬實體的已知部分 / the device as the control
         #: system knows it (before ``calibrate()``); None: the known part of the simulated instance
         self._control: RealizedDevice | None = None
+        #: ``configure()`` 得到的實體；``_rebuild_fields`` 由它判斷實體是否換過 / the instance ``configure()``
+        #: made; ``_rebuild_fields`` tells from it whether the instance was replaced
+        self._configured: RealizedDevice | None = None
+        #: :meth:`_run_view` 的後端補進每次執行的選項 / the options a :meth:`_run_view` adds to every run
+        self._base_settings: ExecutionSettings | None = None
         self._mods: tuple[tuple[str, str, int], Any] | None = None
         if device is not None:
             self.configure(device, preset)
@@ -340,6 +347,7 @@ class VirtualBackend(QuantumBackend):
         for cal in self._calibration:
             rd = rd.with_calibration(cal, self._device.reference_time)
         self._realized = rd.known() if self.fabrication == "known" else rd
+        self._configured = self._realized
         self._control = None
         self._model_calibration = ()
         self._qec_models = {}
@@ -665,7 +673,7 @@ class VirtualBackend(QuantumBackend):
         # trace 引用實際執行用的 instrument（含 settings 的 overrides）/ traces cite the instruments that
         # actually ran (settings overrides included)
         mi = mods if mods is not None else self.module_instruments()
-        traces = op_traces(prog, rd, mods=mi, independence_assumptions=ind, instruments=used)
+        traces = op_traces(prog, mi.rd, mods=mi, independence_assumptions=ind, instruments=used)
         return Result(
             decoded,
             run_manifest(manifest),
@@ -682,9 +690,10 @@ class VirtualBackend(QuantumBackend):
         Another instance of the same device: a different fabrication seed and parameters drawn from
         ``parameter_uncertainties``, with the same control model (used for model uncertainty)."""
         other = copy.copy(self)
-        rd = self.device.realize(int(seed))
-        for cal in self._calibration:
-            rd = rd.with_calibration(cal, self.device.reference_time)
+        rd = self.realized.device.realize(int(seed))
+        # 只有製程抽樣換新：校正、實驗注入與覆寫屬於被研究的實體 / only the fabrication samples are new: the
+        # calibration, the experiment's injections and the overrides belong to the instance under study
+        rd = self.realized.with_fabrication_of(rd)
         # 參數不確定度（校正與量測值的 ± 不確定度）也抽樣（spec §7.17 規則 3）/ the parameter
         # uncertainties (± of calibrated and measured values) are sampled too
         base = rd.known() if self.fabrication == "known" else rd
@@ -706,6 +715,61 @@ class VirtualBackend(QuantumBackend):
         other._realized = realized
         other._qec_models = {}
         return other
+
+    def _run_view(self, settings: ExecutionSettings | None) -> VirtualBackend:
+        """已帶有 ``settings`` 的後端：覆寫與精度層級寫入實體，其餘選項補進之後的每次執行。``Result`` 的重跑類分析（
+        斷層掃描、noise budget）與由 bundle 重建的執行用它，才會分析同一個條件。
+        This backend with ``settings`` built in: overrides and fidelity levels go into the instance, the other
+        options are added to every later run. The re-running analyses of a ``Result`` (tomography, noise
+        budget) and runs rebuilt from a bundle use it, so that they study the conditions of the run."""
+        if settings is None or settings == ExecutionSettings():
+            return self
+        other = self.with_realized(run_instance(self.realized, settings))
+        other._base_settings = dataclasses.replace(settings, overrides={}, fidelity={})
+        other.env_batches = settings.env_batches
+        return other
+
+    def _merged(self, settings: ExecutionSettings | None) -> ExecutionSettings | None:
+        """``settings`` 中未指定的選項取自 :meth:`_run_view` / options ``settings`` leaves at their defaults come
+        from :meth:`_run_view`."""
+        base = self._base_settings
+        if base is None or settings is None:
+            return settings if base is None else base
+        d = ExecutionSettings()
+        s = settings
+        return dataclasses.replace(
+            s,
+            env_batches=base.env_batches if s.env_batches == d.env_batches else s.env_batches,
+            environment=base.environment if s.environment is None else s.environment,
+            max_photons=base.max_photons if s.max_photons == d.max_photons else s.max_photons,
+            max_source_occupation=(
+                base.max_source_occupation if s.max_source_occupation is None else s.max_source_occupation
+            ),
+            w_min=base.w_min if s.w_min == d.w_min else s.w_min,
+            spectral_bins=base.spectral_bins if s.spectral_bins is None else s.spectral_bins,
+            ideal_fusion=s.ideal_fusion or base.ideal_fusion,
+            reference=base.reference if s.reference is None else s.reference,
+        )
+
+    def _rebuild_fields(self, settings: ExecutionSettings | None) -> dict[str, Any]:
+        """由 bundle 重建同一次執行所需、但裝置文件與 seed 沒有說明的部分：換過的實體（``instance_state``）、控制系統的
+        模型（``control_state``）與非預設的執行選項（``run_settings``）/ what rebuilding the run from its bundle
+        needs beyond the device document and the seed: a replaced instance (``instance_state``), the control
+        system's model (``control_state``) and the options that are not the defaults (``run_settings``)."""
+        out: dict[str, Any] = {}
+        if (
+            self._realized is not self._configured
+            or self.fabrication != "sampled"
+            or self._calibration
+            or self.realized.device is not self.device
+        ):
+            out["instance_state"] = self.realized.state_json()
+        if self._control is not None or self._model_calibration:
+            out["control_state"] = self.model.state_json()
+        given = self._merged(settings)
+        if given is not None and given != ExecutionSettings():
+            out["run_settings"] = settings_to_json(given)
+        return out
 
     def experiment(self) -> Experiment[VirtualBackend]:
         """故障注入實驗（spec §18、§19.1）/ a fault-injection experiment."""
@@ -742,11 +806,15 @@ class VirtualBackend(QuantumBackend):
         settings: ExecutionSettings | None = None,
         env: EnvironmentSample | None = None,
     ) -> BatchPhysics:
-        """單一環境樣本下的物理結果（預設為設定值）/ physics for one environment sample (set-points)."""
+        """單一環境樣本下的物理結果：``env``，否則 ``settings.environment``，否則設定值 / physics for one
+        environment sample: ``env``, else ``settings.environment``, else the set-points."""
         prog = self._program(program)
         rd = self.realized
+        settings = self._merged(settings)
         _check_settings(rd, settings)
-        e = env if env is not None else EnvironmentModel.from_device(rd).nominal()
+        if env is None and settings is not None:
+            env = settings.environment
+        e = env if env is not None else EnvironmentModel.from_device(run_instance(rd, settings)).nominal()
         return batch_physics(rd, prog.physical_ir, e, settings)
 
     def exact(
@@ -801,7 +869,7 @@ class VirtualBackend(QuantumBackend):
         pir = prog.physical_ir
         recs = pir.frame_records()
         lbits = pir.rail_bits() if recs is None else []
-        opts = settings or ExecutionSettings()
+        opts = self._merged(settings) or ExecutionSettings()
         while True:
             phys = self.physics(prog, opts, env)
             out = exact_outcomes(phys, lbits, pir.heralds, prog.logical_ir.n_clbits, measurements=recs)
@@ -830,17 +898,21 @@ class VirtualBackend(QuantumBackend):
                 "use the overall probabilities from exact() or run(); extract the instrument of a single "
                 "measurement module from a one-qubit direct-route program",
             )
-        rd = self.realized
+        check_overrides(self.realized, overrides)
+        rd = self.realized.with_run_overrides(overrides)
         pir = prog.physical_ir
+        runtime, lam = pir_runtime(rd, pir), operating_wavelength(rd, pir)
+        # 與 run()、exact() 相同的溫升 / the same heating as in run() and exact()
+        env = env if env is not None else EnvironmentModel.from_device(rd).nominal()
         return extract_measurement(
             rd,
             prog.layout.rail_ports,
             prog.layout.detectors,
-            pir_runtime(rd, pir),
-            env if env is not None else EnvironmentModel.from_device(rd).nominal(),
-            wavelength_of(pir),
+            runtime,
+            with_crosstalk(rd, runtime, env, lam),
+            lam,
             pir.windows(),
-            overrides,
+            None,
             self.seed,
             cache_dir=cache_dir if cache_dir is not None else self.cache_dir,
         )
@@ -862,12 +934,22 @@ class VirtualBackend(QuantumBackend):
         """
         shots = checked_shots(shots)  # 所有架構與層級共用 / shared by every architecture and tier
         seed = None if seed is None else checked_seed(seed)
+        settings = self._merged(settings)
         job = self._dispatch(program, shots, seed, settings)
         # 重跑類分析（Result.tomography、noise_budget）與 run bundle 需要電路、程式與後端；任何可執行的
         # 程式都設定（SPEC-ENG-012）/ re-running analyses and the run bundle need the circuit, the
         # program and the backend; set for every runnable (SPEC-ENG-012)
-        origin = RunOrigin(self, logical_circuit_of(program), int(shots), seed, program)
+        origin = RunOrigin(
+            self,
+            logical_circuit_of(program),
+            int(shots),
+            seed,
+            program,
+            rerun_backend=self._run_view(settings),
+        )
         res = job.result()
+        if self.architecture == "photonic":
+            res = dataclasses.replace(res, manifest={**self._rebuild_fields(settings), **res.manifest})
         # 實際使用的編譯選項（SPEC-API-009）：已編譯程式帶自己的選項；由電路編譯時為預設值 /
         # the compile options actually used: compiled programs carry theirs; circuits use the defaults
         opts = program_options(program)
@@ -1068,7 +1150,7 @@ class VirtualBackend(QuantumBackend):
             "simulated_machine_time_s": int(shots) * period,
             **extra,
         }
-        traces = op_traces(traced, rd) if traced is not None else ()
+        traces = op_traces(traced, run_instance(rd, opts)) if traced is not None else ()
         res = Result(
             decoded,
             run_manifest(manifest),
@@ -1095,14 +1177,16 @@ def _validity_fields(
     """manifest 的模型適用範圍欄位：QHDL 解析期 + 執行期（實際參數、runtime、注入、波長）的 QHDL-W004，以及 L0 元件
     忽略的覆寫。Manifest validity fields: parse-time plus run-time QHDL-W004 (effective parameters, runtime,
     injections, wavelength) — spec §7.17 rule 2 — and the overrides that parts at L0 ignore."""
-    lam = wavelength_of(pir)
+    run_rd = rd.with_run_overrides(overrides, fidelity)
+    lam = operating_wavelength(run_rd, pir)
     ignored = (
         inert_overrides(rd, overrides, EnvironmentModel.from_device(rd).nominal(), lam, fidelity)
         if overrides
         else ()
     )
     return {
-        **validity_manifest_fields(rd, lam, pir_runtime(rd, pir)),
+        # 以執行時的參數檢查 / checked at the parameters of the run
+        **validity_manifest_fields(run_rd, lam, pir_runtime(rd, pir)),
         # spec §0 [verify]：裝置用到的未查證常數（SPEC-ENV-010）/ unverified constants the device uses
         **literature_manifest_fields(rd.device, ignored),
     }
