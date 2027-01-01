@@ -64,7 +64,7 @@ def package_copy(tmp_path: Path, repo_root: Path) -> Path:
 def test_ac_00_5_real_tree_keeps_all_contracts(package_copy: Path) -> None:
     out = _run_lint(package_copy)
     assert out.returncode == 0, out.stdout + out.stderr
-    assert "4 kept, 0 broken" in out.stdout
+    assert "5 kept, 0 broken" in out.stdout
 
 
 def test_spec_19_1_contracts_carry_no_ignore_imports(repo_root: Path) -> None:
@@ -73,7 +73,7 @@ def test_spec_19_1_contracts_carry_no_ignore_imports(repo_root: Path) -> None:
 
     cfg = tomllib.loads((repo_root / "pyproject.toml").read_text(encoding="utf-8"))
     contracts = cfg["tool"]["importlinter"]["contracts"]
-    assert len(contracts) == 4
+    assert len(contracts) == 5
     assert all("ignore_imports" not in c for c in contracts)
 
 
@@ -117,6 +117,12 @@ VIOLATIONS = [
         "Layered architecture",
     ),
     (
+        # 求解套件只在配接模組 / solver packages only in their adapter modules (§23.4)
+        "qcsope/physics/_bad_solver.py",
+        "import stim\n",
+        "External solver packages stay in their adapter layer",
+    ),
+    (
         "qcsope/calibration/_bad_hidden.py",
         "from qcsope.backends import mocklab\n",
         "RealBackend and calibration never import MockLab (hidden truth)",
@@ -124,7 +130,7 @@ VIOLATIONS = [
     (
         "qcsope/units_bad.py",
         "import networkx\n",
-        "Core never imports reference packages",
+        "Core never imports reference-only packages",
     ),
 ]
 

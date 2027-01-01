@@ -4,8 +4,8 @@
 
 | 欄位 Field | 值 Value |
 |---|---|
-| 文件版本 Document version | 0.2.10 (corrections from the round-2 audit, see §27.G) |
-| 日期 Date | 2026-12-26 |
+| 文件版本 Document version | 0.3.0 (open-source replacements, see §23.6 and §27.G) |
+| 日期 Date | 2027-01-01 |
 | 狀態 Status | 待審核 Under review |
 | 授權 License | MIT |
 | Repo | https://github.com/koriyuki/QCSOPE |
@@ -1143,9 +1143,9 @@ def mesolve(H: Callable[[float], np.ndarray] | np.ndarray, rho0: np.ndarray,
 def correlation_2op(H, rho0, c_ops, A, B, taus, t0) -> np.ndarray: ...       # quantum regression
 ```
 
-**[中]** 自寫實作（RK45 自適應 + 分段 expm），QuTiP 只作為選配的交叉驗證（`tests/reference/`，缺套件時 skip）。MUST 測試：trace 保持 < 1e-9；正定性；與二能階解析 Rabi 衰減一致。
+**[中]** 積分由 QuTiP（≥ 5.0）執行，介面不變（PR-4 起，§23.6；之前為自寫的 RK45 與分段 expm）。QuTiP MUST 延遲匯入：只在實際求解主方程式時載入，`qcsope validate` 與 L1 執行不得載入它。物理層只透過 `qcsope.physics.master` 取得求解器。MUST 測試：trace 保持 < 1e-9；正定性；與二能階解析 Rabi 衰減一致；與凍結的舊版結果差 ‖Δρ‖_F < 1e-7。
 
-**[EN]** Own implementation (adaptive RK45 + piecewise expm); QuTiP is an optional cross-check only (`tests/reference/`, skipped if absent). MUST test: trace preserved to < 1e-9; positivity; agreement with the analytic damped two-level Rabi solution.
+**[EN]** QuTiP (≥ 5.0) integrates, behind the unchanged interface (from PR-4, §23.6; until then our own RK45 and piecewise expm). QuTiP MUST be imported lazily, only when a master equation is solved: `qcsope validate` and L1 runs never load it. The physics layer reaches the solver only through `qcsope.physics.master`. MUST test: trace preserved to < 1e-9; positivity; agreement with the analytic damped two-level Rabi solution; ‖Δρ‖_F < 1e-7 against the frozen results of the old solver.
 
 ### 8.3 T1 Qubit 軌跡引擎 · T1 Qubit Trajectory Engine (`qcsope.engines.t1`)
 
@@ -1187,9 +1187,9 @@ class FrameSimulator:                    # vectorized over shots: frames X,Z: ui
     def measure(self, qubits: np.ndarray, basis: np.ndarray) -> np.ndarray: ...      # flips relative to noiseless ref
 ```
 
-**[中]** MUST 測試：Tableau 與小型狀態向量模擬一致（隨機 Clifford 電路，n ≤ 8）；frame 模擬與 tableau 在相同雜訊下統計一致；Stim（選配）交叉驗證。
+**[中]** 自 PR-2 起（§23.6）內部由 Stim（≥ 1.13）計算，上列介面與位元封裝（shot `s` 在 word `s // 64` 的 bit `s % 64`）不變。規則：(1) 相關錯誤 MUST 以 Stim 的相關錯誤指令或逐 shot 抽樣表示，不得平均成獨立錯誤；(2) 隨時間漂移的錯誤率 MUST 依環境樣本分批，不得取平均常數；(3) Stim 的種子 MUST 由傳入的 `Generator` 衍生。同一平台、同一 Stim 版本、同一種子的結果位元相同；跨平台以統計一致（|z| < 3）驗收。MUST 測試：Tableau 與小型狀態向量模擬一致（隨機 Clifford 電路，n ≤ 8）；frame 模擬與 tableau 在相同雜訊下統計一致。
 
-**[EN]** MUST test: Tableau agrees with small state-vector simulation (random Clifford circuits, n ≤ 8); frame simulation matches tableau statistics under identical noise; optional Stim cross-check.
+**[EN]** From PR-2 (§23.6) Stim (≥ 1.13) does the computing behind these interfaces; the bit packing (shot `s` is bit `s % 64` of word `s // 64`) is unchanged. Rules: (1) correlated errors MUST be expressed by Stim's correlated-error instructions or sampled per shot, never averaged into independent errors; (2) error rates that drift MUST be handled in batches per environment sample, never as an averaged constant; (3) Stim's seed MUST be derived from the given `Generator`. Results are bit-identical for the same platform, Stim version and seed; across platforms the criterion is statistical agreement (|z| < 3). MUST test: Tableau agrees with small state-vector simulation (random Clifford circuits, n ≤ 8); frame simulation matches tableau statistics under identical noise.
 
 ### 8.5 T3 邏輯引擎 · T3 Logical Engine (`qcsope.engines.t3`)
 
@@ -1217,6 +1217,10 @@ class FrameSimulator:                    # vectorized over shots: frames X,Z: ui
 | `frame_inject` | `(X, Z, E: u64[n,w], probs: f64[n,4], rand: u64[n,w,4]) -> None` |
 | `uf_decode` | `(edges: i64[e,2], erased: bool[e], syndrome: bool[v], boundary: bool[v]) -> bool[e]` |
 | `lindblad_rhs` | `(rho: c128[d,d], H: c128[d,d], L: c128[k,d,d]) -> c128[d,d]` |
+
+**[中]** 下列 kernel 連同 conformance 向量會在對應的 PR 合併時刪除（§23.6）：`uf_decode`（PR-1）、`tableau_*` 與 `frame_*`（PR-2）、`lindblad_rhs`（PR-4）。C++ 套件 `cpp/` 在 PR-5 整包刪除，之後 registry 的後端為 `numpy`、`mojo` 與選配的 `thewalrus`（只提供 `permanent_*`）。
+
+**[EN]** These kernels and their conformance vectors go when the PR that replaces them merges (§23.6): `uf_decode` (PR-1), `tableau_*` and `frame_*` (PR-2), `lindblad_rhs` (PR-4). PR-5 deletes the C++ package `cpp/`; the registry's backends are then `numpy`, `mojo` and the optional `thewalrus` (`permanent_*` only).
 
 ---
 
@@ -1884,6 +1888,10 @@ class LayoutIO:
 def check_layout_vs_qhdl(layout: LayoutGraph, device: Device) -> list[Diagnostic]: ...  # LVS-like topology check
 ```
 
+**[中]** 自 PR-7 起，`waveguide`、`directional_coupler` 與 `mzi` 可綁定 Touchstone `.sNp` 檔（scikit-rf，extra `[photonics]`）。匯入時 MUST 檢查被動性（工作波長處最大奇異值 ≤ 1 + 1e-6，超過即拒絕）；波長不在檔案頻帶內時 MUST 報錯，不得外推。自 PR-8 起，版圖可選用 gdsfactory／kfactory 產生；它們依賴 GPL 授權的 KLayout，因此只放在非預設的 extra `[layout-gdsfactory]`，預設的 `[layout]`（gdstk）與 `check_layout_vs_qhdl`、`check_design_rules` 保留。
+
+**[EN]** From PR-7 `waveguide`, `directional_coupler` and `mzi` can be bound to a Touchstone `.sNp` file (scikit-rf, extra `[photonics]`). The import MUST check passivity (largest singular value ≤ 1 + 1e-6 at the working wavelength, else the file is refused), and a wavelength outside the file's band MUST be an error, never an extrapolation. From PR-8 layouts can be generated with gdsfactory / kfactory; these depend on the GPL-licensed KLayout and therefore live only in the non-default extra `[layout-gdsfactory]`, while the default `[layout]` (gdstk), `check_layout_vs_qhdl` and `check_design_rules` stay.
+
 **[中]** 版圖中的實際幾何（波導長度、耦合長度、gap）寫入 design 層，並與 QHDL 拓樸做一致性檢查（類似 LVS）；製程角（process corners）與統計分布寫入 fabrication 層。
 
 **[EN]** As-drawn geometry (waveguide length, coupling length, gap) goes into the design layer and is checked against the QHDL topology (LVS-like); process corners and statistical distributions go into the fabrication layer.
@@ -1902,9 +1910,9 @@ class SafetyLimits:                                     # derived from design la
     def check(self, component: str, field: str, value_si: float) -> None: ...   # raises HW-E001
 ```
 
-**[中]** 規則：(1) 每類 driver（雷射、調變器/EO、加熱器、馬達旋轉台、探測器/時間標記器、FPGA 時序控制器）實作 §12.3 的介面；(2) 每個 driver plugin MUST 附一個「協定模擬器」（例如模擬的 SCPI 儀器），讓 conformance 測試在 CI 中不需要硬體就能跑；(3) 所有寫入先經 `SafetyLimits`（雷射功率、加熱功率、電壓、馬達範圍），並支援 `dry_run`；(4) 驅動回報的狀態寫入 `RuntimeState`；(5) driver 與核心的介面版本化（`driver_api: 1.x`）。
+**[中]** 規則：(1) 每類 driver（雷射、調變器/EO、加熱器、馬達旋轉台、探測器/時間標記器、FPGA 時序控制器）實作 §12.3 的介面；(2) 每個 driver plugin MUST 附一個「協定模擬器」（例如模擬的 SCPI 儀器），讓 conformance 測試在 CI 中不需要硬體就能跑；(3) 所有寫入先經 `SafetyLimits`（雷射功率、加熱功率、電壓、馬達範圍），並支援 `dry_run`；(4) 驅動回報的狀態寫入 `RuntimeState`；(5) driver 與核心的介面版本化（`driver_api: 1.x`）；(6) 自 PR-6 起，內建的文字 SCPI 驅動改名為 `mock-scpi-*`，MUST 標示「僅供離線模擬，不是任何廠商的協定」；真實儀器經 QCoDeS 轉接 plugin（extra `[lab]`）或獨立的廠商 SDK plugin 連線，一律由 `GuardedInstrument` 包裹，寫入須經人工確認（HW-E009）並回讀。
 
-**[EN]** Rules: (1) each driver class (lasers, modulators/EO, heaters, motorized stages, detectors/time taggers, FPGA timing controllers) implements the §12.3 interfaces; (2) every driver plug-in MUST ship a protocol simulator (e.g. a simulated SCPI instrument) so conformance tests run in CI without hardware; (3) every write passes `SafetyLimits` (laser power, heater power, voltage, motor range) and `dry_run` is supported; (4) driver-reported state goes into `RuntimeState`; (5) the driver ↔ core interface is versioned (`driver_api: 1.x`).
+**[EN]** Rules: (1) each driver class (lasers, modulators/EO, heaters, motorized stages, detectors/time taggers, FPGA timing controllers) implements the §12.3 interfaces; (2) every driver plug-in MUST ship a protocol simulator (e.g. a simulated SCPI instrument) so conformance tests run in CI without hardware; (3) every write passes `SafetyLimits` (laser power, heater power, voltage, motor range) and `dry_run` is supported; (4) driver-reported state goes into `RuntimeState`; (5) the driver ↔ core interface is versioned (`driver_api: 1.x`); (6) from PR-6 the built-in text-SCPI drivers are named `mock-scpi-*` and MUST be labelled as offline simulation only, not any vendor's protocol; real instruments connect through the QCoDeS adapter plug-in (extra `[lab]`) or separate vendor-SDK plug-ins, always wrapped in `GuardedInstrument`, with writes confirmed by a person (HW-E009) and read back.
 
 #### 12.6.5 由真實量測資料建立 Digital Twin · Digital Twin from Real Measurement Data
 
@@ -2101,13 +2109,17 @@ class Decoder(ABC):
     def decode(self, graph: SyndromeGraph, syndrome: np.ndarray, erased: np.ndarray) -> np.ndarray: ...   # correction bool[E]
     def hardware_latency_model(self) -> DecoderLatencyModel: ...
 class UnionFindDecoder(Decoder): ...          # Delfosse & Nickerson 2021; erasure-first peeling (Delfosse & Zémor 2020)
-class MWPMDecoder(Decoder): ...               # own blossom on the matching graph; erased edges weight 0
+class MWPMDecoder(Decoder): ...               # Fusion Blossom on the syndrome graph (from PR-1, §23.6); erased edges weight 0
 class LookupDecoder(Decoder): ...             # exact lookup for d=2 tests only
 ```
 
-**[中]** MUST 測試：(1) 純 erasure 下 peeling 解碼器在 erasure 數 < d 時永不失敗；(2) UF 與 MWPM 在小錯誤率時邏輯錯誤率相近（比值 0.5–2）；(3) MWPM 與 networkx `max_weight_matching`（選配參考）一致；(4) 單一錯誤必被修正。
+**[中]** MUST 測試：(1) 純 erasure 下 peeling 解碼器在 erasure 數 < d 時永不失敗；(2) UF 與 MWPM 在小錯誤率時邏輯錯誤率相近（比值 0.5–2）；(3) MWPM 的總權重與 PyMatching（選配參考）一致，差 ≤ 1e-12；(4) 單一錯誤必被修正。
 
-**[EN]** MUST test: (1) with pure erasure, peeling never fails when fewer than d erasures occur; (2) UF and MWPM logical error rates are similar at low error (ratio 0.5–2); (3) MWPM agrees with networkx `max_weight_matching` (optional reference); (4) any single error is corrected.
+**[中]** MWPM 由 Fusion Blossom（MIT）求解，每個 shot 的抹除邊以它的 erasure 參數傳入。PyMatching（Apache-2.0）沒有逐 shot 的 erasure 參數，每個 shot 都要重建匹配圖，因此只作為交叉驗證。`UnionFindDecoder` MUST 維持真正的 union-find 演算法，不得改由 MWPM 代算：它的延遲模型是 union-find 的 FPGA 時序，配上 MWPM 的錯誤率會描述一台不存在的機器（P2、P8）。軟體解碼時間 MUST NOT 當成硬體延遲（§14.6）。總權重相同的多組匹配都是正確答案，測試不得比對逐邊結果。
+
+**[EN]** MUST test: (1) with pure erasure, peeling never fails when fewer than d erasures occur; (2) UF and MWPM logical error rates are similar at low error (ratio 0.5–2); (3) MWPM's total weight agrees with PyMatching (optional reference) to ≤ 1e-12; (4) any single error is corrected.
+
+**[EN]** Fusion Blossom (MIT) solves the MWPM; each shot's erased edges go in through its erasure argument. PyMatching (Apache-2.0) has no per-shot erasure argument, so its matching graph has to be rebuilt for every shot; it serves as the cross-check only. `UnionFindDecoder` MUST stay a real union-find decoder and never delegate to MWPM: its latency model is the FPGA timing of union-find, and pairing that with MWPM's error rate would describe a machine that does not exist (P2, P8). Software decoding time MUST NOT be used as hardware latency (§14.6). Several matchings of equal total weight are all correct, so tests must not compare them edge by edge.
 
 ### 14.5 實驗 · Experiments
 
@@ -2371,9 +2383,9 @@ print(shor.factors, shor.p_success_per_shot)      # (3, 5) 0.5  (the second run 
 
 ### 19.2 OpenQASM 3（選配 optional）
 
-**[中]** `qs.from_qasm3(text)` 支援子集：`qubit`、`bit`、標準閘庫（stdgates.inc）、`measure`、`reset`、`if`。其餘語法拋出 `QASMUnsupported`。
+**[中]** `qs.from_qasm3(text)` 支援子集：`qubit`、`bit`、標準閘庫（stdgates.inc）、`measure`、`reset`、`if`。其餘語法拋出 `QASMUnsupported`。自 PR-3 起（§23.6）以官方 `openqasm3` 解析器取得 AST，並加入自訂 `gate`、`for`、`else` 與 `const`；展開 MUST 有明確的操作數與遞迴深度上限，除以零與非有限角度拋出 `QASMUnsupported`（CIRC-E002），不使用 `eval`，錯誤訊息附行號。
 
-**[EN]** `qs.from_qasm3(text)` supports a subset: `qubit`, `bit`, stdgates.inc, `measure`, `reset`, `if`. Anything else raises `QASMUnsupported`.
+**[EN]** `qs.from_qasm3(text)` supports a subset: `qubit`, `bit`, stdgates.inc, `measure`, `reset`, `if`. Anything else raises `QASMUnsupported`. From PR-3 (§23.6) the official `openqasm3` parser supplies the AST, and user-defined `gate`, `for`, `else` and `const` are added; expansion MUST have explicit limits on operation count and recursion depth, division by zero and non-finite angles raise `QASMUnsupported` (CIRC-E002), `eval` is not used, and errors carry the line number.
 
 ### 19.3 CLI
 
@@ -2526,7 +2538,7 @@ runs/<id>/
 QCSOPE/
 ├── spec.md                      # this document
 ├── README.md  LICENSE  CHANGELOG.md  CONTRIBUTING.md
-├── bug.md  bug-2.md             # bug lists of the audits        defects/  # external compliance audits
+├── bug.md  bug-2.md  bug-3.md   # bug lists of the audits        defects/  # external compliance audits
 ├── pyproject.toml               # hatchling; extras: [dashboard], [reference], [dev]; import contracts (§23.4)
 ├── qcsope/
 │   ├── __init__.py              # public API re-exports
@@ -2574,6 +2586,7 @@ QCSOPE/
 │   └── trapped_ion/             # ion_minimal.qhdl.yaml (CP15)
 ├── datapacks/                   # the user's data packs, not in version control (§12.6.7)
 ├── data/literature/             # calibration data YAML (§22)
+├── data/journal/                # raw journal data and its comparison (manifest.yaml, results.json)
 ├── docs/                        # api.md (generated), hardware.md
 ├── examples/                    # 01_single_photon_h.py … 12_shor15_qec.py
 ├── tools/                       # generators and checks run by CI
@@ -2588,6 +2601,7 @@ QCSOPE/
 │   ├── comparison/              # CP14
 │   ├── conformance/             # kernel vectors (*.npz) + runner
 │   ├── no_ideal_leak/  import_contracts/   # §24.3, §23.4
+│   ├── golden/                  # outputs frozen before the replacements (§23.6)
 │   └── reference/               # optional cross-checks (qutip, stim, networkx)
 └── .github/workflows/           # ci.yml, nightly.yml, bench.yml
 ```
@@ -2596,15 +2610,21 @@ QCSOPE/
 
 | 類別 Category | 套件 Packages | 規則 Rule |
 |---|---|---|
-| 核心 Core | numpy ≥ 2.0, scipy ≥ 1.13, pyyaml, jsonschema | 必要 · required |
+| 核心 Core | numpy ≥ 2.0, scipy ≥ 1.13, pyyaml, jsonschema；fusion-blossom（PR-1）、stim ≥ 1.13（PR-2）、openqasm3[parser]（PR-3）、qutip ≥ 5.0（PR-4）| 必要；括號內為加入的 PR（§23.6），只能由指定的配接模組匯入（§23.4）· required; the PR that adds it in brackets; imported only by its adapter modules |
 | Dashboard | fastapi, uvicorn | extra `[dashboard]` |
-| Reference | qutip, stim, networkx | extra `[reference]`；只在 `tests/reference/` 使用，核心不得匯入 · tests only; core MUST NOT import |
+| Reference | networkx, pymatching；qutip 與 stim 在加入核心之前 · qutip and stim until they join the core | extra `[reference]`；只在 `tests/` 使用，核心不得匯入 · tests only; core MUST NOT import |
+| 選配加速與匯入 Optional | thewalrus（extra `[fast-optics]`，PR-5）、scikit-rf（`[photonics]`，PR-7）、sax（`[sax]`，PR-7）、qcodes（`[lab]`，PR-6）| 非必要；缺少時功能報錯或使用內建實作 · not required; without it the feature is refused or the built-in code is used |
+| 非預設 Non-default | gdsfactory／kfactory（`[layout-gdsfactory]`，PR-8；依賴 GPL 的 klayout · depends on GPL klayout）| 不得由核心、`[dev]` 或其他 extra 帶入 · never pulled in by the core, `[dev]` or another extra |
 | Hardware | gdstk（版圖）、cascadio（STEP）、pyserial／pyvisa（儀器）· layout, CAD, instruments | extras `[layout]`、`[cad]`、`[lab]`；只在 `qcsope.integration` 使用 · only in `qcsope.integration` |
 | Dev | pytest, pytest-xdist, hypothesis, ruff, mypy, import-linter, playwright, httpx, pytest-benchmark | extra `[dev]` |
 
-**[中]** Python 3.11 與 3.12。不使用 numba/cython（避免阻礙 Mojo 移植）；C++ 只在 `cpp/` 與 kernel registry 介面。
+**[中]** 授權與安裝規則：(1) 核心與預設 extras 的直接與傳遞相依 MUST 只有寬鬆授權（MIT、BSD、Apache-2.0、PSF、ISC、BSL-1.0、MPL-2.0 等），由 `tools/check_licenses.py` 在 CI 檢查；GPL、AGPL、LGPL 與非商用授權 MUST NOT 進入；(2) 核心相依 MUST 在 PyPI 有 Windows 與 Linux、Python 3.11 與 3.12 可用的 wheel，安裝不需要編譯器；(3) femwell（GPL-3.0，依賴 AGPL 的 gmsh）與 exqalibur（CC BY-NC-ND 4.0，禁止商用與改作）不使用，也不列為 extra；需要 femwell 的使用者可自行匯出 `.sNp` 再匯入。
 
-**[EN]** Python 3.11 and 3.12. No numba/cython (to keep the Mojo path clear); C++ only in `cpp/` behind the kernel registry.
+**[EN]** Licence and installation rules: (1) the direct and transitive dependencies of the core and of the default extras MUST carry permissive licences only (MIT, BSD, Apache-2.0, PSF, ISC, BSL-1.0, MPL-2.0 and the like), checked in CI by `tools/check_licenses.py`; GPL, AGPL, LGPL and non-commercial licences MUST NOT enter; (2) core dependencies MUST have wheels on PyPI for Windows and Linux on Python 3.11 and 3.12, so that installing needs no compiler; (3) femwell (GPL-3.0, depends on the AGPL gmsh) and exqalibur (CC BY-NC-ND 4.0: no commercial use, no derivatives) are neither used nor offered as extras; femwell users can export `.sNp` files and import those.
+
+**[中]** Python 3.11 與 3.12。自己的程式不使用 numba/cython（避免阻礙 Mojo 移植）；C++ 只在 `cpp/` 與 kernel registry 介面，到 PR-5 刪除 `cpp/` 為止。
+
+**[EN]** Python 3.11 and 3.12. Our own code uses no numba/cython (to keep the Mojo path clear); C++ only in `cpp/` behind the kernel registry, until PR-5 deletes `cpp/`.
 
 ### 23.3 程式風格與雙語註解 · Style and Bilingual Comments
 
@@ -2672,11 +2692,22 @@ layers = qcsope.cli
          qcsope.kernels | qcsope.units | qcsope.rng
 
 [importlinter:contract:no-reference-deps]
-name = Core never imports reference packages
+name = Core never imports reference-only packages
 type = forbidden
 source_modules = qcsope
-forbidden_modules = qutip, stim, networkx, qiskit
+forbidden_modules = qiskit, networkx, pymatching
+
+[importlinter:contract:oss-backend-scoping]
+name = External solver packages stay in their adapter layer
+type = forbidden
+allow_indirect_imports = True
+source_modules = qcsope.physics, qcsope.hardware, qcsope.channels, qcsope.provenance, qcsope.analysis
+forbidden_modules = stim, fusion_blossom, qutip, openqasm3
 ```
+
+**[中]** `oss-backend-scoping` 只看直接匯入：`qcsope.analysis` 使用 `qcsope.qec`，後者再使用解碼套件，這是允許的。其餘模組由測試以明確清單限制，清單在每個 PR 隨套件加入（§23.6）：fusion_blossom 只在 `qcsope.qec.decoders`；stim 只在 `qcsope.engines.t2`、`qcsope.compiler.stabilizer` 與 `qcsope.qec.experiment`；openqasm3 只在 `qcsope.frontend.qasm3`；qutip 只在 `qcsope.engines.lindblad`。套件加入之前任何模組都不得匯入。
+
+**[EN]** `oss-backend-scoping` looks at direct imports only: `qcsope.analysis` uses `qcsope.qec`, which uses the decoding package, and that is allowed. All other modules are limited by a test with an explicit list, which each PR extends when it adds its package (§23.6): fusion_blossom only in `qcsope.qec.decoders`; stim only in `qcsope.engines.t2`, `qcsope.compiler.stabilizer` and `qcsope.qec.experiment`; openqasm3 only in `qcsope.frontend.qasm3`; qutip only in `qcsope.engines.lindblad`. Before its PR no module may import a package.
 
 **[中]** 注意：`channels.extraction` 的 L0 對照測試在 `tests/` 中進行（測試可匯入 validation），不在核心內。`qcsope.experiment.core`（`Experiment`、效果表、注入）只透過傳入的後端物件的公開方法回呼後端，不匯入 `qcsope.backends`，因此 `VirtualBackend.experiment()`（§19.1）可直接匯入它；需要演算法與分析的預設實驗放在上層的 `qcsope.experiment.presets`。契約 MUST 不帶任何 `ignore_imports` 豁免。
 
@@ -2701,6 +2732,36 @@ forbidden_modules = qutip, stim, networkx, qiskit
 5. All randomness is passed in as a `Generator` or pre-drawn random arrays (kernels never draw their own), so other languages reproduce results.
 6. `kernels/registry.py`: `get_kernel(name, backend="numpy"|"cpp"|"mojo")`; conformance tests run the same vectors on every installed backend.
 7. Each kernel's spec (input ranges, edge cases, tolerances) lives in `qcsope/kernels/SPEC.md`.
+
+**[中]** 交給外部套件的計算（§23.6）不是 kernel，規則 1、5、6 對它們改為：配接模組的公開介面維持固定 dtype；種子由呼叫端的 `Generator` 衍生；移植到 Mojo 時可換成另一個同介面的求解器。
+
+**[EN]** Work handed to external packages (§23.6) is not a kernel. For it rules 1, 5 and 6 become: the adapter module's public interface keeps fixed dtypes; seeds are derived from the caller's `Generator`; a Mojo port may swap in another solver behind the same interface.
+
+### 23.6 以開源套件替換自製模組 · Replacing In-House Modules by Open-Source Packages
+
+**[中]** 依使用者的替換規格 SPEC-OSS-001。每一列是一個 PR，依序進行；該 PR 合併之前，受影響的章節以程式的現況為準，本節的過渡期因此不算規格與程式衝突。
+
+**[EN]** From the user's replacement specification SPEC-OSS-001. Each row is one PR, in order; until it merges, the affected sections describe the target and the code keeps its present behaviour, which during this transition does not count as a conflict between code and specification.
+
+| PR | 替換 Replaced | 套件 Package | 刪除 Deleted | 狀態 Status |
+|---|---|---|---|---|
+| PR-0 | — | — | 無 · nothing（規格、基準輸出、授權檢查 · specification, frozen outputs, licence check）| 本 PR · this PR |
+| PR-1 | MWPM 解碼核 · MWPM core | fusion-blossom；pymatching 為參考 · as reference | `qec/blossom.py`、`kernels/unionfind.py` | 待辦 · to do |
+| PR-2 | T2 穩定子與 frame · stabilizers and frames | stim | `kernels/tableau.py`、`kernels/frame.py` | 待辦 · to do |
+| PR-3 | OpenQASM 3 解析器 · parser | openqasm3 | 手寫解析段 · hand-written parsing | 待辦 · to do |
+| PR-4 | 主方程式積分 · master-equation integration | qutip | `kernels/lindblad.py` | 待辦 · to do |
+| PR-5 | C++ kernels | thewalrus（選配 · optional）| `cpp/` | 待辦 · to do |
+| PR-6 | 內建文字 SCPI 驅動 · built-in text-SCPI drivers | qcodes（選配 · optional）| 正式 entry points `scpi-*` | 待辦 · to do |
+| PR-7 | 晶片 S 參數與模式求解 · S-parameters, mode solving | scikit-rf、sax（選配 · optional）| 無 · nothing | 待辦 · to do |
+| PR-8 | 版圖產生 · layout generation | gdsfactory、kfactory（非預設 · non-default）| 無；gdstk 版面保留 · nothing; the gdstk layout stays | 待辦 · to do |
+
+**[中]** 規則：(1) 一個 PR 只做一項替換；(2) 刪除舊程式之前，新舊實作 MUST 並存並通過差分測試；(3) 基準輸出 `tests/golden/be0f5ff.json` 在替換期間 MUST NOT 為了通過測試而改寫；位元結果必然改變的項目（MWPM 的等權重匹配、Stim 的亂數）改以統計檢定 |z| < 3 比對，並在 PR 說明；(4) 期刊比對結果 `data/journal/results.json` 在 PR-1、2、3、5 MUST 不變，PR-4 允許 ≤ 1e-6；(5) 不得調鬆既有容差，也不得新增 `xfail` 或 `skip` 來通過；(6) 物理雜訊、抹除與相關錯誤在替換後仍由物理模型推導並寫入 provenance trace（P4、P9、P10）；(7) 違反任何 invariant、差分容差無法解釋，或套件缺 Windows wheel 時，退回該 PR。
+
+**[EN]** Rules: (1) one replacement per PR; (2) before old code is deleted, both implementations MUST exist side by side and pass differential tests; (3) the frozen outputs `tests/golden/be0f5ff.json` MUST NOT be rewritten to make a test pass during the replacements; where bits must change (equal-weight matchings of MWPM, Stim's random numbers) the comparison becomes a statistical test, |z| < 3, explained in the PR; (4) the journal comparison `data/journal/results.json` MUST not change in PR-1, 2, 3 and 5; PR-4 may move it by ≤ 1e-6; (5) no existing tolerance is loosened and no `xfail` or `skip` is added to pass; (6) noise, erasures and correlated errors are still derived from the physical models and recorded in the provenance trace (P4, P9, P10); (7) a broken invariant, an unexplained difference or a missing Windows wheel reverts the PR.
+
+**[中]** 規模目標（PR-2 驗收）：在 CI 的 Linux runner 上，以物理推導的錯誤率執行 d = 3、5、7、11、15 的記憶實驗，每點 10⁵ shots，目標 < 30 s、< 1 GB，且低於閾值時 p_L 隨 d 遞減。PR-2 MUST 回報實測的錯誤率、時間與記憶體；做不到的點如實列出，不得以降低錯誤率或手填錯誤率代替。
+
+**[EN]** Scale target (accepted with PR-2): on the CI Linux runner, memory experiments at d = 3, 5, 7, 11, 15 with physically derived error rates, 10⁵ shots per point, target < 30 s and < 1 GB, and p_L falling with d below threshold. PR-2 MUST report the measured error rates, times and memory; points that miss the target are listed as they are, never met by lowering or hand-typing error rates.
 
 ---
 
@@ -3031,7 +3092,7 @@ VirtualBackend("devices/photonic/b1_polarization.qhdl.yaml").run(qc, shots=10_00
 
 | AC | 驗收條件 Acceptance criterion |
 |---|---|
-| AC-16.1 | C++（pybind11）實作 `permanent_glynn`、`sv_apply_*`、`frame_*`、`uf_decode`，通過全部 conformance 向量 · C++ kernels pass conformance |
+| AC-16.1 | C++（pybind11）實作 `permanent_glynn`、`sv_apply_*`、`frame_*`、`uf_decode`，通過全部 conformance 向量；PR-5 刪除 `cpp/` 後（§23.6）改為：NumPy 參考核通過全部向量，且不含編譯器的環境可安裝並執行 · C++ kernels pass conformance; once PR-5 deletes `cpp/` (§23.6): the NumPy reference kernels pass, and the package installs and runs without a compiler |
 | AC-16.2 | §24.6 所有預算在參考機器上達成（bench 報告）· all budgets met |
 | AC-16.3 | Mojo 準備度稽核：自動檢查 §23.5 規則 1–7（AST lint），零違規 · Mojo readiness audit |
 | AC-16.4 | 文件：README、教學範例 01–12、中英 API 文件完整 · docs complete |
@@ -3094,12 +3155,12 @@ VirtualBackend("devices/photonic/b1_polarization.qhdl.yaml").run(qc, shots=10_00
 **[中]** 開放問題（實作時決定並以 PR 更新本 spec）：
 - O1：GHZ-3 產生器採用 Varnava 方案或 Gubarev et al. 2020 的改良方案（成功率較高）——預設前者，CP6 評估後者。
 - O2：QD 中心波長是否加入頻率轉換到 1550 nm（Weber et al., Nat. Nanotechnol. 14, 23 (2019) `[verify]`）以降低光纖延遲損耗——作為 preset 選項於 CP11 評估。
-- O3：MWPM 是否自寫 blossom 或允許 scipy 以外的相依——預設自寫簡化版（d ≤ 5 足夠）。
+- O3（已決定，0.3.0）：MWPM 使用外部套件 Fusion Blossom（§14.4、§23.6）。
 
 **[EN]** Open questions (decide during implementation and update this spec by PR):
 - O1: GHZ-3 generator: Varnava scheme or the improved Gubarev et al. 2020 scheme (higher success) — default the former; evaluate the latter in CP6.
 - O2: Whether to add QD frequency conversion to 1550 nm (Weber et al., Nat. Nanotechnol. 14, 23 (2019) `[verify]`) to reduce fiber-delay loss — evaluate as a preset option in CP11.
-- O3: MWPM via own blossom implementation or an extra dependency — default to an own simplified version (sufficient for d ≤ 5).
+- O3 (decided, 0.3.0): MWPM uses the external package Fusion Blossom (§14.4, §23.6).
 
 ---
 
@@ -3280,6 +3341,7 @@ Fiber delay           L = c Δt / n_g
 | 0.2.8 | 2026-12-24 | 真實硬體整合層的補充 · additions to the real-hardware layer：資料包與一鍵切換（§12.6.7）、整機 3D 組裝（§12.6.8）、閉環校正的確認／版本／排程規則（§12.6.6）、overlay `attestation`（§6.3 規則 8）、HW-E001..E010 逐項定義（§27.B）、CLI（§19.3）、Machine 頁（§20.2）、選用套件（§23.2）、AC-17.8 與 17.9 · data packs and the one-step switch, whole-machine assembly, approval / history / scheduling rules of the closed loop, overlay `attestation`, HW error codes one by one, CLI, Machine page, extras, AC-17.8 and 17.9 |
 | 0.2.9 | 2026-12-25 | 一個光學輸出 port 只能接一個輸入 · one optical output port feeds one input：QHDL-E005 補上輸出端的條件（§6.6），與程式現有的檢查一致（bug.md HW-03）· QHDL-E005 now states the output side too, as the code already checks |
 | 0.2.10 | 2026-12-26 | 第二輪審查的更正 · corrections from the round-2 audit (bug-2.md): 介面與目錄改成程式的實際樣子（§7.16、§9.3、§10.1–§10.7、§12.1–§12.2、§13.3、§14.5、§23.1、§23.4）；補上未寫明的規則（§4.4–§4.5、§5.4–§5.5、§6.1–§6.3、§7.3、§7.10、§7.16、§10.5、§10.8、§11、§12.4–§12.6.7、§13.1、§14.1、§15、§18–§21.1、§24.2–§24.4、§27.B）；更正數字（§5.2 與 §6.1 的 R_th 1.2e4 → 3.2e3 K/W，使算出的 P_π 與原本的 ≈ 30 mW 一致；§19.1 範例輸出；§26 R1）· interfaces and the directory tree as they are in the code, rules that were not written down, corrected numbers (§5.2 and §6.1 R_th 1.2e4 → 3.2e3 K/W, so that the computed P_π agrees with the stated ≈ 30 mW; §19.1 example output; §26 R1) |
+| 0.3.0 | 2027-01-01 | 以開源套件替換自製模組 · in-house modules replaced by open-source packages（SPEC-OSS-001）：新增 §23.6 替換表、規則與過渡期；§8.2、§8.4、§8.6、§12.6.3、§12.6.4、§14.4、§19.2、§23.2、§23.4、§23.5、AC-16.1、O3 改為替換後的目標；新增授權規則與 CI 檢查；§23.1 補上 `data/journal/`、`tests/golden/` 與 `bug-3.md` · new §23.6 with the replacement table, rules and transition; the listed sections now state the target; licence rules with a CI check; §23.1 gains `data/journal/`, `tests/golden/` and `bug-3.md` |
 
 ### H. Provenance 受控詞彙 · Provenance Controlled Vocabulary
 

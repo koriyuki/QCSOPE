@@ -5,6 +5,13 @@
 
 ## [Unreleased]
 
+### 以開源套件替換自製模組：準備 · Open-source replacements: preparation (spec 0.3.0, §23.6)
+
+- spec 0.3.0：八個替換 PR 的目標、規則與過渡期 · the targets, rules and transition of eight replacement PRs
+- `tests/golden/be0f5ff.json`：替換前凍結的 H、Bell、Grover-2、Shor-15、d = 3／5 記憶實驗、noise budget、MockLab 校正前後 TVD、期刊比對與 conformance 向量；`tools/freeze_baseline.py` 比對 · outputs frozen before the replacements, compared by `tools/freeze_baseline.py`
+- `tools/check_licenses.py`：CI 檢查核心與預設 extras 的所有直接與傳遞相依，不允許 GPL／AGPL／LGPL 與非商用授權 · CI checks the licences of all direct and transitive dependencies
+- import 合約：求解套件只能由配接模組匯入 · solver packages may be imported only by their adapter modules
+
 ### 第三輪審查修正：模組之間的接線 · Round-3 fixes: the wiring between modules
 
 清單見 `bug-3.md`（21 項）/ the list is in `bug-3.md` (21 items).
