@@ -37,7 +37,7 @@ RUN_MANIFEST_SCHEMA = "qcsope.run_manifest/0.1"
 
 #: spec §21.1 的 RunManifest 欄位（順序同規格）/ the §21.1 RunManifest fields, in spec order
 RUN_MANIFEST_FIELDS = (
-    "schema", "qcsope_version", "git_commit", "python", "numpy", "platform",
+    "schema", "qcsope_version", "git_commit", "python", "numpy", "stim", "platform",
     "seed", "seed_sequence_spawn_key", "device_hash", "preset",
     "tier", "abstraction_level", "fidelity_levels",
     "twin_level", "source", "independence_assumptions", "environment_assumptions",

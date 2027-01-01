@@ -1,6 +1,6 @@
-"""由 S 參數檔求任一波長的轉換矩陣（spec §23.6 PR-7）。
+"""由 S 參數檔求任一波長的轉換矩陣（spec §7.18）。
 
-The transfer matrix at any wavelength from an S-parameter file (spec §23.6 PR-7).
+The transfer matrix at any wavelength from an S-parameter file (spec §7.18).
 
 檔案只有離散的頻率。內插分成兩部分 / a file holds discrete frequencies only. Interpolation works in two parts::
 
