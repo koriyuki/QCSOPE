@@ -455,7 +455,7 @@ Quantum-state and numerical engines T0-T3 (spec §8).
 
 子模組 / submodules:
 
-- `qcsope.engines.lindblad` — 物質系統的主方程式積分（spec §5.5、§6.5 ``Hamiltonian``；CP15）。
+- `qcsope.engines.lindblad` — 物質系統的主方程式積分（spec §5.5、§6.5 ``Hamiltonian``；CP15），由 QuTiP 5 計算（§23.6）。
 - `qcsope.engines.t0` — T0 多光子 Fock 引擎（spec §8.1，CP5）。物理層：不得匯入理想閘。
 - `qcsope.engines.t1` — T1 qubit 軌跡引擎（spec §8.3，CP8）。物理層：不得匯入理想閘。
 - `qcsope.engines.t2` — T2 stabilizer / Pauli-frame 引擎（spec §8.4，CP11）。抽象層：只有 Clifford 記帳。
@@ -513,7 +513,6 @@ Core numerical kernels: pure functions over fixed-dtype arrays (spec §8.6, §23
 | `fock_amplitudes(…)` | function | ⟨t\|U\|s⟩ = Perm(U[t, s]) / √(Π s_i! Π t_j!)，對 ``outs`` 的每一列 t（spec §8.1）。 Amplitude from input occupation s to each output occupation t (column = input mode). |
 | `get_kernel(name: 'str', backend: 'Backend' = 'numpy') -> 'Kernel'` | function | 從預設註冊表取得 kernel（spec §23.5 規則 6）。 Fetch a kernel from the default registry (spec §23.5 rule 6). |
 | `kernel(name: 'str') -> 'Kernel'` | function | 引擎呼叫 kernel 的唯一入口：依 :func:`preferred_backend` 取實作（spec §8.6、§23.5 規則 6）。 The engines' single entry point to a kernel: the implementation of :func:`preferred_backend`. |
-| `lindblad_rhs(rho: 'C128', h: 'C128', ls: 'C128') -> 'C128'` | function | rho: c128[d, d]（d ≥ 1）；h: c128[d, d]；ls: c128[k, d, d]（k 可為 0）/ d ≥ 1; k may be 0. |
 | `permanent_glynn(a: 'NDArray[np.complex128]') -> 'complex'` | function | Glynn 公式：perm(A) = 2^{1−n} Σ_δ (Π_k δ_k) Π_j Σ_i δ_i a_ij，δ_1 = +1，Gray code 走訪。 Glynn formula with δ_1 = +1 and Gray-code ordering. |
 | `permanent_glynn_batch(a: 'NDArray[np.complex128]', chunk: 'int' = 16384) -> 'NDArray[np.complex128]'` | function | 一批 n×n 矩陣的永久式（Glynn，δ 矩陣向量化）/ permanents of a batch of n×n matrices. |
 | `permanent_ryser(a: 'NDArray[np.complex128]') -> 'complex'` | function | Ryser 公式（參考實作，O(2^n n²)）/ Ryser formula (reference). |
@@ -525,7 +524,6 @@ Core numerical kernels: pure functions over fixed-dtype arrays (spec §8.6, §23
 
 子模組 / submodules:
 
-- `qcsope.kernels.lindblad` — Lindblad 右端項 kernel（spec §8.6 ``lindblad_rhs``）/ the Lindblad right-hand side kernel.
 - `qcsope.kernels.optics` — 光學 kernel：Sellmeier 色散、有損轉換的么正擴張、Fock 振幅（spec §8.6）。
 - `qcsope.kernels.permanent` — 永久式 kernel：Glynn（Gray code，O(n 2^n)）與 Ryser 交叉驗證（spec §8.1）。
 - `qcsope.kernels.registry` — Kernel 註冊表：以明確字典把 (名稱, 後端) 對應到實作（spec §23.5 規則 3、6）。

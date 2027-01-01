@@ -124,18 +124,6 @@ def cases_sv_measure(rng: np.random.Generator) -> list[Case]:
     return out
 
 
-def cases_lindblad(rng: np.random.Generator) -> list[Case]:
-    out: list[Case] = []
-    for d, k in ((1, 0), (1, 1), (2, 0), (2, 2), (3, 1), (6, 3), (16, 4)):
-        a = _crand(rng, d, d)
-        rho = a @ a.conj().T
-        rho /= np.trace(rho)
-        h = _crand(rng, d, d)
-        h = 0.5 * (h + h.conj().T)
-        out.append([("rho", rho), ("h", h), ("ls", _crand(rng, k, d, d))])
-    return out
-
-
 def cases_sellmeier(rng: np.random.Generator) -> list[Case]:
     # 熔融石英（Malitson 1965）與隨機係數 / fused silica and random coefficients
     silica = (np.array([0.6961663, 0.4079426, 0.8974794]), np.array([0.0684043, 0.1162414, 9.896161]) ** 2)
@@ -220,7 +208,6 @@ GENERATORS: dict[str, Callable[[np.random.Generator], list[Case]]] = {
     "sv_apply_1q": cases_sv_1q,
     "sv_apply_2q": cases_sv_2q,
     "sv_measure_project": cases_sv_measure,
-    "lindblad_rhs": cases_lindblad,
     "sellmeier_n": cases_sellmeier,
     "dilate_lossy": cases_dilate,
     "fock_amplitudes": cases_fock,
@@ -236,7 +223,6 @@ SEEDS: dict[str, int] = {
     "sv_apply_1q": 1603,
     "sv_apply_2q": 1604,
     "sv_measure_project": 1605,
-    "lindblad_rhs": 1609,
     "sellmeier_n": 1610,
     "dilate_lossy": 1611,
     "fock_amplitudes": 1612,

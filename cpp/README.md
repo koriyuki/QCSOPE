@@ -1,6 +1,6 @@
 # qcsope-cpp
 
-**[中]** QCSOPE 的 C++ 核心 kernel（pybind11，spec §8.6）：`permanent_glynn`、`sv_apply_1q`、`sv_apply_2q`、`sv_measure_project`、`lindblad_rhs`。安裝後 `qcsope.kernels` 自動登錄為 `cpp` 後端；每個 kernel 以 `tests/conformance/*.npz` 與 NumPy 參考實作比對。設 `QCSOPE_DISABLE_CPP=1` 可停用。
+**[中]** QCSOPE 的 C++ 核心 kernel（pybind11，spec §8.6）：`permanent_glynn`、`sv_apply_1q`、`sv_apply_2q`、`sv_measure_project` 等。安裝後 `qcsope.kernels` 自動登錄為 `cpp` 後端；每個 kernel 以 `tests/conformance/*.npz` 與 NumPy 參考實作比對。設 `QCSOPE_DISABLE_CPP=1` 可停用。
 
 **[EN]** QCSOPE's C++ core kernels (pybind11, spec §8.6). Once installed, `qcsope.kernels` registers them as the `cpp` backend; each kernel is checked against `tests/conformance/*.npz` and the NumPy reference. Set `QCSOPE_DISABLE_CPP=1` to disable.
 

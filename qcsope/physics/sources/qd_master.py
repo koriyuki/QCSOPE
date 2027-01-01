@@ -94,6 +94,41 @@ def _time_grid(sigma_omega: float, tau_rad: float, n_fine: int, n_coarse: int) -
     return np.concatenate([fine, coarse])
 
 
+def _gaussian_field(t: NDArray[np.float64], pulse_area: float, pulse_fwhm_s: float) -> NDArray[np.float64]:
+    """面積為 A 的高斯場包絡 Ω(t)（強度 FWHM = t_p）/ Gaussian field envelope with area A."""
+    sigma_o = math.sqrt(2.0) * pulse_fwhm_s * _FWHM_TO_SIGMA
+    return pulse_area / (math.sqrt(2.0 * math.pi) * sigma_o) * np.exp(-0.5 * (t / sigma_o) ** 2)
+
+
+def _pulse_steps(t: NDArray[np.float64], pulse_area: float, pulse_fwhm_s: float) -> NDArray[np.float64]:
+    """每個時間步中點的 Ω / Ω at the middle of each time step."""
+    return _gaussian_field(0.5 * (t[:-1] + t[1:]), pulse_area, pulse_fwhm_s)
+
+
+def _propagators(
+    t: NDArray[np.float64],
+    h0: NDArray[np.complex128],
+    drive: NDArray[np.complex128],
+    omega: NDArray[np.float64],
+    c_ops: list[NDArray[np.complex128]],
+    quiet: float,
+) -> list[NDArray[np.complex128]]:
+    """網格每一步的傳播子，H = H0 + (Ω/2)·drive。Ω < ``quiet`` 的步驟沒有驅動，Δt 相同就共用一個 / the
+    propagator of every grid step, H = H0 + (Ω/2)·drive. Steps with Ω < ``quiet`` are undriven, and those of
+    equal Δt share one."""
+    out: list[NDArray[np.complex128]] = []
+    free: dict[str, NDArray[np.complex128]] = {}
+    for dt, om in zip(np.diff(t).tolist(), omega.tolist(), strict=True):
+        if om >= quiet:
+            out.append(segment_propagator(h0 + 0.5 * om * drive, c_ops, dt))
+            continue
+        key = f"{dt:.12g}"  # 等距網格的 Δt 只差捨入 / the steps of an even grid differ by rounding only
+        if key not in free:
+            free[key] = segment_propagator(h0, c_ops, dt)
+        out.append(free[key])
+    return out
+
+
 def solve_pulsed_two_level(
     radiative_lifetime_s: float,
     pure_dephasing_rate: float,
@@ -123,20 +158,9 @@ def solve_pulsed_two_level(
     ops = [math.sqrt(gamma) * _SM]
     if pure_dephasing_rate > 0:
         ops.append(math.sqrt(2.0 * pure_dephasing_rate) * _PE)
-    norm = pulse_area / (math.sqrt(2.0 * math.pi) * sigma_o)
     n = len(dt)
-    props = np.empty((n, 4, 4), dtype=np.complex128)
-    cache: dict[float, NDArray[np.complex128]] = {}
-    for j in range(n):
-        tm = 0.5 * (t[j] + t[j + 1])
-        omega = norm * math.exp(-0.5 * (tm / sigma_o) ** 2)
-        if omega < 1e-9 * gamma:
-            key = float(dt[j])
-            if key not in cache:
-                cache[key] = segment_propagator(np.zeros((2, 2), dtype=np.complex128), ops, float(dt[j]))
-            props[j] = cache[key]
-        else:
-            props[j] = segment_propagator(0.5 * omega * _SX, ops, float(dt[j]))
+    free = np.zeros((2, 2), dtype=np.complex128)
+    props = _propagators(t, free, _SX, _pulse_steps(t, pulse_area, pulse_fwhm_s), ops, 1e-9 * gamma)
 
     # ρ(t) 在網格上 / ρ(t) on the grid
     rho = np.empty((n + 1, 4), dtype=np.complex128)
@@ -233,12 +257,6 @@ def _correlate(
     g2 = 2.0 * float(w @ a2) / (n_det * n_det)
     m = 2.0 * float(w @ a1) / (n_det * n_det)
     return n_det, g2, m, rho
-
-
-def _gaussian_field(t: NDArray[np.float64], pulse_area: float, pulse_fwhm_s: float) -> NDArray[np.float64]:
-    """面積為 A 的高斯場包絡 Ω(t)（強度 FWHM = t_p）/ Gaussian field envelope with area A."""
-    sigma_o = math.sqrt(2.0) * pulse_fwhm_s * _FWHM_TO_SIGMA
-    return pulse_area / (math.sqrt(2.0 * math.pi) * sigma_o) * np.exp(-0.5 * (t / sigma_o) ** 2)
 
 
 def solve_cavity_filtered_pulse(
@@ -401,18 +419,7 @@ def solve_cross_polarized_v(
     fine = np.linspace(-5.0 * sigma_o, 5.0 * sigma_o, n_fine + 1)
     coarse = np.linspace(5.0 * sigma_o, 5.0 * sigma_o + 12.0 * tau, n_coarse + 1)[1:]
     t = np.concatenate([fine, coarse])
-    props: list[NDArray[np.complex128]] = []
-    cache: dict[float, NDArray[np.complex128]] = {}
-    for j in range(len(t) - 1):
-        dt = float(t[j + 1] - t[j])
-        om = float(_gaussian_field(np.array([0.5 * (t[j] + t[j + 1])]), pulse_area, pulse_fwhm_s)[0])
-        if om < 1e-9 * g_v:
-            key = round(dt, 18)
-            if key not in cache:
-                cache[key] = segment_propagator(h_fss, ops, dt)
-            props.append(cache[key])
-        else:
-            props.append(segment_propagator(h_fss + 0.5 * om * drive_op, ops, dt))
+    props = _propagators(t, h_fss, drive_op, _pulse_steps(t, pulse_area, pulse_fwhm_s), ops, 1e-9 * g_v)
     rho0 = np.zeros((3, 3), dtype=np.complex128)
     rho0[0, 0] = 1.0
     n_h, g2, m, _ = _correlate(props, rho0, math.sqrt(g_h) * proj(0, 1), t)
@@ -467,18 +474,7 @@ def solve_two_photon_biexciton(
     fine = np.linspace(-5.0 * sigma_o, 5.0 * sigma_o, n_fine + 1)
     coarse = np.linspace(5.0 * sigma_o, 5.0 * sigma_o + 12.0 * tau, n_coarse + 1)[1:]
     t = np.concatenate([fine, coarse])
-    props: list[NDArray[np.complex128]] = []
-    cache: dict[float, NDArray[np.complex128]] = {}
-    for j in range(len(t) - 1):
-        dt = float(t[j + 1] - t[j])
-        om = float(_gaussian_field(np.array([0.5 * (t[j] + t[j + 1])]), pulse_area, pulse_fwhm_s)[0])
-        if om < 1e-9 * g_x:
-            key = round(dt, 18)
-            if key not in cache:
-                cache[key] = segment_propagator(h0, ops, dt)
-            props.append(cache[key])
-        else:
-            props.append(segment_propagator(h0 + 0.5 * om * drive_op, ops, dt))
+    props = _propagators(t, h0, drive_op, _pulse_steps(t, pulse_area, pulse_fwhm_s), ops, 1e-9 * g_x)
     rho0 = np.zeros((3, 3), dtype=np.complex128)
     rho0[0, 0] = 1.0
     n_x, g2, m, _ = _correlate(props, rho0, math.sqrt(g_x) * proj(0, 1), t)

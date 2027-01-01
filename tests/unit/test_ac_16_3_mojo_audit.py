@@ -121,7 +121,7 @@ def test_ac_16_3_rules_catch_violations(tmp_path: Path) -> None:
     (pkg / "integration" / "glue.py").write_text("import pickle\n", encoding="utf-8")  # §12.6 邊界 / boundary
     (tmp_path / "tests/conformance/sellmeier_n.npz").unlink()
     spec = pkg / "kernels" / "SPEC.md"
-    spec.write_text(spec.read_text(encoding="utf-8").replace("`lindblad_rhs`", "lindblad"), encoding="utf-8")
+    spec.write_text(spec.read_text(encoding="utf-8").replace("`dilate_lossy`", "dilate"), encoding="utf-8")
     vs = _tool().audit(pkg, tmp_path)
     text = "\n".join(str(v) for v in vs)
     found = {v.rule for v in vs}
@@ -140,7 +140,7 @@ def test_ac_16_3_rules_catch_violations(tmp_path: Path) -> None:
     assert "dynamic 'getattr()'" in text
     assert "np.random" in text
     assert "sellmeier_n" in text
-    assert "kernel 'lindblad_rhs' is not specified" in text
+    assert "kernel 'dilate_lossy' is not specified" in text
     assert "integration" not in text  # 只有 integration 層豁免（§12.6）/ only the integration layer is exempt
 
 

@@ -21,16 +21,8 @@ def _c(*shape: int) -> np.ndarray:
     return np.ones(shape, dtype=np.complex128)
 
 
-def _u(*shape: int) -> np.ndarray:
-    return np.full(shape, 7, dtype=np.uint64)
-
-
 def _i(*rows: Any) -> np.ndarray:
     return np.array(rows, dtype=np.int64)
-
-
-def _b(n: int) -> np.ndarray:
-    return np.zeros(n, dtype=bool)
 
 
 def _nan(m: int) -> np.ndarray:
@@ -39,14 +31,8 @@ def _nan(m: int) -> np.ndarray:
     return a
 
 
-_P4 = np.full((4, 4), 0.1)
-
 #: (案例, kernel, 參數) / (case, kernel, arguments)
 BAD: list[tuple[str, str, tuple[Any, ...]]] = [
-    ("lindblad-d0", "lindblad_rhs", (_c(0, 0), _c(0, 0), _c(1, 0, 0))),
-    ("lindblad-rho", "lindblad_rhs", (_c(4, 1), _c(2, 2), _c(1, 2, 2))),
-    ("lindblad-h", "lindblad_rhs", (_c(2, 2), _c(1, 4), _c(1, 2, 2))),
-    ("lindblad-l", "lindblad_rhs", (_c(4, 4), _c(4, 4), _c(4, 2, 2))),
     ("dilate-shape", "dilate_lossy", (_c(2, 3),)),
     ("dilate-nan", "dilate_lossy", (_nan(3),)),
     ("dilate-inf", "dilate_lossy", (np.array([[np.inf + 0j]]),)),

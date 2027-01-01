@@ -1,30 +1,32 @@
-"""物質系統的主方程式積分（spec §5.5、§6.5 ``Hamiltonian``；CP15）。
+"""物質系統的主方程式積分（spec §5.5、§6.5 ``Hamiltonian``；CP15），由 QuTiP 5 計算（§23.6）。
 
-Master-equation integration for matter systems (spec §5.5, the §6.5 ``Hamiltonian`` action; CP15).
+Master-equation integration for matter systems (spec §5.5, the §6.5 ``Hamiltonian`` action; CP15), computed by
+QuTiP 5 (§23.6).
 
     dρ/dt = −i[H(t), ρ] + Σ_k (L_k ρ L_k† − ½{L_k† L_k, ρ})          （ħ = 1，角頻率 / angular frequency）
 
-H(t) 以分段常數近似：呼叫端給出 (H_j, Δt_j) 序列（通常是脈衝包絡在時間步中點的取樣）。
-H(t) is piecewise constant: the caller supplies (H_j, Δt_j) steps (typically the pulse envelope
-sampled at mid-step).
+分段常數的 H(t)：呼叫端給出 (H_j, Δt_j) 序列（通常是脈衝包絡在時間步中點的取樣）。
+Piecewise-constant H(t): the caller supplies (H_j, Δt_j) steps (typically the pulse envelope sampled at mid-step).
 
 * 沒有 Lindblad 算符：每步 exp(−iHΔt)（Hermitian 特徵分解，精確）/ no jump operators: exact
   exp(−iHΔt) per step via the Hermitian eigendecomposition.
-* 有 Lindblad 算符且 d ≤ ``SUPEROP_MAX_DIM``：每步取 Liouvillian 的矩陣指數（精確，對分段常數 H）/
-  with jump operators and small d: the exact exponential of the Liouvillian per step.
-* 較大的系統：每步 4 階 Runge–Kutta 子步 / larger systems: 4th-order Runge–Kutta sub-steps.
+* 有 Lindblad 算符且 d ≤ ``SUPEROP_MAX_DIM``：每步取 QuTiP Liouvillian 的矩陣指數（精確）/ with jump
+  operators and small d: the exact exponential of QuTiP's Liouvillian per step.
+* 較大的系統：每步以 QuTiP 的自適應解算器積分 / larger systems: QuTiP's adaptive solver per step.
 
 spec §8.2 的一般介面 / the general spec §8.2 interface:
 
-* :func:`mesolve`：H 可為常數矩陣或 ``Callable[[t], H]``。``"rk45"`` 為 Dormand–Prince 5(4) 自適應步長
-  （誤差 ≤ atol + rtol·|ρ|，逐元素）；``"expm_piecewise"`` 為分段 Liouvillian 指數（常數 H 精確；時變 H 用 4 階
-  commutator-free Magnus 片段，自適應片長）。H 為 time-dependent 時兩者都收斂到真解。
-  ``"rk45"`` is adaptive Dormand–Prince 5(4) (element-wise error ≤ atol + rtol·|ρ|);
-  ``"expm_piecewise"`` is piecewise Liouvillian exponentials (exact for constant H; 4th-order
-  commutator-free Magnus pieces with adaptive length for time-dependent H).
+* :func:`mesolve`：H 可為常數矩陣或 ``Callable[[t], H]``。``"rk45"`` 為 QuTiP 的自適應 Runge–Kutta（Verner
+  法）；``"expm_piecewise"`` 在常數 H 時為精確的 Liouvillian 指數，時變 H 時與 ``"rk45"`` 用同一個解算器。
+  H may be a matrix or ``Callable[[t], H]``. ``"rk45"`` is QuTiP's adaptive Runge–Kutta (a Verner method);
+  ``"expm_piecewise"`` is the exact Liouvillian exponential for constant H, and for time-dependent H the same
+  solver as ``"rk45"``.
 * :func:`correlation_2op`：量子回歸定理 ⟨A(t0+τ) B(t0)⟩ = tr[A · e^{L τ}(B ρ(t0))] / quantum regression.
 * 積分失敗（非有限值、步長崩潰、步數超過 ``MAX_STEPS``）拋出 SIM-E002 / integration failure raises
   SIM-E002.
+
+QuTiP 匯入約需一秒，所以只在真正求解時載入 / importing QuTiP takes about a second, so it is loaded only when an
+equation is solved.
 
 這裡只有通用的數值方法：沒有任何架構、閘或理想矩陣。
 Only generic numerics live here: no architecture, gate or ideal matrix.
@@ -32,17 +34,19 @@ Only generic numerics live here: no architecture, gate or ideal matrix.
 
 from __future__ import annotations
 
-import math
 from collections.abc import Callable, Iterable, Sequence
-from typing import Literal
+from functools import lru_cache
+from typing import TYPE_CHECKING, Literal
 
 import numpy as np
 from numpy.typing import NDArray
 from scipy.linalg import expm
 
 from qcsope.errors import SimulationError
-from qcsope.kernels import kernel
 from qcsope.physics.master import register_propagator
+
+if TYPE_CHECKING:
+    import qutip
 
 __all__ = [
     "MAX_STEPS",
@@ -60,24 +64,17 @@ Step = tuple[ComplexArray, float]
 
 #: 以 Liouvillian 指數積分的最大 Hilbert 維度 / largest Hilbert dimension integrated via exp(L Δt)
 SUPEROP_MAX_DIM = 12
-#: 每次 :func:`mesolve` 呼叫的步數上限；超過即 SIM-E002 / step budget per call before SIM-E002
+#: 兩個輸出時間之間的步數上限；超過即 SIM-E002 / step budget between two output times before SIM-E002
 MAX_STEPS = 1_000_000
 
 HamiltonianLike = Callable[[float], ComplexArray] | ComplexArray
 
-# Dormand–Prince 5(4) 係數 / Dormand–Prince 5(4) tableau (Dormand & Prince, J. Comput. Appl. Math. 6, 19, 1980)
-_DP_C = (0.0, 1 / 5, 3 / 10, 4 / 5, 8 / 9, 1.0, 1.0)
-_DP_A = (
-    (),
-    (1 / 5,),
-    (3 / 40, 9 / 40),
-    (44 / 45, -56 / 15, 32 / 9),
-    (19372 / 6561, -25360 / 2187, 64448 / 6561, -212 / 729),
-    (9017 / 3168, -355 / 33, 46732 / 5247, 49 / 176, -5103 / 18656),
-    (35 / 384, 0.0, 500 / 1113, 125 / 192, -2187 / 6784, 11 / 84),
-)
-_DP_B5 = (35 / 384, 0.0, 500 / 1113, 125 / 192, -2187 / 6784, 11 / 84, 0.0)
-_DP_B4 = (5179 / 57600, 0.0, 7571 / 16695, 393 / 640, -92097 / 339200, 187 / 2100, 1 / 40)
+#: 交給 QuTiP 的容差比要求的嚴格這麼多倍：它限制每步的誤差，介面承諾的是整段的誤差 / QuTiP gets tolerances
+#: this much tighter than asked for: it bounds the error per step, the interface promises the error of the whole
+_TIGHTER = 1e-2
+#: 時變 H 的最大步長（佔整段的比例），使解算器不會跨過一個短脈衝 / largest step for time-dependent H, as a fraction
+#: of the interval, so that the solver cannot step over a short pulse
+_MAX_STEP = 1 / 64
 
 
 def step_unitary(h: ComplexArray, dt: float) -> ComplexArray:
@@ -95,43 +92,61 @@ def evolve_unitary(steps: Iterable[Step], dim: int) -> ComplexArray:
     return u
 
 
+def _generator(h: ComplexArray, c_ops: Sequence[ComplexArray], fmt: str = "Dense") -> qutip.Qobj:
+    """QuTiP 的 Liouvillian（列堆疊）；跳躍算符的部分在各段之間重用 / QuTiP's Liouvillian (column-stacked); the
+    parts of the jump operators are reused between segments."""
+    import qutip
+
+    ham = np.asarray(h, dtype=np.complex128)
+    out = qutip.liouvillian(qutip.Qobj(ham).to(fmt))
+    for c in c_ops:
+        out = out + _dissipator(np.asarray(c, dtype=np.complex128).tobytes(), ham.shape[0], fmt)
+    return out
+
+
+@lru_cache(maxsize=32)
+def _dissipator(c_op: bytes, d: int, fmt: str) -> qutip.Qobj:
+    import qutip
+
+    return qutip.lindblad_dissipator(
+        qutip.Qobj(np.frombuffer(c_op, dtype=np.complex128).reshape(d, d)).to(fmt)
+    )
+
+
 def liouvillian(
     h: ComplexArray, c_ops: Sequence[ComplexArray], order: Literal["F", "C"] = "F"
 ) -> ComplexArray:
-    """Liouvillian；``order="F"`` 作用在列堆疊 vec(ρ)（vec(AρB) = (Bᵀ ⊗ A) vec(ρ)），``"C"`` 作用在列優先
-    展平的 ρ（vec(AρB) = (A ⊗ Bᵀ) vec(ρ)）/ the Liouvillian for the column-stacked (``"F"``) or the
-    row-major (``"C"``) vec(ρ).
+    """Liouvillian；``order="F"`` 作用在列堆疊 vec(ρ)（QuTiP 的慣例），``"C"`` 作用在列優先展平的 ρ /
+    the Liouvillian for the column-stacked (``"F"``, QuTiP's convention) or the row-major (``"C"``) vec(ρ).
     """
-    d = h.shape[0]
-    eye = np.eye(d, dtype=np.complex128)
+    if (
+        len(h) == 1
+    ):  # 單一能階沒有動力學，QuTiP 也不接受 / a single level has no dynamics, and QuTiP refuses it
+        return np.zeros((1, 1), dtype=np.complex128)
+    full = np.asarray(_generator(h, c_ops).full(), dtype=np.complex128)
+    return full if order == "F" else _row_major(full)
 
-    def sup(a: ComplexArray, b: ComplexArray) -> ComplexArray:  # vec(a ρ b)
-        return np.asarray(np.kron(b.T, a) if order == "F" else np.kron(a, b.T), dtype=np.complex128)
 
-    out = -1j * (sup(h, eye) - sup(eye, h))
-    for c in c_ops:
-        cdc = c.conj().T @ c
-        out += sup(c, c.conj().T) - 0.5 * sup(cdc, eye) - 0.5 * sup(eye, cdc)
-    return np.asarray(out, dtype=np.complex128)
+def _row_major(sup: ComplexArray) -> ComplexArray:
+    """把作用在列堆疊 vec(ρ) 的矩陣改成作用在列優先的 / column-stacked superoperator to row-major."""
+    d = round(sup.shape[0] ** 0.5)
+    return np.ascontiguousarray(sup.reshape(d, d, d, d).transpose(1, 0, 3, 2).reshape(d * d, d * d))
 
 
 def segment_propagator(h: ComplexArray, c_ops: Sequence[ComplexArray], dt: float) -> ComplexArray:
     """常數 H 一段 Δt 的傳播子 exp(L Δt)，作用在列優先（C 順序）展平的 ρ 上（物理模型經
     :mod:`qcsope.physics.master` 使用）/ the propagator of one constant-H segment on the row-major
     flattened ρ (used by physics models through :mod:`qcsope.physics.master`).
-
     """
-    lc = liouvillian(
-        np.asarray(h, dtype=np.complex128), [np.asarray(c, dtype=np.complex128) for c in c_ops], "C"
-    )
-    return np.asarray(expm(lc * float(dt)), dtype=np.complex128)
+    return _row_major(_segment(h, c_ops, dt))
+
+
+def _segment(h: ComplexArray, c_ops: Sequence[ComplexArray], dt: float) -> ComplexArray:
+    """作用在列堆疊 vec(ρ) 的 exp(L Δt) / exp(L Δt) on the column-stacked vec(ρ)."""
+    return _finite(np.asarray(expm(float(dt) * liouvillian(h, c_ops)), dtype=np.complex128))
 
 
 register_propagator(segment_propagator)
-
-
-def _drho(rho: ComplexArray, h: ComplexArray, c_ops: ComplexArray) -> ComplexArray:
-    return np.asarray(kernel("lindblad_rhs")(rho, h, c_ops), dtype=np.complex128)
 
 
 def evolve_density(
@@ -146,7 +161,11 @@ def evolve_density(
         rho: 初始 ρ / initial state.
         steps: (H_j, Δt_j)。
         c_ops: Lindblad 算符（含 √γ）/ jump operators (√γ included).
-        max_substep: RK4 子步上限（秒；預設由 ‖H‖ 決定）/ RK4 sub-step cap (default from ‖H‖).
+        max_substep: d > ``SUPEROP_MAX_DIM`` 時解算器的步長上限（秒；預設由容差決定）/ cap on the solver's
+            steps for d > ``SUPEROP_MAX_DIM`` (default: set by the tolerances).
+
+    Raises:
+        SimulationError: SIM-E002，積分失敗或數值溢位 / the integration failed or the numbers overflowed.
     """
     out = np.array(rho, dtype=np.complex128, copy=True)
     d = out.shape[0]
@@ -158,24 +177,17 @@ def evolve_density(
             u = step_unitary(h, dt)
             out = u @ out @ u.conj().T
         elif d <= SUPEROP_MAX_DIM:
-            p = expm(liouvillian(h, cs) * dt)
-            out = (p @ out.reshape(-1, order="F")).reshape(d, d, order="F")
+            out = _apply(_segment(h, cs, dt), out)
         else:
-            scale = float(np.max(np.abs(np.linalg.eigvalsh(0.5 * (h + h.conj().T))))) + sum(
-                float(np.linalg.norm(c, 2)) ** 2 for c in cs
-            )
-            cap = max_substep if max_substep is not None else 0.05 / max(scale, 1e-300)
-            n = max(1, math.ceil(dt / cap))
-            sub = dt / n
-            stack = np.asarray(cs, dtype=np.complex128).reshape(len(cs), d, d)
-            for _ in range(n):
-                k1 = _drho(out, h, stack)
-                k2 = _drho(out + 0.5 * sub * k1, h, stack)
-                k3 = _drho(out + 0.5 * sub * k2, h, stack)
-                k4 = _drho(out + sub * k3, h, stack)
-                out = out + (sub / 6.0) * (k1 + 2 * k2 + 2 * k3 + k4)
+            cap = 0.0 if max_substep is None else max_substep / dt
+            out = _solve(h, out, cs, np.array([0.0, dt]), 1e-9, 1e-11, cap)[-1]
         out = 0.5 * (out + out.conj().T)
     return np.asarray(out, dtype=np.complex128)
+
+
+def _apply(p: ComplexArray, rho: ComplexArray) -> ComplexArray:
+    """p · vec(ρ)（列堆疊）/ on the column-stacked vec(ρ)."""
+    return np.asarray((p @ rho.reshape(-1, order="F")).reshape(rho.shape, order="F"), dtype=np.complex128)
 
 
 # -- spec §8.2 ----------------------------------------------------------------------------------
@@ -189,6 +201,22 @@ def _fail(zh: str, en: str, hint_zh: str, hint_en: str) -> SimulationError:
     )
 
 
+def _overflow() -> SimulationError:
+    return _fail(
+        "結果出現非有限值",
+        "the result is not finite",
+        "確認 H 與跳躍算符以 s⁻¹ 為單位（跳躍算符為 √γ·L），沒有溢位",
+        "give H in rad/s and the jump operators as √γ·L with γ in 1/s, small enough not to overflow",
+    )
+
+
+def _finite(out: ComplexArray) -> ComplexArray:
+    """``out`` 本身；數值溢位時為 SIM-E002 / ``out`` itself, or SIM-E002 when the numbers have overflowed."""
+    if not np.all(np.isfinite(out)):
+        raise _overflow()
+    return out
+
+
 def _h_at(h: HamiltonianLike, t: float) -> ComplexArray:
     m = np.asarray(h(t) if callable(h) else h, dtype=np.complex128)
     if not np.all(np.isfinite(m)):
@@ -198,12 +226,14 @@ def _h_at(h: HamiltonianLike, t: float) -> ComplexArray:
             "檢查 H(t) 在這個時間的除以零或溢位，並確認單位是 rad/s",
             "look for a division by zero or an overflow in H(t) at this time, and give it in rad/s",
         )
+    if np.max(np.abs(m - m.conj().T), initial=0.0) > 1e-9 * np.max(np.abs(m), initial=0.0):
+        raise _fail(
+            f"H(t = {t:.6g}) 不是 Hermitian",
+            f"H(t = {t:.6g}) is not Hermitian",
+            "檢查 H(t) 是否漏了共軛項（h.c.）；耗散請寫成跳躍算符",
+            "look for a missing conjugate term (h.c.) in H(t); write dissipation as jump operators",
+        )
     return m
-
-
-def _scale(h: ComplexArray, cs: ComplexArray) -> float:
-    """Liouvillian 範數的上界（步長初值）/ a bound on the Liouvillian norm (initial step)."""
-    return float(np.linalg.norm(h, 2)) + sum(float(np.linalg.norm(c, 2)) ** 2 for c in cs) + 1e-300
 
 
 def _check_inputs(rho0: ComplexArray, cs: ComplexArray, t_eval: NDArray[np.float64]) -> None:
@@ -219,165 +249,64 @@ def _check_inputs(rho0: ComplexArray, cs: ComplexArray, t_eval: NDArray[np.float
         raise ValueError("t_eval 須為遞增的有限時間 / t_eval must be finite and non-decreasing")
 
 
-def _too_small(step: float, t: float, t0: float, t1: float) -> bool:
-    """步長是否已無法前進：相對於區段長度與 t 的浮點間距，與時間單位無關；剛好走到 t1 的最後一步不算 /
-    whether a step can no longer advance, relative to the segment length and the float spacing at t, so
-    the time unit does not matter; the last step, which lands on t1, is always allowed."""
-    if not math.isfinite(step):
-        return True
-    return step < t1 - t and step <= max(1e-14 * (t1 - t0), 4.0 * math.ulp(t))
-
-
-def _first_step(h: float, t0: float, t1: float) -> float:
-    """區段的起始步長：前一區段的步長可能被它的終點截短 / a segment's first step: the previous one may
-    have been cut short by its end point."""
-    return max(h, 1e-6 * (t1 - t0))
-
-
-def _rk45_segment(
-    y: ComplexArray,
-    t0: float,
-    t1: float,
+def _solve(
     h: HamiltonianLike,
-    cs: ComplexArray,
+    y0: ComplexArray,
+    cs: Sequence[ComplexArray],
+    t: NDArray[np.float64],
     rtol: float,
     atol: float,
-    state: dict[str, float],
+    max_step: float = 0.0,
 ) -> ComplexArray:
-    """Dormand–Prince 5(4) 由 t0 積分到 t1（剛好落在 t1）/ integrate from t0 to exactly t1."""
-    t = t0
-    step = _first_step(state["h"], t0, t1)
-    while t < t1:
-        step = min(step, t1 - t)
-        if _too_small(step, t, t0, t1):
-            raise _fail(
-                f"步長在 t = {t:.6g} 崩潰",
-                f"step size collapsed at t = {t:.6g}",
-                "H(t) 在此有跳變或極陡的脈衝邊緣；在該時間切成兩段積分，或加寬邊緣",
-                "H(t) jumps or has a very steep pulse edge here; split the integration at this time, or "
-                "widen the edge",
-            )
-        k: list[ComplexArray] = []
-        for i in range(7):
-            yi = y
-            for a, kj in zip(_DP_A[i], k, strict=False):
-                yi = yi + step * a * kj
-            k.append(kernel("lindblad_rhs")(yi, _h_at(h, t + _DP_C[i] * step), cs))
-        y5 = y + step * sum(b * kj for b, kj in zip(_DP_B5, k, strict=True))
-        y4 = y + step * sum(b * kj for b, kj in zip(_DP_B4, k, strict=True))
-        if not np.all(np.isfinite(y5)):
-            raise _fail(
-                f"ρ 在 t = {t:.6g} 出現非有限值",
-                f"rho is not finite at t = {t:.6g}",
-                "確認 H 與跳躍算符以 s⁻¹ 為單位（跳躍算符為 √γ·L），沒有溢位",
-                "give H in rad/s and the jump operators as √γ·L with γ in 1/s, small enough not to overflow",
-            )
-        tol = atol + rtol * np.maximum(np.abs(y), np.abs(y5))
-        err = float(np.max(np.abs(y5 - y4) / tol))
-        state["steps"] += 1
-        if state["steps"] > MAX_STEPS:
-            raise _fail(
-                f"超過 {MAX_STEPS} 步",
-                f"more than {MAX_STEPS} steps",
-                "縮短積分區間、放寬 rtol 與 atol，或以旋轉座標系消去快速振盪",
-                "shorten the time interval, loosen rtol and atol, or remove fast oscillations with a "
-                "rotating frame",
-            )
-        if err <= 1.0:
-            t = t1 if step >= t1 - t else t + step
-            y = y5
-        step *= min(5.0, max(0.2, 0.9 * (err if err > 0.0 else 1e-10) ** -0.2))
-    state["h"] = step
-    return y
+    """以 QuTiP 的自適應解算器推進；``max_step`` 是整段的比例，0 為不限 / propagate with QuTiP's adaptive solver;
+    ``max_step`` is a fraction of the interval, 0 for no limit."""
+    import qutip
+    from qutip.solver.integrator import IntegratorException
 
+    # 時間以整段長度為單位：QuTiP 的部分門檻是絕對值，不能依賴呼叫端用秒或皮秒 / time in units of the interval:
+    # some of QuTiP's thresholds are absolute and must not depend on the caller's time unit
+    t0, span = float(t[0]), float(t[-1] - t[0])
+    out = np.empty((t.size, *y0.shape), dtype=np.complex128)
+    out[:] = y0
+    if span <= 0.0 or len(y0) == 1:
+        return out
+    options = {
+        "method": "vern9",
+        "rtol": max(rtol * _TIGHTER, 1e-13),
+        "atol": max(atol * _TIGHTER, 1e-15),
+        "nsteps": MAX_STEPS,
+        "max_step": max_step or (_MAX_STEP if callable(h) else 0.0),
+        "progress_bar": "",
+        "store_states": True,
+        "normalize_output": False,
+    }
 
-def _expm_step(y: ComplexArray, h: ComplexArray, cs: ComplexArray, dt: float) -> ComplexArray:
-    d = y.shape[0]
-    p = expm(liouvillian(h, list(cs)) * dt)
-    return np.asarray((p @ y.reshape(-1, order="F")).reshape(d, d, order="F"), dtype=np.complex128)
+    def at(s: float) -> qutip.Qobj:  # d² × d² 的 Liouvillian 很稀疏 / the d² × d² Liouvillian is sparse
+        return _generator(_h_at(h, t0 + s * span), cs, "CSR") * span
 
-
-_SQ3 = math.sqrt(3.0)
-#: 4 階 commutator-free Magnus 係數（Blanes & Moan 2006）/ 4th-order commutator-free Magnus weights
-_CF4 = ((3 - 2 * _SQ3) / 12, (3 + 2 * _SQ3) / 12)
-_GAUSS = (0.5 - _SQ3 / 6, 0.5 + _SQ3 / 6)
-
-
-def _cf4_step(y: ComplexArray, h: HamiltonianLike, cs: ComplexArray, a: float, dt: float) -> ComplexArray:
-    """一個 CF4 步：exp(Δt(α₁L₁ + α₂L₂)) · exp(Δt(α₂L₁ + α₁L₂))，L_i 取在 Gauss 點。
-    One CF4 step with the Liouvillians L_i at the two Gauss points."""
-    l1, l2 = (liouvillian(_h_at(h, a + g * dt), list(cs)) for g in _GAUSS)
-    a1, a2 = _CF4
-    vec = y.reshape(-1, order="F")
-    vec = expm(dt * (a2 * l1 + a1 * l2)) @ vec
-    vec = expm(dt * (a1 * l1 + a2 * l2)) @ vec
-    return np.asarray(vec.reshape(y.shape, order="F"), dtype=np.complex128)
-
-
-def _expm_segment(
-    y: ComplexArray,
-    t0: float,
-    t1: float,
-    h: HamiltonianLike,
-    cs: ComplexArray,
-    rtol: float,
-    atol: float,
-    state: dict[str, float],
-) -> ComplexArray:
-    """分段 Liouvillian 指數 / piecewise Liouvillian exponentials.
-
-    常數 H：一個精確的 exp(LΔt)。時變 H：4 階 commutator-free Magnus 片段（每片兩個指數，H 取在
-    Gauss 點），以一步／兩個半步之差（每單位時間）自適應選片長，接受時取 Richardson 值
-    (16·半步 − 一步)/15。
-    Constant H: one exact exp(LΔt). Time-dependent H: 4th-order commutator-free Magnus pieces (two
-    exponentials per piece, H at the Gauss points); the piece length adapts on the one-step vs
-    two-half-step difference per unit time, and an accepted piece takes the Richardson value
-    (16·half − whole)/15.
-    """
-    if t1 <= t0:
-        return y
-    if not callable(h):
-        state["steps"] += 1
-        return _expm_step(y, _h_at(h, t0), cs, t1 - t0)
-    t = t0
-    dt = _first_step(state["h"], t0, t1)
-    while t < t1:
-        dt = min(dt, t1 - t)
-        if _too_small(dt, t, t0, t1):
-            raise _fail(
-                f"片長在 t = {t:.6g} 崩潰",
-                f"piece length collapsed at t = {t:.6g}",
-                "H(t) 在此有跳變或極陡的脈衝邊緣；在該時間切成兩段積分，或加寬邊緣",
-                "H(t) jumps or has a very steep pulse edge here; split the integration at this time, or "
-                "widen the edge",
-            )
-        whole = _cf4_step(y, h, cs, t, dt)
-        half = _cf4_step(_cf4_step(y, h, cs, t, 0.5 * dt), h, cs, t + 0.5 * dt, 0.5 * dt)
-        state["steps"] += 3
-        if state["steps"] > MAX_STEPS:
-            raise _fail(
-                f"超過 {MAX_STEPS} 步",
-                f"more than {MAX_STEPS} steps",
-                "縮短積分區間、放寬 rtol 與 atol，或以旋轉座標系消去快速振盪",
-                "shorten the time interval, loosen rtol and atol, or remove fast oscillations with a "
-                "rotating frame",
-            )
-        if not np.all(np.isfinite(half)):
-            raise _fail(
-                f"ρ 在 t = {t:.6g} 出現非有限值",
-                f"rho is not finite at t = {t:.6g}",
-                "確認 H 與跳躍算符以 s⁻¹ 為單位（跳躍算符為 √γ·L），沒有溢位",
-                "give H in rad/s and the jump operators as √γ·L with γ in 1/s, small enough not to overflow",
-            )
-        # 每單位時間的誤差控制，使累積誤差 ≲ 容差 / error per unit time, so the total stays ≲ tol
-        tol = (atol + rtol * np.maximum(np.abs(whole), np.abs(half))) * (dt / (t1 - t0))
-        err = float(np.max(np.abs(whole - half) / tol))
-        if err <= 1.0:
-            t = t1 if dt >= t1 - t else t + dt
-            y = (16.0 * half - whole) / 15.0
-        dt *= min(5.0, max(0.2, 0.9 * (err if err > 0.0 else 1e-10) ** -0.25))
-    state["h"] = dt
-    return y
+    times, back = np.unique((t - t0) / span, return_inverse=True)
+    try:
+        # QuTiP 預設會刪去稀疏矩陣中 < 1e-14 的元素；很小的物理速率不能被刪 / by default QuTiP drops sparse
+        # elements below 1e-14; small physical rates must stay
+        with qutip.CoreOptions(auto_tidyup=False):
+            generator = qutip.QobjEvo(at) if callable(h) else at(0.0)
+            states = qutip.MESolver(generator, options=options).run(qutip.Qobj(y0), times).states
+    except IntegratorException as exc:
+        raise _fail(
+            f"QuTiP：{exc}",
+            f"QuTiP: {exc}",
+            "H(t) 有跳變或極陡的脈衝邊緣時，在該時間切成兩段；否則縮短積分區間、放寬 rtol 與 atol，或以旋轉座標系"
+            "消去快速振盪",
+            "split the integration where H(t) jumps or has a very steep pulse edge; otherwise shorten the "
+            "interval, loosen rtol and atol, or remove fast oscillations with a rotating frame",
+        ) from exc
+    except TypeError as exc:
+        # QuTiP < 5.4 在數值溢位時拋出這個例外 / what QuTiP < 5.4 raises when the numbers overflow
+        if not str(exc).startswith("Cannot convert 'complex'"):
+            raise
+        raise _overflow() from exc
+    out[:] = np.array([s.full() for s in states])[back]
+    return _finite(out)
 
 
 def _propagate(
@@ -392,14 +321,13 @@ def _propagate(
     """把任意 d×d 算符沿 e^{L t} 推進（ρ 或量子回歸的 Bρ）/ propagate any d×d operator."""
     if method not in ("rk45", "expm_piecewise"):
         raise ValueError(f"未知方法 / unknown method {method!r}")
-    y = np.array(y0, dtype=np.complex128, copy=True)
-    out = np.empty((t_eval.size, *y.shape), dtype=np.complex128)
-    out[0] = y
-    state = {"h": 0.1 / _scale(_h_at(h, float(t_eval[0])), cs), "steps": 0.0}
-    segment = _rk45_segment if method == "rk45" else _expm_segment
-    for i in range(1, t_eval.size):
-        y = segment(y, float(t_eval[i - 1]), float(t_eval[i]), h, cs, rtol, atol, state)
-        out[i] = y
+    if method == "rk45" or callable(h):
+        return _solve(h, y0, list(cs), t_eval, rtol, atol)
+    out = np.empty((t_eval.size, *y0.shape), dtype=np.complex128)
+    out[0] = y0
+    h0 = _h_at(h, float(t_eval[0]))
+    for i, dt in enumerate(np.diff(t_eval), start=1):
+        out[i] = _apply(_segment(h0, list(cs), float(dt)), out[i - 1])
     return out
 
 
@@ -419,7 +347,7 @@ def mesolve(
         rho0: ``t_eval[0]`` 時的 ρ / ρ at ``t_eval[0]``.
         c_ops: Lindblad 算符（含 √γ）/ jump operators (√γ included).
         t_eval: 遞增的輸出時間 / non-decreasing output times.
-        method: ``"rk45"``（自適應）或 ``"expm_piecewise"`` / adaptive RK45 or piecewise expm.
+        method: ``"rk45"``（自適應）或 ``"expm_piecewise"``（常數 H 精確）/ adaptive, or exact for constant H.
         rtol, atol: 逐元素容差 / element-wise tolerances.
 
     Returns:

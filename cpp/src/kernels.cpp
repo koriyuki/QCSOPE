@@ -221,47 +221,6 @@ py::tuple sv_measure_project(const CArr &psi_in, std::int64_t q, const CArr &p_i
   return py::make_tuple(out, prob);
 }
 
-// ---------------------------------------------------------------- Pauli frames
-// ---------------------------------------------------------------- Lindblad right-hand side
-CArr lindblad_rhs(const CArr &rho_in, const CArr &h_in, const CArr &ls_in) {
-  if (rho_in.ndim() != 2 || rho_in.shape(0) != rho_in.shape(1) || rho_in.shape(0) < 1)
-    throw py::value_error("rho must be c128[d, d] with d >= 1 / rho 須為 c128[d, d]，d >= 1");
-  const py::ssize_t d = rho_in.shape(0);
-  if (h_in.ndim() != 2 || h_in.shape(0) != d || h_in.shape(1) != d)
-    throw py::value_error("H must be c128[d, d] / H 須為 c128[d, d]");
-  if (ls_in.ndim() != 3 || ls_in.shape(1) != d || ls_in.shape(2) != d)
-    throw py::value_error("L must be c128[k, d, d] / L 須為 c128[k, d, d]");
-  const py::ssize_t nk = ls_in.size() / (d * d);
-  const cd *rho = rho_in.data(), *h = h_in.data(), *ls = ls_in.data();
-  const cd mi(0.0, -1.0);
-  CArr out({d, d});
-  cd *o = out.mutable_data();
-  auto mm = [d](const cd *a, const cd *b, cd *c) {
-    for (py::ssize_t i = 0; i < d; ++i)
-      for (py::ssize_t j = 0; j < d; ++j) {
-        cd s = 0.0;
-        for (py::ssize_t k = 0; k < d; ++k) s += a[i * d + k] * b[k * d + j];
-        c[i * d + j] = s;
-      }
-  };
-  std::vector<cd> t1(d * d), t2(d * d), cdag(d * d), cdc(d * d), t3(d * d);
-  mm(h, rho, t1.data());
-  mm(rho, h, t2.data());
-  for (py::ssize_t i = 0; i < d * d; ++i) o[i] = mi * (t1[i] - t2[i]);
-  for (py::ssize_t k = 0; k < nk; ++k) {
-    const cd *c = ls + k * d * d;
-    for (py::ssize_t i = 0; i < d; ++i)
-      for (py::ssize_t j = 0; j < d; ++j) cdag[i * d + j] = std::conj(c[j * d + i]);
-    mm(cdag.data(), c, cdc.data());
-    mm(c, rho, t1.data());
-    mm(t1.data(), cdag.data(), t3.data());  // L ρ L†
-    mm(cdc.data(), rho, t1.data());
-    mm(rho, cdc.data(), t2.data());
-    for (py::ssize_t i = 0; i < d * d; ++i) o[i] += t3[i] - 0.5 * (t1[i] + t2[i]);
-  }
-  return out;
-}
-
 // ---------------------------------------------------------------- optics
 FArr sellmeier_n(const FArr &lam_in, const FArr &b_in, const FArr &c_in) {
   const py::ssize_t k = lam_in.size(), j = b_in.size();
@@ -418,7 +377,6 @@ PYBIND11_MODULE(_kernels, m) {
   m.def("sv_apply_1q", &sv_apply_1q, py::arg("psi"), py::arg("q"), py::arg("k"));
   m.def("sv_apply_2q", &sv_apply_2q, py::arg("psi"), py::arg("q0"), py::arg("q1"), py::arg("k"));
   m.def("sv_measure_project", &sv_measure_project, py::arg("psi"), py::arg("q"), py::arg("p"));
-  m.def("lindblad_rhs", &lindblad_rhs, py::arg("rho"), py::arg("h"), py::arg("ls"));
   m.def("permanent_glynn_batch", &permanent_glynn_batch, py::arg("a"));
   m.def("permanent_ryser", &permanent_ryser, py::arg("a"));
   m.def("sellmeier_n", &sellmeier_n, py::arg("lam_um"), py::arg("b"), py::arg("c"));

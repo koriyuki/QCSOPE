@@ -72,7 +72,9 @@ jobs:
     # need 56 min for pytest alone (PR #81: cancelled at 60 min after every test had passed)
     # 同一個 commit 在快的 Windows runner 要 59 分鐘，慢的在 80 分鐘時才跑到 72–87 %（PR #86，沒有失敗）/ the same
     # commit takes 59 min on a fast Windows runner and was at 72-87 % after 80 min on slow ones (PR #86, no failure)
-    timeout-minutes: 120
+    # PR #94 全部通過，同一個 commit 在 Windows 上最快 43 分鐘、最慢 101 分鐘 / PR #94 passed; the same commit took
+    # between 43 and 101 min on Windows
+    timeout-minutes: 150
     strategy:
       fail-fast: false
       matrix:

@@ -24,7 +24,6 @@ ROOT = Path(qcsope.__file__).parent
 WIRED = {
     "permanent_glynn",
     "permanent_glynn_batch",
-    "lindblad_rhs",
     "dilate_lossy",
     "sellmeier_n",
     "fock_amplitudes",
