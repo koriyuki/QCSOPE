@@ -25,7 +25,7 @@ from __future__ import annotations
 import csv
 import itertools
 import math
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -130,7 +130,7 @@ def ghz_statistics(chip: ChipUnitary, visibility: float) -> tuple[float, float]:
     configs = [
         [chip.qubits[q][b] for q, b in enumerate(bits)] for bits in itertools.product((0, 1), repeat=3)
     ]
-    blocks = [chip.matrix[np.ix_([*c, *herald], chip.inputs)] for c in configs]
+    blocks = np.stack([chip.matrix[np.ix_([*c, *herald], chip.inputs)] for c in configs])
     diag = np.zeros(8)
     coherence = 0.0 + 0.0j
     for bad in itertools.product((False, True), repeat=_N):
@@ -143,20 +143,14 @@ def ghz_statistics(chip: ChipUnitary, visibility: float) -> tuple[float, float]:
         # its own output slot without interfering; the others interfere together
         for slots in itertools.permutations(range(_N), len(ones)):
             left = [s for s in range(_N) if s not in slots]
-            amp = [_amplitude(u, slots, ones, left, rest) for u in blocks]
-            diag += weight * np.abs(np.array(amp)) ** 2
+            amp = np.prod(blocks[:, list(slots), ones], axis=1)
+            amp = amp * kernel("permanent_glynn_batch")(blocks[:, left][:, :, rest])
+            diag += weight * np.abs(amp) ** 2
             coherence += weight * amp[0] * np.conj(amp[7])
     total = float(np.sum(diag))
     if total <= 0.0:
         return 0.0, 0.0
     return total / norm, float((diag[0] + diag[7]) / 2.0 + abs(coherence)) / total
-
-
-def _amplitude(
-    u: ComplexArray, slots: Sequence[int], ones: Sequence[int], left: Sequence[int], rest: Sequence[int]
-) -> complex:
-    a = complex(np.prod(u[list(slots), list(ones)])) if ones else 1.0 + 0.0j
-    return a * complex(kernel("permanent_glynn")(u[np.ix_(left, rest)])) if rest else a
 
 
 @dataclass(frozen=True, slots=True)

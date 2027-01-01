@@ -53,6 +53,26 @@ __all__ = [
 ]
 
 ComplexArray = NDArray[np.complex128]
+#: 一次計算的輸出數（限制記憶體）/ outputs computed at a time, which bounds the memory
+_CHUNK = 8192
+
+
+def output_occupations(n_modes: int, n: int) -> tuple[NDArray[np.int64], NDArray[np.int64]]:
+    """n 個光子在 ``n_modes`` 個模式的所有輸出：每個光子所在的模式 int64[T, n]，與佔據數 int64[T, n_modes]。
+    Every output of n photons on ``n_modes`` modes: the mode of each photon and the occupations."""
+    count = math.comb(n_modes + n - 1, n)
+    photons = itertools.combinations_with_replacement(range(n_modes), n)
+    rows = np.fromiter(itertools.chain.from_iterable(photons), np.int64, count * n).reshape(count, n)
+    at = np.arange(count)[:, None] * n_modes + rows
+    occ: NDArray[np.int64] = np.bincount(at.reshape(-1), minlength=count * n_modes).reshape(count, n_modes)
+    return rows, occ
+
+
+def factorial_weights(counts: NDArray[np.int64]) -> NDArray[np.float64]:
+    """Π_r t_r!（逐列）/ product of factorials per row."""
+    fac = np.array([math.factorial(k) for k in range(int(np.max(counts, initial=0)) + 1)], dtype=np.float64)
+    out: NDArray[np.float64] = np.prod(fac[counts], axis=-1)
+    return out
 
 
 @dataclass(frozen=True, slots=True)
@@ -459,35 +479,21 @@ class FockEngine:
             fock_in = _fock_occupation(vx, m_in) if k == 1 else None
         if norm <= 0.0:
             raise ValueError("photon state has zero norm / 光子態範數為 0")
-        occs: list[NDArray[np.int64]] = []
-        amps: list[complex] = []
+        rows, occ = output_occupations(n_rows * k, n)
         if fock_in is not None:
             # 純 Fock 輸入（每顆光子恰在一個輸入模式）：fock_amplitudes kernel / pure Fock input
             # (every photon exactly in one input mode): the fock_amplitudes kernel
-            outs = np.array(
-                [
-                    np.bincount(np.asarray(r), minlength=n_rows)
-                    for r in itertools.combinations_with_replacement(range(n_rows), n)
-                ],
-                dtype=np.int64,
-            ).reshape(-1, n_rows)
             u_full = np.zeros((n_rows, n_rows), dtype=np.complex128)
             u_full[:, :m_in] = u[:, :m_in]
             s_full = np.zeros(n_rows, dtype=np.int64)
             s_full[:m_in] = fock_in
-            a_all = np.asarray(kernel("fock_amplitudes")(u_full, s_full, outs), dtype=np.complex128)
-            keep = a_all != 0
-            return outs[keep], a_all[keep], n_rows, k
-        for rows in itertools.combinations_with_replacement(range(n_rows * k), n):
-            amp = kernel("permanent_glynn")(w[list(rows), :])
-            if amp == 0:
-                continue
-            c = np.bincount(np.asarray(rows), minlength=n_rows * k)
-            denom = math.prod(math.factorial(int(x)) for x in c if x > 1) * norm
-            occs.append(c)
-            amps.append(complex(amp) / math.sqrt(denom))
-        occ_arr = np.array(occs, dtype=np.int64).reshape(len(occs), n_rows * k)
-        return occ_arr, np.array(amps, dtype=np.complex128), n_rows, k
+            amp = np.asarray(kernel("fock_amplitudes")(u_full, s_full, occ), dtype=np.complex128)
+        else:
+            perm = kernel("permanent_glynn_batch")
+            parts = np.array_split(rows, len(rows) // _CHUNK + 1)
+            amp = np.concatenate([perm(w[x]) for x in parts]) / np.sqrt(factorial_weights(occ) * norm)
+        keep = amp != 0
+        return occ[keep], amp[keep], n_rows, k
 
     def _product(
         self,

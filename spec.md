@@ -1213,9 +1213,9 @@ class FrameSimulator:                    # vectorized over shots: frames X,Z: ui
 | `sv_apply_2q` | `(psi: c128[2^n], q0: i64, q1: i64, K: c128[4,4]) -> c128[2^n]` |
 | `sv_measure_project` | `(psi, q: i64, P: c128[2,2]) -> (c128[2^(n-1)], f64)` |
 
-**[中]** 下列 kernel 連同 conformance 向量會在對應的 PR 合併時刪除（§23.6）：`uf_decode`（PR-1，已刪除）、`tableau_*` 與 `frame_*`（PR-2，已刪除）、`lindblad_rhs`（PR-4，已刪除）。C++ 套件 `cpp/` 在 PR-5 整包刪除，之後 registry 的後端為 `numpy`、`mojo` 與選配的 `thewalrus`（只提供 `permanent_*`）。
+**[中]** 下列 kernel 連同 conformance 向量會在對應的 PR 合併時刪除（§23.6）：`uf_decode`（PR-1，已刪除）、`tableau_*` 與 `frame_*`（PR-2，已刪除）、`lindblad_rhs`（PR-4，已刪除）。C++ 套件 `cpp/` 已在 PR-5 整包刪除，registry 的後端為 `numpy`、`mojo` 與選配的 `thewalrus`（只提供 `permanent_*`）。
 
-**[EN]** These kernels and their conformance vectors go when the PR that replaces them merges (§23.6): `uf_decode` (PR-1, done), `tableau_*` and `frame_*` (PR-2, done), `lindblad_rhs` (PR-4, done). PR-5 deletes the C++ package `cpp/`; the registry's backends are then `numpy`, `mojo` and the optional `thewalrus` (`permanent_*` only).
+**[EN]** These kernels and their conformance vectors go when the PR that replaces them merges (§23.6): `uf_decode` (PR-1, done), `tableau_*` and `frame_*` (PR-2, done), `lindblad_rhs` (PR-4, done). PR-5 deleted the C++ package `cpp/`; the registry's backends are `numpy`, `mojo` and the optional `thewalrus` (`permanent_*` only).
 
 ---
 
@@ -2551,7 +2551,7 @@ QCSOPE/
 │   │   ├── environment.py  env_model.py  stages.py
 │   │   └── electronics.py       # LatencyModel, FPGA, time tagger
 │   ├── engines/                 # t0/, lindblad.py, t1/, t2/, t3/
-│   ├── kernels/                 # pure kernels (§8.6) + registry.py (numpy | cpp | mojo)
+│   ├── kernels/                 # pure kernels (§8.6) + registry.py (numpy | thewalrus | mojo)
 │   ├── channels/                # extraction.py, primitives.py, extractors.py, generators.py
 │   ├── compiler/                # entry.py, passes.py, native.py, pattern.py, fusion.py, plan.py, schedule.py, mbqc.py, control.py, pir.py, schema/
 │   ├── backends/                # base.py, virtual.py, fbqc.py, t3.py, longrun.py, real.py, drivers.py, lab.py, mocklab.py
@@ -2585,7 +2585,6 @@ QCSOPE/
 ├── docs/                        # api.md (generated), hardware.md
 ├── examples/                    # 01_single_photon_h.py … 12_shor15_qec.py
 ├── tools/                       # generators and checks run by CI
-├── cpp/                         # C++ kernels (CP16), CMake, pybind11
 ├── tests/
 │   ├── unit/  frontend/  hardware/  physics/  engines/  channels/  compiler/  backends/  results/  qec/  logical/
 │   ├── analysis/  experiment/  provenance/  dashboard/  integration/  architectures/  bench/  docs/
@@ -2745,7 +2744,7 @@ forbidden_modules = stim, pymatching, qutip, openqasm3
 | PR-2 | T2 穩定子與 frame · stabilizers and frames | stim | `kernels/tableau.py`、`kernels/frame.py` | 完成 · done |
 | PR-3 | OpenQASM 3 解析器 · parser | openqasm3 | 手寫解析段 · hand-written parsing | 完成 · done |
 | PR-4 | 主方程式積分 · master-equation integration | qutip | `kernels/lindblad.py` | 完成 · done |
-| PR-5 | C++ kernels | thewalrus（選配 · optional）| `cpp/` | 待辦 · to do |
+| PR-5 | C++ kernels | thewalrus（選配 · optional）| `cpp/` | 完成 · done |
 | PR-6 | 內建文字 SCPI 驅動 · built-in text-SCPI drivers | qcodes（選配 · optional）| 正式 entry points `scpi-*` | 待辦 · to do |
 | PR-7 | 晶片 S 參數與模式求解 · S-parameters, mode solving | scikit-rf、sax（選配 · optional）| 無 · nothing | 待辦 · to do |
 | PR-8 | 版圖產生 · layout generation | gdsfactory、kfactory（非預設 · non-default）| 無；gdstk 版面保留 · nothing; the gdstk layout stays | 待辦 · to do |

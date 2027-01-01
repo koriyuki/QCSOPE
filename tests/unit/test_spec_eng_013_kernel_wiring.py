@@ -1,9 +1,6 @@
-"""SPEC-ENG-013: the engines reach the §8.6 kernels through the registry (``kernel(name)``), so the
-C++ backend is used whenever it is installed, and ``QCSOPE_REQUIRE_CPP=1`` forbids a silent NumPy
-fallback.
+"""SPEC-ENG-013: the engines reach the §8.6 kernels through the registry (``kernel(name)``).
 
-SPEC-ENG-013：引擎經由 registry 的 ``kernel(name)`` 取用 §8.6 kernel；安裝 C++ 時即使用 C++，
-``QCSOPE_REQUIRE_CPP=1`` 時不得靜默退回 NumPy。
+SPEC-ENG-013：引擎經由 registry 的 ``kernel(name)`` 取用 §8.6 kernel。
 """
 
 from __future__ import annotations
@@ -12,11 +9,9 @@ import ast
 from pathlib import Path
 
 import numpy as np
-import pytest
 
 import qcsope
-from qcsope.errors import KernelNotFoundError
-from qcsope.kernels import NUMPY_KERNELS, default_registry, kernel, preferred_backend
+from qcsope.kernels import NUMPY_KERNELS, kernel
 
 ROOT = Path(qcsope.__file__).parent
 
@@ -61,18 +56,11 @@ def test_spec_eng_013_engines_call_kernels_through_the_registry() -> None:
                 assert not bad, (str(path), bad)
 
 
-def test_spec_eng_013_preferred_backend_and_require_cpp(monkeypatch: pytest.MonkeyPatch) -> None:
-    for name in NUMPY_KERNELS:
-        want = "cpp" if name in default_registry.names("cpp") else "numpy"
-        if want == "numpy":
-            monkeypatch.delenv("QCSOPE_REQUIRE_CPP", raising=False)
-        assert preferred_backend(name) == want
-        assert kernel(name) is default_registry.get(name, want)
-    missing = sorted(set(NUMPY_KERNELS) - set(default_registry.names("cpp")))
-    if missing:
-        monkeypatch.setenv("QCSOPE_REQUIRE_CPP", "1")
-        with pytest.raises(KernelNotFoundError):
-            kernel(missing[0])
+def test_spec_eng_013_engines_use_the_numpy_kernels() -> None:
+    """裝了 The Walrus 也一樣：結果不隨選配套件改變 / also with The Walrus installed, so that an optional
+    package never changes a result."""
+    for name, fn in NUMPY_KERNELS.items():
+        assert kernel(name) is fn
 
 
 def test_spec_eng_013_fock_fast_path_matches_general_path() -> None:
@@ -96,21 +84,3 @@ def test_spec_eng_013_fock_fast_path_matches_general_path() -> None:
     for k, p in p_fast.items():
         assert abs(p - p_gen[k]) < 1e-12
     assert abs(sum(p_fast.values()) - 1.0) < 1e-12
-
-
-def test_spec_23_6_older_cpp_extension_with_deleted_kernels(monkeypatch: pytest.MonkeyPatch) -> None:
-    """仍帶有已刪除 kernel 的舊版擴充不得使匯入失敗 / an older extension that still has a deleted kernel
-    must not break the import."""
-    import sys
-    import types
-
-    from qcsope.kernels import KernelRegistry, register_cpp_backend
-
-    old = types.ModuleType("qcsope_cpp")
-    monkeypatch.setattr(old, "KERNELS", {"uf_decode": len, "sellmeier_n": len}, raising=False)
-    monkeypatch.setitem(sys.modules, "qcsope_cpp", old)
-    monkeypatch.delenv("QCSOPE_DISABLE_CPP", raising=False)
-    reg = KernelRegistry()
-    reg.register("sellmeier_n", "numpy", NUMPY_KERNELS["sellmeier_n"])
-    assert register_cpp_backend(reg) == ("sellmeier_n",)
-    assert reg.names("cpp") == ("sellmeier_n",)

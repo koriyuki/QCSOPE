@@ -167,7 +167,7 @@ def test_spec_api_017_b1_platform_in_device_manifest_fields() -> None:
     assert b1.realize(0).known().as_mock().manifest_fields()["device_platform"] == "B1"
 
 
-def test_spec_api_017_nightly_slow_runs_forbid_ideal_and_require_cpp() -> None:
+def test_spec_api_017_nightly_slow_runs_forbid_ideal() -> None:
     wf = yaml.safe_load((ROOT / ".github/workflows/nightly.yml").read_text(encoding="utf-8"))
     steps = [
         s for job in wf["jobs"].values() for s in job["steps"] if "pytest -m slow" in str(s.get("run", ""))
@@ -175,7 +175,6 @@ def test_spec_api_017_nightly_slow_runs_forbid_ideal_and_require_cpp() -> None:
     assert steps
     for s in steps:
         assert s["env"]["QCSOPE_FORBID_IDEAL"] == "1"
-        assert s["env"]["QCSOPE_REQUIRE_CPP"] == "1"
 
 
 def test_spec_api_017_sensitivity_is_not_drawn_as_waterfall() -> None:

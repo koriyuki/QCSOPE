@@ -14,8 +14,10 @@ import pytest
 
 from qcsope.engines.t0.fock import FockEngine, LinearOpticalNetwork
 from qcsope.kernels import (
+    available_backends,
     dilate_lossy,
     fock_amplitudes,
+    get_kernel,
     sellmeier_n,
 )
 from qcsope.physics.materials import get_material
@@ -70,14 +72,10 @@ def test_spec_eng_002_fock_amplitudes_hom_and_engine() -> None:
     assert fock_amplitudes(q, s, np.array([[4, 0, 0]]))[0] == 0
 
 
-@pytest.mark.parametrize("backend", ["numpy", "cpp"])
+@pytest.mark.parametrize("backend", available_backends("fock_amplitudes"))
 def test_spec_eng_025_fock_amplitudes_shape_contract(backend: str) -> None:
     """``outs`` 必須是 i64[r, M]；M = 0 時回傳 r 個振幅 1（真空 → 真空）/ ``outs`` must be i64[r, M];
     with M = 0 there are r amplitudes of 1 (vacuum → vacuum) (SPEC-ENG-025)."""
-    from qcsope.kernels import available_backends, get_kernel
-
-    if backend not in available_backends():
-        pytest.skip(f"{backend} backend not installed")
     f = get_kernel("fock_amplitudes", backend)  # type: ignore[arg-type]
     u = np.eye(2, dtype=np.complex128)
     with pytest.raises(ValueError, match=r"outs must be i64\[r, M\]"):

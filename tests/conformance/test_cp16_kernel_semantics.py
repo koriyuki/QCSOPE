@@ -13,15 +13,10 @@ import pytest
 
 from qcsope.kernels import (
     available_backends,
-    default_registry,
     get_kernel,
     permanent_ryser,
-    sv_apply_1q,
-    sv_apply_2q,
-    sv_measure_project,
 )
 
-BACKENDS = [b for b in available_backends()]
 I2 = np.eye(2, dtype=np.complex128)
 
 
@@ -33,7 +28,7 @@ def _kron(*ops: np.ndarray) -> np.ndarray:
     return reduce(np.kron, ops)
 
 
-@pytest.mark.parametrize("backend", BACKENDS)
+@pytest.mark.parametrize("backend", available_backends("sv_apply_1q"))
 def test_cp16_sv_apply_1q_matches_kronecker(backend: str) -> None:
     f = get_kernel("sv_apply_1q", backend)  # type: ignore[arg-type]
     rng = np.random.default_rng(1)
@@ -45,7 +40,7 @@ def test_cp16_sv_apply_1q_matches_kronecker(backend: str) -> None:
         assert np.allclose(f(psi, q, k), full @ psi, atol=1e-12)
 
 
-@pytest.mark.parametrize("backend", BACKENDS)
+@pytest.mark.parametrize("backend", available_backends("sv_apply_2q"))
 def test_cp16_sv_apply_2q_matches_permuted_kronecker(backend: str) -> None:
     f = get_kernel("sv_apply_2q", backend)  # type: ignore[arg-type]
     rng = np.random.default_rng(2)
@@ -59,7 +54,7 @@ def test_cp16_sv_apply_2q_matches_permuted_kronecker(backend: str) -> None:
     assert np.allclose(f(psi, 1, 2, k), np.kron(I2, k) @ psi, atol=1e-12)
 
 
-@pytest.mark.parametrize("backend", BACKENDS)
+@pytest.mark.parametrize("backend", available_backends("sv_measure_project"))
 def test_cp16_sv_measure_project(backend: str) -> None:
     f = get_kernel("sv_measure_project", backend)  # type: ignore[arg-type]
     bell = np.array([1, 0, 0, 1], dtype=np.complex128) / math.sqrt(2)
@@ -71,7 +66,7 @@ def test_cp16_sv_measure_project(backend: str) -> None:
     assert np.allclose(out, np.array([1, 1]) / math.sqrt(2))
 
 
-@pytest.mark.parametrize("backend", BACKENDS)
+@pytest.mark.parametrize("backend", available_backends("permanent_glynn"))
 def test_cp16_permanent_matches_ryser(backend: str) -> None:
     f = get_kernel("permanent_glynn", backend)  # type: ignore[arg-type]
     rng = np.random.default_rng(7)
@@ -81,27 +76,42 @@ def test_cp16_permanent_matches_ryser(backend: str) -> None:
         assert abs(f(a) - ref) <= 1e-9 * max(1.0, abs(ref))
 
 
-@pytest.mark.skipif("cpp" not in available_backends(), reason="C++ 擴充未安裝 / C++ extension not installed")
-def test_cp16_cpp_matches_numpy_on_random_inputs() -> None:
+@pytest.mark.parametrize("backend", available_backends("permanent_glynn"))
+def test_cp16_permanents_of_unitary_blocks(backend: str) -> None:
+    """隨機么正矩陣的子方塊（|perm| ≤ 1，就是光學振幅）：所有後端與 Ryser 相差 ≤ 1e-12 / blocks of random
+    unitaries (|perm| ≤ 1, the optical amplitudes): every backend agrees with Ryser within 1e-12."""
     rng = np.random.default_rng(8)
-    for _ in range(20):
-        n = int(rng.integers(1, 9))
-        psi = _crand(rng, 2**n)
-        k = _crand(rng, 2, 2)
-        q = int(rng.integers(0, n))
-        assert np.allclose(get_kernel("sv_apply_1q", "cpp")(psi, q, k), sv_apply_1q(psi, q, k), atol=1e-12)
-        k1 = np.outer(k[:, 0], k[0].conj())  # 秩 1 / rank 1
-        out_c, p_c = get_kernel("sv_measure_project", "cpp")(psi, q, k1)
-        out_n, p_n = sv_measure_project(psi, q, k1)
-        assert np.allclose(out_c, out_n, atol=1e-12)
-        assert math.isclose(p_c, p_n, rel_tol=1e-12)
-        if n >= 2:
-            q0, q1 = (int(v) for v in rng.choice(n, 2, replace=False))
-            k4 = _crand(rng, 4, 4)
-            assert np.allclose(
-                get_kernel("sv_apply_2q", "cpp")(psi, q0, q1, k4), sv_apply_2q(psi, q0, q1, k4)
-            )
-    assert set(default_registry.names("cpp")) <= set(default_registry.names("numpy"))
+    one, batch = get_kernel("permanent_glynn", backend), get_kernel("permanent_glynn_batch", backend)  # type: ignore[arg-type]
+    ryser = get_kernel("permanent_ryser", backend)  # type: ignore[arg-type]
+    for n in range(1, 9):
+        u = np.linalg.qr(_crand(rng, 2 * n, 2 * n))[0]
+        blocks = np.stack(
+            [u[np.ix_(rng.permutation(2 * n)[:n], rng.permutation(2 * n)[:n])] for _ in range(4)]
+        )
+        ref = np.array([permanent_ryser(x) for x in blocks])
+        assert np.max(np.abs(batch(blocks) - ref)) <= 1e-12
+        assert max(abs(one(x) - r) for x, r in zip(blocks, ref, strict=True)) <= 1e-12
+        assert max(abs(ryser(x) - r) for x, r in zip(blocks, ref, strict=True)) <= 1e-12
+
+
+@pytest.mark.parametrize("backend", available_backends("permanent_glynn"))
+def test_cp16_permanents_of_integer_matrices_are_exact(backend: str) -> None:
+    """小整數矩陣的永久式以整數算出，跨過分塊的大小（n = 12、13、14）/ permanents of small integer matrices
+    against exact integers, on both sides of the block size (n = 12, 13, 14)."""
+    rng = np.random.default_rng(9)
+    f = get_kernel("permanent_glynn", backend)  # type: ignore[arg-type]
+    for n in (3, 7, 12, 13, 14):
+        a = rng.integers(0, 2, size=(n, n))
+        masks = {0: 1}  # 已用的欄 → 方法數 / columns used → ways
+        for row in a.tolist():
+            new: dict[int, int] = {}
+            for m, ways in masks.items():
+                for j, x in enumerate(row):
+                    if x and not m >> j & 1:
+                        new[m | 1 << j] = new.get(m | 1 << j, 0) + ways
+            masks = new
+        exact = sum(masks.values())
+        assert abs(f(a.astype(np.complex128)) - exact) <= 1e-12 * max(1, exact)
 
 
 def test_cp16_kernel_inputs_are_not_modified() -> None:
@@ -109,13 +119,13 @@ def test_cp16_kernel_inputs_are_not_modified() -> None:
     psi = _crand(rng, 8)
     k = _crand(rng, 2, 2)
     before = psi.copy()
-    for b in BACKENDS:
-        get_kernel("sv_apply_1q", b)(psi, 1, k)  # type: ignore[arg-type]
-        get_kernel("sv_measure_project", b)(psi, 1, np.outer(k[:, 0], k[0]))  # type: ignore[arg-type]
+    for b in available_backends("sv_apply_1q"):
+        get_kernel("sv_apply_1q", b)(psi, 1, k)
+        get_kernel("sv_measure_project", b)(psi, 1, np.outer(k[:, 0], k[0]))
     assert np.array_equal(psi, before)
 
 
-@pytest.mark.parametrize("backend", BACKENDS)
+@pytest.mark.parametrize("backend", available_backends("sv_measure_project"))
 def test_edr_sv_measure_project_full_projector(backend: str) -> None:
     """DEF-PHYS-010.5：投影算符 |1⟩⟨1| 與 |−⟩⟨−| 不再靜默得到機率 0；秩 2 拒絕。
     Projectors |1⟩⟨1| and |−⟩⟨−| no longer silently give probability 0; rank 2 is rejected."""

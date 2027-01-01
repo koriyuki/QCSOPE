@@ -5,6 +5,14 @@
 
 ## [Unreleased]
 
+### 刪除 C++ 套件 · The C++ package is gone (§23.6, PR-5)
+
+- 刪除 `cpp/`（`qcsope-cpp`）與環境變數 `QCSOPE_REQUIRE_CPP`、`QCSOPE_DISABLE_CPP`。安裝與執行都不再需要編譯器，CI 在沒有編譯器的容器檢查 · `cpp/` (`qcsope-cpp`) and the variables `QCSOPE_REQUIRE_CPP` and `QCSOPE_DISABLE_CPP` are gone. Nothing needs a compiler any more, which CI checks in a container without one
+- `permanent_glynn_batch` 與 `fock_amplitudes` 改寫後比舊的 NumPy 版快 10–20 倍，與 C++ 版同級（6×6 每個約 1 µs），執行時間因此不變。單一大矩陣較慢：n = 14 約 1.3 ms，C++ 版約 0.4 ms · `permanent_glynn_batch` and `fock_amplitudes` were rewritten: 10–20 times faster than the old NumPy versions and level with C++ (about 1 µs per 6×6), so runs take as long as before. Single large matrices are slower: about 1.3 ms at n = 14 against 0.4 ms in C++
+- 新增選配 `qcsope[fast-optics]`：The Walrus（≥ 0.22，Apache-2.0）的永久式登錄為後端 `thewalrus`，用來獨立核對；引擎一律使用 NumPy，因為引擎用的小矩陣整批計算時 NumPy 較快 · new optional extra `qcsope[fast-optics]`: the permanents of The Walrus (≥ 0.22, Apache-2.0) are registered as the backend `thewalrus`, an independent check; the engines always use NumPy, which is faster for the batches of small matrices they need
+- kernel 註冊表：`kernel(name)` 一律回傳 NumPy 實作；移除 `preferred_backend` 與 `register_cpp_backend`；`available_backends(name)` 可只列出有某個 kernel 的後端 · kernel registry: `kernel(name)` always returns the NumPy implementation; `preferred_backend` and `register_cpp_backend` are gone; `available_backends(name)` lists the backends that have one kernel
+- `sellmeier_n` 拒絕波長 ≤ 0 或 NaN，`dilate_lossy` 拒絕有增益的矩陣（σ_max > 1 + 1e-12），以前會算出沒有意義的數字 · `sellmeier_n` refuses wavelengths ≤ 0 or NaN and `dilate_lossy` refuses matrices with gain (σ_max > 1 + 1e-12); both used to return meaningless numbers
+
 ### 主方程式改由 QuTiP 計算 · Master equations solved by QuTiP (§23.6, PR-4)
 
 - `mesolve`、`evolve_density`、`correlation_2op` 與量子點 L2 模型改用 QuTiP（≥ 5.0.3，BSD-3-Clause，新增核心相依），介面不變；刪除自寫的 RK45、固定步長 RK4 與 `lindblad_rhs` kernel（NumPy 與 C++）· `mesolve`, `evolve_density`, `correlation_2op` and the quantum-dot L2 models use QuTiP (≥ 5.0.3, BSD-3-Clause, a new core dependency) behind unchanged interfaces; the in-house RK45, the fixed-step RK4 and the `lindblad_rhs` kernel (NumPy and C++) are gone

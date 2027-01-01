@@ -8,12 +8,12 @@ exemptions.
 
 | 規則 Rule | 檢查 Check |
 |---|---|
-| R1 | ``qcsope/kernels`` 只匯入 numpy、標準數值模組、自身與 C++ 後端 ``qcsope_cpp``；全核心不匯入 numba／cython／jax |
+| R1 | ``qcsope/kernels`` 只匯入 numpy、標準數值模組、自身與選配後端 ``thewalrus``；全核心不匯入 numba／cython／jax |
 | R2 | 核心的 dataclass 都是 ``slots=True`` 且 ``frozen=True``；欄位型別明確：不得含 ``Any``、``object``、可變容器 ``list``／``dict``／``set``，或 ``Callable``（spec §23.5 規則 2，無豁免）|
 | R3 | 繼承最多一層（例外類別除外）；無 metaclass、``eval``／``exec``／``compile``、``setattr``／``delattr``、``object.__setattr__``、``getattr``（常數名稱亦同）、``hasattr``、``vars``、``__dict__`` |
 | R4 | 不匯入 pickle／marshal／shelve／dill；``np.load`` 必須 ``allow_pickle=False`` |
 | R5 | kernel 內不產生亂數（不使用 ``np.random``、``random``、``default_rng``）；``default_rng`` 只在 ``qcsope/rng.py`` |
-| R6 | ``kernels/registry.py`` 提供 ``get_kernel(name, backend)`` 與 numpy/cpp/mojo 後端；spec §8.6 表的每個 kernel 都已登錄，且有 conformance 向量，其標頭（``schema``／``version``／``kernel``（§27.D）、``n_cases``、每個案例的輸入個數與 dtype）符合 §8.6 簽章，案例涵蓋 ``EDGE_SIZES`` 的邊界尺寸（n = 0、n = 1、最大尺寸，§27.D）|
+| R6 | ``kernels/registry.py`` 提供 ``get_kernel(name, backend)`` 與 numpy/thewalrus/mojo 後端；spec §8.6 表的每個 kernel 都已登錄，且有 conformance 向量，其標頭（``schema``／``version``／``kernel``（§27.D）、``n_cases``、每個案例的輸入個數與 dtype）符合 §8.6 簽章，案例涵蓋 ``EDGE_SIZES`` 的邊界尺寸（n = 0、n = 1、最大尺寸，§27.D）|
 | R7 | 每個登錄的 kernel 都寫在 ``qcsope/kernels/SPEC.md``，§8.6 的 kernel 參數個數與 SPEC.md 一致 |
 
 例外類別（``Exception`` 的子類別）不計入 R3：Mojo 以帶錯誤碼的 ``Error`` 值表示，不移植成 struct 階層。
@@ -50,9 +50,9 @@ KERNEL_IMPORTS = frozenset(
         "functools",
         "itertools",
         "typing",
-        "os",
+        "importlib.util",
         "qcsope.errors",
-        "qcsope_cpp",
+        "thewalrus",
     }
 )
 #: 動態語言功能（spec §23.5 規則 3）/ dynamic features
@@ -262,9 +262,11 @@ def audit(pkg: Path = PKG, root: Path = ROOT) -> list[Violation]:
         out.append(
             Violation("R6", "qcsope/kernels/registry.py", 1, "get_kernel(name, backend='numpy') missing")
         )
-    if not re.search(r'BACKENDS: tuple\[Backend, \.\.\.\] = \("numpy", "cpp", "mojo"\)', reg):
+    if 'BACKENDS: tuple[Backend, ...] = ("numpy", "thewalrus", "mojo")' not in reg:
         out.append(
-            Violation("R6", "qcsope/kernels/registry.py", 1, "BACKENDS must be ('numpy', 'cpp', 'mojo')")
+            Violation(
+                "R6", "qcsope/kernels/registry.py", 1, "BACKENDS must be ('numpy', 'thewalrus', 'mojo')"
+            )
         )
     init = ast.parse((pkg / "kernels" / "__init__.py").read_text(encoding="utf-8"))
     names: list[str] = []

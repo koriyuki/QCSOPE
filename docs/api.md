@@ -507,16 +507,15 @@ Core numerical kernels: pure functions over fixed-dtype arrays (spec §8.6, §23
 | `BACKENDS` | constant | `tuple` |
 | `NUMPY_KERNELS` | constant | `dict` |
 | `KernelRegistry() -> 'None'` | class | Kernel 實作的明確登錄表。 Explicit table of kernel implementations. |
-| `available_backends() -> 'tuple[Backend, ...]'` | function | 目前已安裝（至少有一個 kernel）的後端；``numpy`` 永遠可用。 Installed backends (with at least one kernel); ``numpy`` is always available. |
+| `available_backends(name: 'str \| None' = None) -> 'tuple[Backend, ...]'` | function | 已安裝（至少有一個 kernel）的後端；給定 ``name`` 時只列出有這個 kernel 的。 Installed backends (with at least one kernel); with ``name`` only those that have this kernel. |
 | `default_registry` | constant | `KernelRegistry` 實例 / instance — Kernel 實作的明確登錄表。 Explicit table of kernel implementations. |
-| `dilate_lossy(s: 'NDArray[np.complex128]') -> 'NDArray[np.complex128]'` | function | 收縮 S（m × m，σ_max ≤ 1）的 Sz.-Nagy 么正擴張 U（2m × 2m）： U = [[S, W D W†], [V D V†, −S†]]，S = W Σ V†，D = √(1 − Σ²)。 Sz.-Nagy unitary dilation of a contraction; built from the SVD so a nearly unitary S still gives a unitary U to machine precision. Singular values are clipped to [0, 1]; the caller checks σ_max (PHYS-E004). |
+| `dilate_lossy(s: 'NDArray[np.complex128]') -> 'NDArray[np.complex128]'` | function | 收縮 S（m × m，σ_max ≤ 1）的 Sz.-Nagy 么正擴張 U（2m × 2m）： U = [[S, W D W†], [V D V†, −S†]]，S = W Σ V†，D = √(1 − Σ²)。 Sz.-Nagy unitary dilation of a contraction; built from the SVD so a nearly unitary S still gives a unitary U to machine precision. 有增益的 S（σ_max > 1 + 1e-12）不是收縮，拒絕 / an S with gain (σ_max > 1 + 1e-12) is no contraction and is refused. |
 | `fock_amplitudes(…)` | function | ⟨t\|U\|s⟩ = Perm(U[t, s]) / √(Π s_i! Π t_j!)，對 ``outs`` 的每一列 t（spec §8.1）。 Amplitude from input occupation s to each output occupation t (column = input mode). |
 | `get_kernel(name: 'str', backend: 'Backend' = 'numpy') -> 'Kernel'` | function | 從預設註冊表取得 kernel（spec §23.5 規則 6）。 Fetch a kernel from the default registry (spec §23.5 rule 6). |
-| `kernel(name: 'str') -> 'Kernel'` | function | 引擎呼叫 kernel 的唯一入口：依 :func:`preferred_backend` 取實作（spec §8.6、§23.5 規則 6）。 The engines' single entry point to a kernel: the implementation of :func:`preferred_backend`. |
-| `permanent_glynn(a: 'NDArray[np.complex128]') -> 'complex'` | function | Glynn 公式：perm(A) = 2^{1−n} Σ_δ (Π_k δ_k) Π_j Σ_i δ_i a_ij，δ_1 = +1，Gray code 走訪。 Glynn formula with δ_1 = +1 and Gray-code ordering. |
-| `permanent_glynn_batch(a: 'NDArray[np.complex128]', chunk: 'int' = 16384) -> 'NDArray[np.complex128]'` | function | 一批 n×n 矩陣的永久式（Glynn，δ 矩陣向量化）/ permanents of a batch of n×n matrices. |
+| `kernel(name: 'str') -> 'Kernel'` | function | 引擎呼叫 kernel 的唯一入口（spec §8.6、§23.5 規則 6）：一律用 NumPy，裝了 The Walrus 也一樣。引擎整批計算 小矩陣，這比逐一呼叫 The Walrus 快；它只在單一矩陣 n ≥ 10 時快約 2 倍。 |
+| `permanent_glynn(a: 'NDArray[np.complex128]') -> 'complex'` | function | Glynn 公式的永久式 / the permanent by Glynn's formula. |
+| `permanent_glynn_batch(a: 'NDArray[np.complex128]') -> 'NDArray[np.complex128]'` | function | 一批矩陣 (N, n, n) 的永久式，Glynn 公式：perm(A) = 2^{1−n} Σ_δ (Π_k δ_k) Π_j Σ_i δ_i a_ij，δ_1 = +1。 Permanents of a batch of matrices (N, n, n) by Glynn's formula with δ_1 = +1. |
 | `permanent_ryser(a: 'NDArray[np.complex128]') -> 'complex'` | function | Ryser 公式（參考實作，O(2^n n²)）/ Ryser formula (reference). |
-| `preferred_backend(name: 'str') -> 'Backend'` | function | 引擎使用的後端：有 C++ 實作就用 ``cpp``，否則 ``numpy``（spec §8.6、AC-16.1）。 |
 | `sellmeier_n(…)` | function | n(λ) = √(1 + Σ_i B_i λ² / (λ² − C_i))，λ 以 µm、C_i 以 µm² 表示 / λ in µm, C_i in µm². |
 | `sv_apply_1q(psi: 'C128', q: 'int', k: 'C128') -> 'C128'` | function | ψ' = (K)_q ψ，K 為任意 2×2（不必是么正）/ apply an arbitrary 2×2 operator on qubit q. |
 | `sv_apply_2q(psi: 'C128', q0: 'int', q1: 'int', k: 'C128') -> 'C128'` | function | ψ' = (K)_{q0 q1} ψ；K 的基底為 \|b_{q0} b_{q1}⟩（q0 為高位）/ K acts on \|b_q0 b_q1⟩ with q0 the high bit. |
@@ -525,9 +524,10 @@ Core numerical kernels: pure functions over fixed-dtype arrays (spec §8.6, §23
 子模組 / submodules:
 
 - `qcsope.kernels.optics` — 光學 kernel：Sellmeier 色散、有損轉換的么正擴張、Fock 振幅（spec §8.6）。
-- `qcsope.kernels.permanent` — 永久式 kernel：Glynn（Gray code，O(n 2^n)）與 Ryser 交叉驗證（spec §8.1）。
+- `qcsope.kernels.permanent` — 永久式 kernel：Glynn（向量化，O(n 2^n)）與 Ryser 交叉驗證（spec §8.1）。
 - `qcsope.kernels.registry` — Kernel 註冊表：以明確字典把 (名稱, 後端) 對應到實作（spec §23.5 規則 3、6）。
 - `qcsope.kernels.statevector` — 狀態向量 kernel（spec §8.6）：單／雙 qubit 算符與單 qubit 投影量測。
+- `qcsope.kernels.walrus` — The Walrus 的永久式：選配的後端 ``thewalrus``，獨立於 NumPy 參考實作（spec §8.6、extra ``fast-optics``）。
 
 ## `qcsope.calibration`
 

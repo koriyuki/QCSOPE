@@ -1,12 +1,11 @@
-"""SPEC-API-008、SPEC-API-009、SPEC-API-010（spec §18、§20.2、§21.1、§3 P8）。
+"""SPEC-API-008、SPEC-API-009（spec §18、§20.2、§21.1、§3 P8）。
 
 * ``Result.save()`` 寫出的 ``results.json`` 含儀表板需要的 ``probabilities`` 與 ``estimates``。
 * 沒有 ``Result`` 的文件 bundle 也帶完整的 §21.1 RunManifest 環境欄位。
 * 注入記錄在 ``manifest["device"]["injections"]``（見 tests/experiment），``param_changes`` 帶 ``unit``。
-* README 不再宣稱 ``KernelRegistry`` 自動優先使用 C++。
 
 ``results.json`` from ``Result.save()`` carries ``probabilities`` and ``estimates``; document bundles
-carry the §21.1 environment fields; the README no longer claims automatic C++ preference.
+carry the §21.1 environment fields.
 """
 
 from __future__ import annotations
@@ -20,8 +19,6 @@ from cp3_helpers import cached_backend, circuit
 from qcsope.dashboard import write_document_bundle
 from qcsope.provenance.manifest import RUN_MANIFEST_FIELDS, run_manifest
 from qcsope.units import si_unit
-
-ROOT = Path(__file__).resolve().parents[2]
 
 
 def test_spec_api_008_saved_results_have_estimates(tmp_path: Path) -> None:
@@ -54,9 +51,3 @@ def test_spec_api_009_si_units() -> None:
     assert si_unit("angle") == "rad"
     assert si_unit("dimensionless") == "1"
     assert si_unit("K") == "K"
-
-
-def test_spec_api_010_readme_does_not_claim_cpp_preference() -> None:
-    text = (ROOT / "README.md").read_text(encoding="utf-8")
-    assert "prefers them" not in text
-    assert "自動優先使用" not in text

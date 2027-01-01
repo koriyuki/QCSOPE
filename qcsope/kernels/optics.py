@@ -10,7 +10,7 @@ import math
 import numpy as np
 from numpy.typing import NDArray
 
-from qcsope.kernels.permanent import MAX_PERMANENT_N, permanent_glynn
+from qcsope.kernels.permanent import MAX_PERMANENT_N, permanent_glynn_batch
 
 __all__ = ["dilate_lossy", "fock_amplitudes", "sellmeier_n"]
 
@@ -23,6 +23,8 @@ def sellmeier_n(
     n² ≤ 0 時回傳 NaN（呼叫端判斷是否超出擬合範圍）/ NaN where n² ≤ 0 (the caller decides).
     """
     lam = np.asarray(lam_um, dtype=np.float64).reshape(-1)
+    if not np.all(lam > 0.0):
+        raise ValueError("wavelengths must be > 0 / 波長須 > 0")
     bb = np.asarray(b, dtype=np.float64).reshape(-1)
     cc = np.asarray(c, dtype=np.float64).reshape(-1)
     if bb.shape != cc.shape:
@@ -35,14 +37,18 @@ def sellmeier_n(
 
 #: 視為無損（σ = 1）的 1 − σ² 上限 / largest 1 − σ² treated as lossless (σ = 1).
 _UNIT_GAP = 64.0 * float(np.finfo(np.float64).eps)
+#: 捨入誤差可使 σ_max 超過 1 的量 / how far rounding may lift σ_max above 1
+_GAIN_TOL = 1e-12
+#: fock_amplitudes 一次處理的輸出數 / outputs handled at a time by fock_amplitudes
+_CHUNK = 8192
 
 
 def dilate_lossy(s: NDArray[np.complex128]) -> NDArray[np.complex128]:
     """收縮 S（m × m，σ_max ≤ 1）的 Sz.-Nagy 么正擴張 U（2m × 2m）：
     U = [[S, W D W†], [V D V†, −S†]]，S = W Σ V†，D = √(1 − Σ²)。
     Sz.-Nagy unitary dilation of a contraction; built from the SVD so a nearly unitary S still
-    gives a unitary U to machine precision. Singular values are clipped to [0, 1]; the caller
-    checks σ_max (PHYS-E004).
+    gives a unitary U to machine precision. 有增益的 S（σ_max > 1 + 1e-12）不是收縮，拒絕 / an S with gain
+    (σ_max > 1 + 1e-12) is no contraction and is refused.
     """
     sq = np.asarray(s, dtype=np.complex128)
     if sq.ndim != 2 or sq.shape[0] != sq.shape[1]:
@@ -50,6 +56,8 @@ def dilate_lossy(s: NDArray[np.complex128]) -> NDArray[np.complex128]:
     if not np.isfinite(sq).all():
         raise ValueError("S must be finite / S 必須是有限數")
     w, sig, vh = np.linalg.svd(sq)
+    if np.any(sig > 1.0 + _GAIN_TOL):
+        raise ValueError("S must not amplify (largest singular value > 1) / S 不可有增益（最大奇異值 > 1）")
     sig = np.clip(sig, 0.0, 1.0)
     # √(1 − σ²) 在 σ → 1 時斜率發散：σ 的捨入誤差（不同 LAPACK 實作不同）會放大成 ~√ε 的差異。
     # 1 − σ² ≤ _UNIT_GAP 時取 D = 0：U 的么正誤差只有 D² ≤ _UNIT_GAP，結果在各平台一致。
@@ -84,20 +92,20 @@ def fock_amplitudes(
     occ_in = occ_in.reshape(m)
     rows_out = np.asarray(outs, dtype=np.int64)
     if rows_out.ndim != 2 or rows_out.shape[1] != m:
-        # 與 C++ 後端相同的邊界（M = 0 時仍有 r 列）/ the same contract as the C++ backend (r rows
-        # even when M = 0)
         raise ValueError("outs must be i64[r, M] / outs 須為 i64[r, M]")
     if np.any(occ_in < 0) or np.any(rows_out < 0):
         raise ValueError("occupations must be ≥ 0 / 佔據數須 ≥ 0")
     if int(occ_in.sum()) > MAX_PERMANENT_N:
         raise ValueError(f"at most {MAX_PERMANENT_N} photons / 最多 {MAX_PERMANENT_N} 個光子")
     cols = np.repeat(np.arange(m), occ_in)
-    norm_in = math.prod(math.factorial(int(k)) for k in occ_in)
+    n = cols.size
+    fact = np.array([math.factorial(k) for k in range(n + 1)], dtype=np.float64)
+    norm_in = float(np.prod(fact[occ_in]))
     out = np.zeros(rows_out.shape[0], dtype=np.complex128)
-    for k, t in enumerate(rows_out):
-        if int(t.sum()) != cols.size:
-            continue
-        rows = np.repeat(np.arange(m), t)
-        norm = norm_in * math.prod(math.factorial(int(x)) for x in t)
-        out[k] = permanent_glynn(uu[np.ix_(rows, cols)]) / math.sqrt(norm)
+    same = np.flatnonzero(rows_out.sum(axis=1) == n)
+    for at in np.array_split(same, same.size // _CHUNK + 1):
+        t = rows_out[at]
+        rows = np.repeat(np.tile(np.arange(m), at.size), t.reshape(-1)).reshape(at.size, n)
+        norm = norm_in * np.prod(fact[t], axis=1)
+        out[at] = permanent_glynn_batch(uu[rows[:, :, None], cols]) / np.sqrt(norm)
     return out

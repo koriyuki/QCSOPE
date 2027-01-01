@@ -65,7 +65,7 @@ def test_ac_16_4_api_docs_cover_public_packages() -> None:
 
 def test_ac_16_4_readme_mentions_cp16_tools() -> None:
     readme = (ROOT / "README.md").read_text(encoding="utf-8")
-    for needle in ("qcsope bench", "tools/mojo_audit.py", "cpp/", "tools/run_examples.py", "docs/api.md"):
+    for needle in ("qcsope bench", "tools/mojo_audit.py", "tools/run_examples.py", "docs/api.md"):
         assert needle in readme, needle
 
 

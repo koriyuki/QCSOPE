@@ -1,8 +1,7 @@
 """C-04：每個後端在 kernel 入口檢查形狀、索引與有限性，不合時一律 ValueError 且不改動陣列（spec §8.6）。
 
 C-04: every backend checks shapes, indices and finiteness at the kernel entry; an inconsistent call is a
-ValueError and leaves the caller's arrays unchanged (spec §8.6). The C++ kernels used to read and write
-out of bounds (heap corruption, SIGFPE) on these inputs.
+ValueError and leaves the caller's arrays unchanged (spec §8.6).
 """
 
 from __future__ import annotations
@@ -13,8 +12,6 @@ import numpy as np
 import pytest
 
 from qcsope.kernels import available_backends, get_kernel
-
-BACKENDS = list(available_backends())
 
 
 def _c(*shape: int) -> np.ndarray:
@@ -50,22 +47,26 @@ BAD: list[tuple[str, str, tuple[Any, ...]]] = [
     ("sv-size", "sv_apply_1q", (_c(3), 0, _c(2, 2))),
     ("sv-k", "sv_apply_2q", (_c(4), 0, 1, _c(2, 2))),
     ("sv-qubit", "sv_measure_project", (_c(4), 2, np.diag([1.0 + 0j, 0.0]))),
+    ("dilate-gain", "dilate_lossy", (np.diag([1.1 + 0j, 0.5]),)),
     ("sellmeier-c", "sellmeier_n", (np.ones(2), np.ones(2), np.ones(3))),
+    ("sellmeier-zero", "sellmeier_n", (np.array([0.9, 0.0]), np.ones(1), np.zeros(1))),
+    ("sellmeier-negative", "sellmeier_n", (np.array([-0.9]), np.ones(1), np.zeros(1))),
+    ("sellmeier-nan", "sellmeier_n", (np.array([np.nan]), np.ones(1), np.zeros(1))),
 ]
+CASES = [(f"{c[0]}-{b}", b, *c[1:]) for c in BAD for b in available_backends(c[1])]
 
 
-@pytest.mark.parametrize("backend", BACKENDS)
-@pytest.mark.parametrize(("name", "args"), [c[1:] for c in BAD], ids=[c[0] for c in BAD])
+@pytest.mark.parametrize(("backend", "name", "args"), [c[1:] for c in CASES], ids=[c[0] for c in CASES])
 def test_r2_c_04_inconsistent_arguments_are_refused(backend: str, name: str, args: tuple[Any, ...]) -> None:
     mine = [np.array(a, copy=True) if isinstance(a, np.ndarray) else a for a in args]
     with pytest.raises(ValueError, match=" / "):
         get_kernel(name, backend)(*mine)  # type: ignore[arg-type]
     for a, b in zip(args, mine, strict=True):
         if isinstance(a, np.ndarray):
-            assert np.array_equal(a, b, equal_nan=a.dtype.kind == "c")
+            assert np.array_equal(a, b, equal_nan=a.dtype.kind in "fc")
 
 
-@pytest.mark.parametrize("backend", BACKENDS)
+@pytest.mark.parametrize("backend", available_backends("fock_amplitudes"))
 def test_r2_c_04_another_photon_number_is_zero_amplitude(backend: str) -> None:
     """輸出光子數不同（即使很大）→ 振幅 0 / an output with another, even huge, photon number gives 0."""
     u = np.eye(2, dtype=np.complex128)

@@ -20,7 +20,7 @@ from __future__ import annotations
 import math
 from collections.abc import Mapping
 from dataclasses import dataclass
-from functools import cache
+from functools import cache, lru_cache
 from pathlib import Path
 from typing import Literal
 
@@ -46,6 +46,13 @@ _DATA = Path(__file__).resolve().parent / "data" / "materials.yaml"
 #: 材料資料檔 / the material data file
 MATERIALS_FILE = _DATA
 _UM = 1e-6
+
+
+@lru_cache(maxsize=4096)
+def _kernel_n(lam_um: float, b: tuple[float, ...], c: tuple[float, ...]) -> float:
+    """sellmeier_n kernel 的 √(1 + Σ)；同一批波長會在每個元件與每次實驗重複查詢，所以快取 / √(1 + Σ) from the
+    sellmeier_n kernel, cached: every component and every run asks for the same few wavelengths."""
+    return float(kernel("sellmeier_n")(np.array([lam_um]), np.array(b), np.array(c))[0])
 
 
 @dataclass(frozen=True, slots=True)
@@ -78,14 +85,7 @@ class DispersionAxis:
         """n²(λ)，λ 以 µm 表示 / n²(λ) with λ in µm."""
         l2 = lam_um * lam_um
         if self.form == "sellmeier" and self.b:
-            # Σ 項由 sellmeier_n kernel 計算（n_k² = 1 + Σ）/ the pole sum comes from the sellmeier_n kernel
-            nk = float(
-                kernel("sellmeier_n")(
-                    np.array([lam_um], dtype=np.float64),
-                    np.array(self.b, dtype=np.float64),
-                    np.array(self.c, dtype=np.float64),
-                )[0]
-            )
+            nk = _kernel_n(lam_um, self.b, self.c)
             if math.isfinite(nk):
                 return nk * nk - 1.0 + self.a - self.d * l2
         acc = self.a - self.d * l2

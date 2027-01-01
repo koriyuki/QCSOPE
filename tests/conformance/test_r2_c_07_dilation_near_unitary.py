@@ -11,7 +11,7 @@ import pytest
 
 from qcsope.kernels import available_backends, get_kernel
 
-BACKENDS = list(available_backends())
+BACKENDS = available_backends("dilate_lossy")
 EPS = float(np.finfo(np.float64).eps)
 #: 1 − σ² ≤ 64 ε 視為無損（SPEC.md）/ counted as lossless
 UNIT_GAP = 64.0 * EPS
@@ -67,3 +67,14 @@ def test_r2_c_07_rank_deficient_transfer(backend: str) -> None:
     assert np.max(np.abs(u[:5, 5:] - (w * d) @ w.conj().T)) <= np.sqrt(2.0 * UNIT_GAP)
     assert np.max(np.abs(u[5:, :5] - (v * d) @ v.conj().T)) <= np.sqrt(2.0 * UNIT_GAP)
     assert f(np.zeros((3, 3), dtype=np.complex128)).tolist() == np.kron([[0, 1], [1, 0]], np.eye(3)).tolist()
+
+
+@pytest.mark.parametrize("backend", BACKENDS)
+def test_r2_c_07_gain_is_refused(backend: str) -> None:
+    """σ_max 超過 1 的量在捨入範圍內可接受，更大就是增益：拒絕 / σ_max above 1 within rounding is accepted,
+    anything more is gain and is refused."""
+    f = get_kernel("dilate_lossy", backend)  # type: ignore[arg-type]
+    w = _haar(np.random.default_rng(709), 3)
+    assert np.max(np.abs(f(w * (1.0 + 1e-13))[:3, 3:])) == 0.0
+    with pytest.raises(ValueError, match="amplify"):
+        f(w * (1.0 + 1e-11))
