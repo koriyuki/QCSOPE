@@ -51,11 +51,17 @@ jobs:
       - name: shared interfaces are architecture-neutral (AC-15.4)
         run: python tools/lint_shared_interfaces.py
       - name: mypy --strict (CP16 tools)
-        run: mypy tools/mojo_audit.py tools/gen_conformance.py tools/run_examples.py tools/gen_api_docs.py tools/check_coverage.py
+        run: mypy tools/mojo_audit.py tools/gen_conformance.py tools/run_examples.py tools/gen_api_docs.py tools/check_coverage.py tools/check_licenses.py tools/freeze_baseline.py
       - name: Mojo readiness audit, spec §23.5 rules 1–7 (AC-16.3)
         run: python tools/mojo_audit.py
       - name: docs/api.md is up to date (AC-16.4)
         run: python tools/gen_api_docs.py --check
+      # 核心與預設 extras 的所有直接與傳遞相依（spec §23.2 授權規則）/ every direct and transitive dependency of
+      # the core and the default extras (spec §23.2, licence rules)
+      - name: dependency licences (spec §23.2)
+        run: |
+          pip install -e ".[dev,dashboard,reference,layout,cad,lab]"
+          python tools/check_licenses.py --extra dev --extra dashboard --extra reference --extra layout --extra cad --extra lab
 
   test:
     name: test (${{ matrix.os }}, py${{ matrix.python }})

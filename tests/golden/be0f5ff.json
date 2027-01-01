@@ -1,0 +1,326 @@
+{
+ "baseline_commit": "be0f5ff61c160d5317f09d64fc8932d1d8cbc114",
+ "workloads": {
+  "bell": {
+   "counts": {
+    "00": 477,
+    "01": 24,
+    "10": 28,
+    "11": 471
+   },
+   "probabilities": {
+    "00": 0.476999992373396,
+    "01": 0.02400000386643317,
+    "10": 0.02800002021503939,
+    "11": 0.47099998354513145
+   }
+  },
+  "files": {
+   "conformance": {
+    "dilate_lossy": "d27fe9e89e44ec53b3bc9fa4be990253ac7ecb26650dcd90370d469aeba68a8c",
+    "fock_amplitudes": "312f3b03421b35609ce4ff56fb4058fceedf8d379ec44467960542c0e463577a",
+    "frame_cz_layer": "a742759f129437e6d1b269962b00d8047576e7b5f37d1dbe1a8ad4049fb9d5d2",
+    "frame_inject": "220905e9a0b4fdba1d48126aecdd8266eb1ce42ac2fc80e59adb191639d80d2e",
+    "lindblad_rhs": "9c8dfbda7c8d486602113768ac190ce592985f25f82a135d4c95043455080e6d",
+    "permanent_glynn": "f787eb080f709ac3c3f027a05135adb7ecae87c014883241be769b8c2d7a41e6",
+    "permanent_glynn_batch": "c3beff4081d8e55e27c9e47a70ff13936bb26ccc7067bf17569c005ae00f2f1b",
+    "permanent_ryser": "3ac7acc4706a54c9f0d8cc57896d1d8ca4f04f98fbd49639bcc7c02744b16fc5",
+    "sellmeier_n": "28ab4271c7e6011dda19279a44c5e247f253a454e16fdac893577e76c97c98e6",
+    "sv_apply_1q": "dbad6b4900ea1c93a30a5ec4711d393b8003ab4c64441110419481c2eda08c46",
+    "sv_apply_2q": "398007c259c4a3cf9ec626bd7011a5a1f79a518bdc2854af5718e938f5842bf7",
+    "sv_measure_project": "48def6306b0c8506189e318f75f2c50ff1b4eeb1b3a6661eb048262f2dade1b7",
+    "tableau_cz": "5c6de14d906d9e1943e76159ad31d48de754398db20a9cd05a2e3fdac5da891f",
+    "tableau_h": "dceef8ec6cccb51215c887ef4879a084d66ab8023ecfcde3f4da59831a4b221b",
+    "tableau_s": "30c9a46a9b571dd1cd87bc256f47868c81d54a6ec553ed73d24525f427109a4b",
+    "uf_decode": "ad47db0ea6b2ff64240717c9f2fe03edf8d8e4ca3a66c18e2bb7a8d5e7095b1b"
+   },
+   "data/journal/results.json": "0cb49fa18eb8b127060bfaf4d25e39b85d4e7ad659fbd82f3a9381b5d1ef3462"
+  },
+  "grover2": {
+   "counts": {
+    "00": 8,
+    "01": 23,
+    "10": 33,
+    "11": 236
+   },
+   "probabilities": {
+    "00": 0.02666672656332875,
+    "01": 0.07666709535497745,
+    "10": 0.11000030635850304,
+    "11": 0.7866658717231907
+   }
+  },
+  "h": {
+   "counts": {
+    "0": 3481,
+    "1": 2047
+   }
+  },
+  "mocklab_tvd": {
+   "after": [
+    0.001555570140919088,
+    0.0022037354239486957,
+    0.004933856904506362,
+    0.0001757137241453061
+   ],
+   "before": [
+    0.2634104380755599,
+    0.14155767897821814,
+    0.1279276789782184,
+    0.2514604380755599
+   ]
+  },
+  "noise_budget": {
+   "contributions": {
+    "coupler_error": -3.663895286054597e-07,
+    "dark_counts": -3.4002967108648363e-10,
+    "delay_loss": 0.00013822274049057892,
+    "detector_efficiency": 0.028914310362990303,
+    "distinguishability": -3.8331164831095776e-07,
+    "environment_drift": 0.0,
+    "jitter_and_deadtime": 0.0,
+    "phase_error": -9.677962122101036e-05,
+    "source_efficiency": 0.30095039742813123,
+    "source_multiphoton": -0.00025564506041442225,
+    "switch_loss": 0.02589191073138819,
+    "waveguide_loss": 0.03333838365383135
+   },
+   "ideal": 1.0,
+   "total": 0.5526630868791512
+  },
+  "qec_d3_mwpm": {
+   "decoder_latency": {
+    "algorithm": "mwpm",
+    "backlog_ok": false,
+    "buffer_time_estimate_s": 2.1113572444444443e-05,
+    "buffer_time_per_layer_s": [
+     1.0477953333333364e-05,
+     2.121000000000005e-05,
+     3.169319333333339e-05
+    ],
+    "buffer_time_s": 2.1127048888888935e-05,
+    "eta_buffer": 1.0,
+    "f_clk_hz": 250000000.0,
+    "final_queue_wait_s": 2.1085066666666666e-05,
+    "fixed_point_iterations": 12,
+    "layer_period_s": 1.25e-08,
+    "mean_cycles_per_layer": 2647.013333333333,
+    "mean_queue_wait_s": 1.054913688888889e-05,
+    "t_decode_mean_s": 2.112607244444444e-05,
+    "t_decode_p99_s": 4.3067e-05,
+    "t_ff_s": 2.112607244444444e-05
+   },
+   "failures": 41,
+   "p_logical": 0.0205,
+   "physical_summary": {
+    "alpha_db_per_m": 0.0,
+    "eta_dependent_photon": 1.0,
+    "eta_independent_photon": 1.0,
+    "eta_switch": 1.0,
+    "f_clk_decoder_device_hz": 250000000.0,
+    "f_clk_decoder_hz": 250000000.0,
+    "false_herald_fraction": 0.0,
+    "flip_drift_span:chip_temperature": 0.0,
+    "fusion_p_erase_xx": 0.14236919366602568,
+    "fusion_p_erase_zz": 0.14236919366602568,
+    "fusion_p_flip_xx": 5.886565625640638e-11,
+    "fusion_p_flip_zz": 5.886578619829989e-11,
+    "herald_prob": 0.03125,
+    "layer_period_s": 1.25e-08,
+    "mean_p_erase": 0.051065698482384514,
+    "mean_p_flip": 3.7602166154576e-11,
+    "multiplexing": 146.0,
+    "prep_p_x": 0.0,
+    "prep_p_y": 0.0,
+    "prep_p_z": 0.0,
+    "switch_stages": 8.0,
+    "t_dac_s": 0.0,
+    "t_decoder_fixed_s": 0.0,
+    "t_eo_s": 0.0,
+    "t_readout_s": 0.0,
+    "t_tagger_s": 0.0
+   },
+   "shots": 2000
+  },
+  "qec_d3_union_find": {
+   "decoder_latency": {
+    "algorithm": "union_find",
+    "backlog_ok": true,
+    "buffer_time_estimate_s": 0.0,
+    "buffer_time_per_layer_s": [
+     0.0,
+     0.0,
+     0.0
+    ],
+    "buffer_time_s": 0.0,
+    "eta_buffer": 1.0,
+    "f_clk_hz": 250000000.0,
+    "final_queue_wait_s": 0.0,
+    "fixed_point_iterations": 1,
+    "layer_period_s": 1.25e-08,
+    "mean_cycles_per_layer": 1.7250416666666668,
+    "mean_queue_wait_s": 0.0,
+    "t_decode_mean_s": 6.913833333333333e-09,
+    "t_decode_p99_s": 8.333333333333332e-09,
+    "t_ff_s": 6.913833333333333e-09
+   },
+   "failures": 32,
+   "p_logical": 0.016,
+   "physical_summary": {
+    "alpha_db_per_m": 0.0,
+    "eta_dependent_photon": 1.0,
+    "eta_independent_photon": 1.0,
+    "eta_switch": 1.0,
+    "f_clk_decoder_device_hz": 250000000.0,
+    "f_clk_decoder_hz": 250000000.0,
+    "false_herald_fraction": 0.0,
+    "flip_drift_span:chip_temperature": 0.0,
+    "fusion_p_erase_xx": 0.14236919366602568,
+    "fusion_p_erase_zz": 0.14236919366602568,
+    "fusion_p_flip_xx": 5.886565625640638e-11,
+    "fusion_p_flip_zz": 5.886578619829989e-11,
+    "herald_prob": 0.03125,
+    "layer_period_s": 1.25e-08,
+    "mean_p_erase": 0.051065698482384514,
+    "mean_p_flip": 3.7602166154576e-11,
+    "multiplexing": 146.0,
+    "prep_p_x": 0.0,
+    "prep_p_y": 0.0,
+    "prep_p_z": 0.0,
+    "switch_stages": 8.0,
+    "t_dac_s": 0.0,
+    "t_decoder_fixed_s": 0.0,
+    "t_eo_s": 0.0,
+    "t_readout_s": 0.0,
+    "t_tagger_s": 0.0
+   },
+   "shots": 2000
+  },
+  "qec_d5_mwpm": {
+   "decoder_latency": {
+    "algorithm": "mwpm",
+    "backlog_ok": false,
+    "buffer_time_estimate_s": 0.000581627124,
+    "buffer_time_per_layer_s": [
+     0.00019186679599999995,
+     0.00038569251999999985,
+     0.000574724436,
+     0.0007622556800000002,
+     0.0009486129879999999
+    ],
+    "buffer_time_s": 0.000572630484,
+    "eta_buffer": 1.0,
+    "f_clk_hz": 250000000.0,
+    "final_queue_wait_s": 0.0007695383359999998,
+    "fixed_point_iterations": 12,
+    "layer_period_s": 1.25e-08,
+    "mean_cycles_per_layer": 47817.46000000001,
+    "mean_queue_wait_s": 0.0003897878416,
+    "t_decode_mean_s": 0.000581639624,
+    "t_decode_p99_s": 0.0011044401599999997,
+    "t_ff_s": 0.000581639624
+   },
+   "failures": 0,
+   "p_logical": 0.0,
+   "physical_summary": {
+    "alpha_db_per_m": 0.0,
+    "eta_dependent_photon": 1.0,
+    "eta_independent_photon": 1.0,
+    "eta_switch": 1.0,
+    "f_clk_decoder_device_hz": 250000000.0,
+    "f_clk_decoder_hz": 250000000.0,
+    "false_herald_fraction": 0.0,
+    "flip_drift_span:chip_temperature": 0.0,
+    "fusion_p_erase_xx": 0.14236919366602568,
+    "fusion_p_erase_zz": 0.14236919366602568,
+    "fusion_p_flip_xx": 5.886565625640638e-11,
+    "fusion_p_flip_zz": 5.886578619829989e-11,
+    "herald_prob": 0.03125,
+    "layer_period_s": 1.25e-08,
+    "mean_p_erase": 0.05106569848238452,
+    "mean_p_flip": 3.7602166154576e-11,
+    "multiplexing": 146.0,
+    "prep_p_x": 0.0,
+    "prep_p_y": 0.0,
+    "prep_p_z": 0.0,
+    "switch_stages": 8.0,
+    "t_dac_s": 0.0,
+    "t_decoder_fixed_s": 0.0,
+    "t_eo_s": 0.0,
+    "t_readout_s": 0.0,
+    "t_tagger_s": 0.0
+   },
+   "shots": 100
+  },
+  "qec_d5_union_find": {
+   "decoder_latency": {
+    "algorithm": "union_find",
+    "backlog_ok": true,
+    "buffer_time_estimate_s": 3.168600000000007e-10,
+    "buffer_time_per_layer_s": [
+     2.0800000000000044e-10,
+     3.135000000000008e-10,
+     3.855000000000008e-10,
+     4.215000000000011e-10,
+     4.5400000000000143e-10
+    ],
+    "buffer_time_s": 3.565000000000009e-10,
+    "eta_buffer": 1.0,
+    "f_clk_hz": 250000000.0,
+    "final_queue_wait_s": 3.867000000000009e-10,
+    "fixed_point_iterations": 12,
+    "layer_period_s": 1.25e-08,
+    "mean_cycles_per_layer": 3.0378000000000003,
+    "mean_queue_wait_s": 2.3326000000000044e-10,
+    "t_decode_mean_s": 1.239146e-08,
+    "t_decode_p99_s": 1.4800000000000002e-08,
+    "t_ff_s": 1.239146e-08
+   },
+   "failures": 0,
+   "p_logical": 0.0,
+   "physical_summary": {
+    "alpha_db_per_m": 0.0,
+    "eta_dependent_photon": 1.0,
+    "eta_independent_photon": 1.0,
+    "eta_switch": 1.0,
+    "f_clk_decoder_device_hz": 250000000.0,
+    "f_clk_decoder_hz": 250000000.0,
+    "false_herald_fraction": 0.0,
+    "flip_drift_span:chip_temperature": 0.0,
+    "fusion_p_erase_xx": 0.14236919366602568,
+    "fusion_p_erase_zz": 0.14236919366602568,
+    "fusion_p_flip_xx": 5.886565625640638e-11,
+    "fusion_p_flip_zz": 5.886578619829989e-11,
+    "herald_prob": 0.03125,
+    "layer_period_s": 1.25e-08,
+    "mean_p_erase": 0.05106569848238452,
+    "mean_p_flip": 3.7602166154576e-11,
+    "multiplexing": 146.0,
+    "prep_p_x": 0.0,
+    "prep_p_y": 0.0,
+    "prep_p_z": 0.0,
+    "switch_stages": 8.0,
+    "t_dac_s": 0.0,
+    "t_decoder_fixed_s": 0.0,
+    "t_eo_s": 0.0,
+    "t_readout_s": 0.0,
+    "t_tagger_s": 0.0
+   },
+   "shots": 1000
+  },
+  "shor15": {
+   "counts": {
+    "001": 2,
+    "010": 1,
+    "011": 1,
+    "110": 1
+   },
+   "probabilities": {
+    "001": 0.40995889032856014,
+    "010": 0.14678825897645165,
+    "011": 0.3314115315513451,
+    "110": 0.11184131914364309
+   }
+  }
+ }
+}

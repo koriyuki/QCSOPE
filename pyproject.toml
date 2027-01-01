@@ -218,7 +218,24 @@ forbidden_modules = ["qcsope.backends.mocklab"]
 
 [[tool.importlinter.contracts]]
 id = "no-reference-deps"
-name = "Core never imports reference packages"
+name = "Core never imports reference-only packages"
 type = "forbidden"
 source_modules = ["qcsope"]
-forbidden_modules = ["qutip", "stim", "networkx", "qiskit"]
+forbidden_modules = ["qiskit", "networkx", "pymatching"]
+
+# 求解套件只能由配接模組匯入（spec §23.4、§23.6）；其餘模組的清單在 tests/import_contracts。只看直接匯入：
+# analysis 經由 qec 間接用到解碼套件是允許的 / solver packages only in their adapter modules; the list for all
+# other modules is in tests/import_contracts. Direct imports only: analysis reaches the decoder through qec
+[[tool.importlinter.contracts]]
+id = "oss-backend-scoping"
+name = "External solver packages stay in their adapter layer"
+type = "forbidden"
+allow_indirect_imports = true
+source_modules = [
+    "qcsope.physics",
+    "qcsope.hardware",
+    "qcsope.channels",
+    "qcsope.provenance",
+    "qcsope.analysis",
+]
+forbidden_modules = ["stim", "fusion_blossom", "qutip", "openqasm3"]
