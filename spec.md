@@ -2744,7 +2744,7 @@ forbidden_modules = stim, pymatching, qutip, openqasm3
 | PR-0 | — | — | 無 · nothing（規格、基準輸出、授權檢查 · specification, frozen outputs, licence check）| 完成 · done |
 | PR-1 | MWPM 解碼核 · MWPM core | pymatching；fusion-blossom 為參考 · as reference | `qec/blossom.py`、`kernels/unionfind.py` | 完成 · done |
 | PR-2 | T2 穩定子與 frame · stabilizers and frames | stim | `kernels/tableau.py`、`kernels/frame.py` | 完成 · done |
-| PR-3 | OpenQASM 3 解析器 · parser | openqasm3 | 手寫解析段 · hand-written parsing | 待辦 · to do |
+| PR-3 | OpenQASM 3 解析器 · parser | openqasm3 | 手寫解析段 · hand-written parsing | 完成 · done |
 | PR-4 | 主方程式積分 · master-equation integration | qutip | `kernels/lindblad.py` | 待辦 · to do |
 | PR-5 | C++ kernels | thewalrus（選配 · optional）| `cpp/` | 待辦 · to do |
 | PR-6 | 內建文字 SCPI 驅動 · built-in text-SCPI drivers | qcodes（選配 · optional）| 正式 entry points `scpi-*` | 待辦 · to do |

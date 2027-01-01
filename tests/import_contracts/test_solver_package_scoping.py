@@ -21,7 +21,7 @@ ADAPTERS: dict[str, frozenset[str]] = {
             "qcsope.qec.experiment",
         }
     ),
-    "openqasm3": frozenset(),
+    "openqasm3": frozenset({"qcsope.frontend.qasm3"}),
     "qutip": frozenset(),
     "fusion_blossom": frozenset(),
 }

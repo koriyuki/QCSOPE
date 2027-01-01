@@ -5,6 +5,13 @@
 
 ## [Unreleased]
 
+### OpenQASM 3 改用官方解析器 · OpenQASM 3 on the official parser (§23.6, PR-3)
+
+- `from_qasm3` 以 `openqasm3`（≥ 1.0.2，Apache-2.0，新增核心相依，用到時才載入）解析；介面與 `QASMUnsupported`（CIRC-E002，附行號）不變 · `from_qasm3` parses with `openqasm3` (≥ 1.0.2, Apache-2.0, a new core dependency loaded on first use); the interface and `QASMUnsupported` (CIRC-E002, with the line) are unchanged
+- 新增自訂 `gate`、`for`、`else` 與 `const`（`int`／`uint`／`float`）；展開上限為 10⁶ 步、巢狀 64 層 · new: user-defined `gate`, `for`, `else` and `const` (`int` / `uint` / `float`); expansion is limited to 10⁶ steps and 64 levels
+- `LogicalOp.line` 記錄 QASM 原始碼行號，不進 JSON 與雜湊 · `LogicalOp.line` keeps the QASM source line, outside JSON and hashes
+- 現在會拒絕：OpenQASM 3 中除不盡的整數除法（`1/2` 依規格是 0，舊版當成 0.5；請寫 `1.0/2`，OpenQASM 2 檔案不受影響）、先用後宣告的暫存器、連續分號 · now refused: inexact integer division in OpenQASM 3 (`1/2` is 0 by the standard, the old reader took 0.5; write `1.0/2`; OpenQASM 2 files are not affected), registers used before their declaration, and empty statements
+
 ### Stim 負責穩定子模擬，解碼改為整批進行 · Stim simulates stabilizers, decoding works in batches (§23.6, PR-2)
 
 - `Tableau`、`FrameSimulator` 與穩定子編譯器改由 Stim 計算，介面與位元封裝不變；刪除 `tableau_*`、`frame_*` kernel（NumPy 與 C++）與它們的 conformance 向量；`stim`（≥ 1.16）成為核心相依（Apache-2.0）；`pymatching` 的最低版本改為 2.2.2，更舊的版本不能配合 NumPy 2。1000 個隨機 Clifford 電路與凍結的舊版結果一致 · `Tableau`, `FrameSimulator` and the stabilizer compiler run on Stim behind unchanged interfaces and bit packing; the `tableau_*` and `frame_*` kernels (NumPy and C++) and their conformance vectors are gone; `stim` (≥ 1.16) is a core dependency (Apache-2.0); `pymatching` must be at least 2.2.2, because older versions do not work with NumPy 2. 1000 random Clifford circuits agree with the frozen results of the old code

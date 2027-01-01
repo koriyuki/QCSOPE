@@ -53,6 +53,9 @@ class LogicalOp:
     params: tuple[float, ...] = ()
     clbits: tuple[int, ...] = ()
     condition: ClassicalCondition | None = None
+    #: 在 OpenQASM 原始碼的行號（僅供診斷，不影響相等、JSON 與雜湊）/ line in the OpenQASM source (diagnostics
+    #: only; not part of equality, JSON or hashes)
+    line: int | None = field(default=None, compare=False, repr=False)
 
     def to_json(self) -> dict[str, Any]:
         """JSON 表示 / JSON form."""

@@ -30,6 +30,8 @@ dependencies = [
     "pymatching>=2.2.2",
     # T2 穩定子與 Pauli frame（spec §8.4、§23.6）/ T2 stabilizers and Pauli frames (spec §8.4, §23.6)
     "stim>=1.16",
+    # OpenQASM 3 解析器（spec §19.2、§23.6）/ the OpenQASM 3 parser (spec §19.2, §23.6)
+    "openqasm3[parser]>=1.0.2",
 ]
 
 [project.optional-dependencies]
