@@ -207,6 +207,35 @@ jobs:
           /tmp/clean/bin/qcsope validate devices/photonic/p2_fbqc_small.qhdl.yaml
           /tmp/clean/bin/pytest tests/smoke tests/conformance
 
+  # 以 gdsfactory 產生版圖（spec §23.6）。它需要 GPL-3.0 的 KLayout，所以只有這個工作安裝它，授權檢查也不含它
+  # Layouts made with gdsfactory (spec §23.6). It needs KLayout (GPL-3.0), so only this job installs it, and the licence
+  # check does not cover it
+  gdsfactory:
+    name: gdsfactory layouts (${{ matrix.os }}, py${{ matrix.python }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {os: ubuntu-latest, python: "3.12"}
+          - {os: windows-latest, python: "3.11"}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+          cache: pip
+          cache-dependency-path: pyproject.toml
+      - name: Install
+        run: python -m pip install --upgrade pip && pip install -e ".[dev,photonics,layout-gdsfactory]"
+        shell: bash
+      - name: pytest (gdsfactory engine)
+        run: pytest tests/integration/test_spec_23_6_gdsfactory_layout.py -n auto --timeout=600
+        env:
+          PYTHONIOENCODING: utf-8
+          QCSOPE_REQUIRE_GDSFACTORY: "1"
+
   e2e:
     name: e2e (dashboard Playwright, AC-09.4, AC-13.3–13.5)
     runs-on: ubuntu-latest

@@ -26,6 +26,9 @@ ADAPTERS: dict[str, frozenset[str]] = {
     "thewalrus": frozenset({"qcsope.kernels.walrus"}),
     "qcodes": frozenset({"qcsope.integration.drivers.qcodes_adapter"}),
     "skrf": frozenset({"qcsope.integration.touchstone"}),
+    "gdsfactory": frozenset({"qcsope.integration.gdsfactory_layout"}),
+    "kfactory": frozenset({"qcsope.integration.gdsfactory_layout"}),
+    "klayout": frozenset(),
     "fusion_blossom": frozenset(),
 }
 

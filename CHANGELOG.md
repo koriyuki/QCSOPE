@@ -5,6 +5,14 @@
 
 ## [Unreleased]
 
+### 晶片版圖也能由 gdsfactory 產生 · Chip layouts made with gdsfactory (§23.6, PR-8)
+
+- `qcsope layout export --engine gdsfactory`：轉彎用 Euler 彎，元件與走線各是有埠的 cell，可以在 gdsfactory 中接著加光柵耦合器、金屬走線與晶圓廠的元件；Python 介面是 `gdsfactory_component` 與 `gdsfactory_pdk`，用法在 docs/chip-layout.md · `qcsope layout export --engine gdsfactory`: bends are Euler bends, and every part and route is a cell with ports, so grating couplers, metal routes and foundry cells can be added in gdsfactory; in Python use `gdsfactory_component` and `gdsfactory_pdk`, explained in docs/chip-layout.md
+- 需要非預設的選配 `qcsope[layout-gdsfactory]`（gdsfactory ≥ 9.45，MIT）。它會安裝 GPL-3.0 的 KLayout，所以核心、`[dev]` 與其他 extra 都不含它；預設引擎仍是 gdstk · needs the non-default extra `qcsope[layout-gdsfactory]` (gdsfactory ≥ 9.45, MIT). It installs KLayout (GPL-3.0), so neither the core nor `[dev]` nor any other extra contains it; gdstk stays the default engine
+- 兩種引擎共用擺放與走線，因為 gdsfactory 沒有自動擺放。內建的 8 個裝置以兩種引擎匯出再讀回，連線都與 QHDL 相同，沒有違反設計規則，波導長度相差 < 1e-9 m；gdsfactory 自己由埠找出的連線也相同 · both engines share placement and routes, because gdsfactory has no automatic placer. Exported with either engine and read back, the 8 built-in devices have the connections of their QHDL, no design-rule violations and waveguide lengths within 1e-9 m; the netlist that gdsfactory itself finds from the ports is the same too
+- **直角轉彎現在會被回報**：彎曲半徑的檢查以前看不到兩段長直線之間的直角 · **square corners are now reported**: the bend-radius check used to miss a corner between two long straight pieces
+- 最小彎曲半徑 1–5000 µm 的製程都能匯出合格的版圖。以前只有約 40–150 µm 可以：更小時檢查被 1 nm 的座標捨入誤導，更大時耦合器與折疊的波導彎得太急。內建製程（50 µm）的檔案逐位元不變 · processes with a smallest bend radius of 1–5000 µm get valid layouts. Only about 40–150 µm used to work: below that the 1 nm rounding of the coordinates misled the check, above it couplers and folded waveguides were bent too tightly. Files for the built-in process (50 µm) are unchanged bit by bit
+
 ### 元件可以用 S 參數檔描述 · Parts described by S-parameter files (§23.6, PR-7)
 
 - `waveguide`、`directional_coupler`、`mzi` 的 design 新增 `s_parameters: {file, ports, time_convention}`，直接使用 Lumerical、Tidy3D、Femwell 或網路分析儀匯出的 Touchstone 檔（選配 `qcsope[photonics]`，scikit-rf ≥ 1.8，BSD-3-Clause）；沒有寫檔案的元件不變，用法在 docs/s-parameters.md · `waveguide`, `directional_coupler` and `mzi` accept `s_parameters: {file, ports, time_convention}` in their design and then use a Touchstone file from Lumerical, Tidy3D, Femwell or a network analyser (optional extra `qcsope[photonics]`, scikit-rf ≥ 1.8, BSD-3-Clause); parts without a file are unchanged, and docs/s-parameters.md explains the use

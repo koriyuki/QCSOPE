@@ -7,13 +7,13 @@ from __future__ import annotations
 
 import json
 import math
-import random
 from collections.abc import Callable
-from itertools import combinations, pairwise
+from itertools import pairwise
 from pathlib import Path
 from typing import Any
 
 import pytest
+from layout_helpers import CHIPS, CORE, conflicts, name, shuffled
 
 from qcsope.cli import main
 from qcsope.experiment.presets import device_path
@@ -26,24 +26,8 @@ from qcsope.integration import (
     check_layout_vs_qhdl,
     load_pdk,
 )
-from qcsope.integration.layout_io import ON_CHIP_TYPES
 
 gdstk = pytest.importorskip("gdstk")
-
-FOLDER = device_path("p1_small").parent
-CORE = (1, 0)
-MIN_ANGLE = math.radians(25.0)
-
-
-def _name(path: Path) -> str:
-    return path.name.split(".")[0]
-
-
-CHIPS = [
-    p
-    for p in sorted(FOLDER.glob("*.qhdl.yaml"))
-    if any(c.type in ON_CHIP_TYPES for c in load_device(p).components.values())
-]
 
 
 @pytest.fixture(scope="module")
@@ -51,60 +35,13 @@ def pdk() -> PDKAdapter:
     return load_pdk("qcsope-demo-sin")
 
 
-def _waveguides(gds: Path) -> list[tuple[str, float, list[Any]]]:
-    """GDS 檔中每條波導的多邊形，不經過 LayoutIO / the polygons of every waveguide in a GDS file, read
-    without LayoutIO: (owner, width, polygons)."""
-    lib = gdstk.read_gds(gds, unit=1e-6)
-    top = next(c for c in lib.cells if c.name.startswith("top$"))
-    out = [(f"route{i}", float(p.widths()[0][0]), p.to_polygons()) for i, p in enumerate(top.paths)]
-    for ref in top.references:
-        polys = [g for g in ref.get_polygons() if (g.layer, g.datatype) == CORE]
-        # 同一元件的兩軌故意靠近，不比對 / the two rails of a component are close on purpose
-        if polys:
-            out.append((ref.cell.name, 0.7, polys))
-    return out
-
-
-def _conflicts(gds: Path, gap: float) -> list[tuple[str, str, float]]:
-    """以 gdstk 的多邊形布林運算找出不是交叉的接觸，與繞線程式無關 / contacts that are not crossings, by
-    gdstk polygon booleans, independent of the router."""
-    items = []
-    for name, w, polys in _waveguides(gds):
-        grown = gdstk.offset(polys, gap / 2, join="miter", use_union=True)
-        boxes = [g.bounding_box() for g in grown]
-        items.append(
-            (
-                name,
-                w,
-                grown,
-                min(b[0][0] for b in boxes),
-                min(b[0][1] for b in boxes),
-                max(b[1][0] for b in boxes),
-                max(b[1][1] for b in boxes),
-            )
-        )
-    bad = []
-    for a, b in combinations(items, 2):
-        if a[3] > b[5] or b[3] > a[5] or a[4] > b[6] or b[4] > a[6]:
-            continue
-        side = max(a[1], b[1]) + gap
-        routes = a[0].startswith("route") and b[0].startswith("route")
-        # 交叉：邊長 (w + gap) 的菱形；接在埠上：只有加寬的部分相疊
-        # a crossing is a rhombus of side (w + gap); at a port only the added margin overlaps
-        most = 1.05 * side * side / math.sin(MIN_ANGLE) if routes else 1.5 * side * gap
-        for piece in gdstk.boolean(a[2], b[2], "and"):
-            if piece.area() > most:
-                bad.append((a[0], b[0], round(piece.area(), 3)))
-    return bad
-
-
 # ------------------------------------------------------------------------------------------- INT-04
-@pytest.mark.parametrize("path", CHIPS, ids=_name)
+@pytest.mark.parametrize("path", CHIPS, ids=name)
 def test_bug_int_04_exported_waveguides_never_overlap(tmp_path: Path, pdk: PDKAdapter, path: Path) -> None:
     dev = load_device(path)
     f = tmp_path / "chip.gds"
     LayoutIO().export_gds(dev, pdk, f)
-    assert _conflicts(f, pdk.design_rules().min_gap_m * 1e6) == []
+    assert conflicts(f, pdk.design_rules().min_gap_m * 1e6) == []
     layout = LayoutIO().import_gds(f, pdk)
     assert layout.problems == ()
     assert check_layout_vs_qhdl(layout, dev) == []
@@ -114,35 +51,14 @@ def test_bug_int_04_exported_waveguides_never_overlap(tmp_path: Path, pdk: PDKAd
     assert again.read_bytes() == f.read_bytes()
 
 
-def _shuffled(seed: int, folder: Path) -> Device:
-    """p1_primitives 的元件，任意重新連線 / the components of p1_primitives, connected at random."""
-    data = load_file(device_path("p1_primitives"))
-    rng = random.Random(seed)
-    data["components"] = [c for c in data["components"] if c["type"] in ON_CHIP_TYPES]
-    rng.shuffle(data["components"])
-    outs: list[str] = []
-    links = []
-    for i, c in enumerate(data["components"]):
-        c["id"] = f"c{i:02d}"  # 欄內順序依 id / the order inside a column follows the id
-        for p in c["ports"]:
-            if p.startswith("in") and outs and rng.random() < 0.8:
-                links.append({"from": outs.pop(rng.randrange(len(outs))), "to": f"{c['id']}.{p}"})
-        outs += [f"{c['id']}.{p}" for p in c["ports"] if p.startswith("out")]
-    data["connections"] = links
-    data.pop("presets", None)
-    f = folder / f"shuffled_{seed}.qhdl.yaml"
-    f.write_text(json.dumps(data), encoding="utf-8")
-    return load_device(f)
-
-
 @pytest.mark.parametrize("seed", [1, 2, 3])
 def test_bug_int_04_any_topology_is_routed_without_overlap(
     tmp_path: Path, pdk: PDKAdapter, seed: int
 ) -> None:
-    dev = _shuffled(seed, tmp_path)
+    dev = shuffled(seed, tmp_path)
     f = tmp_path / "chip.gds"
     LayoutIO().export_gds(dev, pdk, f)
-    assert _conflicts(f, pdk.design_rules().min_gap_m * 1e6) == []
+    assert conflicts(f, pdk.design_rules().min_gap_m * 1e6) == []
     layout = LayoutIO().import_gds(f, pdk)
     assert check_layout_vs_qhdl(layout, dev) == []
     assert check_design_rules(layout, pdk) == []
