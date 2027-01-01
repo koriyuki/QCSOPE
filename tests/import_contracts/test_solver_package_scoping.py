@@ -12,11 +12,11 @@ from pathlib import Path
 
 #: 套件 → 可直接匯入它的模組 / package → the modules that may import it directly
 ADAPTERS: dict[str, frozenset[str]] = {
-    "fusion_blossom": frozenset({"qcsope.qec.decoders"}),
+    "pymatching": frozenset({"qcsope.qec.decoders"}),
     "stim": frozenset(),
     "openqasm3": frozenset(),
     "qutip": frozenset(),
-    "pymatching": frozenset(),
+    "fusion_blossom": frozenset(),
 }
 
 

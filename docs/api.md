@@ -682,7 +682,7 @@ Analysis: tomography, noise budget and sensitivity (spec §13.3, §17); CP14 rou
 
 - `qcsope.qec.blocks` — FBQC 邏輯區塊（spec §15）：由 6-ring fusion 網路的明確圖樣推導 syndrome 圖與邏輯 membrane，再以 T2 抽樣與解碼求邏輯操作的 Pauli 通道。
 - `qcsope.qec.circuit` — 電路層交叉驗證（spec §14.3）：以 T2 完整模擬 6-ring 資源態製備 + fusion 網路（及 RHG 叢集）。
-- `qcsope.qec.decoders` — 解碼器（spec §14.4）：union-find（erasure 優先 + peeling）、MWPM（Fusion Blossom）、查表。
+- `qcsope.qec.decoders` — 解碼器（spec §14.4）：union-find（erasure 優先 + peeling）、MWPM（PyMatching）、查表。
 - `qcsope.qec.errors` — 物理 → syndrome 圖錯誤模型（spec §14.2）/ physics → syndrome-graph error model (spec §14.2).
 - `qcsope.qec.experiment` — 記憶實驗、閾值估計與裝置 → syndrome 模型（spec §14.5、§14.6）。
 - `qcsope.qec.graph` — Syndrome 圖（spec §14.2）：節點 = 穩定子檢查，邊 = 一個 fusion 量測結果（或一個資料 qubit）。

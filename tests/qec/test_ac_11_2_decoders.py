@@ -1,9 +1,9 @@
 """AC-11.2：解碼器測試（spec §14.4）/ decoder tests.
 
 (1) 純 erasure 下 peeling 在 erasure 數 < d 時永不失敗；(2) UF 與 MWPM 在小錯誤率時邏輯錯誤率比值
-0.5–2；(3) MWPM 的權重等於窮舉的最小值（對 PyMatching 與舊版的比對在 tests/reference、tests/golden）；(4) 單一錯誤必被
+0.5–2；(3) MWPM 的權重等於窮舉的最小值（對 Fusion Blossom 與舊版的比對在 tests/reference、tests/golden）；(4) 單一錯誤必被
 修正。(1) peeling never fails with fewer than d erasures; (2) UF/MWPM ratio 0.5–2 at low error;
-(3) MWPM's weight equals the exhaustive minimum (PyMatching and the old decoder: tests/reference and
+(3) MWPM's weight equals the exhaustive minimum (Fusion Blossom and the old decoder: tests/reference and
 tests/golden); (4) every single error is corrected.
 """
 

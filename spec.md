@@ -4,7 +4,7 @@
 
 | 欄位 Field | 值 Value |
 |---|---|
-| 文件版本 Document version | 0.3.0 (open-source replacements, see §23.6 and §27.G) |
+| 文件版本 Document version | 0.3.1 (open-source replacements, see §23.6 and §27.G) |
 | 日期 Date | 2027-01-01 |
 | 狀態 Status | 待審核 Under review |
 | 授權 License | MIT |
@@ -2108,17 +2108,17 @@ class Decoder(ABC):
     def decode(self, graph: SyndromeGraph, syndrome: np.ndarray, erased: np.ndarray) -> np.ndarray: ...   # correction bool[E]
     def hardware_latency_model(self) -> DecoderLatencyModel: ...
 class UnionFindDecoder(Decoder): ...          # Delfosse & Nickerson 2021; erasure-first peeling (Delfosse & Zémor 2020)
-class MWPMDecoder(Decoder): ...               # Fusion Blossom on the syndrome graph (from PR-1, §23.6); erased edges weight 0
+class MWPMDecoder(Decoder): ...               # PyMatching on the syndrome graph (from PR-1, §23.6); erased edges weight 0
 class LookupDecoder(Decoder): ...             # exact lookup for d=2 tests only
 ```
 
-**[中]** MUST 測試：(1) 純 erasure 下 peeling 解碼器在 erasure 數 < d 時永不失敗；(2) UF 與 MWPM 在小錯誤率時邏輯錯誤率相近（比值 0.5–2）；(3) MWPM 的總權重與 PyMatching（選配參考）一致，差 ≤ 1e-12；(4) 單一錯誤必被修正。
+**[中]** MUST 測試：(1) 純 erasure 下 peeling 解碼器在 erasure 數 < d 時永不失敗；(2) UF 與 MWPM 在小錯誤率時邏輯錯誤率相近（比值 0.5–2）；(3) MWPM 的總權重與 Fusion Blossom（選配參考）一致，差 ≤ 1e-12；(4) 單一錯誤必被修正。
 
-**[中]** MWPM 由 Fusion Blossom（MIT）求解，每個 shot 的抹除邊以它的 erasure 參數傳入。PyMatching（Apache-2.0）沒有逐 shot 的 erasure 參數，每個 shot 都要重建匹配圖，因此只作為交叉驗證。`UnionFindDecoder` MUST 維持真正的 union-find 演算法，不得改由 MWPM 代算：它的延遲模型是 union-find 的 FPGA 時序，配上 MWPM 的錯誤率會描述一台不存在的機器（P2、P8）。軟體解碼時間 MUST NOT 當成硬體延遲（§14.6）。總權重相同的多組匹配都是正確答案，測試不得比對逐邊結果。
+**[中]** MWPM 由 PyMatching（Apache-2.0）求解。它的匹配圖是固定的，所以每條邊 u–v（權重 w）的中間放一個節點 x，兩段各重 w/2；被抹除的邊讓 x 成為 defect 並翻轉 u 的 syndrome，用或不用這條邊的花費因此相同，等於權重 0，而同一張圖適用於所有 shot。Fusion Blossom（MIT）只作為交叉驗證。`UnionFindDecoder` MUST 維持真正的 union-find 演算法，不得改由 MWPM 代算：它的延遲模型是 union-find 的 FPGA 時序，配上 MWPM 的錯誤率會描述一台不存在的機器（P2、P8）。軟體解碼時間 MUST NOT 當成硬體延遲（§14.6）。總權重相同的多組匹配都是正確答案，測試不得比對逐邊結果。
 
-**[EN]** MUST test: (1) with pure erasure, peeling never fails when fewer than d erasures occur; (2) UF and MWPM logical error rates are similar at low error (ratio 0.5–2); (3) MWPM's total weight agrees with PyMatching (optional reference) to ≤ 1e-12; (4) any single error is corrected.
+**[EN]** MUST test: (1) with pure erasure, peeling never fails when fewer than d erasures occur; (2) UF and MWPM logical error rates are similar at low error (ratio 0.5–2); (3) MWPM's total weight agrees with Fusion Blossom (optional reference) to ≤ 1e-12; (4) any single error is corrected.
 
-**[EN]** Fusion Blossom (MIT) solves the MWPM; each shot's erased edges go in through its erasure argument. PyMatching (Apache-2.0) has no per-shot erasure argument, so its matching graph has to be rebuilt for every shot; it serves as the cross-check only. `UnionFindDecoder` MUST stay a real union-find decoder and never delegate to MWPM: its latency model is the FPGA timing of union-find, and pairing that with MWPM's error rate would describe a machine that does not exist (P2, P8). Software decoding time MUST NOT be used as hardware latency (§14.6). Several matchings of equal total weight are all correct, so tests must not compare them edge by edge.
+**[EN]** PyMatching (Apache-2.0) solves the MWPM. Its matching graph is fixed, so a node x splits every edge u–v of weight w into two halves of weight w/2. An erased edge makes x a defect and toggles the syndrome of u: using the edge then costs the same as leaving it out, which is weight 0, and one graph serves every shot. Fusion Blossom (MIT) serves as the cross-check only. `UnionFindDecoder` MUST stay a real union-find decoder and never delegate to MWPM: its latency model is the FPGA timing of union-find, and pairing that with MWPM's error rate would describe a machine that does not exist (P2, P8). Software decoding time MUST NOT be used as hardware latency (§14.6). Several matchings of equal total weight are all correct, so tests must not compare them edge by edge.
 
 ### 14.5 實驗 · Experiments
 
@@ -2609,9 +2609,9 @@ QCSOPE/
 
 | 類別 Category | 套件 Packages | 規則 Rule |
 |---|---|---|
-| 核心 Core | numpy ≥ 2.0, scipy ≥ 1.13, pyyaml, jsonschema；fusion-blossom（PR-1）、stim ≥ 1.13（PR-2）、openqasm3[parser]（PR-3）、qutip ≥ 5.0（PR-4）| 必要；括號內為加入的 PR（§23.6），只能由指定的配接模組匯入（§23.4）· required; the PR that adds it in brackets; imported only by its adapter modules |
+| 核心 Core | numpy ≥ 2.0, scipy ≥ 1.13, pyyaml, jsonschema；pymatching ≥ 2.2（PR-1）、stim ≥ 1.13（PR-2）、openqasm3[parser]（PR-3）、qutip ≥ 5.0（PR-4）| 必要；括號內為加入的 PR（§23.6），只能由指定的配接模組匯入（§23.4）· required; the PR that adds it in brackets; imported only by its adapter modules |
 | Dashboard | fastapi, uvicorn | extra `[dashboard]` |
-| Reference | networkx, pymatching；qutip 與 stim 在加入核心之前 · qutip and stim until they join the core | extra `[reference]`；只在 `tests/` 使用，核心不得匯入 · tests only; core MUST NOT import |
+| Reference | networkx, fusion-blossom；qutip 與 stim 在加入核心之前 · qutip and stim until they join the core | extra `[reference]`；只在 `tests/` 使用，核心不得匯入 · tests only; core MUST NOT import |
 | 選配加速與匯入 Optional | thewalrus（extra `[fast-optics]`，PR-5）、scikit-rf（`[photonics]`，PR-7）、sax（`[sax]`，PR-7）、qcodes（`[lab]`，PR-6）| 非必要；缺少時功能報錯或使用內建實作 · not required; without it the feature is refused or the built-in code is used |
 | 非預設 Non-default | gdsfactory／kfactory（`[layout-gdsfactory]`，PR-8；依賴 GPL 的 klayout · depends on GPL klayout）| 不得由核心、`[dev]` 或其他 extra 帶入 · never pulled in by the core, `[dev]` or another extra |
 | Hardware | gdstk（版圖）、cascadio（STEP）、pyserial／pyvisa（儀器）· layout, CAD, instruments | extras `[layout]`、`[cad]`、`[lab]`；只在 `qcsope.integration` 使用 · only in `qcsope.integration` |
@@ -2694,19 +2694,19 @@ layers = qcsope.cli
 name = Core never imports reference-only packages
 type = forbidden
 source_modules = qcsope
-forbidden_modules = qiskit, networkx, pymatching
+forbidden_modules = qiskit, networkx, fusion_blossom
 
 [importlinter:contract:oss-backend-scoping]
 name = External solver packages stay in their adapter layer
 type = forbidden
 allow_indirect_imports = True
 source_modules = qcsope.physics, qcsope.hardware, qcsope.channels, qcsope.provenance, qcsope.analysis
-forbidden_modules = stim, fusion_blossom, qutip, openqasm3
+forbidden_modules = stim, pymatching, qutip, openqasm3
 ```
 
-**[中]** `oss-backend-scoping` 只看直接匯入：`qcsope.analysis` 使用 `qcsope.qec`，後者再使用解碼套件，這是允許的。其餘模組由測試以明確清單限制，清單在每個 PR 隨套件加入（§23.6）：fusion_blossom 只在 `qcsope.qec.decoders`；stim 只在 `qcsope.engines.t2`、`qcsope.compiler.stabilizer` 與 `qcsope.qec.experiment`；openqasm3 只在 `qcsope.frontend.qasm3`；qutip 只在 `qcsope.engines.lindblad`。套件加入之前任何模組都不得匯入。
+**[中]** `oss-backend-scoping` 只看直接匯入：`qcsope.analysis` 使用 `qcsope.qec`，後者再使用解碼套件，這是允許的。其餘模組由測試以明確清單限制，清單在每個 PR 隨套件加入（§23.6）：pymatching 只在 `qcsope.qec.decoders`；stim 只在 `qcsope.engines.t2`、`qcsope.compiler.stabilizer` 與 `qcsope.qec.experiment`；openqasm3 只在 `qcsope.frontend.qasm3`；qutip 只在 `qcsope.engines.lindblad`。套件加入之前任何模組都不得匯入。
 
-**[EN]** `oss-backend-scoping` looks at direct imports only: `qcsope.analysis` uses `qcsope.qec`, which uses the decoding package, and that is allowed. All other modules are limited by a test with an explicit list, which each PR extends when it adds its package (§23.6): fusion_blossom only in `qcsope.qec.decoders`; stim only in `qcsope.engines.t2`, `qcsope.compiler.stabilizer` and `qcsope.qec.experiment`; openqasm3 only in `qcsope.frontend.qasm3`; qutip only in `qcsope.engines.lindblad`. Before its PR no module may import a package.
+**[EN]** `oss-backend-scoping` looks at direct imports only: `qcsope.analysis` uses `qcsope.qec`, which uses the decoding package, and that is allowed. All other modules are limited by a test with an explicit list, which each PR extends when it adds its package (§23.6): pymatching only in `qcsope.qec.decoders`; stim only in `qcsope.engines.t2`, `qcsope.compiler.stabilizer` and `qcsope.qec.experiment`; openqasm3 only in `qcsope.frontend.qasm3`; qutip only in `qcsope.engines.lindblad`. Before its PR no module may import a package.
 
 **[中]** 注意：`channels.extraction` 的 L0 對照測試在 `tests/` 中進行（測試可匯入 validation），不在核心內。`qcsope.experiment.core`（`Experiment`、效果表、注入）只透過傳入的後端物件的公開方法回呼後端，不匯入 `qcsope.backends`，因此 `VirtualBackend.experiment()`（§19.1）可直接匯入它；需要演算法與分析的預設實驗放在上層的 `qcsope.experiment.presets`。契約 MUST 不帶任何 `ignore_imports` 豁免。
 
@@ -2745,7 +2745,7 @@ forbidden_modules = stim, fusion_blossom, qutip, openqasm3
 | PR | 替換 Replaced | 套件 Package | 刪除 Deleted | 狀態 Status |
 |---|---|---|---|---|
 | PR-0 | — | — | 無 · nothing（規格、基準輸出、授權檢查 · specification, frozen outputs, licence check）| 完成 · done |
-| PR-1 | MWPM 解碼核 · MWPM core | fusion-blossom；pymatching 為參考 · as reference | `qec/blossom.py`、`kernels/unionfind.py` | 完成 · done |
+| PR-1 | MWPM 解碼核 · MWPM core | pymatching；fusion-blossom 為參考 · as reference | `qec/blossom.py`、`kernels/unionfind.py` | 完成 · done |
 | PR-2 | T2 穩定子與 frame · stabilizers and frames | stim | `kernels/tableau.py`、`kernels/frame.py` | 待辦 · to do |
 | PR-3 | OpenQASM 3 解析器 · parser | openqasm3 | 手寫解析段 · hand-written parsing | 待辦 · to do |
 | PR-4 | 主方程式積分 · master-equation integration | qutip | `kernels/lindblad.py` | 待辦 · to do |
@@ -3154,12 +3154,12 @@ VirtualBackend("devices/photonic/b1_polarization.qhdl.yaml").run(qc, shots=10_00
 **[中]** 開放問題（實作時決定並以 PR 更新本 spec）：
 - O1：GHZ-3 產生器採用 Varnava 方案或 Gubarev et al. 2020 的改良方案（成功率較高）——預設前者，CP6 評估後者。
 - O2：QD 中心波長是否加入頻率轉換到 1550 nm（Weber et al., Nat. Nanotechnol. 14, 23 (2019) `[verify]`）以降低光纖延遲損耗——作為 preset 選項於 CP11 評估。
-- O3（已決定，0.3.0）：MWPM 使用外部套件 Fusion Blossom（§14.4、§23.6）。
+- O3（已決定，0.3.1）：MWPM 使用外部套件 PyMatching（§14.4、§23.6）。
 
 **[EN]** Open questions (decide during implementation and update this spec by PR):
 - O1: GHZ-3 generator: Varnava scheme or the improved Gubarev et al. 2020 scheme (higher success) — default the former; evaluate the latter in CP6.
 - O2: Whether to add QD frequency conversion to 1550 nm (Weber et al., Nat. Nanotechnol. 14, 23 (2019) `[verify]`) to reduce fiber-delay loss — evaluate as a preset option in CP11.
-- O3 (decided, 0.3.0): MWPM uses the external package Fusion Blossom (§14.4, §23.6).
+- O3 (decided, 0.3.1): MWPM uses the external package PyMatching (§14.4, §23.6).
 
 ---
 
@@ -3341,6 +3341,7 @@ Fiber delay           L = c Δt / n_g
 | 0.2.9 | 2026-12-25 | 一個光學輸出 port 只能接一個輸入 · one optical output port feeds one input：QHDL-E005 補上輸出端的條件（§6.6），與程式現有的檢查一致（bug.md HW-03）· QHDL-E005 now states the output side too, as the code already checks |
 | 0.2.10 | 2026-12-26 | 第二輪審查的更正 · corrections from the round-2 audit (bug-2.md): 介面與目錄改成程式的實際樣子（§7.16、§9.3、§10.1–§10.7、§12.1–§12.2、§13.3、§14.5、§23.1、§23.4）；補上未寫明的規則（§4.4–§4.5、§5.4–§5.5、§6.1–§6.3、§7.3、§7.10、§7.16、§10.5、§10.8、§11、§12.4–§12.6.7、§13.1、§14.1、§15、§18–§21.1、§24.2–§24.4、§27.B）；更正數字（§5.2 與 §6.1 的 R_th 1.2e4 → 3.2e3 K/W，使算出的 P_π 與原本的 ≈ 30 mW 一致；§19.1 範例輸出；§26 R1）· interfaces and the directory tree as they are in the code, rules that were not written down, corrected numbers (§5.2 and §6.1 R_th 1.2e4 → 3.2e3 K/W, so that the computed P_π agrees with the stated ≈ 30 mW; §19.1 example output; §26 R1) |
 | 0.3.0 | 2027-01-01 | 以開源套件替換自製模組 · in-house modules replaced by open-source packages（SPEC-OSS-001）：新增 §23.6 替換表、規則與過渡期；§8.2、§8.4、§8.6、§12.6.3、§12.6.4、§14.4、§19.2、§23.2、§23.4、§23.5、AC-16.1、O3 改為替換後的目標；新增授權規則與 CI 檢查；§23.1 補上 `data/journal/`、`tests/golden/` 與 `bug-3.md` · new §23.6 with the replacement table, rules and transition; the listed sections now state the target; licence rules with a CI check; §23.1 gains `data/journal/`, `tests/golden/` and `bug-3.md` |
+| 0.3.1 | 2027-01-01 | 依使用者決定 · by the user's decision：MWPM 的核心套件由 Fusion Blossom 改為 PyMatching，Fusion Blossom 改為只供比對（§14.4、§23.2、§23.4、§23.6、O3）；0.3.0 寫「PyMatching 每個 shot 都要重建匹配圖」是錯的，已刪除；校正擬合改為收斂到捨入誤差，因此基準檔中四個「校正後 TVD」重新凍結（變化 ≤ 8e-10）· PyMatching replaces Fusion Blossom as the core MWPM package and Fusion Blossom becomes the reference; the statement in 0.3.0 that PyMatching's graph has to be rebuilt for every shot was wrong and is gone; the calibration fits now converge to rounding error, so the four "TVD after calibration" numbers of the baseline were frozen again (changes ≤ 8e-10) |
 
 ### H. Provenance 受控詞彙 · Provenance Controlled Vocabulary
 

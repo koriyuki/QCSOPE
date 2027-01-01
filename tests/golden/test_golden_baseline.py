@@ -51,12 +51,3 @@ def test_differences_reports_what_changed() -> None:
     assert fb.differences({**want, "xs": [1.0]}, want) != []
     assert fb.differences({k: v for k, v in want.items() if k != "label"}, want) == ["/label: missing"]
     assert fb.differences({**want, "extra": 1}, want) == ["/extra: new"]
-
-
-def test_only_the_calibrated_tvd_gets_the_tolerance_of_the_fits() -> None:
-    """同一份程式換一種 OpenBLAS 核心，校正後的 TVD 差至多 2e-9 / the same code on another OpenBLAS kernel moves the
-    TVD after calibration by up to 2e-9."""
-    want = {"before": [0.2], "after": [0.0015]}
-    assert fb.differences({"before": [0.2], "after": [0.0015 + 2e-9]}, want) == []
-    assert fb.differences({"before": [0.2], "after": [0.0015 + 2e-8]}, want) != []
-    assert fb.differences({"before": [0.2 + 2e-9], "after": [0.0015]}, want) != []

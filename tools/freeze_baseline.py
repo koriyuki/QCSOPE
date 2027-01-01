@@ -29,10 +29,6 @@ DEVICES = ROOT / "devices" / "photonic"
 BASELINE_COMMIT = "be0f5ff61c160d5317f09d64fc8932d1d8cbc114"
 #: 浮點數的相對與絕對容差：跨平台的最後一位捨入 / float tolerances: last-digit rounding across platforms
 RTOL, ATOL = 1e-9, 1e-12
-#: 校正後的 TVD 經過非線性擬合：SciPy ``least_squares`` 停在 1e-8 並以有限差分求 Jacobian，所以同一份程式換一種
-#: OpenBLAS 核心就差至多 2e-9 / the TVD after calibration went through nonlinear fits: SciPy's ``least_squares`` stops
-#: at 1e-8 on a finite-difference Jacobian, so the same code on another OpenBLAS kernel moves it by up to 2e-9
-FIT_ATOL = 1e-8
 #: 低於閾值的裝置（AC-11.6）/ the below-threshold device of AC-11.6
 NEAR_THRESHOLD = {"bf_d*.fidelity": "L1", "bf_d*.system_efficiency": 0.995}
 
@@ -183,24 +179,23 @@ WORKLOADS: dict[str, Callable[[], dict[str, Any]]] = {
 }
 
 
-def differences(got: Any, want: Any, path: str = "", *, atol: float = ATOL) -> list[str]:
-    """兩份輸出不同的地方；計數與文字須完全相同，浮點數在容差內；``after``（校正後的 TVD）用 ``FIT_ATOL`` /
-    where two outputs differ: counts and strings exactly, floats within the tolerance, which is ``FIT_ATOL``
-    for ``after`` (the TVD after calibration)."""
+def differences(got: Any, want: Any, path: str = "") -> list[str]:
+    """兩份輸出不同的地方；計數與文字須完全相同，浮點數在容差內 / where two outputs differ: counts and
+    strings exactly, floats within the tolerance."""
     if isinstance(want, dict) and isinstance(got, dict):
         out = [f"{path}/{k}: {'missing' if k not in got else 'new'}" for k in sorted(set(got) ^ set(want))]
         for k in sorted(set(got) & set(want)):
-            out += differences(got[k], want[k], f"{path}/{k}", atol=FIT_ATOL if k == "after" else atol)
+            out += differences(got[k], want[k], f"{path}/{k}")
         return out
     if isinstance(want, list) and isinstance(got, list) and len(want) == len(got):
         return [
             d
             for i, (a, b) in enumerate(zip(got, want, strict=True))
-            for d in differences(a, b, f"{path}[{i}]", atol=atol)
+            for d in differences(a, b, f"{path}[{i}]")
         ]
     numbers = all(isinstance(x, int | float) and not isinstance(x, bool) for x in (got, want))
     if numbers and (isinstance(got, float) or isinstance(want, float)):
-        same = math.isclose(got, want, rel_tol=RTOL, abs_tol=atol) or (math.isnan(got) and math.isnan(want))
+        same = math.isclose(got, want, rel_tol=RTOL, abs_tol=ATOL) or (math.isnan(got) and math.isnan(want))
     else:
         same = bool(got == want)
     return [] if same else [f"{path}: {got!r} != {want!r}"]

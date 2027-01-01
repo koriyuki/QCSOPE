@@ -5,11 +5,12 @@
 
 ## [Unreleased]
 
-### MWPM 解碼改用 Fusion Blossom · MWPM decoding on Fusion Blossom (spec §23.6, PR-1)
+### MWPM 解碼改用 PyMatching · MWPM decoding on PyMatching (spec 0.3.1, §23.6, PR-1)
 
-- 刪除自寫的 blossom（`qec/blossom.py`）與 `uf_decode` kernel（NumPy 與 C++）；新增核心相依 `fusion-blossom`（MIT）· the in-house blossom and the `uf_decode` kernel (NumPy and C++) are gone; new core dependency `fusion-blossom` (MIT)
-- 匹配總權重與舊版相同，MWPM 在 d = 5 約快 6–17 倍、d = 7 約快 14–55 倍（6 % 抹除、3 % 翻轉）；union-find 的修正逐位元不變 · total matching weights equal the old decoder's; MWPM is about 6–17× faster at d = 5 and 14–55× at d = 7 (6 % erasure, 3 % flips); union-find corrections are bit-identical
+- 刪除自寫的 blossom（`qec/blossom.py`）與 `uf_decode` kernel（NumPy 與 C++）；新增核心相依 `pymatching`（Apache-2.0，連帶安裝 networkx 與 matplotlib，用到 MWPM 時才載入）；Fusion Blossom 改為選配的比對參考 · the in-house blossom and the `uf_decode` kernel (NumPy and C++) are gone; new core dependency `pymatching` (Apache-2.0; it brings networkx and matplotlib and is loaded only when MWPM decodes); Fusion Blossom is the optional reference
+- 匹配總權重與舊版相同；MWPM 在 d = 3、5、7 約快 7、25、80 倍（6 % 抹除與 3 % 翻轉，或 3 % 與 1 %）；union-find 的修正逐位元不變 · total matching weights equal the old decoder's; MWPM is about 7, 25 and 80 times faster at d = 3, 5 and 7 (6 % erasure with 3 % flips, or 3 % with 1 %); union-find corrections are bit-identical
 - 硬體解碼延遲模型不變 · the hardware decoding latency model is unchanged
+- 校正擬合收斂到捨入誤差：以前停在約 1e-8 的相對變化，換一種 OpenBLAS 核心，校正後的 TVD 會差到 1.8e-9，現在差 < 1e-13。`tests/golden` 的四個「校正後 TVD」因此重新凍結，變化 ≤ 8e-10 · calibration fits converge to rounding error: they used to stop at a relative change of about 1e-8, so another OpenBLAS kernel moved the TVD after calibration by up to 1.8e-9; now it moves by < 1e-13. The four "TVD after calibration" numbers in `tests/golden` were frozen again, with changes ≤ 8e-10
 
 ### 以開源套件替換自製模組：準備 · Open-source replacements: preparation (spec 0.3.0, §23.6)
 

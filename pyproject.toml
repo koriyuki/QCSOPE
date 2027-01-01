@@ -27,14 +27,14 @@ dependencies = [
     "pyyaml>=6.0",
     "jsonschema>=4.20",
     # MWPM 解碼（spec §14.4、§23.6）/ MWPM decoding (spec §14.4, §23.6)
-    "fusion-blossom>=0.2.13",
+    "pymatching>=2.2",
 ]
 
 [project.optional-dependencies]
 # opentelemetry-api 1.46.0 改了 get_logger 的簽章，fastapi 0.165 的 ASGI telemetry 呼叫失敗（TypeError）
 # opentelemetry-api 1.46.0 changed get_logger's signature and breaks fastapi 0.165's ASGI telemetry
 dashboard = ["fastapi>=0.110", "uvicorn>=0.29", "opentelemetry-api<1.46"]
-reference = ["qutip>=5.0", "stim>=1.13", "networkx>=3.2", "pymatching>=2.2"]
+reference = ["qutip>=5.0", "stim>=1.13", "networkx>=3.2", "fusion-blossom>=0.2.13"]
 # 晶片版圖 GDS 匯出入（spec §12.6.3）/ chip-layout GDS import and export (spec §12.6.3)
 layout = ["gdstk>=0.9.50"]
 cad = ["cascadio>=0.1.1"]
@@ -145,7 +145,7 @@ files = ["qcsope"]
 
 [[tool.mypy.overrides]]
 # 沒有型別資訊 / ships no type information
-module = "fusion_blossom"
+module = "pymatching"
 ignore_missing_imports = true
 
 # ---------------------------------------------------------------- coverage
@@ -228,7 +228,7 @@ id = "no-reference-deps"
 name = "Core never imports reference-only packages"
 type = "forbidden"
 source_modules = ["qcsope"]
-forbidden_modules = ["qiskit", "networkx", "pymatching"]
+forbidden_modules = ["qiskit", "networkx", "fusion_blossom"]
 
 # 求解套件只能由配接模組匯入（spec §23.4、§23.6）；其餘模組的清單在 tests/import_contracts。只看直接匯入：
 # analysis 經由 qec 間接用到解碼套件是允許的 / solver packages only in their adapter modules; the list for all
@@ -245,4 +245,4 @@ source_modules = [
     "qcsope.provenance",
     "qcsope.analysis",
 ]
-forbidden_modules = ["stim", "fusion_blossom", "qutip", "openqasm3"]
+forbidden_modules = ["stim", "pymatching", "qutip", "openqasm3"]

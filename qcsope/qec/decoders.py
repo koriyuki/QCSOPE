@@ -1,7 +1,7 @@
-"""解碼器（spec §14.4）：union-find（erasure 優先 + peeling）、MWPM（Fusion Blossom）、查表。
+"""解碼器（spec §14.4）：union-find（erasure 優先 + peeling）、MWPM（PyMatching）、查表。
 
-Decoders (spec §14.4): union-find with erasure-first peeling, MWPM on Fusion Blossom, and an exact lookup
-table for tiny codes.
+Decoders (spec §14.4): union-find with erasure-first peeling, MWPM on PyMatching, and an exact lookup table for
+tiny codes.
 
 * :class:`UnionFindDecoder` — Delfosse & Nickerson, Quantum 5, 595 (2021)：被抹除的邊一開始就是
   完整長成的邊；奇數 cluster 以半邊同步成長直到全部為偶（或碰到邊界），再以 peeling（Delfosse &
@@ -10,9 +10,9 @@ table for tiny codes.
   Erased edges start fully grown; odd clusters grow by half-edges in lockstep until every cluster is
   even (or touches the boundary); peeling on a spanning forest then yields the correction. Growth
   is the unweighted lockstep variant; growth steps and cluster counts feed the latency model.
-* :class:`MWPMDecoder` — 最小權重完美匹配，由 Fusion Blossom（Wu & Zhong, arXiv 2305.08307）求解；每個
-  shot 被抹除的邊以它的 erasure 參數傳入，權重為 0。Minimum-weight perfect matching solved by Fusion
-  Blossom; each shot's erased edges go in through its erasure argument and have weight 0.
+* :class:`MWPMDecoder` — 最小權重完美匹配，由 PyMatching（Higgott & Gidney, Quantum 9, 1600 (2025)）求解；每個
+  shot 被抹除的邊權重為 0。Minimum-weight perfect matching solved by PyMatching; each shot's erased edges have
+  weight 0.
 * :class:`LookupDecoder` — 窮舉所有修正（E ≤ 16），只用於 d = 2 的測試 / exhaustive table, d = 2 tests.
 """
 
@@ -21,15 +21,18 @@ from __future__ import annotations
 from abc import ABC, abstractmethod
 from collections import deque
 from dataclasses import dataclass
+from typing import TYPE_CHECKING
 
-import fusion_blossom
 import numpy as np
 from numpy.typing import NDArray
-from scipy.sparse import coo_matrix
-from scipy.sparse.csgraph import breadth_first_order, connected_components
+from scipy.sparse import coo_matrix, csc_matrix
+from scipy.sparse.csgraph import connected_components
 
 from qcsope.qec.graph import SyndromeGraph
 from qcsope.qec.latency import DecoderLatencyModel, mwpm_work
+
+if TYPE_CHECKING:
+    import pymatching
 
 __all__ = [
     "DecodeStats",
@@ -40,10 +43,6 @@ __all__ = [
     "decode_batch",
     "union_find_growth",
 ]
-
-#: 匹配求解器的權重是 32 位元整數：最長路徑的總權重不得超過此值 / the solver's weights are 32-bit integers:
-#: the weight of the longest path stays below this
-_MAX_PATH_WEIGHT = 2**29
 
 
 @dataclass(frozen=True, slots=True)
@@ -239,70 +238,61 @@ class UnionFindDecoder(Decoder):
 class _MatchingProblem:
     """一個圖與一組權重的匹配問題 / the matching problem of one graph with one set of weights.
 
-    求解器不區分平行邊，所以每對頂點只給它一條邊，解出後再換回原圖的邊（有抹除的優先，其次權重最小）。
-    The solver does not tell parallel edges apart, so it gets one edge per vertex pair; the answer is mapped
-    back to the graph's edges (an erased one first, else the lightest).
+    PyMatching 的圖是固定的，沒有逐 shot 的抹除參數，所以在每條邊 u–v（權重 w）中間放一個節點 x，兩段各重 w/2：
+    PyMatching's graph is fixed and takes no erasures per shot, so a node x splits every edge u–v of weight w into
+    two halves of weight w/2:
+
+    * 沒被抹除：x 沒有 defect，兩段都用（w）或都不用（0），與原來的邊相同 / not erased: x has no defect; both halves
+      are used (w) or neither (0), which is the original edge.
+    * 被抹除：x 有 defect，並翻轉 u 的 syndrome。x 恰好接上一段：接 u–x 表示不用這條邊，接 x–v 表示使用；兩者都花
+      w/2，所以使用它不多花權重 / erased: x has a defect and the syndrome of u is toggled. x uses exactly one half:
+      u–x leaves the edge out, x–v uses it. Both cost w/2, so using the edge adds no weight.
+
+    因此 x–v 這一段代表原邊；接到邊界的一段只有一端 / hence the half x–v stands for the edge; a half at the boundary
+    has one end only.
 
     Attributes:
         graph: 原圖 / the graph.
         weights: float64[E] 建立時的權重（None = 全為 1）/ the weights it was built with (None = all 1).
-        solver: Fusion Blossom 求解器 / the solver.
-        pair_of: int64[E] 每條邊所屬的頂點對，自環為 −1 / vertex pair per edge, −1 for self-loops.
-        lightest: int64[P] 每對頂點權重最小的邊 / the lightest edge of each pair.
-        component: int64[n_vertices] 連通分量 / connected component per vertex.
+        matching: 節點為檢查節點與每條邊的 x，fault e 為原邊 e / its nodes are the checks and the x of every edge;
+            fault e is the original edge e.
     """
 
     graph: SyndromeGraph
     weights: NDArray[np.float64] | None
-    solver: fusion_blossom.SolverSerial
-    pair_of: NDArray[np.int64]
-    lightest: NDArray[np.int64]
-    component: NDArray[np.int64]
+    matching: pymatching.Matching
 
 
 def _matching_problem(graph: SyndromeGraph, weights: NDArray[np.float64] | None) -> _MatchingProblem:
-    nv, e = graph.n_vertices, graph.edges
-    w = np.ones(graph.n_edges) if weights is None else np.maximum(np.asarray(weights, dtype=float), 0.0)
-    if w.shape != (graph.n_edges,) or not np.all(np.isfinite(w)):
+    import pymatching  # 連帶載入 matplotlib，所以用到時才匯入 / loads matplotlib too, so only when needed
+
+    n, n_edges = graph.n_nodes, graph.n_edges
+    w = np.ones(n_edges) if weights is None else np.maximum(np.asarray(weights, dtype=float), 0.0)
+    if w.shape != (n_edges,) or not np.all(np.isfinite(w)):
         raise ValueError("weights 須為每條邊一個有限值 / weights must hold one finite value per edge")
-    order = np.argsort(w, kind="stable")
-    order = order[e[order, 0] != e[order, 1]]
-    key = np.minimum(e[order, 0], e[order, 1]) * nv + np.maximum(e[order, 0], e[order, 1])
-    _, first, inverse = np.unique(key, return_index=True, return_inverse=True)
-    lightest = order[first]
-    pair_of = np.full(graph.n_edges, -1, dtype=np.int64)
-    pair_of[order] = inverse
-    component = _components(nv, e)
-    # 直徑 ≤ 2 × 每個分量中某頂點的離心率 / the diameter is at most twice the eccentricity of any vertex
-    hops = 2 * max(1, _eccentricity(nv, e, component))
-    top = float(np.max(w, initial=0.0))
-    scale = _MAX_PATH_WEIGHT / (2 * hops * top) if top > 0.0 else 0.0
-    # 求解器要求偶數權重 / the solver needs even weights
-    even = 2 * np.rint(w[lightest] * scale).astype(np.int64)
-    edges = [(u, v, x) for (u, v), x in zip(e[lightest].tolist(), even.tolist(), strict=True)]
-    virtual = [graph.n_nodes] if graph.has_boundary else []
-    solver = fusion_blossom.SolverSerial(fusion_blossom.SolverInitializer(nv, edges, virtual))
+    # 第 2e 欄是 u–x、第 2e + 1 欄是 x–v / column 2e is u–x, column 2e + 1 is x–v
+    half = np.arange(2 * n_edges)
+    end = graph.edges.ravel()
+    inner = end < n
+    rows = np.concatenate([end[inner], n + half // 2])
+    columns = np.concatenate([half[inner], half])
+    checks = csc_matrix(
+        (np.ones(rows.size, dtype=np.uint8), (rows, columns)), shape=(n + n_edges, 2 * n_edges)
+    )
+    faults = csc_matrix(
+        (np.ones(n_edges, dtype=np.uint8), (half[:n_edges], half[1::2])), shape=(n_edges, 2 * n_edges)
+    )
+    matching = pymatching.Matching(checks, weights=np.repeat(w / 2, 2), faults_matrix=faults)
     kept = None if weights is None else np.array(weights, dtype=np.float64)
-    return _MatchingProblem(graph, kept, solver, pair_of, lightest, component)
-
-
-def _eccentricity(nv: int, edges: NDArray[np.int64], component: NDArray[np.int64]) -> int:
-    """每個連通分量取一個頂點，其最大 BFS 深度 / the largest BFS depth from one vertex per component."""
-    m = coo_matrix((np.ones(edges.shape[0]), (edges[:, 0], edges[:, 1])), shape=(nv, nv)).tocsr()
-    depth = np.zeros(nv, dtype=np.int64)
-    for start in np.unique(component, return_index=True)[1]:
-        nodes, parent = breadth_first_order(m, int(start), directed=False)
-        for v in nodes[1:]:
-            depth[v] = depth[parent[v]] + 1
-    return int(np.max(depth, initial=0))
+    return _MatchingProblem(graph, kept, matching)
 
 
 class MWPMDecoder(Decoder):
     """最小權重完美匹配解碼器 / minimum-weight perfect-matching decoder.
 
-    權重以 32 位元整數求解，相對解析度約 2⁻²⁸ × 圖的直徑；總權重差在此以內的匹配視為等價，任一組都可能被
-    選中。Weights are solved as 32-bit integers with a relative resolution of about 2⁻²⁸ times the graph's
-    diameter; matchings whose total weights differ by less count as equal and either may be returned.
+    PyMatching 以整數權重求解，解析度為最大權重的 2⁻²⁴；總權重差在此以內的匹配視為等價，任一組都可能被選中。
+    PyMatching solves with integer weights of resolution 2⁻²⁴ times the largest weight; matchings whose total
+    weights differ by less count as equal and either may be returned.
     """
 
     name = "mwpm"
@@ -339,30 +329,20 @@ class MWPMDecoder(Decoder):
             ValueError: 某個不含邊界的連通分量有奇數個 defect，沒有修正存在 / a component without a
                 boundary holds an odd number of defects, so no correction exists.
         """
-        corr = np.zeros(graph.n_edges, dtype=bool)
-        defects = np.flatnonzero(np.asarray(syndrome, dtype=bool))
-        k = int(defects.size)
+        syn = np.asarray(syndrome, dtype=bool)
+        k = int(np.count_nonzero(syn))
         self.last_stats = DecodeStats(0, k, k, mwpm_work(k, graph.n_vertices, graph.n_edges))
         if k == 0:
-            return corr
-        p = self._problem(graph, weights)
-        odd = np.bincount(p.component[defects], minlength=graph.n_vertices) % 2
-        if graph.has_boundary:
-            odd[p.component[graph.n_nodes]] = 0
-        if odd.any():
-            raise ValueError("圖沒有完美匹配 / the graph has no perfect matching for this syndrome")
-        er = np.zeros(0, dtype=np.int64) if erased is None else np.flatnonzero(np.asarray(erased, dtype=bool))
-        er = er[p.pair_of[er] >= 0]
-        pairs, at = np.unique(p.pair_of[er], return_index=True)
-        p.solver.clear()
-        p.solver.solve(
-            fusion_blossom.SyndromePattern(defect_vertices=defects.tolist(), erasures=pairs.tolist())
-        )
-        chosen = np.asarray(p.solver.subgraph(), dtype=np.int64)
-        edge_of = p.lightest.copy()
-        edge_of[pairs] = er[at]
-        corr[edge_of[chosen]] = True
-        return corr
+            return np.zeros(graph.n_edges, dtype=bool)
+        er = np.zeros(graph.n_edges, dtype=bool) if erased is None else np.asarray(erased, dtype=bool)
+        toggled = np.bincount(graph.edges[er, 0], minlength=graph.n_vertices)[: graph.n_nodes] % 2
+        try:
+            used = self._problem(graph, weights).matching.decode(np.concatenate([syn ^ toggled, er]))
+        except ValueError as exc:
+            if "perfect matching" not in str(exc):
+                raise
+            raise ValueError("圖沒有完美匹配 / the graph has no perfect matching for this syndrome") from exc
+        return np.asarray(used, dtype=bool)
 
 
 class LookupDecoder(Decoder):
