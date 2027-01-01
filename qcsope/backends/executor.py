@@ -50,6 +50,7 @@ from qcsope.physics.detectors.dynamics import apply_memory
 from qcsope.physics.electronics import detector_tagger
 from qcsope.physics.env_model import EnvironmentModel, with_crosstalk
 from qcsope.physics.environment import EnvironmentSample
+from qcsope.physics.models import source_wavelength
 from qcsope.results.decode import SHOT_CLASSES, DecodedShots, classify_clicks, decode_frame
 from qcsope.results.events import CAUSE_AFTERPULSE, CAUSE_DARK, CAUSE_MULTI, CAUSE_PHOTON, EventBatch
 
@@ -60,6 +61,7 @@ __all__ = [
     "batch_physics",
     "environment_samples",
     "exact_outcomes",
+    "operating_wavelength",
     "pir_runtime",
     "resolve_workers",
     "run_instance",
@@ -227,6 +229,20 @@ def wavelength_of(pir: PhysicalIR) -> float:
     return float(v) if isinstance(v, int | float) else 925e-9
 
 
+def operating_wavelength(rd: RealizedDevice, pir: PhysicalIR) -> float:
+    """光路求值的波長：被觸發的光源實際發出的波長 / the wavelength at which the optics work: what the triggered
+    source really emits.
+
+    PIR 記的是編譯器所知的波長；製程偏差或單次執行的覆寫會使光源偏離它，分束比、相位與吸收都隨實際的光而變 /
+    the PIR records the wavelength the compiler knew; a fabrication deviation or a per-run override moves the
+    source away from it, and splitting ratios, phases and absorption follow the actual light.
+    """
+    for s in _triggered(pir):
+        if s in rd.device.components:
+            return source_wavelength(rd, s)
+    return wavelength_of(pir)
+
+
 def shot_period(pir: PhysicalIR) -> float:
     """涵蓋所有偵測視窗的 shot 週期（時槽整數倍）/ shot period covering every window (whole slots)."""
     end = max((s + w for s, w in pir.windows().values()), default=pir.slot_s)
@@ -251,7 +267,7 @@ def batch_physics(
     """
     opts = settings or ExecutionSettings()
     rd = run_instance(rd, opts)
-    lam = wavelength_m if wavelength_m is not None else wavelength_of(pir)
+    lam = wavelength_m if wavelength_m is not None else operating_wavelength(rd, pir)
     runtime = pir_runtime(rd, pir)
     env = with_crosstalk(rd, runtime, env, lam)
     stage = None if opts.reference is None else opts.reference.stage(lam, opts.fidelity)

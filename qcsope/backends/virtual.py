@@ -49,12 +49,12 @@ from qcsope.backends.executor import (
     ExecutionSettings,
     batch_physics,
     exact_outcomes,
+    operating_wavelength,
     pir_runtime,
     resolve_workers,
     run_instance,
     shot_period,
     simulate_events,
-    wavelength_of,
 )
 from qcsope.channels.extraction import CacheDir, Instrument, extract_measurement
 from qcsope.compiler import (
@@ -837,7 +837,7 @@ class VirtualBackend(QuantumBackend):
         check_overrides(self.realized, overrides)
         rd = self.realized.with_run_overrides(overrides)
         pir = prog.physical_ir
-        runtime, lam = pir_runtime(rd, pir), wavelength_of(pir)
+        runtime, lam = pir_runtime(rd, pir), operating_wavelength(rd, pir)
         # 與 run()、exact() 相同的溫升 / the same heating as in run() and exact()
         env = env if env is not None else EnvironmentModel.from_device(rd).nominal()
         return extract_measurement(
@@ -1103,7 +1103,8 @@ def _validity_fields(
     """manifest 的模型適用範圍欄位：QHDL 解析期 + 執行期（實際參數、runtime、注入、波長）的 QHDL-W004，以及 L0 元件
     忽略的覆寫。Manifest validity fields: parse-time plus run-time QHDL-W004 (effective parameters, runtime,
     injections, wavelength) — spec §7.17 rule 2 — and the overrides that parts at L0 ignore."""
-    lam = wavelength_of(pir)
+    run_rd = rd.with_run_overrides(overrides, fidelity)
+    lam = operating_wavelength(run_rd, pir)
     ignored = (
         inert_overrides(rd, overrides, EnvironmentModel.from_device(rd).nominal(), lam, fidelity)
         if overrides
@@ -1111,7 +1112,7 @@ def _validity_fields(
     )
     return {
         # 以執行時的參數檢查 / checked at the parameters of the run
-        **validity_manifest_fields(rd.with_run_overrides(overrides, fidelity), lam, pir_runtime(rd, pir)),
+        **validity_manifest_fields(run_rd, lam, pir_runtime(rd, pir)),
         # spec §0 [verify]：裝置用到的未查證常數（SPEC-ENV-010）/ unverified constants the device uses
         **literature_manifest_fields(rd.device, ignored),
     }
