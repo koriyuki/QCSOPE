@@ -199,7 +199,7 @@ Compiler (spec §10): circuit → Physical IR. Single-qubit circuits take the di
 - `qcsope.compiler.plan` — P4.5：物理路徑搜尋與成本模型（spec §10.6）/ P4.5: physical path search and cost model.
 - `qcsope.compiler.provenance` — 編譯後程式的 Physical Provenance Trace（spec P9、§9.5；SPEC-PROV-003）。
 - `qcsope.compiler.schedule` — P6：排程與 feed-forward（spec §10.8）/ P6: scheduling and feed-forward (spec §10.8).
-- `qcsope.compiler.stabilizer` — 符號 stabilizer 表（GF(2)），供 P4 推導 fusion 網路的 Pauli 副產物。
+- `qcsope.compiler.stabilizer` — 符號 stabilizer 表：P4 用來推導 fusion 網路的 Pauli 副產物；計算由 Stim 進行（spec §23.6 PR-2）。
 - `qcsope.compiler.synthesis` — 控制合成 P5（spec §10.7）：以控制系統所知的模型反解元件控制量。
 
 ## `qcsope.hardware`
@@ -511,8 +511,6 @@ Core numerical kernels: pure functions over fixed-dtype arrays (spec §8.6, §23
 | `default_registry` | constant | `KernelRegistry` 實例 / instance — Kernel 實作的明確登錄表。 Explicit table of kernel implementations. |
 | `dilate_lossy(s: 'NDArray[np.complex128]') -> 'NDArray[np.complex128]'` | function | 收縮 S（m × m，σ_max ≤ 1）的 Sz.-Nagy 么正擴張 U（2m × 2m）： U = [[S, W D W†], [V D V†, −S†]]，S = W Σ V†，D = √(1 − Σ²)。 Sz.-Nagy unitary dilation of a contraction; built from the SVD so a nearly unitary S still gives a unitary U to machine precision. Singular values are clipped to [0, 1]; the caller checks σ_max (PHYS-E004). |
 | `fock_amplitudes(…)` | function | ⟨t\|U\|s⟩ = Perm(U[t, s]) / √(Π s_i! Π t_j!)，對 ``outs`` 的每一列 t（spec §8.1）。 Amplitude from input occupation s to each output occupation t (column = input mode). |
-| `frame_cz_layer(x: 'U64', z: 'U64', pairs: 'NDArray[np.int64]') -> 'None'` | function | 依序對每一對 (a, b) 傳遞 CZ：Z_a ^= X_b、Z_b ^= X_a / propagate CZ for each pair, in order. |
-| `frame_inject(x: 'U64', z: 'U64', e: 'U64', probs: 'NDArray[np.float64]', rand: 'U64') -> 'None'` | function | 每個 qubit、每個 shot 注入 Pauli 與 erasure；亂數由呼叫端給定（spec §8.6、§23.5 規則 5）。 |
 | `get_kernel(name: 'str', backend: 'Backend' = 'numpy') -> 'Kernel'` | function | 從預設註冊表取得 kernel（spec §23.5 規則 6）。 Fetch a kernel from the default registry (spec §23.5 rule 6). |
 | `kernel(name: 'str') -> 'Kernel'` | function | 引擎呼叫 kernel 的唯一入口：依 :func:`preferred_backend` 取實作（spec §8.6、§23.5 規則 6）。 The engines' single entry point to a kernel: the implementation of :func:`preferred_backend`. |
 | `lindblad_rhs(rho: 'C128', h: 'C128', ls: 'C128') -> 'C128'` | function | rho: c128[d, d]（d ≥ 1）；h: c128[d, d]；ls: c128[k, d, d]（k 可為 0）/ d ≥ 1; k may be 0. |
@@ -524,19 +522,14 @@ Core numerical kernels: pure functions over fixed-dtype arrays (spec §8.6, §23
 | `sv_apply_1q(psi: 'C128', q: 'int', k: 'C128') -> 'C128'` | function | ψ' = (K)_q ψ，K 為任意 2×2（不必是么正）/ apply an arbitrary 2×2 operator on qubit q. |
 | `sv_apply_2q(psi: 'C128', q0: 'int', q1: 'int', k: 'C128') -> 'C128'` | function | ψ' = (K)_{q0 q1} ψ；K 的基底為 \|b_{q0} b_{q1}⟩（q0 為高位）/ K acts on \|b_q0 b_q1⟩ with q0 the high bit. |
 | `sv_measure_project(psi: 'C128', q: 'int', p: 'C128') -> 'tuple[C128, float]'` | function | 以秩 1 的量測算符 K（2×2）作用在 qubit q 並移除該 qubit；回傳 (正規化後的 ψ', 機率)。 |
-| `tableau_cz(xs: 'U64', zs: 'U64', r: 'U64', a: 'int', b: 'int') -> 'None'` | function | CZ_ab = H_b CX_ab H_b：r ^= x_a x_b (z_a ⊕ z_b)，z_a ^= x_b，z_b ^= x_a。 |
-| `tableau_h(xs: 'U64', zs: 'U64', r: 'U64', q: 'int') -> 'None'` | function | H_q：r ^= x_q z_q，交換 x_q 與 z_q / r ^= x_q z_q, swap x_q and z_q. |
-| `tableau_s(xs: 'U64', zs: 'U64', r: 'U64', q: 'int') -> 'None'` | function | S_q：r ^= x_q z_q，z_q ^= x_q。 |
 
 子模組 / submodules:
 
-- `qcsope.kernels.frame` — Pauli-frame kernel（spec §8.6）：CZ 層與雜訊注入，uint64 封裝的 shot 位元。
 - `qcsope.kernels.lindblad` — Lindblad 右端項 kernel（spec §8.6 ``lindblad_rhs``）/ the Lindblad right-hand side kernel.
 - `qcsope.kernels.optics` — 光學 kernel：Sellmeier 色散、有損轉換的么正擴張、Fock 振幅（spec §8.6）。
 - `qcsope.kernels.permanent` — 永久式 kernel：Glynn（Gray code，O(n 2^n)）與 Ryser 交叉驗證（spec §8.1）。
 - `qcsope.kernels.registry` — Kernel 註冊表：以明確字典把 (名稱, 後端) 對應到實作（spec §23.5 規則 3、6）。
 - `qcsope.kernels.statevector` — 狀態向量 kernel（spec §8.6）：單／雙 qubit 算符與單 qubit 投影量測。
-- `qcsope.kernels.tableau` — Stabilizer tableau kernel（Aaronson–Gottesman，spec §8.6）：H、S、CZ 就地更新。
 
 ## `qcsope.calibration`
 
@@ -680,6 +673,7 @@ Analysis: tomography, noise budget and sensitivity (spec §13.3, §17); CP14 rou
 
 子模組 / submodules:
 
+- `qcsope.qec.batch` — 一次處理一整批 shot 的最小權重匹配（spec §14.4、§23.6）：不需要求解器的 shot 在這裡精確解完。
 - `qcsope.qec.blocks` — FBQC 邏輯區塊（spec §15）：由 6-ring fusion 網路的明確圖樣推導 syndrome 圖與邏輯 membrane，再以 T2 抽樣與解碼求邏輯操作的 Pauli 通道。
 - `qcsope.qec.circuit` — 電路層交叉驗證（spec §14.3）：以 T2 完整模擬 6-ring 資源態製備 + fusion 網路（及 RHG 叢集）。
 - `qcsope.qec.decoders` — 解碼器（spec §14.4）：union-find（erasure 優先 + peeling）、MWPM（PyMatching）、查表。

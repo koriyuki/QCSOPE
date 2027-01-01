@@ -20,11 +20,12 @@ from __future__ import annotations
 
 import math
 import time
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from typing import Any
 
 import numpy as np
+import stim
 from numpy.typing import NDArray
 
 from qcsope.channels.extraction import Instrument
@@ -33,6 +34,7 @@ from qcsope.compiler.modules import ModuleInstruments
 from qcsope.compiler.provenance import lattice_trace
 from qcsope.engines.t1 import ExecutablePattern, FuseStep, PrepStep, T1Engine
 from qcsope.engines.t1.engine import KrausInstrument
+from qcsope.engines.t2 import joint_error_lines, pack_bits, stim_seed, unpack_bits
 from qcsope.errors import coded_warning
 from qcsope.hardware import RealizedDevice
 from qcsope.physics.electronics import FeedForwardTiming, device_feedforward
@@ -634,10 +636,6 @@ class _Decoded:
     wall: float
 
 
-#: 每批抽樣／解碼的 shot 數 / shots sampled and decoded per batch
-_SHOT_BATCH = 20_000
-
-
 def check_shots(shots: int) -> None:
     """shot 數必須是正整數 / the number of shots must be a positive integer.
 
@@ -646,6 +644,225 @@ def check_shots(shots: int) -> None:
     """
     if isinstance(shots, bool) or not isinstance(shots, int | np.integer) or shots < 1:
         raise ValueError(f"shots 必須是正整數 / shots must be a positive integer, got {shots!r}")
+
+
+#: 一個抹除單元在靜態電路中最多的邊數（m 條邊需要 2^m 個互斥結果）/ most edges of one erasing unit in
+#: the static circuit (m edges need 2^m exclusive outcomes)
+_MAX_ERASING_UNIT = 4
+#: 一批抽樣的偵測器 × shot 數與 shot 數（64 的倍數）上限 / most detectors × shots, and most shots (a multiple of
+#: 64), sampled per batch
+_BATCH_BITS, _BATCH_SHOTS = 100_000_000, 65_536
+
+
+@dataclass(frozen=True, slots=True)
+class StimMemoryCircuit:
+    """記憶實驗的 Stim 電路 / the Stim circuits of a memory experiment.
+
+    Attributes:
+        base: 每個 shot 都執行的錯誤：fusion 的聯合結果與可寫成單一指令鏈的群組 / the errors of every
+            shot: the joint fusion outcomes and the groups one chain of instructions can express.
+        events: ``(p_event, 電路)``：整個 shot 共用的原因（泵浦、環境漂移）與抹除群組，只在該原因觸發的
+            shot 執行，不平均成獨立錯誤（spec §8.4 規則 1、2）/ shared causes of a whole shot (pump,
+            environment drift) and erasing groups, run only on the shots where the cause fires, never
+            averaged into independent errors (spec §8.4 rules 1 and 2).
+        n_checks: 每個圖的檢查節點數（primal, dual）/ check nodes per graph.
+        n_edges: 每個圖的邊數 / edges per graph.
+
+    所有電路的偵測器順序相同：primal 檢查、dual 檢查、每條邊的 erasure 旗標；observable 為 primal 與
+    dual 的每個切面。Every circuit has the same detectors (primal checks, dual checks, one erasure flag
+    per edge) and observables (each cut of the primal, then of the dual graph).
+    """
+
+    base: stim.Circuit
+    events: tuple[tuple[float, stim.Circuit], ...]
+    n_checks: tuple[int, int]
+    n_edges: tuple[int, int]
+
+
+def _group_lines(g: CorrelatedErrorGroup, probability: NDArray[np.float64], n_edges: int) -> list[str]:
+    """每個單元以 ``probability[u]`` 獨立被擊中的 Stim 指令 / Stim lines hitting unit u with
+    ``probability[u]``, independently."""
+    uid, n_units = g.unit_ids()
+    order = np.argsort(uid, kind="stable")
+    members = np.split(np.asarray(g.edges)[order], np.cumsum(np.bincount(uid, minlength=n_units))[:-1])
+    lines: list[str] = []
+    singles: dict[float, list[int]] = {}
+    for p, edges in zip(probability.tolist(), members, strict=True):
+        e = edges.tolist()
+        if p <= 0.0 or not e:
+            continue
+        if g.effect == "flip":
+            if len(e) == 1:
+                singles.setdefault(p, []).append(e[0])
+            else:
+                lines.append(f"CORRELATED_ERROR({p!r}) " + " ".join(f"X{q}" for q in e))
+            continue
+        table = np.zeros((3,) * len(e))
+        table[(ERASE,) * len(e)] = p if g.effect == "erase" else p / 2
+        if g.effect == "erase_or_flip":
+            table[(FLIP,) * len(e)] = p / 2
+        lines += joint_error_lines(table, [(q, n_edges + q) for q in e])
+    lines += [f"X_ERROR({p!r}) {' '.join(map(str, q))}" for p, q in singles.items()]
+    return lines
+
+
+def _stim_expressible(lem: LatticeErrorModel) -> bool:
+    """抹除單元夠小（且邊不重複），可寫成 Stim 的互斥結果鏈 / every erasing unit is small enough for a Stim
+    chain and repeats no edge."""
+    return lem.iid or all(
+        g.effect == "flip"
+        or (
+            not np.any(np.bincount(g.unit_ids()[0]) > _MAX_ERASING_UNIT)
+            and np.unique(g.edges).size == len(g.edges)
+        )
+        for g in lem.groups
+    )
+
+
+def build_stim_circuit(
+    lattice: FBQCLattice, lem: LatticeErrorModel, cuts: Sequence[int] | None = None
+) -> StimMemoryCircuit:
+    """把晶格錯誤模型寫成 Stim 電路（機率全部來自物理推導的 ``lem``，不做平均）。
+    Write the lattice error model as Stim circuits; every probability comes from the physically derived
+    ``lem`` and nothing is averaged.
+
+    每條邊是一個資料 qubit（X = 翻轉）與一個旗標 qubit（X = 抹除）。fusion 的兩個結果、單元內的邊以
+    ``CORRELATED_ERROR`` / ``ELSE_CORRELATED_ERROR`` 鏈一起抽樣。
+    Each edge is one data qubit (X = flip) and one flag qubit (X = erased). The two outcomes of a fusion,
+    and the edges of one unit, are drawn together by a chain of ``CORRELATED_ERROR`` /
+    ``ELSE_CORRELATED_ERROR``.
+
+    Raises:
+        ValueError: 某個抹除單元超過 4 條邊（改用 :meth:`LatticeErrorModel.sample`）/ an erasing unit has
+            more than 4 edges (use :meth:`LatticeErrorModel.sample`).
+    """
+    if not _stim_expressible(lem):
+        raise ValueError(
+            f"抹除單元超過 {_MAX_ERASING_UNIT} 條邊 / an erasing unit has more than {_MAX_ERASING_UNIT} edges"
+        )
+    cut = list(lattice.spatial_cuts) if cuts is None else list(cuts)
+    ep, n_e = lattice.primal.n_edges, lattice.n_edges
+    sides_of = ((lattice.primal, 0), (lattice.dual, ep))
+    readout = [f"M {' '.join(map(str, range(2 * n_e)))}"]
+    for graph, lo in sides_of:
+        at: list[list[int]] = [[] for _ in range(graph.n_vertices)]
+        for e, (a, b) in enumerate(graph.edges.tolist()):
+            at[a].append(e + lo)
+            at[b].append(e + lo)
+        readout += ["DETECTOR " + " ".join(f"rec[{e - 2 * n_e}]" for e in es) for es in at[: graph.n_nodes]]
+    readout += [f"DETECTOR rec[{e - n_e}]" for e in range(n_e)]
+    for o, (graph, lo, k) in enumerate((graph, lo, k) for graph, lo in sides_of for k in cut):
+        recs = (np.flatnonzero(graph.logical_cuts[k]) + lo - 2 * n_e).tolist()
+        readout.append(f"OBSERVABLE_INCLUDE({o}) " + " ".join(f"rec[{r}]" for r in recs))
+
+    lines: list[str] = []
+    events: list[tuple[float, stim.Circuit]] = []
+    if lem.iid:
+        pe, pf = lem.marginals()
+        tables = np.stack([(1 - pe) * (1 - pf), (1 - pe) * pf, pe], axis=1)
+        sides = np.arange(n_e)[:, None]
+    else:
+        tables = lem.joint
+        sides = np.full((lem.joint.shape[0], 2), -1, dtype=np.int64)
+        sides[lattice.primal_fusion, 0] = np.arange(ep)
+        sides[lattice.dual_fusion, 1] = ep + np.arange(lattice.dual.n_edges)
+    # 相同的表只展開一次 / equal tables are expanded once
+    uniq, inv = np.unique(tables.reshape(tables.shape[0], -1), axis=0, return_inverse=True)
+    for k, row in enumerate(uniq):
+        t = row.reshape(tables.shape[1:])
+        members = sides[inv.reshape(-1) == k]
+        for present in np.unique(members >= 0, axis=0):
+            sel = members[((members >= 0) == present).all(axis=1)]
+            names = [(f"{{{2 * i}}}", f"{{{2 * i + 1}}}") if on else None for i, on in enumerate(present)]
+            template = "\n".join(joint_error_lines(t, names))
+            if template:
+                lines += [
+                    template.format(*(x for q in row_q for x in (q, q + n_e))) for row_q in sel.tolist()
+                ]
+    for g in () if lem.iid else lem.groups:
+        hit = g.unit_conditional()
+        if g.effect == "flip" and (g.p_event >= 1.0 or hit.size == 1):
+            lines += _group_lines(g, g.p_event * hit, n_e)
+        elif g.effect == "flip" and np.all(hit == 1.0):
+            # 所有單元一起翻轉：一個相關錯誤 / every unit flips together: one correlated error
+            whole = replace(g, units=np.zeros(len(g.edges), dtype=np.int64), p_conditional=1.0)
+            lines += _group_lines(whole, np.array([g.p_event]), n_e)
+        elif g.p_event > 0.0:
+            # 抹除群組另成一個電路：旗標在同一電路中會相加（兩次抹除互相抵消），分開抽樣後才能取聯集 /
+            # erasing groups get a circuit of their own: within one circuit flags add up (two erasures
+            # would cancel), sampled apart they can be united
+            event = stim.Circuit("\n".join(_group_lines(g, hit, n_e) + readout))
+            events.append((min(1.0, float(g.p_event)), event))
+    return StimMemoryCircuit(
+        stim.Circuit("\n".join(lines + readout)),
+        tuple(events),
+        (lattice.primal.n_nodes, lattice.dual.n_nodes),
+        (ep, lattice.dual.n_edges),
+    )
+
+
+#: 一個圖的一批樣本，位元切片（最後一軸是 shot）/ one graph's batch of samples, bit-sliced with the shots on the
+#: last axis: (syndromes uint64[n_nodes, W], erasures uint64[E, W], cut parities uint64[K, W])
+_GraphSamples = tuple[NDArray[np.uint64], NDArray[np.uint64], NDArray[np.uint64]]
+
+
+def _memory_batches(
+    lattice: FBQCLattice, lem: LatticeErrorModel, shots: int, rng: np.random.Generator, cut: Sequence[int]
+) -> Iterator[tuple[int, _GraphSamples, _GraphSamples]]:
+    """分批抽樣 (shot 數, primal, dual)，記憶體與總 shot 數無關 / sample in batches of (shots, primal, dual), so
+    memory does not grow with the total number of shots."""
+    detectors = lattice.primal.n_nodes + lattice.dual.n_nodes + lattice.n_edges
+    size = min(_BATCH_SHOTS, 64 * max(4, _BATCH_BITS // (64 * detectors)), 64 * ((shots + 63) // 64))
+    counts = [min(size, shots - k) for k in range(0, shots, size)]
+    if not _stim_expressible(lem):
+        for n in counts:
+            ep_, fp_, ed_, fd_ = lem.sample(n, rng)
+            p, d = (
+                (pack_bits(g.syndrome(f).T), pack_bits(e.T), pack_bits(g.logical_flips(f, cut).T))
+                for g, e, f in ((lattice.primal, ep_, fp_), (lattice.dual, ed_, fd_))
+            )
+            yield n, p, d
+        return
+    circuit = build_stim_circuit(lattice, lem, cut)
+    base, *events = (
+        (
+            p,
+            c,
+            stim.FlipSimulator(batch_size=size, disable_stabilizer_randomization=True, seed=stim_seed(rng)),
+        )
+        for p, c in ((1.0, circuit.base), *circuit.events)
+    )
+    checks = lattice.primal.n_nodes + lattice.dual.n_nodes
+    for n in counts:
+        det, obs = _run(base[1], base[2])
+        for p_event, event, sim in events:
+            fired = rng.random(size) < p_event
+            if fired.any():
+                # 奇偶相加、erasure 取聯集，只在觸發的 shot / parities add and erasures unite, where it fired
+                mask = pack_bits(fired)
+                more, flips = _run(event, sim)
+                det[:checks] ^= more[:checks] & mask
+                det[checks:] |= more[checks:] & mask
+                obs ^= flips & mask
+        w = (n + 63) // 64
+        np_, ep = lattice.primal.n_nodes, checks + lattice.primal.n_edges
+        yield (
+            n,
+            (det[:np_, :w], det[checks:ep, :w], obs[: len(cut), :w]),
+            (det[np_:checks, :w], det[ep:, :w], obs[len(cut) :, :w]),
+        )
+
+
+def _run(circuit: stim.Circuit, sim: stim.FlipSimulator) -> tuple[NDArray[np.uint64], NDArray[np.uint64]]:
+    """執行一次電路，回傳偵測器與 observable 的翻轉 uint64[rows, W] / run the circuit once and return the flips of
+    its detectors and observables."""
+    sim.clear()
+    sim.do(circuit)
+    det, obs = (
+        np.ascontiguousarray(x).view(np.uint64)
+        for x in (sim.get_detector_flips(bit_packed=True), sim.get_observable_flips(bit_packed=True))
+    )
+    return det, obs
 
 
 def _decode_both(
@@ -659,29 +876,26 @@ def _decode_both(
 ) -> _Decoded:
     check_shots(shots)
     wp, wd = (m.weights() for m in lem.edge_models()) if use_weights else (None, None)
-    lps, lds, sp, sd = [], [], [], []
+    parts: list[tuple[NDArray[Any], ...]] = []
     wall = 0.0
-    # 分批抽樣與解碼，記憶體與 shot 數無關（d = 5、10⁶ shot 一次抽樣需約 46 GB）
-    # sample and decode in batches so memory does not grow with the shot count (10⁶ d = 5 shots at
-    # once need about 46 GB)
-    for start in range(0, shots, _SHOT_BATCH):
-        n = min(_SHOT_BATCH, shots - start)
-        ep_, fp_, ed_, fd_ = lem.sample(n, rng)
+    for n, (syn_p, er_p, obs_p), (syn_d, er_d, obs_d) in _memory_batches(lattice, lem, shots, rng, cut):
         t0 = time.perf_counter()
-        lp_k, sp_k = decode_batch(decoder, lattice.primal, fp_, ep_, wp, list(cut))
-        ld_k, sd_k = decode_batch(decoder, lattice.dual, fd_, ed_, wd, list(cut))
+        lp, sp = decoder.decode_shots(lattice.primal, syn_p, er_p, n, wp, cut)
+        ld, sd = decoder.decode_shots(lattice.dual, syn_d, er_d, n, wd, cut)
         wall += time.perf_counter() - t0
-        lps.append(lp_k)
-        lds.append(ld_k)
-        sp.extend(sp_k)
-        sd.extend(sd_k)
-    lp, ld = np.concatenate(lps), np.concatenate(lds)
-    wall /= max(1, shots)
-    growth = np.array([max(a.growth_steps, b.growth_steps) for a, b in zip(sp, sd, strict=True)], dtype=float)
-    clusters = np.array([a.clusters + b.clusters for a, b in zip(sp, sd, strict=True)], dtype=float)
-    # 兩個圖並行：MWPM 工作量取較大者 / the two graphs run in parallel: the larger MWPM work
-    work = np.array([max(a.work, b.work) for a, b in zip(sp, sd, strict=True)], dtype=float)
-    return _Decoded(lp, ld, growth, clusters, work, wall)
+        parts.append(
+            (
+                lp ^ unpack_bits(obs_p, n).T,
+                ld ^ unpack_bits(obs_d, n).T,
+                np.maximum(sp.growth_steps, sd.growth_steps),
+                sp.clusters + sd.clusters,
+                # 兩個圖並行：MWPM 工作量取較大者 / the two graphs run in parallel: the larger MWPM work
+                np.maximum(sp.work, sd.work),
+            )
+        )
+    primal, dual, *stats = (np.concatenate(x) for x in zip(*parts, strict=True))
+    growth, clusters, work = (x.astype(float) for x in stats)
+    return _Decoded(primal, dual, growth, clusters, work, wall / shots)
 
 
 def _stats(

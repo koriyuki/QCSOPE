@@ -13,7 +13,14 @@ from pathlib import Path
 #: 套件 → 可直接匯入它的模組 / package → the modules that may import it directly
 ADAPTERS: dict[str, frozenset[str]] = {
     "pymatching": frozenset({"qcsope.qec.decoders"}),
-    "stim": frozenset(),
+    "stim": frozenset(
+        {
+            "qcsope.engines.t2.frame",
+            "qcsope.engines.t2.tableau",
+            "qcsope.compiler.stabilizer",
+            "qcsope.qec.experiment",
+        }
+    ),
     "openqasm3": frozenset(),
     "qutip": frozenset(),
     "fusion_blossom": frozenset(),

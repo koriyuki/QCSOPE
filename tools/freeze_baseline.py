@@ -89,13 +89,16 @@ def golden_shor15() -> dict[str, Any]:
     return _fbqc(shor_circuit(15, 7, "iterative"), 5)
 
 
-def _memory(d: int, decoder: str, shots: int) -> dict[str, Any]:
+def memory(d: int, decoder: str, shots: int, seed: int | None = None) -> dict[str, Any]:
+    """記憶實驗的輸出；預設種子為 d / the outputs of a memory experiment; the default seed is d."""
     from qcsope.hardware import load_device
     from qcsope.qec import MWPMDecoder, UnionFindDecoder, memory_experiment
 
     dev = load_device(DEVICES / "p2_fbqc_small.qhdl.yaml", preset="ideal", overrides=NEAR_THRESHOLD)
     dec = MWPMDecoder() if decoder == "mwpm" else UnionFindDecoder()
-    res = memory_experiment(dev.realize(1), d, d, shots, decoder=dec, resource="ring6_encoded22", seed=d)
+    res = memory_experiment(
+        dev.realize(1), d, d, shots, decoder=dec, resource="ring6_encoded22", seed=d if seed is None else seed
+    )
     doc = res.to_json()
     lat = {k: v for k, v in doc["decoder_latency"].items() if "wall" not in k and "software" not in k}
     return {
@@ -169,10 +172,10 @@ WORKLOADS: dict[str, Callable[[], dict[str, Any]]] = {
     "bell": golden_bell,
     "grover2": golden_grover2,
     "shor15": golden_shor15,
-    "qec_d3_union_find": lambda: _memory(3, "union_find", 2000),
-    "qec_d5_union_find": lambda: _memory(5, "union_find", 1000),
-    "qec_d3_mwpm": lambda: _memory(3, "mwpm", 2000),
-    "qec_d5_mwpm": lambda: _memory(5, "mwpm", 100),
+    "qec_d3_union_find": lambda: memory(3, "union_find", 2000),
+    "qec_d5_union_find": lambda: memory(5, "union_find", 1000),
+    "qec_d3_mwpm": lambda: memory(3, "mwpm", 2000),
+    "qec_d5_mwpm": lambda: memory(5, "mwpm", 100),
     "noise_budget": golden_noise_budget,
     "mocklab_tvd": golden_mocklab_tvd,
     "files": golden_files,

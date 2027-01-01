@@ -28,10 +28,6 @@ WIRED = {
     "dilate_lossy",
     "sellmeier_n",
     "fock_amplitudes",
-    "tableau_h",
-    "tableau_s",
-    "tableau_cz",
-    "frame_cz_layer",
 }
 
 

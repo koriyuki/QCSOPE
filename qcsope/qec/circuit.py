@@ -175,15 +175,8 @@ def rhg_circuit_noise_samples(
     third = np.full(n, p / 3.0)
     sim.inject_pauli(q, third, third, third, rng)
     for a, b in cl.cz:
-        pair = (int(a), int(b))
-        sim.apply("cz", pair)
-        hit = rng.random(shots) < p
-        k = np.where(hit, rng.integers(1, 16, shots), 0)  # 4 位元：x_a z_a x_b z_b / Pauli bits
-        sim.inject_pauli_mask(
-            np.asarray(pair),
-            np.stack([(k & 1) > 0, (k & 4) > 0]),
-            np.stack([(k & 2) > 0, (k & 8) > 0]),
-        )
+        sim.apply("cz", (int(a), int(b)))
+        sim.depolarize2(int(a), int(b), p, rng)
     sim.inject_pauli(q, np.zeros(n), np.zeros(n), np.full(n, p), rng)  # 結果翻轉 / outcome flip
     flips = sim.measure(q, "X", rng).T
     erased = np.zeros_like(flips)

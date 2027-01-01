@@ -51,10 +51,6 @@ def test_r2_c_12_near_unitary_dilation() -> None:
     assert any(np.any((g > 1e-13) & (g < 1e-9)) for g in gaps)
 
 
-def test_r2_c_12_no_shot_frames() -> None:
-    assert any(c[0].shape[0] > 0 and c[0].shape[1] == 0 for c in _inputs("frame_cz_layer"))
-
-
 def test_r2_c_12_audit_reports_missing_edge_cases(tmp_path: Path) -> None:
     pkg = tmp_path / "qcsope"
     shutil.copytree(ROOT / "qcsope/kernels", pkg / "kernels", ignore=shutil.ignore_patterns("__pycache__"))

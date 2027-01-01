@@ -113,14 +113,14 @@ def test_edr_batched_decoding_covers_every_shot(monkeypatch: pytest.MonkeyPatch)
     model = device_qec_model(rd)
     lattice = build_fbqc_lattice(3, 3, "ring6_encoded22")
     lem = lattice_model(lattice, model, 0.0)
-    monkeypatch.setattr(qe, "_SHOT_BATCH", 7)
-    b = qe._decode_both(lattice, lem, UnionFindDecoder(), 30, np.random.default_rng(0), True, [0, 1, 2])
-    assert b.primal.shape[0] == b.dual.shape[0] == 30
-    assert b.growth.shape == b.clusters.shape == b.work.shape == (30,)
+    monkeypatch.setattr(qe, "_BATCH_SHOTS", 64)  # 64 的倍數 / a multiple of 64
+    b = qe._decode_both(lattice, lem, UnionFindDecoder(), 150, np.random.default_rng(0), True, [0, 1, 2])
+    assert b.primal.shape[0] == b.dual.shape[0] == 150
+    assert b.growth.shape == b.clusters.shape == b.work.shape == (150,)
     assert b.wall > 0.0
     # 批次大小不影響失敗率的期望（同一模型、獨立 shot）/ batching keeps the failure statistics
     res = memory_experiment(rd, 3, 3, 400, seed=2)
-    monkeypatch.setattr(qe, "_SHOT_BATCH", 50)
+    monkeypatch.undo()
     res_b = memory_experiment(rd, 3, 3, 400, seed=2)
     diff = abs(res.p_logical.value - res_b.p_logical.value)
     assert diff <= 5 * np.hypot(res.p_logical.std_error, res_b.p_logical.std_error) + 1e-12

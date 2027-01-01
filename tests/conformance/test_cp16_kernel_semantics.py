@@ -1,4 +1,4 @@
-"""CP16 kernel 語意：與獨立寫法（Kronecker 積、FrameSimulator、Ryser、解析式）比較，並做隨機交叉驗證。
+"""CP16 kernel 語意：與獨立寫法（Kronecker 積、Ryser、解析式）比較，並做隨機交叉驗證。
 
 CP16 kernel semantics: checks against independent formulations, plus randomized cross-backend checks.
 """
@@ -11,12 +11,9 @@ from functools import reduce
 import numpy as np
 import pytest
 
-from qcsope.engines.t2.frame import FrameSimulator, pack_bits, unpack_bits
 from qcsope.kernels import (
     available_backends,
     default_registry,
-    frame_cz_layer,
-    frame_inject,
     get_kernel,
     lindblad_rhs,
     permanent_ryser,
@@ -73,37 +70,6 @@ def test_cp16_sv_measure_project(backend: str) -> None:
     out, p = f(bell, 1, np.array([[1, 1], [0, 0]], dtype=np.complex128) / math.sqrt(2))  # X = + on qubit 1
     assert math.isclose(p, 0.5, abs_tol=1e-15)
     assert np.allclose(out, np.array([1, 1]) / math.sqrt(2))
-
-
-def test_cp16_frame_kernels_match_frame_simulator() -> None:
-    rng = np.random.default_rng(3)
-    n, shots = 5, 200
-    sim = FrameSimulator(n, shots)
-    sim.fx[:] = pack_bits(rng.random((n, shots)) < 0.5)
-    sim.fz[:] = pack_bits(rng.random((n, shots)) < 0.5)
-    x, z = sim.fx.copy(), sim.fz.copy()
-    pairs = np.array([[0, 1], [2, 4], [1, 3]], dtype=np.int64)
-    for a, b in pairs:
-        sim.apply("cz", (int(a), int(b)))
-    frame_cz_layer(x, z, pairs)
-    assert np.array_equal(x, sim.fx)
-    assert np.array_equal(z, sim.fz)
-
-
-def test_cp16_frame_inject_statistics() -> None:
-    rng = np.random.default_rng(4)
-    n, w = 2, 400
-    x = np.zeros((n, w), dtype=np.uint64)
-    z, e = x.copy(), x.copy()
-    probs = np.array([[0.1, 0.05, 0.2, 0.0], [0.0, 0.0, 0.0, 0.4]])
-    frame_inject(x, z, e, probs, rng.integers(0, 2**64, size=(n, w, 4), dtype=np.uint64))
-    s = 64 * w
-    bx, bz, be = (unpack_bits(v, s) for v in (x, z, e))
-    assert abs(bx[0].mean() - 0.15) < 0.01
-    assert abs(bz[0].mean() - 0.25) < 0.01
-    assert not be[0].any()
-    assert abs(be[1].mean() - 0.4) < 0.01
-    assert abs(bx[1][be[1]].mean() - 0.5) < 0.02  # 抹除後均勻 Pauli / uniform Pauli on erasure
 
 
 @pytest.mark.parametrize("backend", BACKENDS)

@@ -51,7 +51,7 @@ jobs:
       - name: shared interfaces are architecture-neutral (AC-15.4)
         run: python tools/lint_shared_interfaces.py
       - name: mypy --strict (CP16 tools)
-        run: mypy tools/mojo_audit.py tools/gen_conformance.py tools/run_examples.py tools/gen_api_docs.py tools/check_coverage.py tools/check_licenses.py tools/freeze_baseline.py
+        run: mypy tools/mojo_audit.py tools/gen_conformance.py tools/run_examples.py tools/gen_api_docs.py tools/check_coverage.py tools/check_licenses.py tools/freeze_baseline.py tools/qec_scale.py
       - name: Mojo readiness audit, spec §23.5 rules 1–7 (AC-16.3)
         run: python tools/mojo_audit.py
       - name: docs/api.md is up to date (AC-16.4)
@@ -231,6 +231,9 @@ jobs:
         run: python -m pip install --upgrade pip && pip install -e ".[dev]" && pip install ./cpp
       - name: qcsope bench --mode quick
         run: qcsope bench --mode quick --out bench-report.json
+      # 每個距離 10 萬 shots：< 30 s、< 1 GB，p_L 隨 d 遞減 / 1e5 shots per distance: < 30 s, < 1 GB, p_L falls with d
+      - name: memory experiment at scale (spec §23.6)
+        run: python tools/qec_scale.py 3 5 7 11 15 --check
       - name: Upload bench report
         if: always()
         uses: actions/upload-artifact@v4

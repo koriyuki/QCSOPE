@@ -1,24 +1,33 @@
-"""向量化的 Pauli-frame 模擬器（spec §8.4）：每個 qubit 的 X、Z frame 以 uint64 封裝、跨 shot 並行。
+"""向量化的 Pauli-frame 模擬器（spec §8.4）：Stim ``FlipSimulator`` 的薄配接層。
 
-Vectorized Pauli-frame simulator (spec §8.4): per-qubit X and Z frames packed into uint64 words, in
-parallel across shots.
+Vectorized Pauli-frame simulator (spec §8.4): a thin adapter over Stim's ``FlipSimulator`` (C. Gidney,
+Quantum 5, 497 (2021)).
 
 frame 記錄「相對於無雜訊參考執行」的 Pauli 誤差；Clifford 閘以共軛傳遞 frame，量測回傳結果相對
-參考值是否翻轉。這是 Stim（Gidney 2021）的同一個想法 / the frame records the Pauli error relative to
-a noiseless reference run; Cliffords propagate it by conjugation and measurements report flips relative
-to the reference (the idea behind Stim, Gidney 2021).
+參考值是否翻轉 / the frame records the Pauli error relative to a noiseless reference run; Cliffords
+propagate it by conjugation and measurements report flips relative to the reference.
+
+亂數：Stim 的種子一律由傳入的 ``Generator`` 衍生（spec §8.4 規則 3）；換成另一個 ``Generator`` 時重新
+設定種子 / randomness: Stim's seed always comes from the given ``Generator`` (spec §8.4 rule 3) and is
+set again when another ``Generator`` is passed.
 """
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Iterator, Sequence
 from dataclasses import dataclass
 
 import numpy as np
+import stim
 
-from qcsope.kernels import kernel
+from qcsope.engines.t2.tableau import GATES
 
-__all__ = ["CliffordLayer", "FrameSimulator", "pack_bits", "unpack_bits"]
+__all__ = ["CliffordLayer", "FrameSimulator", "joint_error_lines", "pack_bits", "stim_seed", "unpack_bits"]
+
+
+def stim_seed(rng: np.random.Generator) -> int:
+    """由 ``Generator`` 衍生的 Stim 種子 / a Stim seed derived from the ``Generator``."""
+    return int(rng.integers(0, 2**63))
 
 
 def pack_bits(b: np.ndarray) -> np.ndarray:
@@ -51,11 +60,61 @@ class CliffordLayer:
         return CliffordLayer(tuple((name, tuple(int(q) for q in qs)) for name, qs in ops))
 
 
+def joint_error_lines(
+    joint: np.ndarray, sides: Sequence[tuple[int, int] | tuple[str, str] | None]
+) -> list[str]:
+    """一個聯合結果表的 Stim 指令（``CORRELATED_ERROR`` / ``ELSE_CORRELATED_ERROR`` 鏈，互斥且精確）。
+    Stim lines for one joint outcome table: an exact chain of exclusive correlated errors.
+
+    Args:
+        joint: float[3, …, 3]，每一側一個軸；0 = 無、1 = X、2 = erasure / one axis per side; 0 = none,
+            1 = X, 2 = erasure.
+        sides: 每一側的 (資料 qubit, 旗標 qubit)，None 表示沒有該側。erasure 翻轉旗標，並以 1/2 機率
+            翻轉資料 qubit / (data qubit, flag qubit) of each side, None when absent. An erasure flips
+            the flag, and the data qubit with probability 1/2.
+    """
+    table = np.asarray(joint, dtype=float)
+    kept = [k for k, s in enumerate(sides) if s is not None]
+    table = table.sum(axis=tuple(k for k in range(table.ndim) if k not in kept))
+    present = [s for s in sides if s is not None]
+    outcomes: list[tuple[float, str]] = []
+    for idx in np.ndindex(*table.shape):
+        p = float(table[idx])
+        if p <= 0.0 or not any(idx):
+            continue
+        targets = [""]
+        for cat, (q, flag) in zip(idx, present, strict=True):
+            if cat == 1:
+                targets = [f"{t} X{q}" for t in targets]
+            elif cat == 2:
+                targets = [f"{t} X{flag}{extra}" for t in targets for extra in ("", f" X{q}")]
+        outcomes.extend((p / len(targets), t) for t in targets)
+    lines: list[str] = []
+    left = 1.0
+    for p, t in outcomes:
+        # 條件機率：前面的結果都沒有發生 / conditional on none of the earlier outcomes
+        cond = min(1.0, p / left) if left > 0.0 else 0.0
+        lines.append(f"{'ELSE_' if lines else ''}CORRELATED_ERROR({cond!r}){t}")
+        left -= p
+    return lines
+
+
 def _check_probabilities(name: str, p: np.ndarray) -> None:
     """機率必須在 [0, 1]（容許 1e-9 的捨入；NaN 不通過）/ probabilities must lie in [0, 1] (1e-9 of rounding
     allowed; NaN fails)."""
     if not np.all((p >= -1e-9) & (p <= 1.0 + 1e-9)):
         raise ValueError(f"{name} 必須在 [0, 1] / {name} must lie in [0, 1]")
+
+
+def _distinct_passes(qubits: np.ndarray) -> Iterator[np.ndarray]:
+    """把索引分成 qubit 不重複的批次，同一 qubit 的先後順序不變 / index batches without repeated qubits,
+    keeping the order of each qubit."""
+    todo = np.arange(qubits.size)
+    while todo.size:
+        _, first = np.unique(qubits[todo], return_index=True)
+        sel = todo[np.sort(first)]
+        yield sel
+        todo = np.setdiff1d(todo, sel, assume_unique=True)
 
 
 class FrameSimulator:
@@ -68,11 +127,45 @@ class FrameSimulator:
         self.n = int(n_qubits)
         self.shots = int(shots)
         self.words = (self.shots + 63) // 64
-        self.fx = np.zeros((self.n, self.words), dtype=np.uint64)
-        self.fz = np.zeros((self.n, self.words), dtype=np.uint64)
+        self._rng: np.random.Generator | None = None
+        self._sim = stim.FlipSimulator(
+            batch_size=self.shots, num_qubits=self.n, disable_stabilizer_randomization=True, seed=0
+        )
         self.erased = np.zeros((self.n, self.words), dtype=np.uint64)
-        # 最後一個字中不存在的 shot 位元保持 0 / bits beyond ``shots`` stay 0
-        self._valid = pack_bits(np.ones(self.shots, dtype=bool))[0]
+
+    # -- state ---------------------------------------------------------------------------------
+    def _packed(self, which: str) -> np.ndarray:
+        xs, zs, ms, _, _ = self._sim.to_numpy(
+            bit_packed=True, output_xs=which == "x", output_zs=which == "z", output_measure_flips=which == "m"
+        )
+        by = {"x": xs, "z": zs, "m": ms}[which]
+        out = np.zeros((by.shape[0], self.words * 8), dtype=np.uint8)
+        out[:, : by.shape[1]] = by
+        words: np.ndarray = out.view(np.uint64)
+        return words
+
+    @property
+    def fx(self) -> np.ndarray:
+        """X frame 的副本 uint64[n, ⌈shots/64⌉] / a copy of the X frame."""
+        return self._packed("x")[: self.n]
+
+    @property
+    def fz(self) -> np.ndarray:
+        """Z frame 的副本 uint64[n, ⌈shots/64⌉] / a copy of the Z frame."""
+        return self._packed("z")[: self.n]
+
+    def _qubits(self, qubits: np.ndarray | Sequence[int]) -> np.ndarray:
+        q = np.asarray(qubits, dtype=np.int64).reshape(-1)
+        if np.any((q < 0) | (q >= self.n)):
+            raise IndexError(f"qubit 超出範圍 / qubit out of range 0..{self.n - 1}")
+        return q
+
+    def _noise(self, rng: np.random.Generator, lines: Sequence[str]) -> None:
+        """以 ``rng`` 衍生的種子執行 Stim 雜訊指令 / run Stim noise lines seeded from ``rng``."""
+        if rng is not self._rng:
+            self._sim = self._sim.copy(seed=stim_seed(rng))
+            self._rng = rng
+        self._sim.do(stim.Circuit("\n".join(lines)))
 
     # -- Clifford propagation ------------------------------------------------------------------
     def apply_clifford_layer(self, layer: CliffordLayer) -> None:
@@ -80,59 +173,51 @@ class FrameSimulator:
             self.apply(name, qs)
 
     def apply(self, name: str, qs: Sequence[int]) -> None:
-        fx, fz = self.fx, self.fz
-        if name in ("x", "y", "z", "i"):
-            return  # Pauli 閘不改變 frame（只改變參考）/ Paulis leave the frame unchanged
-        if name == "h":
-            (q,) = qs
-            fx[q], fz[q] = fz[q].copy(), fx[q].copy()
-        elif name in ("s", "sdg"):
-            (q,) = qs
-            fz[q] ^= fx[q]
-        elif name == "cx":
-            a, b = qs
-            fx[b] ^= fx[a]
-            fz[a] ^= fz[b]
-        elif name == "cz":
-            kernel("frame_cz_layer")(fx, fz, np.asarray(qs, dtype=np.int64).reshape(1, 2))
-        else:
+        if name == "i":
+            return
+        if name not in GATES:
             raise ValueError(f"未支援的閘 / unsupported gate: {name}")
+        self._sim.do(stim.CircuitInstruction(GATES[name], self._qubits(qs).tolist()))
 
     # -- noise ---------------------------------------------------------------------------------
     def inject(self, qubits: np.ndarray, probs: np.ndarray, rng: np.random.Generator) -> None:
-        """每個 qubit、每個 shot 以 ``probs[k] = (p_x, p_y, p_z, p_e)`` 注入 Pauli 與 erasure（經由
-        ``frame_inject`` kernel；亂數鍵由 ``rng`` 給定，spec §8.6、§23.5 規則 5）。
+        """每個 qubit、每個 shot 以 ``probs[k] = (p_x, p_y, p_z, p_e)`` 注入 Pauli 與 erasure
+        （Stim 的 ``PAULI_CHANNEL_1`` 與 ``HERALDED_ERASE``）；qubit 可重複。
         Inject a Pauli and an erasure per qubit and shot with ``probs[k] = (p_x, p_y, p_z, p_e)``
-        through the ``frame_inject`` kernel (random keys from ``rng``).
-
-        重複的 qubit 依序分批注入（等同逐一 XOR）/ repeated qubits are injected in successive passes.
+        (Stim's ``PAULI_CHANNEL_1`` and ``HERALDED_ERASE``); qubits may repeat.
 
         Raises:
             ValueError: 機率不在 [0, 1]，或 p_x + p_y + p_z > 1 / a probability outside [0, 1], or
                 p_x + p_y + p_z > 1.
         """
-        qubits = np.asarray(qubits, dtype=np.int64).reshape(-1)
-        pr = np.ascontiguousarray(np.broadcast_to(np.asarray(probs, dtype=np.float64), (qubits.size, 4)))
+        q = self._qubits(qubits)
+        pr = np.broadcast_to(np.asarray(probs, dtype=np.float64), (q.size, 4))
         _check_probabilities("(p_x, p_y, p_z, p_e)", pr)
         _check_probabilities("p_x + p_y + p_z", pr[:, :3].sum(axis=1))
-        inject = kernel("frame_inject")
-        todo = np.arange(qubits.size)
-        while todo.size:
-            _, first = np.unique(qubits[todo], return_index=True)
-            sel = todo[np.sort(first)]
-            qs = qubits[sel]
-            x = np.ascontiguousarray(self.fx[qs])
-            z = np.ascontiguousarray(self.fz[qs])
-            e = np.ascontiguousarray(self.erased[qs])
-            keys = rng.integers(
-                0, np.iinfo(np.uint64).max, size=(qs.size, self.words, 4), dtype=np.uint64, endpoint=True
-            )
-            inject(x, z, e, np.ascontiguousarray(pr[sel]), keys)
-            # 最後一個字中不存在的 shot 位元保持 0 / bits beyond ``shots`` stay 0
-            self.fx[qs] = x & self._valid
-            self.fz[qs] = z & self._valid
-            self.erased[qs] = e & self._valid
-            todo = np.setdiff1d(todo, sel, assume_unique=True)
+        pr = np.clip(pr, 0.0, 1.0)
+        paulis = pr[:, :3] / np.maximum(1.0, pr[:, :3].sum(axis=1))[:, None]
+        lines = []
+        rows, inv = np.unique(paulis, axis=0, return_inverse=True)
+        for k, (px, py, pz) in enumerate(rows.tolist()):
+            if px or py or pz:
+                targets = " ".join(map(str, q[inv.reshape(-1) == k].tolist()))
+                lines.append(f"PAULI_CHANNEL_1({px!r}, {py!r}, {pz!r}) {targets}")
+        erased_q: list[int] = []
+        values, inv = np.unique(pr[:, 3], return_inverse=True)
+        for k, pe in enumerate(values.tolist()):
+            if pe:
+                sel = q[inv.reshape(-1) == k].tolist()
+                erased_q += sel
+                lines.append(f"HERALDED_ERASE({pe!r}) {' '.join(map(str, sel))}")
+        if lines:
+            start = self._sim.num_measurements
+            self._noise(rng, lines)
+            self._flag_erasures(np.asarray(erased_q, dtype=np.int64), start)
+
+    def _flag_erasures(self, qubits: np.ndarray, start: int) -> None:
+        """量測紀錄 ``start:`` 是 ``qubits`` 的 erasure 預告 / records from ``start`` herald ``qubits``."""
+        if qubits.size:
+            np.bitwise_or.at(self.erased, qubits, self._packed("m")[start:])
 
     def inject_pauli(
         self,
@@ -156,11 +241,29 @@ class FrameSimulator:
         z = np.zeros(qubits.shape)
         self.inject(qubits, np.stack([z, z, z, pe], axis=-1), rng)
 
+    def depolarize2(self, a: int, b: int, p: float, rng: np.random.Generator) -> None:
+        """以機率 p 在 (a, b) 上套用 15 個非單位雙 qubit Pauli 之一（均分）/ with probability p apply
+        one of the 15 non-identity two-qubit Paulis to (a, b), equally likely.
+
+        Raises:
+            ValueError: p 不在 [0, 15/16] / p outside [0, 15/16].
+        """
+        if not 0.0 <= p <= 15.0 / 16.0:
+            raise ValueError(f"p 必須在 [0, 15/16] / p must lie in [0, 15/16], got {p!r}")
+        qa, qb = self._qubits((a, b)).tolist()
+        self._noise(rng, [f"DEPOLARIZE2({float(p)!r}) {qa} {qb}"])
+
     def inject_pauli_mask(self, qubits: np.ndarray, x: np.ndarray, z: np.ndarray) -> None:
         """依給定的 bool[k, shots] 遮罩套用 X / Z（相關錯誤群組用）/ apply given X / Z masks."""
-        qubits = np.asarray(qubits, dtype=np.int64)
-        np.bitwise_xor.at(self.fx, qubits, pack_bits(np.asarray(x, dtype=bool)))
-        np.bitwise_xor.at(self.fz, qubits, pack_bits(np.asarray(z, dtype=bool)))
+        q = self._qubits(qubits)
+        for pauli, mask in (("CX", x), ("CZ", z)):
+            m = np.asarray(mask, dtype=bool).reshape(q.size, self.shots)
+            if m.any():
+                # 遮罩寫入量測紀錄，再以紀錄控制的 Pauli 套用 / masks enter the measurement record and act
+                # through record-controlled Paulis
+                self._sim.append_measurement_flips(m)
+                pairs = " ".join(f"rec[{k - q.size}] {t}" for k, t in enumerate(q.tolist()))
+                self._sim.do(stim.Circuit(f"{pauli} {pairs}"))
 
     def erase_mask(self, qubits: np.ndarray, mask: np.ndarray, rng: np.random.Generator) -> None:
         """抹除給定的 (qubit, shot)：設定 erasure 遮罩並套用均勻隨機的 Pauli（與 :meth:`inject_erasure`
@@ -176,10 +279,9 @@ class FrameSimulator:
         m = np.asarray(mask, dtype=bool).reshape(qubits.size, self.shots)
         if not m.any():
             return
-        words = pack_bits(m)
-        np.bitwise_or.at(self.erased, qubits, words)
-        np.bitwise_xor.at(self.fx, qubits, pack_bits(m & (rng.random(m.shape) < 0.5)))
-        np.bitwise_xor.at(self.fz, qubits, pack_bits(m & (rng.random(m.shape) < 0.5)))
+        np.bitwise_or.at(self.erased, qubits, pack_bits(m))
+        x, z = rng.integers(0, 2, (2, *m.shape), dtype=bool)
+        self.inject_pauli_mask(qubits, m & x, m & z)
 
     def inject_joint(
         self, qa: np.ndarray, qb: np.ndarray, joint: np.ndarray, rng: np.random.Generator
@@ -200,17 +302,29 @@ class FrameSimulator:
             raise ValueError(
                 "每一對的 joint 機率總和必須是 1 / each pair's joint probabilities must sum to 1"
             )
-        cdf = np.cumsum(table, axis=1)
-        cdf[:, -1] = 1.0
-        u = rng.random((self.shots, k, 1))
-        cat = (u > cdf[None, :, :]).sum(axis=2)  # [shots, k]
-        for q, side in ((qa, cat // 3), (qb, cat % 3)):
-            sel = q >= 0
-            if not sel.any():
-                continue
-            st = side[:, sel].T  # [m, shots]
-            self.inject_pauli_mask(q[sel], st == 1, np.zeros(st.shape, dtype=bool))
-            self.erase_mask(q[sel], st == 2, rng)
+        # 旗標 qubit 放在資料 qubit 之後，量測後歸零 / flag qubits sit after the data qubits and are reset
+        # once measured
+        f = self.n
+        lines, flagged = [], []
+        for t, a, b in zip(table.clip(0.0, 1.0).reshape(k, 3, 3), qa.tolist(), qb.tolist(), strict=True):
+            sides = []
+            for q in (a, b):
+                sides.append((q, f) if q >= 0 else None)
+                if q >= 0:
+                    flagged.append(q)
+                    f += 1
+            lines += joint_error_lines(t, sides)
+        if not lines:
+            return
+        flags = " ".join(map(str, range(self.n, f)))
+        start = self._sim.num_measurements
+        self._noise(rng, [*lines, f"MR {flags}"])
+        fq = np.asarray(flagged, dtype=np.int64)
+        self._flag_erasures(fq, start)
+        # 指令鏈只帶 X 部分；被抹除的 qubit 再加上隨機的 Z，成為均勻的 Pauli / the chain carries the X
+        # part only; a random Z on the erased qubits makes their Pauli uniform
+        hit = unpack_bits(self._packed("m")[start:], self.shots)
+        self.inject_pauli_mask(fq, np.zeros_like(hit), hit & rng.integers(0, 2, hit.shape, dtype=bool))
 
     def inject_group(
         self,
@@ -266,26 +380,26 @@ class FrameSimulator:
         After measuring, the frame component conjugate to the basis is randomized (it is meaningless
         after the collapse); cleared when ``rng`` is None.
         """
-        qubits = np.asarray(qubits, dtype=np.int64)
+        q = self._qubits(qubits)
         bases = np.broadcast_to(
-            np.asarray(list(basis) if isinstance(basis, str) and len(basis) > 1 else basis), qubits.shape
+            np.asarray(list(basis) if isinstance(basis, str) and len(basis) > 1 else basis), q.shape
         )
-        out = np.zeros((len(qubits), self.shots), dtype=bool)
-        for k, (q, b) in enumerate(zip(qubits, bases, strict=True)):
-            if b == "Z":
-                out[k] = unpack_bits(self.fx[q], self.shots)
-                self.fz[q] = self._random(rng)
-            elif b == "X":
-                out[k] = unpack_bits(self.fz[q], self.shots)
-                self.fx[q] = self._random(rng)
-            else:
-                raise ValueError(f"basis 必須是 Z 或 X / basis must be Z or X: {b!r}")
+        bad = [str(b) for b in bases if b not in ("X", "Z")]
+        if bad:
+            raise ValueError(f"basis 必須是 Z 或 X / basis must be Z or X: {bad[0]!r}")
+        out = np.zeros((q.size, self.shots), dtype=bool)
+        for sel in _distinct_passes(q):
+            is_z = bases[sel] == "Z"
+            fx = unpack_bits(self.fx[q[sel]], self.shots)
+            fz = unpack_bits(self.fz[q[sel]], self.shots)
+            out[sel] = np.where(is_z[:, None], fx, fz)
+            fresh = (
+                np.zeros(fx.shape, dtype=bool) if rng is None else rng.integers(0, 2, fx.shape, dtype=bool)
+            )
+            self.inject_pauli_mask(
+                q[sel], np.where(is_z[:, None], False, fx ^ fresh), np.where(is_z[:, None], fz ^ fresh, False)
+            )
         return out
 
     def erased_mask(self, qubits: np.ndarray) -> np.ndarray:
         return unpack_bits(self.erased[np.asarray(qubits, dtype=np.int64)], self.shots)
-
-    def _random(self, rng: np.random.Generator | None) -> np.ndarray:
-        if rng is None:
-            return np.zeros(self.words, dtype=np.uint64)
-        return np.asarray(pack_bits(rng.random(self.shots) < 0.5)[0], dtype=np.uint64)
