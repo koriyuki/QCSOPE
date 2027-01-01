@@ -406,12 +406,15 @@ def _heater_power(rd: RealizedDevice, shifter: str, runtime: RuntimeState, wavel
         p = params.get(f"{head}{field_}")
         return None if p is None else p.value_si
 
-    power, target = get("power"), get("target_phase")
+    power, target = get("power"), get("target" if name else "target_phase")
     if target is not None and not power and rd.device.components[cid].fidelity == "L0":
         power = None  # L0 的 0 W 視為沒有驅動（heater_phase）/ 0 W at L0 counts as undriven
+    build = (
+        f"control.{head}" if name else ""
+    )  # MZI 的加熱器在 control.<相移器>. 下 / where an MZI declares its heaters
     heater = (
-        heater_from_params(params, head, component_settings(rd, cid))
-        if power is None and target is not None and f"{head}thermal_resistance" in params
+        heater_from_params(params, build, component_settings(rd, cid))
+        if power is None and target is not None and f"{build}thermal_resistance" in params
         else None
     )
     return drive_power(heater, power, target, get("power_per_pi"), wavelength_m)

@@ -36,6 +36,7 @@ from qcsope.engines.t0.network import NetworkBuilder
 from qcsope.hardware import RealizedDevice
 from qcsope.physics.base import SourceEmission
 from qcsope.physics.environment import NOMINAL_ENVIRONMENT, EnvironmentSample
+from qcsope.physics.models import source_wavelength
 from qcsope.physics.sources.spin_cluster import SpinClusterParams, spin_cluster_state
 from qcsope.provenance.trace import ApproximationStep
 from qcsope.provenance.version import qcsope_version
@@ -151,7 +152,7 @@ def qd_spin_cluster(
     num = _spin_cluster_config(config)
     src = str(config.get("source", "qd_gen"))
     n = int(config.get("n_photons", 3))
-    nb = NetworkBuilder(rd, rd.device.runtime_state(), env, 925e-9)
+    nb = NetworkBuilder(rd, rd.device.runtime_state(), env, source_wavelength(rd, src))
     em = nb.action(src)
     if not isinstance(em, SourceEmission):
         raise TypeError(f"{src} is not a source / 不是光源")

@@ -106,6 +106,8 @@ _RULES: dict[str, tuple[tuple[str, str, object], ...]] = {
         # coupling) and the centre-frequency difference between dots
         ("qd_single_photon_source", "phonon.alpha", 0.0),
         ("qd_single_photon_source", "center_frequency_offset", 0.0),
+        # 控制系統不知道的製程波長偏差 / the fabrication deviation of the wavelength, unknown to the control
+        ("qd_single_photon_source", "wavelength", _DESIGN),
         ("qd_single_photon_source", "stark_tuning_residual", 0.0),
     ),
     "delay_loss": (("fiber_delay_line", "loss", 0.0), ("fiber_delay_line", "absorption", 0.0)),

@@ -655,8 +655,13 @@ class RealizedDevice:
             QHDLError: QHDL-E012，元件或環境鍵不存在 / unknown component or environment key.
         """
         if self._before_run is not None:  # 覆寫永遠在最上層 / overrides always stay on top
-            below = self._before_run.with_injections(params, environment, source_ref)
+            below = self._before_run._injecting(params, environment, source_ref)
             return below.with_run_overrides(self._run_overrides, self._run_fidelity)
+        return self._injecting(params, environment, source_ref)
+
+    def _injecting(
+        self, params: Mapping[str, float] | None, environment: Mapping[str, float] | None, source_ref: str
+    ) -> RealizedDevice:
         new = {cid: dict(v) for cid, v in self._injected.items()}
         for path, value in (params or {}).items():
             cid, _, param = path.partition(".")
@@ -759,6 +764,27 @@ class RealizedDevice:
             f"{self.instance_id}:sample{seed}",
             inst,
             cal,
+            self.twin_level,
+            self.diagnostics,
+            self.calibration_sources,
+            self.thermal_calibration,
+            self._injected,
+            self.environment_injections,
+        )
+
+    def with_fabrication_of(self, other: RealizedDevice) -> RealizedDevice:
+        """同一裝置的另一個實體：製程抽樣值取自 ``other``，校正、注入與單次執行的覆寫保留自己的 / another instance of
+        the same device: the fabrication samples of ``other`` with this instance's calibration, injections and
+        per-run overrides."""
+        if self._before_run is not None:
+            below = self._before_run.with_fabrication_of(other)
+            return below.with_run_overrides(self._run_overrides, self._run_fidelity)
+        return RealizedDevice(
+            self.device,
+            other.seed,
+            other.instance_id,
+            other._instance,
+            self._calibration,
             self.twin_level,
             self.diagnostics,
             self.calibration_sources,

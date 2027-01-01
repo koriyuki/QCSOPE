@@ -66,6 +66,8 @@ __all__ = [
     "resolve_workers",
     "run_instance",
     "sample_events",
+    "settings_from_json",
+    "settings_to_json",
     "shot_period",
     "simulate_events",
     "spawned",
@@ -195,6 +197,60 @@ class BatchPhysics:
     #: 探測器 → 它的時間標記器的時序（沒有標記器的不列出）/ detector → the timing of its time tagger (left out
     #: when there is none)
     taggers: Mapping[str, ClassicalTiming] = field(default_factory=dict)
+
+
+def settings_to_json(settings: ExecutionSettings | None) -> dict[str, Any] | None:
+    """``ExecutionSettings`` 的 JSON 形式（``job.json`` 與 run manifest），以 :func:`settings_from_json` 還原
+    （spec §12.2）；``reference`` 不寫入（manifest 另有 ``reference_optics``）。
+    ``ExecutionSettings`` as JSON for ``job.json`` and the run manifest, restored by
+    :func:`settings_from_json`; ``reference`` is left out (the manifest's ``reference_optics`` names it)."""
+    if settings is None:
+        return None
+    env = settings.environment
+    return {
+        "overrides": {c: {k: float(v) for k, v in p.items()} for c, p in settings.overrides.items()},
+        "fidelity": dict(settings.fidelity),
+        "environment": None
+        if env is None
+        else {
+            "values": {k: np.asarray(v, dtype=float).tolist() for k, v in env.values.items()},
+            "seed_key": list(env.seed_key),
+        },
+        "env_batches": settings.env_batches,
+        "max_photons": settings.max_photons,
+        "max_source_occupation": settings.max_source_occupation,
+        "w_min": settings.w_min,
+        "spectral_bins": settings.spectral_bins,
+        "ideal_fusion": settings.ideal_fusion,
+    }
+
+
+def settings_from_json(doc: Mapping[str, Any] | None) -> ExecutionSettings | None:
+    """:func:`settings_to_json` 的反函數（較早的檔案缺少的欄位取預設值）/ inverse of :func:`settings_to_json`
+    (fields an older file lacks take their defaults)."""
+    if doc is None:
+        return None
+    default = ExecutionSettings()
+    env_doc = doc.get("environment")
+    env = (
+        None
+        if env_doc is None
+        else EnvironmentSample(
+            {k: np.asarray(v, dtype=np.float64) for k, v in env_doc["values"].items()},
+            tuple(int(x) for x in env_doc["seed_key"]),
+        )
+    )
+    return ExecutionSettings(
+        overrides={c: {k: float(v) for k, v in p.items()} for c, p in doc["overrides"].items()},
+        fidelity=dict(doc.get("fidelity") or {}),
+        environment=env,
+        env_batches=doc.get("env_batches", default.env_batches),
+        max_photons=doc.get("max_photons", default.max_photons),
+        max_source_occupation=doc.get("max_source_occupation", default.max_source_occupation),
+        w_min=doc.get("w_min", default.w_min),
+        spectral_bins=doc.get("spectral_bins", default.spectral_bins),
+        ideal_fusion=doc.get("ideal_fusion", default.ideal_fusion),
+    )
 
 
 def run_instance(rd: RealizedDevice, settings: ExecutionSettings | None) -> RealizedDevice:

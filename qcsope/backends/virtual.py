@@ -53,6 +53,7 @@ from qcsope.backends.executor import (
     pir_runtime,
     resolve_workers,
     run_instance,
+    settings_to_json,
     shot_period,
     simulate_events,
 )
@@ -329,6 +330,11 @@ class VirtualBackend(QuantumBackend):
         #: 控制系統所知的裝置（``calibrate()`` 之前）；None = 模擬實體的已知部分 / the device as the control
         #: system knows it (before ``calibrate()``); None: the known part of the simulated instance
         self._control: RealizedDevice | None = None
+        #: ``configure()`` 得到的實體；``_rebuild_fields`` 由它判斷實體是否換過 / the instance ``configure()``
+        #: made; ``_rebuild_fields`` tells from it whether the instance was replaced
+        self._configured: RealizedDevice | None = None
+        #: :meth:`_run_view` 的後端補進每次執行的選項 / the options a :meth:`_run_view` adds to every run
+        self._base_settings: ExecutionSettings | None = None
         self._mods: tuple[tuple[str, str, int], Any] | None = None
         if device is not None:
             self.configure(device, preset)
@@ -341,6 +347,7 @@ class VirtualBackend(QuantumBackend):
         for cal in self._calibration:
             rd = rd.with_calibration(cal, self._device.reference_time)
         self._realized = rd.known() if self.fabrication == "known" else rd
+        self._configured = self._realized
         self._control = None
         self._model_calibration = ()
         self._qec_models = {}
@@ -683,9 +690,10 @@ class VirtualBackend(QuantumBackend):
         Another instance of the same device: a different fabrication seed and parameters drawn from
         ``parameter_uncertainties``, with the same control model (used for model uncertainty)."""
         other = copy.copy(self)
-        rd = self.device.realize(int(seed))
-        for cal in self._calibration:
-            rd = rd.with_calibration(cal, self.device.reference_time)
+        rd = self.realized.device.realize(int(seed))
+        # 只有製程抽樣換新：校正、實驗注入與覆寫屬於被研究的實體 / only the fabrication samples are new: the
+        # calibration, the experiment's injections and the overrides belong to the instance under study
+        rd = self.realized.with_fabrication_of(rd)
         # 參數不確定度（校正與量測值的 ± 不確定度）也抽樣（spec §7.17 規則 3）/ the parameter
         # uncertainties (± of calibrated and measured values) are sampled too
         base = rd.known() if self.fabrication == "known" else rd
@@ -707,6 +715,61 @@ class VirtualBackend(QuantumBackend):
         other._realized = realized
         other._qec_models = {}
         return other
+
+    def _run_view(self, settings: ExecutionSettings | None) -> VirtualBackend:
+        """已帶有 ``settings`` 的後端：覆寫與精度層級寫入實體，其餘選項補進之後的每次執行。``Result`` 的重跑類分析（
+        斷層掃描、noise budget）與由 bundle 重建的執行用它，才會分析同一個條件。
+        This backend with ``settings`` built in: overrides and fidelity levels go into the instance, the other
+        options are added to every later run. The re-running analyses of a ``Result`` (tomography, noise
+        budget) and runs rebuilt from a bundle use it, so that they study the conditions of the run."""
+        if settings is None or settings == ExecutionSettings():
+            return self
+        other = self.with_realized(run_instance(self.realized, settings))
+        other._base_settings = dataclasses.replace(settings, overrides={}, fidelity={})
+        other.env_batches = settings.env_batches
+        return other
+
+    def _merged(self, settings: ExecutionSettings | None) -> ExecutionSettings | None:
+        """``settings`` 中未指定的選項取自 :meth:`_run_view` / options ``settings`` leaves at their defaults come
+        from :meth:`_run_view`."""
+        base = self._base_settings
+        if base is None or settings is None:
+            return settings if base is None else base
+        d = ExecutionSettings()
+        s = settings
+        return dataclasses.replace(
+            s,
+            env_batches=base.env_batches if s.env_batches == d.env_batches else s.env_batches,
+            environment=base.environment if s.environment is None else s.environment,
+            max_photons=base.max_photons if s.max_photons == d.max_photons else s.max_photons,
+            max_source_occupation=(
+                base.max_source_occupation if s.max_source_occupation is None else s.max_source_occupation
+            ),
+            w_min=base.w_min if s.w_min == d.w_min else s.w_min,
+            spectral_bins=base.spectral_bins if s.spectral_bins is None else s.spectral_bins,
+            ideal_fusion=s.ideal_fusion or base.ideal_fusion,
+            reference=base.reference if s.reference is None else s.reference,
+        )
+
+    def _rebuild_fields(self, settings: ExecutionSettings | None) -> dict[str, Any]:
+        """由 bundle 重建同一次執行所需、但裝置文件與 seed 沒有說明的部分：換過的實體（``instance_state``）、控制系統的
+        模型（``control_state``）與非預設的執行選項（``run_settings``）/ what rebuilding the run from its bundle
+        needs beyond the device document and the seed: a replaced instance (``instance_state``), the control
+        system's model (``control_state``) and the options that are not the defaults (``run_settings``)."""
+        out: dict[str, Any] = {}
+        if (
+            self._realized is not self._configured
+            or self.fabrication != "sampled"
+            or self._calibration
+            or self.realized.device is not self.device
+        ):
+            out["instance_state"] = self.realized.state_json()
+        if self._control is not None or self._model_calibration:
+            out["control_state"] = self.model.state_json()
+        given = self._merged(settings)
+        if given is not None and given != ExecutionSettings():
+            out["run_settings"] = settings_to_json(given)
+        return out
 
     def experiment(self) -> Experiment[VirtualBackend]:
         """故障注入實驗（spec §18、§19.1）/ a fault-injection experiment."""
@@ -747,6 +810,7 @@ class VirtualBackend(QuantumBackend):
         environment sample: ``env``, else ``settings.environment``, else the set-points."""
         prog = self._program(program)
         rd = self.realized
+        settings = self._merged(settings)
         _check_settings(rd, settings)
         if env is None and settings is not None:
             env = settings.environment
@@ -805,7 +869,7 @@ class VirtualBackend(QuantumBackend):
         pir = prog.physical_ir
         recs = pir.frame_records()
         lbits = pir.rail_bits() if recs is None else []
-        opts = settings or ExecutionSettings()
+        opts = self._merged(settings) or ExecutionSettings()
         while True:
             phys = self.physics(prog, opts, env)
             out = exact_outcomes(phys, lbits, pir.heralds, prog.logical_ir.n_clbits, measurements=recs)
@@ -870,12 +934,22 @@ class VirtualBackend(QuantumBackend):
         """
         shots = checked_shots(shots)  # 所有架構與層級共用 / shared by every architecture and tier
         seed = None if seed is None else checked_seed(seed)
+        settings = self._merged(settings)
         job = self._dispatch(program, shots, seed, settings)
         # 重跑類分析（Result.tomography、noise_budget）與 run bundle 需要電路、程式與後端；任何可執行的
         # 程式都設定（SPEC-ENG-012）/ re-running analyses and the run bundle need the circuit, the
         # program and the backend; set for every runnable (SPEC-ENG-012)
-        origin = RunOrigin(self, logical_circuit_of(program), int(shots), seed, program)
+        origin = RunOrigin(
+            self,
+            logical_circuit_of(program),
+            int(shots),
+            seed,
+            program,
+            rerun_backend=self._run_view(settings),
+        )
         res = job.result()
+        if self.architecture == "photonic":
+            res = dataclasses.replace(res, manifest={**self._rebuild_fields(settings), **res.manifest})
         # 實際使用的編譯選項（SPEC-API-009）：已編譯程式帶自己的選項；由電路編譯時為預設值 /
         # the compile options actually used: compiled programs carry theirs; circuits use the defaults
         opts = program_options(program)

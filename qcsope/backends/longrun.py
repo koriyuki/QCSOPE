@@ -36,10 +36,14 @@ from dataclasses import replace
 from pathlib import Path
 from typing import Any, Literal
 
-import numpy as np
-
 from qcsope.backends.base import checked_count, checked_interval, checked_seed, checked_shots
-from qcsope.backends.executor import ExecutionSettings, resolve_workers, spawned
+from qcsope.backends.executor import (
+    ExecutionSettings,
+    resolve_workers,
+    settings_from_json,
+    settings_to_json,
+    spawned,
+)
 from qcsope.compiler.compile import CompileOptions
 from qcsope.compiler.mbqc import MBQCProgram
 from qcsope.engines.t1 import T1Engine, T1Result
@@ -48,7 +52,6 @@ from qcsope.frontend import LogicalIR, QuantumCircuit
 from qcsope.hardware import device_from_mapping
 from qcsope.hardware.overlays import Overlay
 from qcsope.jsontypes import JSONValue
-from qcsope.physics.environment import EnvironmentSample
 from qcsope.results import Result
 from qcsope.results.bundle import check_target, record_files, save_result, write_text_atomic
 from qcsope.results.result import RunOrigin
@@ -445,7 +448,15 @@ def _run_chunks(
     # 與 VirtualBackend.run 相同：結果帶 origin（重跑類分析、run bundle）與 rerun（其他裝置實體），
     # 續跑的結果也一樣（SPEC-ENG-012）/ as VirtualBackend.run: the result carries origin and rerun,
     # resumed runs included
-    origin = RunOrigin(backend, LogicalIR.from_json(job["circuit"]), shots, seed, prog)
+    extra.update(backend._rebuild_fields(settings))
+    origin = RunOrigin(
+        backend,
+        LogicalIR.from_json(job["circuit"]),
+        shots,
+        seed,
+        prog,
+        rerun_backend=backend._run_view(settings),
+    )
 
     def rerun(k: int) -> Result:
         return backend._instance(k)._run_impl(prog, shots, seed, settings).result()  # type: ignore[no-any-return]
@@ -557,46 +568,6 @@ def _overlay_json(ov: Overlay) -> dict[str, Any]:
 
 def _overlay_from_json(doc: Mapping[str, Any]) -> Overlay:
     return Overlay(**doc)
-
-
-def settings_to_json(settings: ExecutionSettings | None) -> dict[str, Any] | None:
-    """``ExecutionSettings`` 中 T1 會用到的部分（overrides 與固定環境）寫進 job.json；續跑時以
-    :func:`settings_from_json` 還原（spec §12.2）。
-    The parts of ``ExecutionSettings`` T1 uses (overrides and the fixed environment), for job.json;
-    :func:`settings_from_json` restores them on resume."""
-    if settings is None:
-        return None
-    env = settings.environment
-    return {
-        "overrides": {c: {k: float(v) for k, v in p.items()} for c, p in settings.overrides.items()},
-        "environment": None
-        if env is None
-        else {
-            "values": {k: np.asarray(v, dtype=float).tolist() for k, v in env.values.items()},
-            "seed_key": list(env.seed_key),
-        },
-        "ideal_fusion": bool(settings.ideal_fusion),
-    }
-
-
-def settings_from_json(doc: Mapping[str, Any] | None) -> ExecutionSettings | None:
-    """:func:`settings_to_json` 的反函數 / inverse of :func:`settings_to_json`."""
-    if doc is None:
-        return None
-    env_doc = doc.get("environment")
-    env = (
-        None
-        if env_doc is None
-        else EnvironmentSample(
-            {k: np.asarray(v, dtype=np.float64) for k, v in env_doc["values"].items()},
-            tuple(int(x) for x in env_doc["seed_key"]),
-        )
-    )
-    return ExecutionSettings(
-        overrides={c: {k: float(v) for k, v in p.items()} for c, p in doc["overrides"].items()},
-        environment=env,
-        ideal_fusion=bool(doc.get("ideal_fusion", False)),
-    )
 
 
 def job_document(

@@ -147,6 +147,9 @@ class RunOrigin:
             was actually run (compiled program, PIR, …); None = compiled from ``circuit``.
         noise_backend: 重跑 noise budget 用的模擬後端（實驗室結果用其數位分身）；None = ``backend`` /
             the simulated backend for noise budgets (the digital twin for lab results).
+        rerun_backend: 帶有原本執行選項（覆寫、精度層級、固定環境…）的後端，重跑類分析用它；None = ``backend`` /
+            the backend with the options of the run built in (overrides, fidelity, fixed environment …), used
+            by the re-running analyses; None = ``backend``.
     """
 
     backend: OriginBackend
@@ -155,6 +158,7 @@ class RunOrigin:
     seed: int | None
     program: RunnableProgram | None = None
     noise_backend: OriginBackend | None = None
+    rerun_backend: OriginBackend | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -467,7 +471,9 @@ class Result:
                 "this result came from a bare PIR"
             )
         n = origin.shots if shots == -1 else shots
-        return _ANALYSIS["tomography"](origin.backend, origin.circuit, kind, n, _seed(seed, origin))
+        return _ANALYSIS["tomography"](
+            origin.rerun_backend or origin.backend, origin.circuit, kind, n, _seed(seed, origin)
+        )
 
     def noise_budget(
         self,
@@ -499,7 +505,7 @@ class Result:
                 return float(r.probabilities(include_rejected=True).get(top, 0.0))
 
         n = origin.shots if shots == -1 else shots
-        backend = origin.noise_backend if origin.noise_backend is not None else origin.backend
+        backend = origin.noise_backend or origin.rerun_backend or origin.backend
         if origin.noise_backend is not None and metric_name and "twin" not in metric_name:
             metric_name = f"{metric_name} [digital twin]"
         runnable = origin.program if origin.program is not None else origin.circuit
