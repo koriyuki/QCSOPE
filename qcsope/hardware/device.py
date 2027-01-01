@@ -124,6 +124,14 @@ class ResolvedParam:
     calibration: Mapping[str, str] = field(default_factory=dict, compare=False)
 
 
+def overridden(path: str, value_si: float, below: ResolvedParam | None) -> ResolvedParam:
+    """單次執行的覆寫值；保留下層的來源層，元件模型因此走與原值相同的路徑 / a per-run override value. It keeps
+    the source layer of the value below, so a component model takes the same path as for that value."""
+    if below is None:
+        return ResolvedParam(path, value_si, None, "runtime", "override")
+    return replace(below, value_si=value_si, source_ref="override")
+
+
 def _utcnow() -> _dt.datetime:
     return _dt.datetime.now(_dt.UTC)
 
@@ -366,12 +374,19 @@ class RealizedDevice:
         self.diagnostics = diagnostics
         self.calibration_sources = calibration_sources
         self._initial_runtime = device.runtime_state()
+        # 單次執行的覆寫（:meth:`with_run_overrides`）與覆寫前的實體 / per-run overrides and the instance
+        # they were applied to
+        self._run_overrides: Mapping[str, Mapping[str, float]] = {}
+        self._run_fidelity: Mapping[str, str] = {}
+        self._before_run: RealizedDevice | None = None
 
     # -- resolution ----------------------------------------------------------------------------
     def resolve(self, path: str, runtime: RuntimeState | None = None) -> ResolvedParam:
-        """解析參數 ``元件.參數`` 的有效值（runtime ≻ experiment ≻ calibration ≻ instance ≻ design）。
+        """解析參數 ``元件.參數`` 的有效值（runtime ≻ experiment ≻ calibration ≻ instance ≻ design；
+        :meth:`with_run_overrides` 的單次執行覆寫在最上層）。
         Resolve the effective value of ``component.param``
-        (runtime ≻ experiment ≻ calibration ≻ instance ≻ design).
+        (runtime ≻ experiment ≻ calibration ≻ instance ≻ design; the per-run overrides of
+        :meth:`with_run_overrides` are on top).
 
         ``experiment`` 是 :meth:`with_injections` 注入的故障（spec §18）/ faults injected with
         :meth:`with_injections`.
@@ -385,6 +400,16 @@ class RealizedDevice:
         Raises:
             QHDLError: QHDL-E012，元件或參數不存在 / unknown component or parameter.
         """
+        if self._before_run is not None:
+            cid, _, param = path.partition(".")
+            given = self._run_overrides.get(cid) or {}
+            if param not in given:
+                return self._before_run.resolve(path, runtime)
+            try:
+                below = self._before_run.resolve(path, runtime)
+            except QHDLError:  # QHDL 沒寫的選填參數 / an optional parameter the QHDL leaves out
+                below = None
+            return overridden(path, float(given[param]), below)
         cid, _, param = path.partition(".")
         comp = self.device.components.get(cid)
         if comp is None or not param:
@@ -448,6 +473,7 @@ class RealizedDevice:
         names.update(self._instance.get(component_id, {}))
         names.update(self._calibration.get(component_id, {}))
         names.update(self._injected.get(component_id, {}))
+        names.update(self._run_overrides.get(component_id, {}))
         return {n: self.resolve(f"{component_id}.{n}") for n in sorted(names)}
 
     # -- calibration ---------------------------------------------------------------------------
@@ -461,6 +487,9 @@ class RealizedDevice:
         return rd
 
     def _with_calibration(self, cal: Overlay, now: _dt.datetime, diags: DiagnosticList) -> RealizedDevice:
+        if self._before_run is not None:  # 覆寫永遠在最上層 / overrides always stay on top
+            below = self._before_run._with_calibration(cal, now, diags)
+            return below.with_run_overrides(self._run_overrides, self._run_fidelity)
         dev = self.device
         if cal.layer != "calibration":
             diags.add(
@@ -531,6 +560,9 @@ class RealizedDevice:
     # -- identity --------------------------------------------------------------------------------
     def as_mock(self) -> RealizedDevice:
         """標示為 MockLab 的假裝 V3（spec §4.5）/ label as MockLab's pretend V3 (spec §4.5)."""
+        if self._before_run is not None:  # 覆寫永遠在最上層 / overrides always stay on top
+            below = self._before_run.as_mock()
+            return below.with_run_overrides(self._run_overrides, self._run_fidelity)
         return RealizedDevice(
             self.device,
             self.seed,
@@ -544,6 +576,60 @@ class RealizedDevice:
             self._injected,
             self.environment_injections,
         )
+
+    # -- per-run overrides (spec §5.5, §17) ------------------------------------------------------------
+    @property
+    def run_overrides(self) -> Mapping[str, Mapping[str, float]]:
+        """單次執行的覆寫（元件 id → 參數 → SI 值）/ the per-run overrides (component → parameter → SI)."""
+        return self._run_overrides
+
+    @property
+    def run_fidelity(self) -> Mapping[str, str]:
+        """單次執行改變的精度層級 / the fidelity levels changed for this run."""
+        return self._run_fidelity
+
+    @property
+    def before_overrides(self) -> RealizedDevice:
+        """沒有單次執行覆寫的同一個實體 / the same instance without the per-run overrides."""
+        return self if self._before_run is None else self._before_run
+
+    def with_run_overrides(
+        self,
+        overrides: Mapping[str, Mapping[str, float]] | None = None,
+        fidelity: Mapping[str, str] | None = None,
+    ) -> RealizedDevice:
+        """單次執行看到的實體：``ExecutionSettings.overrides`` 是最上層的狀態（spec §5.5、§17），``fidelity`` 取代
+        元件的精度層級。
+
+        執行的入口套用一次，之後每個讀裝置的模組（光路、環境過程、延遲線、電子時序、外掛）都看到同一組參數值，不必
+        逐層傳遞。覆寫不寫回裝置，:meth:`known` 也看不到它（控制系統不知道）。
+        The instance one run sees: ``ExecutionSettings.overrides`` are the topmost layer and ``fidelity``
+        replaces the components' fidelity levels. The entry of a run applies them once, and every module that reads the device (optics, environment processes, delay
+        lines, electronics timing, plug-ins) then sees the same values without handing them on. They are
+        never written back, and :meth:`known` drops them (the control system does not know them).
+
+        已有覆寫時合併，新的優先 / merged with overrides already present; the new ones win.
+        """
+        given = {cid: dict(v) for cid, v in (overrides or {}).items() if v}
+        merged = {cid: dict(v) for cid, v in self._run_overrides.items()}
+        for cid, v in given.items():
+            merged.setdefault(cid, {}).update({p: float(x) for p, x in v.items()})
+        base = self.before_overrides
+        own = base.device.components
+        levels = {**self._run_fidelity, **(fidelity or {})}
+        levels = {cid: x for cid, x in levels.items() if cid in own and own[cid].fidelity != x}
+        if merged == self._run_overrides and levels == self._run_fidelity:
+            return self
+        out = copy.copy(base)
+        if levels:
+            out.device = copy.copy(base.device)
+            out.device.components = {
+                cid: replace(c, fidelity=levels[cid]) if cid in levels else c for cid, c in own.items()
+            }
+        out._run_overrides = merged
+        out._run_fidelity = levels
+        out._before_run = base
+        return out
 
     # -- experiment injections (CP13, spec §18) ------------------------------------------------------
     @property
@@ -568,6 +654,9 @@ class RealizedDevice:
         Raises:
             QHDLError: QHDL-E012，元件或環境鍵不存在 / unknown component or environment key.
         """
+        if self._before_run is not None:  # 覆寫永遠在最上層 / overrides always stay on top
+            below = self._before_run.with_injections(params, environment, source_ref)
+            return below.with_run_overrides(self._run_overrides, self._run_fidelity)
         new = {cid: dict(v) for cid, v in self._injected.items()}
         for path, value in (params or {}).items():
             cid, _, param = path.partition(".")
@@ -607,6 +696,9 @@ class RealizedDevice:
 
     def without_injections(self) -> RealizedDevice:
         """移除所有實驗注入 / drop every experiment injection."""
+        if self._before_run is not None:  # 覆寫永遠在最上層 / overrides always stay on top
+            below = self._before_run.without_injections()
+            return below.with_run_overrides(self._run_overrides, self._run_fidelity)
         return RealizedDevice(
             self.device,
             self.seed,
@@ -643,6 +735,9 @@ class RealizedDevice:
         An instance with every uncertain parameter drawn from :meth:`parameter_uncertainties` (used by
         ``Result.model_uncertainty``). Draws are clipped to the field's physical range; the source layer
         is kept and ``source_ref`` names the sample seed."""
+        if self._before_run is not None:  # 覆寫永遠在最上層 / overrides always stay on top
+            below = self._before_run.with_parameter_sample(seed)
+            return below.with_run_overrides(self._run_overrides, self._run_fidelity)
         rng = make_generator(seed, (_PARAM_SAMPLE_STREAM,))
         inst = {cid: dict(v) for cid, v in self._instance.items()}
         cal = {cid: dict(v) for cid, v in self._calibration.items()}
@@ -700,6 +795,8 @@ class RealizedDevice:
                 [ln.heater, ln.target, ln.r_th, ln.uncertainty, ln.source_layer]
                 for ln in self.thermal_calibration
             ],
+            "run_overrides": {c: dict(v) for c, v in self._run_overrides.items()},
+            "run_fidelity": dict(self._run_fidelity),
         }
 
     def with_state(self, doc: Mapping[str, Any]) -> RealizedDevice:
@@ -721,7 +818,7 @@ class RealizedDevice:
             tuple(CrosstalkLink(*x) for x in doc["thermal_calibration"]),
             layer("injected"),
             doc["environment_injections"],
-        )
+        ).with_run_overrides(doc.get("run_overrides"), doc.get("run_fidelity"))
 
     def known(self) -> RealizedDevice:
         """控制系統「知道」的裝置：移除虛擬抽樣的製程值，保留量測（instance）與校正。
@@ -731,6 +828,8 @@ class RealizedDevice:
         兩者之差就是真實機器上的未知製程誤差。The compiler inverts controls on this view while the
         simulation uses the full instance; the gap is the unknown fabrication error of a real machine.
         """
+        if self._before_run is not None:
+            return self._before_run.known()
         kept = {
             cid: {p: r for p, r in v.items() if r.source_layer != "fabrication_sampled"}
             for cid, v in self._instance.items()
@@ -781,6 +880,12 @@ class RealizedDevice:
             }
         if self.environment_injections:
             payload["environment_injections"] = dict(sorted(self.environment_injections.items()))
+        if self._run_overrides:
+            payload["run_overrides"] = {
+                cid: dict(sorted(v.items())) for cid, v in sorted(self._run_overrides.items())
+            }
+        if self._run_fidelity:
+            payload["run_fidelity"] = dict(sorted(self._run_fidelity.items()))
         return sha256_of(payload)
 
     def simulation_hash(self) -> str:

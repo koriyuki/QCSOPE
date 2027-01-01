@@ -51,6 +51,7 @@ from qcsope.backends.executor import (
     exact_outcomes,
     pir_runtime,
     resolve_workers,
+    run_instance,
     shot_period,
     simulate_events,
     wavelength_of,
@@ -79,7 +80,7 @@ from qcsope.frontend import LogicalIR, QuantumCircuit
 from qcsope.hardware import DEFAULT_PRESET, Device, RealizedDevice, load_device
 from qcsope.hardware.overlays import Overlay
 from qcsope.hardware.registry import get_spec
-from qcsope.physics.env_model import EnvironmentModel
+from qcsope.physics.env_model import EnvironmentModel, with_crosstalk
 from qcsope.physics.environment import EnvironmentSample
 from qcsope.physics.literature import literature_manifest_fields
 from qcsope.physics.models import inert_overrides, validity_manifest_fields
@@ -665,7 +666,7 @@ class VirtualBackend(QuantumBackend):
         # trace 引用實際執行用的 instrument（含 settings 的 overrides）/ traces cite the instruments that
         # actually ran (settings overrides included)
         mi = mods if mods is not None else self.module_instruments()
-        traces = op_traces(prog, rd, mods=mi, independence_assumptions=ind, instruments=used)
+        traces = op_traces(prog, mi.rd, mods=mi, independence_assumptions=ind, instruments=used)
         return Result(
             decoded,
             run_manifest(manifest),
@@ -742,11 +743,14 @@ class VirtualBackend(QuantumBackend):
         settings: ExecutionSettings | None = None,
         env: EnvironmentSample | None = None,
     ) -> BatchPhysics:
-        """單一環境樣本下的物理結果（預設為設定值）/ physics for one environment sample (set-points)."""
+        """單一環境樣本下的物理結果：``env``，否則 ``settings.environment``，否則設定值 / physics for one
+        environment sample: ``env``, else ``settings.environment``, else the set-points."""
         prog = self._program(program)
         rd = self.realized
         _check_settings(rd, settings)
-        e = env if env is not None else EnvironmentModel.from_device(rd).nominal()
+        if env is None and settings is not None:
+            env = settings.environment
+        e = env if env is not None else EnvironmentModel.from_device(run_instance(rd, settings)).nominal()
         return batch_physics(rd, prog.physical_ir, e, settings)
 
     def exact(
@@ -830,17 +834,21 @@ class VirtualBackend(QuantumBackend):
                 "use the overall probabilities from exact() or run(); extract the instrument of a single "
                 "measurement module from a one-qubit direct-route program",
             )
-        rd = self.realized
+        check_overrides(self.realized, overrides)
+        rd = self.realized.with_run_overrides(overrides)
         pir = prog.physical_ir
+        runtime, lam = pir_runtime(rd, pir), wavelength_of(pir)
+        # 與 run()、exact() 相同的溫升 / the same heating as in run() and exact()
+        env = env if env is not None else EnvironmentModel.from_device(rd).nominal()
         return extract_measurement(
             rd,
             prog.layout.rail_ports,
             prog.layout.detectors,
-            pir_runtime(rd, pir),
-            env if env is not None else EnvironmentModel.from_device(rd).nominal(),
-            wavelength_of(pir),
+            runtime,
+            with_crosstalk(rd, runtime, env, lam),
+            lam,
             pir.windows(),
-            overrides,
+            None,
             self.seed,
             cache_dir=cache_dir if cache_dir is not None else self.cache_dir,
         )
@@ -1068,7 +1076,7 @@ class VirtualBackend(QuantumBackend):
             "simulated_machine_time_s": int(shots) * period,
             **extra,
         }
-        traces = op_traces(traced, rd) if traced is not None else ()
+        traces = op_traces(traced, run_instance(rd, opts)) if traced is not None else ()
         res = Result(
             decoded,
             run_manifest(manifest),
@@ -1102,7 +1110,8 @@ def _validity_fields(
         else ()
     )
     return {
-        **validity_manifest_fields(rd, lam, pir_runtime(rd, pir)),
+        # 以執行時的參數檢查 / checked at the parameters of the run
+        **validity_manifest_fields(rd.with_run_overrides(overrides, fidelity), lam, pir_runtime(rd, pir)),
         # spec §0 [verify]：裝置用到的未查證常數（SPEC-ENV-010）/ unverified constants the device uses
         **literature_manifest_fields(rd.device, ignored),
     }

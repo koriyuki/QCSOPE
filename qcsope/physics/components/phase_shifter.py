@@ -34,7 +34,13 @@ from qcsope.physics.base import T_REF_K, ModeTransfer, ParamMap, PhysicalCompone
 from qcsope.physics.environment import EnvironmentSample
 from qcsope.physics.materials import get_material
 
-__all__ = ["HeaterModel", "ThermalNetwork", "ThermoOpticPhaseShifter", "first_order_response"]
+__all__ = [
+    "HeaterModel",
+    "ThermalNetwork",
+    "ThermoOpticPhaseShifter",
+    "drive_power",
+    "first_order_response",
+]
 
 _DEFAULT_MATERIAL = "Si3N4"
 
@@ -174,6 +180,26 @@ def _positive_phase(target: float) -> float:
     return target if target >= 0.0 else target % (2.0 * math.pi) if target < -1e-9 else 0.0
 
 
+def drive_power(
+    heater: HeaterModel | None,
+    power_w: float | None,
+    target: float | None,
+    cal_power_per_pi: float | None,
+    wavelength_m: float,
+) -> float:
+    """加熱器的驅動功率（W）：直接給的功率，否則由相位指令以（校正或名義）P_π 換算。相位與熱串擾都用它。
+    The heater's drive power (W): the power given, else the phase command converted with the (calibrated or
+    nominal) P_π. Both the phase and the thermal crosstalk use it."""
+    if power_w is not None:
+        return power_w  # 直接驅動：不需要 P_π / direct drive needs no P_π
+    p_pi = cal_power_per_pi
+    if p_pi is None:
+        if heater is None:  # 沒有加熱器模型就沒有熱 / no heater model, no heat
+            return 0.0
+        p_pi = heater.power_per_pi(wavelength_m)
+    return _positive_phase(target or 0.0) / math.pi * p_pi
+
+
 def heater_phase(
     fidelity: str,
     heater: HeaterModel | None,
@@ -209,14 +235,7 @@ def heater_phase(
             "在 design 給 length 與 thermal_resistance，或在 calibration 給 power_per_pi",
             "give length and thermal_resistance in design, or power_per_pi in calibration",
         )
-    if power_w is not None:
-        power = power_w  # 直接驅動：不需要 P_π / direct drive needs no P_π
-    else:
-        p_pi_ctrl = cal_power_per_pi
-        if p_pi_ctrl is None:
-            assert heater is not None
-            p_pi_ctrl = heater.power_per_pi(wavelength_m)
-        power = _positive_phase(target or 0.0) / math.pi * p_pi_ctrl
+    power = drive_power(heater, power_w, target, cal_power_per_pi, wavelength_m)
     if cal_power_per_pi is not None:
         phi = (cal_offset or 0.0) + math.pi * power / cal_power_per_pi
     else:

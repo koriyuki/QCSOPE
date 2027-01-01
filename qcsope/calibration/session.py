@@ -34,6 +34,7 @@ from qcsope.engines.t0.network import NetworkBuilder, PortMode
 from qcsope.errors import BackendError, HardwareError, choices
 from qcsope.hardware import RealizedDevice
 from qcsope.physics.base import DetectorPOVM, SourceEmission
+from qcsope.physics.electronics import detection_window
 from qcsope.physics.env_model import EnvironmentModel
 
 __all__ = ["Counts", "LabSession", "count_clicks"]
@@ -208,7 +209,7 @@ class LabSession:
                     "use components of type snspd or spad as detectors; this device has: "
                     f"{self._ids(det, 'snspd', 'spad')}",
                 )
-            width = max(self.window_s, 10.0 * resp.jitter_sigma_s)
+            width = detection_window(nb.rd, det, resp.jitter_sigma_s, self.window_s)
             windows[det] = (t_emit + float(np.mean(arrival.get(det, [0.0]))), width)
         return PhysicalIR(
             device_hash=self.model.device.hash(),

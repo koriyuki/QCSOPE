@@ -53,6 +53,7 @@ from qcsope.frontend import LogicalIR, QuantumCircuit, prepare_circuit
 from qcsope.frontend.ir import LogicalOp
 from qcsope.hardware import RealizedDevice
 from qcsope.physics.base import DetectorPOVM, SourceEmission
+from qcsope.physics.electronics import detection_window
 from qcsope.physics.env_model import EnvironmentModel
 from qcsope.physics.models import source_wavelength
 from qcsope.provenance.trace import ProvenanceTrace
@@ -522,7 +523,7 @@ class SchedulePass(CompilerPass):
         for det in (*layout.detectors, *layout.heralds):
             resp = nb.action(det)
             assert isinstance(resp, DetectorPOVM)
-            width = max(opts.detection_window_s, 10.0 * resp.jitter_sigma_s)
+            width = detection_window(known, det, resp.jitter_sigma_s, opts.detection_window_s)
             windows[det] = (emission.emission_delay_s + arrival.get(det, 0.0), width)
         instr = photon_sequence(start, windows, slot_s)
         cost = _direct_cost(nb, net, emission, layout, syn, sequence_duration(instr, slot_s))

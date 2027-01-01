@@ -505,6 +505,7 @@ def _simulate(
     photon_g2: float | None = None,
     transmission: float = 1.0,
     max_doubled: int = 2,
+    commands: RuntimeState | None = None,
 ) -> _Simulation:
     nb = NetworkBuilder(rd, runtime, env, wavelength_m, overrides, fidelity)
     nq_in, nq_out = len(prim.qubits_in), len(prim.qubits_out)
@@ -566,7 +567,7 @@ def _simulate(
     anc = (
         _ancilla_branches(
             rd, prim.ancilla_state, runtime, env, wavelength_m, overrides, fidelity, window_s, ideal_photons,
-            branch_min_weight,
+            branch_min_weight, commands if commands is not None else runtime,
         )
         if prim.ancilla_state is not None
         else None
@@ -697,6 +698,7 @@ def _ancilla_branches(
     window_s: float,
     ideal_photons: bool,
     branch_min_weight: float,
+    commands: RuntimeState | None,
 ) -> _Ancilla:
     """在同一裝置與環境下萃取產生器的預告後態 / the generator's heralded state, same device and environment.
 
@@ -707,7 +709,7 @@ def _ancilla_branches(
     gen = P1_PRIMITIVES[generator]
     table = _decode_table(
         _simulate(
-            rd, gen, runtime, NOMINAL_ENVIRONMENT, wavelength_m, None,
+            rd.known(), gen, commands, NOMINAL_ENVIRONMENT, wavelength_m, None,
             dict.fromkeys(_all_components(rd), "L0"), None, None, 1e-9, True, 0.0,
         ),
         gen,
@@ -1082,7 +1084,7 @@ def _l0_table(
     rd: RealizedDevice, prim: PrimitiveRef, control: Mapping[str, float] | None, wavelength_m: float
 ) -> _DecodeTable:
     sim0 = _simulate(
-        rd, prim, _runtime(rd, control), NOMINAL_ENVIRONMENT, wavelength_m, None,
+        rd.known(), prim, _runtime(rd, control), NOMINAL_ENVIRONMENT, wavelength_m, None,
         dict.fromkeys(_all_components(rd), "L0"), None, None, 1e-9, True, 0.0,
     )  # fmt: skip
     return _decode_table(sim0, prim)
@@ -1171,12 +1173,16 @@ def extract_instrument(
     window_s: float = 1e-9,
     seed: int = 0,
     cache_dir: CacheDir = None,
+    actuators: Mapping[str, float] | None = None,
 ) -> Instrument:
     """萃取多光子基元的 instrument（spec §9.3）/ extract a multi-photon primitive's instrument.
 
     Args:
         primitive: :data:`P1_PRIMITIVES` 的名稱或定義 / name or definition.
         control: runtime 控制值（``元件.參數``）/ runtime control values.
+        actuators: 控制系統實際送出的控制值（已扣除它所知的靜態相位），只作用在物理模擬；解碼表仍用 ``control``
+            的目標值 / the values the control system really sends (the static phases it knows subtracted).
+            They act on the physical simulation only; the decoding table keeps the targets of ``control``.
         overrides: 元件 → 參數 → 值（SI）；名稱必須存在 / component → parameter → value (SI); the names must
             exist.
         input_purity: 每個光子的純度 x（正交雜質模型，M = x_a x_b）；順序為輸入 qubit 光子、
@@ -1218,7 +1224,7 @@ def extract_instrument(
     )
     wavelength_m = _wavelength(rd, prim, wavelength_m, overrides)
     key = _cache_key(
-        "instrument", rd, prim, control=dict(control or {}), env=env, wavelength_m=wavelength_m,
+        "instrument", rd, prim, control=dict(control or {}), actuators=dict(actuators or {}), env=env, wavelength_m=wavelength_m,
         overrides={k: dict(v) for k, v in (overrides or {}).items()},
         input_purity=list(input_purity or []), input_gram=input_gram if input_gram is not None else [],
         window_s=window_s, seed=seed, tomography=tomography, shots=shots if tomography == "sampled" else None,
@@ -1230,8 +1236,8 @@ def extract_instrument(
         return cached
     table = _l0_table(rd, prim, control, wavelength_m)
     sim = _simulate(
-        rd, prim, _runtime(rd, control), env, wavelength_m, overrides, None,
-        input_purity, input_gram, window_s, False, 0.0, engine,
+        rd, prim, _runtime(rd, {**(control or {}), **(actuators or {})}), env, wavelength_m, overrides, None,
+        input_purity, input_gram, window_s, False, 0.0, engine, commands=_runtime(rd, control),
     )  # fmt: skip
     nq_in, nq_out = len(prim.qubits_in), len(prim.qubits_out)
     d_out, n_in = sim.d_out, sim.n_in
@@ -1279,7 +1285,7 @@ def extract_instrument(
     prov = Provenance(
         rd.hash(),
         sim.network_components,
-        {k: float(v) for k, v in (control or {}).items()},
+        {k: float(v) for k, v in {**(control or {}), **(actuators or {})}.items()},
         sim.fidelity,
         sim.model_versions,
         qcsope_version(),
@@ -1383,6 +1389,7 @@ def environment_changes_primitive(
     control: Mapping[str, float] | None = None,
     wavelength_m: float | None = None,
     overrides: Mapping[str, Mapping[str, float]] | None = None,
+    actuators: Mapping[str, float] | None = None,
 ) -> bool:
     """``env`` 是否改變基元萃取用到的任何元件動作。萃取只經由這些動作讀取環境，所以 False 表示在兩個
     環境下的萃取結果逐位元相同，不必真的萃取（環境網格的軸篩選用）/ whether ``env`` changes any
@@ -1391,6 +1398,7 @@ def environment_changes_primitive(
     screen environment-grid axes)."""
     prim = _primitive(generator)
     wavelength_m = _wavelength(rd, prim, wavelength_m, overrides)
+    control = {**(control or {}), **(actuators or {})}
     a = _primitive_actions(rd, prim, control, env, wavelength_m, overrides)
     b = _primitive_actions(rd, prim, control, reference, wavelength_m, overrides)
     return a.keys() != b.keys() or not all(_same_value(a[k], b[k]) for k in a)
@@ -1412,6 +1420,7 @@ def extract_preparation(
     photon_g2: float | None = None,
     transmission: float = 1.0,
     cache_dir: CacheDir = None,
+    actuators: Mapping[str, float] | None = None,
 ) -> PreparationInstrument:
     """萃取預告態製備（spec §9.3）/ extract a heralded state preparation.
 
@@ -1428,6 +1437,8 @@ def extract_preparation(
         wavelength_m: 工作波長；None = 光源的中心波長 / working wavelength; None = the source's.
         engine: T0 引擎：套用 ``max_photons``／``max_modes``（SIM-E001）與 ``w_min`` / T0 engine limits.
         cache_dir: 快取目錄（同 :func:`extract_instrument`）/ cache directory (as for instruments).
+        actuators: 實際送出的控制值（同 :func:`extract_instrument`）/ the control values really sent (as for
+            instruments).
 
     Raises:
         TypeError: ``engine`` 不是 :class:`FockEngine` / ``engine`` is not a FockEngine.
@@ -1451,7 +1462,7 @@ def extract_preparation(
     )
     wavelength_m = _wavelength(rd, prim, wavelength_m, overrides)
     key = _cache_key(
-        "preparation", rd, prim, control=dict(control or {}), env=env, wavelength_m=wavelength_m,
+        "preparation", rd, prim, control=dict(control or {}), actuators=dict(actuators or {}), env=env, wavelength_m=wavelength_m,
         overrides={k: dict(v) for k, v in (overrides or {}).items()}, photon_purity=photon_purity,
         window_s=window_s, branch_min_weight=branch_min_weight, seed=seed, photon_g2=photon_g2,
         transmission=transmission,
@@ -1464,14 +1475,15 @@ def extract_preparation(
     table = _l0_table(rd, prim, control, wavelength_m)
     purity = [photon_purity] * prim.n_photons if photon_purity is not None else None
     sim = _simulate(
-        rd, prim, _runtime(rd, control), env, wavelength_m, overrides, None,
+        rd, prim, _runtime(rd, {**(control or {}), **(actuators or {})}), env, wavelength_m, overrides, None,
         purity, None, window_s, False, branch_min_weight, engine,
         photon_g2=photon_g2, transmission=transmission,
     )  # fmt: skip
     n = len(prim.qubits_out)
     state, p_herald, p_code, patterns = _heralded_state(sim, table, prim)
     prov = Provenance(
-        rd.hash(), sim.network_components, {k: float(v) for k, v in (control or {}).items()},
+        rd.hash(), sim.network_components,
+        {k: float(v) for k, v in {**(control or {}), **(actuators or {})}.items()},
         sim.fidelity, sim.model_versions, qcsope_version(), seed,
     )  # fmt: skip
     prep = PreparationInstrument(

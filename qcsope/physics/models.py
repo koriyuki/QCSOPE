@@ -21,13 +21,14 @@ from __future__ import annotations
 import difflib
 import math
 from collections.abc import Callable, Iterable, Mapping, Sequence
-from dataclasses import astuple, is_dataclass, replace
+from dataclasses import astuple, is_dataclass
 from typing import Any
 
 import numpy as np
 
 from qcsope.errors import PhysicsError, QHDLError, choices
 from qcsope.hardware import RealizedDevice, ResolvedParam, RuntimeState
+from qcsope.hardware.device import overridden
 from qcsope.hardware.model import FieldValue, TemplateDecl
 from qcsope.hardware.registry import LAYERS, ComponentSpec, Layer, get_spec, load_plugins
 from qcsope.hardware.registry.plugins import ComponentPlugin, add_unique, plugin_objects
@@ -232,9 +233,11 @@ def inert_overrides(
         fidelity: 單次執行的精度層級（元件 id → 層級）/ per-run fidelity levels (component id → level).
     """
     found: dict[tuple[str, str], list[str]] = {}
+    # 沒有覆寫、但精度層級與執行時相同的實體 / the instance without overrides, at the levels of the run
+    rd = rd.before_overrides.with_run_overrides(None, {**rd.run_fidelity, **(fidelity or {})})
     for cid, given in overrides.items():
         comp = rd.device.components.get(cid)
-        if comp is None or {comp.fidelity, (fidelity or {}).get(cid, "L0")} != {"L0"}:
+        if comp is None or comp.fidelity != "L0":
             continue
         params = component_params(rd, cid)
         try:
@@ -289,21 +292,20 @@ def component_params(
     """元件的全部有效數值參數（spec §6.3 優先序）/ all effective numeric parameters of a component.
 
     ``overrides``（元件 id → 參數 → SI 值）是單次執行的覆寫（noise budget 的理想化；spec §5.5、§17）：
-    被覆寫的參數取覆寫值（``source_ref="override"``），不寫回裝置 / per-run overrides (component id →
+    被覆寫的參數取覆寫值（``source_ref="override"``），不寫回裝置；``rd`` 自己帶的覆寫
+    （:meth:`RealizedDevice.with_run_overrides`）同樣作用 / per-run overrides (component id →
     parameter → SI value): an overridden parameter takes the override value, never written back.
 
     L0 是理想元件規格（spec §4.4）：抽樣的製程偏差屬於較高層級，所以 L0 元件的參數取設計（已知）值 / L0 is
     the ideal spec (spec §4.4): sampled fabrication deviations belong to the higher levels, so an L0
     component takes the design (known) value.
     """
-    out = _component_params(rd, component_id, runtime)
-    for name, value in ((overrides or {}).get(component_id) or {}).items():
-        base = out.get(name)
-        out[name] = (
-            replace(base, value_si=float(value), source_ref="override")
-            if base is not None
-            else ResolvedParam(f"{component_id}.{name}", float(value), None, "runtime", "override")
-        )
+    out = _component_params(
+        rd.before_overrides, component_id, runtime, rd.device.components[component_id].fidelity
+    )
+    given = {**rd.run_overrides.get(component_id, {}), **((overrides or {}).get(component_id) or {})}
+    for name, value in given.items():
+        out[name] = overridden(f"{component_id}.{name}", float(value), out.get(name))
     return out
 
 
@@ -335,7 +337,7 @@ def source_wavelength(
 
 
 def _component_params(
-    rd: RealizedDevice, component_id: str, runtime: RuntimeState | None
+    rd: RealizedDevice, component_id: str, runtime: RuntimeState | None, level: str
 ) -> dict[str, ResolvedParam]:
     comp = rd.device.components[component_id]
     out: dict[str, ResolvedParam] = dict(rd.params(component_id))
@@ -358,7 +360,7 @@ def _component_params(
                 out[key] = ResolvedParam(
                     f"{prefix}{key}", tv.value_si, tv.uncertainty_si, "design", tv.source_ref
                 )
-    if comp.fidelity == "L0":
+    if level == "L0":
         sampled = [name for name, rp in out.items() if rp.source_layer == "fabrication_sampled"]
         known = rd.known().params(component_id) if sampled else {}
         for name in sampled:

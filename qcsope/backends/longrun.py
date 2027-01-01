@@ -34,7 +34,7 @@ import time
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import replace
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 import numpy as np
 
@@ -270,15 +270,22 @@ def _chunk_seed_rng(seed: int, c: int) -> Any:
 
 
 def _module_instruments(
-    rd: Any, known: Any, cache_dir: Any, overrides: Mapping[str, Mapping[str, float]], backend: Any
+    rd: Any,
+    known: Any,
+    cache_dir: Any,
+    overrides: Mapping[str, Mapping[str, float]],
+    environment: Any,
+    backend: Any,
 ) -> Any:
-    """後端快取的模組 instrument；有 overrides 時另建 / the backend's cached module instruments, or new
-    ones under overrides."""
+    """後端快取的模組 instrument；有 overrides 或固定環境時另建 / the backend's cached module
+    instruments, or new ones under overrides or a fixed environment."""
     from qcsope.compiler.modules import ModuleInstruments
 
-    if not overrides:
+    if not overrides and environment is None:
         return backend.module_instruments()
-    return ModuleInstruments(rd, known=known, overrides=overrides, cache_dir=cache_dir)
+    return ModuleInstruments(
+        rd, known=known, overrides=overrides, cache_dir=cache_dir, environment=environment
+    )
 
 
 def _t1_chunk(job: tuple[Any, ...]) -> T1Result:
@@ -289,7 +296,9 @@ def _t1_chunk(job: tuple[Any, ...]) -> T1Result:
     from qcsope.compiler.modules import ModuleInstruments
 
     rd, known, cache_dir, prog, max_live, seed, c, n, mode, overrides, environment, ideal_fusion = job
-    mods = ModuleInstruments(rd, known=known, overrides=overrides, cache_dir=cache_dir)
+    mods = ModuleInstruments(
+        rd, known=known, overrides=overrides, cache_dir=cache_dir, environment=environment
+    )
     exe, _ = executable_pattern(prog, rd, mods, environment=environment)
     return T1Engine(int(max_live), _chunk_seed_rng(int(seed), int(c))).run_pattern(
         exe,
@@ -324,7 +333,9 @@ def _run_chunks(
     overrides = settings.overrides if settings is not None else {}
     environment = settings.environment if settings is not None else None
     ideal_fusion = bool(settings is not None and settings.ideal_fusion)
-    mods = _module_instruments(backend.realized, backend.model, backend.cache_dir, overrides, backend)
+    mods = _module_instruments(
+        backend.realized, backend.model, backend.cache_dir, overrides, environment, backend
+    )
     last_save = time.monotonic()
     ran = 0
     where: list[Path] = [bundle] if bundle is not None else []
@@ -712,8 +723,14 @@ def resume(
     *,
     checkpoint_every_s: float = 600.0,
     stop_after_chunks: int | None = None,
+    workers: int | Literal["auto"] = "auto",
+    cache_dir: str | Path | None = None,
 ) -> Result | None:
     """從 ``bundle`` 的 job.json 與 progress.json 續跑（``qcsope resume``）/ resume a run.
+
+    Args:
+        workers, cache_dir: 同 ``VirtualBackend``；屬於執行的電腦而不是結果，所以不記在 job.json / as in
+            ``VirtualBackend``; they belong to the computer, not to the result, so job.json does not hold them.
 
     Raises:
         BackendError: BACK-E003（檔案缺漏或損壞，或重建的裝置實體、重新編譯的 PIR 與原本不同）/ missing
@@ -740,6 +757,8 @@ def resume(
         env_batches=int(b["env_batches"]),
         fabrication=b["fabrication"],
         sampling=b["sampling"],
+        workers=workers,
+        cache_dir=cache_dir,
         calibration=[_overlay_from_json(o) for o in b.get("calibration", [])],
     )
     backend._model_calibration = tuple(_overlay_from_json(o) for o in b.get("model_calibration", []))

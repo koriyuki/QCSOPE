@@ -169,6 +169,7 @@ def run_t3(
     decoded = DecodedShots(np.zeros(int(shots), dtype=np.int8), run.bits)
     res = model.logical_resources(low)
     hw = model.total_resources(low)
+    run_rd = rd.with_run_overrides((settings or {}).get("overrides"))
     manifest: dict[str, Any] = {
         **rd.manifest_fields(),
         "qcsope_version": qcsope_version(),
@@ -188,7 +189,7 @@ def run_t3(
         **literature_manifest_fields(rd.device, list(model.warnings())),
         # 邏輯錯誤模型萃取時的裝置參數與波長（spec §7.17）/ the parameters and wavelength the
         # logical error model was extracted at
-        **validity_manifest_fields(rd, source_wavelength(rd)),
+        **validity_manifest_fields(run_rd, source_wavelength(run_rd)),
         "resources": res.to_json(),
         "resources_kind": "logical",
         "hardware_resources": hw.as_dict(),

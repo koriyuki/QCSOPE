@@ -191,11 +191,15 @@ def _scan_groups(rd: RealizedDevice, groups: Sequence[str] | None = None) -> lis
 
 
 def improved_model(
-    rd: RealizedDevice, base: DeviceQECModel, x: float, groups: Sequence[str] | None = None
+    rd: RealizedDevice,
+    base: DeviceQECModel,
+    x: float,
+    groups: Sequence[str] | None = None,
+    known: RealizedDevice | None = None,
 ) -> DeviceQECModel:
     """誤差群組（預設全部）朝理想值改善比例 ``x`` 後的 QEC 物理輸入；解碼器時序沿用 ``base``。
     The QEC physics inputs with the error groups (default: all) moved a fraction ``x`` towards their ideal
-    values; the decoder timing stays that of ``base``.
+    values; the decoder timing stays that of ``base``. ``known``: 控制系統的模型 / the control system's model.
 
     Raises:
         ValueError: ``x`` 不在 [0, 1] / ``x`` outside [0, 1].
@@ -205,7 +209,8 @@ def improved_model(
     if x == 0.0:
         return base
     ov = _fraction_overrides(rd, _scan_groups(rd, groups), x)
-    return replace_latency(device_qec_model(rd, overrides=ov), base)
+    ctrl = known if known is not None else rd.known()
+    return replace_latency(device_qec_model(rd, mods=ModuleInstruments(rd, known=ctrl, overrides=ov)), base)
 
 
 def _point(
@@ -238,10 +243,16 @@ def qec_threshold_report(
     shots: int = 1000,
     seed: int = 0,
     include_all_groups: bool = True,
+    known: RealizedDevice | None = None,
 ) -> QECThresholdReport:
-    """產生閾值報告（時空體積 d × d × d）/ build the threshold report (spacetime volume d × d × d)."""
+    """產生閾值報告（時空體積 d × d × d）/ build the threshold report (spacetime volume d × d × d).
+
+    Args:
+        known: 控制系統的模型（``backend.model``，含 ``calibrate()`` 的結果），預設 ``rd.known()`` / the control
+            system's model (``backend.model``, ``calibrate()`` included), default ``rd.known()``.
+    """
     gs = _scan_groups(rd, groups)
-    base = device_qec_model(rd, mods=ModuleInstruments(rd, known=rd.known()))
+    base = device_qec_model(rd, mods=ModuleInstruments(rd, known=known if known is not None else rd.known()))
     nominal, pe0, pf0, unenc = _point(rd, base, resource, distances, shots, seed)
     verdict = threshold_verdict(nominal, pe0, distances, resource)
     scans: list[GroupScan] = []
@@ -257,7 +268,7 @@ def qec_threshold_report(
                 pes.append(pe0)
                 pfs.append(pf0)
                 continue
-            mdl = improved_model(rd, base, float(x), members)
+            mdl = improved_model(rd, base, float(x), members, known)
             pl, pe, pf, _ = _point(rd, mdl, resource, distances, shots, seed)
             pls.append(pl)
             pes.append(pe)
