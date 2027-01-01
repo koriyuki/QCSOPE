@@ -1,6 +1,6 @@
 // 儀表板 v2 的頁面（CP13）：Device 3D、QEC、Experiments、Calibration、Provenance、Twin。
 // Dashboard v2 pages (CP13).
-import { $, CAUSES, pageError, platformBanner, showWarnings, getDoc, getJSON, postJSON, waitJob, layout, plot, empty, estimate, fmt, fmtTime, cards, css, esc, table } from "./core.js";
+import { $, CAUSES, pageError, platformBanner, showWarnings, getDoc, getJSON, postJSON, waitJob, layout, plot, empty, estimate, fmt, fmtTime, cards, css, esc, fileLines, table } from "./core.js";
 import { Scene3D, webglAvailable } from "./scene.js";
 
 export const DEVICES = new Map(); // hash → {id, file, preset, …}
@@ -123,7 +123,7 @@ async function selectComponent(hash, cid) {
   }
   const rows = info.params.map((p) => `<tr><td>${esc(p.name)}</td><td>${fmt(p.value_si)}</td><td>${p.uncertainty_si == null ? "—" : fmt(p.uncertainty_si)}</td><td><span class="layer layer-${esc(p.source_layer)}">${esc(p.source_layer)}</span></td></tr>`).join("");
   panel.innerHTML = `<h2>${esc(info.id)} <span class="muted">${esc(info.type)} · 精度 fidelity ${esc(info.fidelity)} (${info.fidelity_levels.map(esc).join(" / ")})</span></h2>
-    <p>${esc(info.principle_zh)}<br><span class="muted">${esc(info.principle_en)}</span></p>
+    <p>${esc(info.principle_zh)}<br><span class="muted">${esc(info.principle_en)}</span></p>${fileLines(info)}
     <table><thead><tr><th>參數 param</th><th>SI</th><th>±</th><th>狀態層 layer</th></tr></thead><tbody>${rows}</tbody></table>
     <p class="muted">文獻 references: ${info.references.map(esc).join(", ") || "—"}</p>`;
   panel.dataset.selected = cid;

@@ -71,6 +71,10 @@ def catalogue() -> list[tuple[str, str, dict[str, str], dict[str, float], dict[s
         out.append(
             ("mzi", f, MZI_SETTINGS, mzi, {**mzi, "waveguide.loss": 23.0, "coupler_a.excess_loss": 0.1})
         )
+        # 矩陣取自檔案 / the matrix comes from a file
+        out.append(
+            ("photonic_subcircuit", f, {}, {"s_parameter_loss_scale": 0.0}, {"s_parameter_loss_scale": 1.0})
+        )
     for f in ("L0", "L1", "L2"):
         ps = {**HEATER, "power": 5e-3}
         out.append(("thermo_optic_phase_shifter", f, {}, ps, ps))

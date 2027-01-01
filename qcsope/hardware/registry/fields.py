@@ -40,6 +40,7 @@ PortKind = Literal[
 #   component_ref 指向另一個元件 id 的字串 / string naming another component
 #   control       致動器宣告 {actuator, ref, range} / actuator declaration
 #   timestamp     ISO-8601 時間 / ISO-8601 timestamp
+#   s_parameters  S 參數檔 {file, ports, time_convention} / an S-parameter file
 FieldKind = Literal[
     "quantity",
     "dimensionless",
@@ -51,6 +52,7 @@ FieldKind = Literal[
     "ref",
     "component_ref",
     "control",
+    "s_parameters",
 ]
 
 

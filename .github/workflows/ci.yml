@@ -60,8 +60,8 @@ jobs:
       # the core and the default extras (spec §23.2, licence rules)
       - name: dependency licences (spec §23.2)
         run: |
-          pip install -e ".[dev,dashboard,reference,fast-optics,layout,cad,lab]"
-          python tools/check_licenses.py --extra dev --extra dashboard --extra reference --extra fast-optics --extra layout --extra cad --extra lab
+          pip install -e ".[dev,dashboard,reference,fast-optics,layout,cad,lab,photonics]"
+          python tools/check_licenses.py --extra dev --extra dashboard --extra reference --extra fast-optics --extra layout --extra cad --extra lab --extra photonics
 
   test:
     name: test (${{ matrix.os }}, py${{ matrix.python }})
@@ -93,7 +93,7 @@ jobs:
           cache: pip
           cache-dependency-path: pyproject.toml
       - name: Install (AC-00.1)
-        run: python -m pip install --upgrade pip && pip install -e ".[dev,dashboard,reference,fast-optics,lab]"
+        run: python -m pip install --upgrade pip && pip install -e ".[dev,dashboard,reference,fast-optics,lab,photonics]"
       - name: Install architecture plug-ins (CP15, AC-15.5)
         run: pip install -e plugins/qcsope-superconducting -e plugins/qcsope-trapped-ion
       - name: Import check (AC-00.1)
@@ -219,7 +219,7 @@ jobs:
           cache: pip
           cache-dependency-path: pyproject.toml
       - name: Install
-        run: python -m pip install --upgrade pip && pip install -e ".[dev,dashboard]" "playwright>=1.45"
+        run: python -m pip install --upgrade pip && pip install -e ".[dev,dashboard,photonics]" "playwright>=1.45"
       - name: Install architecture plug-ins (their devices are on the dashboard too)
         run: pip install -e plugins/qcsope-superconducting -e plugins/qcsope-trapped-ion
       - name: Install Chromium

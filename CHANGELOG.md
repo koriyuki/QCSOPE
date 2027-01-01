@@ -5,6 +5,15 @@
 
 ## [Unreleased]
 
+### 元件可以用 S 參數檔描述 · Parts described by S-parameter files (§23.6, PR-7)
+
+- `waveguide`、`directional_coupler`、`mzi` 的 design 新增 `s_parameters: {file, ports, time_convention}`，直接使用 Lumerical、Tidy3D、Femwell 或網路分析儀匯出的 Touchstone 檔（選配 `qcsope[photonics]`，scikit-rf ≥ 1.8，BSD-3-Clause）；沒有寫檔案的元件不變，用法在 docs/s-parameters.md · `waveguide`, `directional_coupler` and `mzi` accept `s_parameters: {file, ports, time_convention}` in their design and then use a Touchstone file from Lumerical, Tidy3D, Femwell or a network analyser (optional extra `qcsope[photonics]`, scikit-rf ≥ 1.8, BSD-3-Clause); parts without a file are unchanged, and docs/s-parameters.md explains the use
+- 新元件 `photonic_subcircuit`：任意多埠的被動光路，完全由檔案描述；版圖中是標明的黑盒子 · new component `photonic_subcircuit`: a passive circuit with any number of ports, described by a file alone; in layouts it is a marked black box
+- 會拒絕：放大光的檔案（σ_max > 1 + 10⁻⁶）、頻帶外的波長（絕不外推）、取樣太疏而無法可靠內插的掃描（訊息說明需要幾點）· refused: files that amplify light (σ_max > 1 + 10⁻⁶), wavelengths outside the band (never extrapolated) and sweeps too coarse to interpolate reliably (the message says how many points are needed)
+- 解析模型匯出成 `.sNp` 再匯入，整個頻帶相差 ‖ΔS‖_F < 10⁻⁹。加熱器、校正、noise budget、what-if、校正流程、版圖與 3D 組裝都能用於這些元件；檔案的數值存在裝置與 run bundle 中，所以重跑不需要原檔 · analytic models exported to `.sNp` and imported again agree to ‖ΔS‖_F < 10⁻⁹ over the whole band. Heaters, calibrations, noise budget, what-if, calibration routines, layouts and the 3D assembly work with such parts; the numbers of the file are stored in the device and in run bundles, so a re-run does not need the file
+- 新增 `export_s_parameters`：把任何線性光學元件的模型寫成 Touchstone 檔 · new: `export_s_parameters` writes the model of any linear-optical component to a Touchstone file
+- 沒有加入 sax 的 extra：sax 依賴 LGPL 的 klujax，不符合 spec §23.2 的授權規則；L1、L2 與 L3 解析模型都保留 · no extra for sax: it depends on klujax (LGPL), which the licence rule of spec §23.2 excludes; the analytic L1, L2 and L3 models all stay
+
 ### 真實儀器經由 QCoDeS 連線，寫入前一律由人確認 · Real instruments through QCoDeS; a person approves every write first (§23.6, PR-6)
 
 - **只要有一台真實儀器，所有寫入在有人確認之前都被拒絕（HW-E009）**，包括雷射輸出開關、開關時序、觸發、同步與開始記錄；確認之前只能讀取。`qcsope calibrate` 會列出儀器、控制量與安全範圍並詢問；Python 呼叫 `lab.approve()`。以前只有 `qcsope loop run` 會問。不經 `open_lab`、自己組成的 `DriverSet` 沒有這些檢查，所以只能是模擬的實驗室，否則是 HW-E001。模擬的實驗室與預演不受影響 · **as soon as one instrument is real, every write is refused until a person has approved (HW-E009)**, including the emission of a laser, switch patterns, triggers, synchronising and the start of a recording; until then the instruments can only be read. `qcsope calibrate` lists the instruments, the controls and their safe ranges and asks; in Python call `lab.approve()`. So far only `qcsope loop run` asked. A `DriverSet` put together without `open_lab` has none of these checks, so it must be a simulated lab; otherwise it is HW-E001. Simulated labs and rehearsals are unaffected

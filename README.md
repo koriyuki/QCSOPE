@@ -254,6 +254,9 @@ qcsope data use my_lab                       # 一次切換；或用儀表板右
 **[中]** 連接真實儀器時用 QCoDeS 驅動：`pip install -e ".[lab]"`。安全關卡與設定方法見 [docs/hardware.md](docs/hardware.md)。
 **[EN]** Real instruments are reached through QCoDeS drivers: `pip install -e ".[lab]"`. The safety gates and the setup are in [docs/hardware.md](docs/hardware.md).
 
+**[中]** 波導、耦合器、MZI 與任何被動光路也可以直接用模擬軟體或網路分析儀匯出的 S 參數檔（`.sNp`）描述：`pip install -e ".[photonics]"`，用法與檢查見 [docs/s-parameters.md](docs/s-parameters.md)。
+**[EN]** Waveguides, couplers, MZIs and any passive circuit can also be described by an S-parameter file (`.sNp`) from a simulator or a network analyser: `pip install -e ".[photonics]"`; usage and checks are in [docs/s-parameters.md](docs/s-parameters.md).
+
 **[中]** 內建的 `public` 資料包收錄廠商公開型錄、產品頁與論文中的零件規格，每個零件檔的 `datasheet.url` 是來源；`derived:` 標出不是原文、而是推算的值（`qcsope data check public` 會列出）。定向耦合器、MZI 與熱光相移器沒有公開的廠商資料，仍是替代值。它不含儀器設定，所以不能用來連接儀器。
 **[EN]** The built-in `public` pack holds part specs from public vendor catalogues, product pages and papers; each part file's `datasheet.url` names the source, and `derived:` marks values that were computed rather than stated (`qcsope data check public` lists them). Directional couplers, MZIs and thermo-optic phase shifters have no public vendor data and stay stand-in. It has no instrument settings, so it cannot be used to connect to instruments.
 

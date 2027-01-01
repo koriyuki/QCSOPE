@@ -221,6 +221,23 @@ class MZI(PhysicalComponent):
             padding_m=padding_m,
         )
 
+    def arm(self, params: ParamMap, env: EnvironmentSample, wavelength_m: float) -> tuple[complex, float]:
+        """干涉臂的共同振幅與群延遲 / the common amplitude and the group delay of the arms."""
+        length = self._get(params, "arm_length")
+        # α = 傳播損耗 + 材料吸收，同 em/waveguide.py / propagation loss plus material absorption
+        alpha = (self._opt(params, "waveguide.loss") or 0.0) + (
+            self._opt(params, "waveguide.absorption") or 0.0
+        )
+        neff = self._arm_neff(params, env, wavelength_m)
+        arm = complex(math.exp(-alpha * length / 2.0) * np.exp(2j * math.pi * neff * length / wavelength_m))
+        pad = fd_padding(wavelength_m)
+        ng = group_index_numeric(lambda lam: self._arm_neff(params, env, lam, pad), wavelength_m)
+        return arm, ng * length / C_LIGHT
+
+    def coupler_amplitude(self, params: ParamMap, which: str) -> float:
+        """耦合器的振幅，含額外損耗 / the amplitude of a coupler with its excess loss."""
+        return float(10.0 ** (-(self._opt(params, f"{which}.excess_loss") or 0.0) / 20.0))
+
     # -- interface -------------------------------------------------------------------------------
     def derive_dynamics(self, params: ParamMap, env: EnvironmentSample, wavelength_m: float) -> ModeTransfer:
         th_a, th_b = self.coupler_thetas(params, env, wavelength_m)
@@ -229,18 +246,7 @@ class MZI(PhysicalComponent):
             return self._transfer(
                 mzi_matrix(th_a, th_b, phi_int, phi_ext), ("in0", "in1"), ("out0", "out1"), wavelength_m
             )
-        length = self._get(params, "arm_length")
-        # α = 傳播損耗 + 材料吸收，同 em/waveguide.py / propagation loss plus material absorption
-        alpha = (self._opt(params, "waveguide.loss") or 0.0) + (
-            self._opt(params, "waveguide.absorption") or 0.0
-        )
-        neff = self._arm_neff(params, env, wavelength_m)
-        arm = complex(math.exp(-alpha * length / 2.0) * np.exp(2j * math.pi * neff * length / wavelength_m))
-        amps = tuple(
-            10.0 ** (-(self._opt(params, f"{c}.excess_loss") or 0.0) / 20.0)
-            for c in ("coupler_a", "coupler_b")
-        )
-        pad = fd_padding(wavelength_m)
-        ng = group_index_numeric(lambda lam: self._arm_neff(params, env, lam, pad), wavelength_m)
-        s = mzi_matrix(th_a, th_b, phi_int, phi_ext, arm, (amps[0], amps[1]))
-        return self._transfer(s, ("in0", "in1"), ("out0", "out1"), wavelength_m, ng * length / C_LIGHT)
+        arm, delay = self.arm(params, env, wavelength_m)
+        amps = (self.coupler_amplitude(params, "coupler_a"), self.coupler_amplitude(params, "coupler_b"))
+        s = mzi_matrix(th_a, th_b, phi_int, phi_ext, arm, amps)
+        return self._transfer(s, ("in0", "in1"), ("out0", "out1"), wavelength_m, delay)

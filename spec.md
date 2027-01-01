@@ -2746,7 +2746,7 @@ forbidden_modules = stim, pymatching, qutip, openqasm3
 | PR-4 | 主方程式積分 · master-equation integration | qutip | `kernels/lindblad.py` | 完成 · done |
 | PR-5 | C++ kernels | thewalrus（選配 · optional）| `cpp/` | 完成 · done |
 | PR-6 | 內建文字 SCPI 驅動 · built-in text-SCPI drivers | qcodes（選配 · optional）| 正式 entry points `scpi-*` | 完成 · done |
-| PR-7 | 晶片 S 參數與模式求解 · S-parameters, mode solving | scikit-rf、sax（選配 · optional）| 無 · nothing | 待辦 · to do |
+| PR-7 | 晶片 S 參數與模式求解 · S-parameters, mode solving | scikit-rf、sax（選配 · optional）| 無 · nothing | 完成 · done |
 | PR-8 | 版圖產生 · layout generation | gdsfactory、kfactory（非預設 · non-default）| 無；gdstk 版面保留 · nothing; the gdstk layout stays | 待辦 · to do |
 
 **[中]** 規則：(1) 一個 PR 只做一項替換；(2) 刪除舊程式之前，新舊實作 MUST 並存並通過差分測試；(3) 基準輸出 `tests/golden/be0f5ff.json` 在替換期間 MUST NOT 為了通過測試而改寫；位元結果必然改變的項目（MWPM 的等權重匹配、Stim 的亂數）改以統計檢定 |z| < 3 比對，並在 PR 說明；(4) 期刊比對結果 `data/journal/results.json` 在 PR-1、2、3、5 MUST 不變，PR-4 允許 ≤ 1e-6；(5) 不得調鬆既有容差，也不得新增 `xfail` 或 `skip` 來通過；(6) 物理雜訊、抹除與相關錯誤在替換後仍由物理模型推導並寫入 provenance trace（P4、P9、P10）；(7) 違反任何 invariant、差分容差無法解釋，或套件缺 Windows wheel 時，退回該 PR；(8) 實作 PR 只可對本規格做本節已寫明的機械式更新：本表的狀態、§8.6 中被刪除 kernel 的列、§23.1 中被刪除的檔名，其他修改仍須使用者審核（§24.5）。

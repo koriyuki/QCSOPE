@@ -12,10 +12,11 @@ import sys
 from collections.abc import Mapping
 from typing import Any
 
-from qcsope.errors import QHDLUnitError, choices
+from qcsope.errors import QHDLError, QHDLUnitError, choices
 from qcsope.hardware.diagnostics import DiagnosticList
 from qcsope.hardware.model import Distribution, FieldValue
 from qcsope.hardware.registry import LAYERS, REGISTRY, ComponentSpec, FieldSpec, Layer, get_spec
+from qcsope.hardware.s_parameters import S_PARAMETER_KEYS, TIME_CONVENTIONS, table_from_data
 from qcsope.units import parse_quantity, unit_example
 
 __all__ = [
@@ -99,6 +100,8 @@ def field_example(spec: FieldSpec) -> str:
         text = f"{{ref: <{spec.ref_type or 'template'}>}}"
     elif spec.kind == "enum":
         text = " | ".join(spec.choices)
+    elif spec.kind == "s_parameters":
+        text = "{file: <part.sNp>, ports: [<port>, …]}"
     else:
         text = f"<{spec.kind}>" if spec.kind != "dimensionless" else "<number>"
     return text if spec.typical is None else f"{text} ({_span(spec.typical, spec.dimension)})"
@@ -637,7 +640,63 @@ def _parse_scalar(
             md["ref"] = raw["ref"]
         rng = _parse_range(ctx, raw["range"], None, spec) if "range" in raw else None
         return FieldValue(layer, name, param, kind, text=actuator, range_si=rng, meta=md)
+    if kind == "s_parameters":
+        return _parse_s_parameters(ctx, layer, name, param, raw)
     raise AssertionError(f"unhandled field kind {kind}")  # pragma: no cover
+
+
+def _parse_s_parameters(ctx: _Ctx, layer: Layer, name: str, param: str, raw: Any) -> FieldValue | None:
+    """S 參數檔；數值已由 ``embed_s_parameters`` 讀進 ``data`` / an S-parameter file, whose numbers
+    ``embed_s_parameters`` has read into ``data``."""
+    if not isinstance(raw, Mapping) or not isinstance(raw.get("file"), str) or not raw["file"]:
+        ctx.err(
+            "QHDL-E011",
+            f"'{name}' 必須是 {{file, ports, time_convention}}",
+            f"'{name}' must be {{file, ports, time_convention}}",
+            "至少要有 file，路徑相對於寫下它的 QHDL 檔，例如 {file: sparams/dc.s4p, ports: [in0, in1, out0, out1]}",
+            "file is required, relative to the QHDL file that names it, e.g. {file: sparams/dc.s4p, ports: [in0, "
+            "in1, out0, out1]}",
+        )
+        return None
+    extra = sorted(str(k) for k in set(raw) - set(S_PARAMETER_KEYS))
+    if extra:
+        ctx.err(
+            "QHDL-E013",
+            f"'{name}' 含未知鍵 {extra}",
+            f"'{name}' has unknown keys {extra}",
+            f"改正拼字或移除；可用的鍵：{', '.join(S_PARAMETER_KEYS[:-1])}",
+            f"correct the spelling or remove them; available keys: {', '.join(S_PARAMETER_KEYS[:-1])}",
+        )
+    ports = raw.get("ports")
+    if ports is not None and not (
+        isinstance(ports, list) and all(p is None or isinstance(p, str) for p in ports)
+    ):
+        ctx.err(
+            "QHDL-E011",
+            "ports 必須是元件埠名稱的清單",
+            "ports must be a list of component port names",
+            "依檔案的埠順序列出，例如 [in0, in1, out0, out1]；沒有使用的檔案埠寫 null",
+            "list them in the port order of the file, e.g. [in0, in1, out0, out1], with null for a file port "
+            "that is not used",
+        )
+        return None
+    convention = raw.get("time_convention", "auto")
+    if convention not in TIME_CONVENTIONS:
+        ctx.err(
+            "QHDL-E006",
+            f"time_convention 的值 {convention!r} 不在允許值 {list(TIME_CONVENTIONS)} 內",
+            f"time_convention {convention!r} is not one of {list(TIME_CONVENTIONS)}",
+            "網路分析儀是 exp(+jwt)，Tidy3D 與 QCSOPE 是 exp(-iwt)；auto 由檔案判斷",
+            "network analysers use exp(+jwt), Tidy3D and QCSOPE exp(-iwt); auto decides from the file",
+        )
+        return None
+    try:
+        table = table_from_data(raw["file"], raw.get("data"))
+    except QHDLError as exc:
+        ctx.err(exc.code, exc.message_zh, exc.message_en, exc.hint_zh, exc.hint_en)
+        return None
+    meta = {"sha256": table.sha256, "time_convention": table.time_convention}
+    return FieldValue(layer, name, param, "s_parameters", text=raw["file"], meta=meta, table=table)
 
 
 def _parse_one(
@@ -771,6 +830,7 @@ def parse_layer_into(
                         fv.range_si,
                         fv.meta,
                         loc,  # location 已含檔名 / location already includes the file
+                        fv.table,
                     )
             elif path in expanded and isinstance(val, Mapping):
                 walk(val, path + ".", local)

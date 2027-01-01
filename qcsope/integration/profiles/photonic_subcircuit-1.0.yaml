@@ -1,0 +1,12 @@
+# 能力描述（spec §12.6.1）：一個真實的 photonic_subcircuit 零件必須提供的規格。S 矩陣一律由 QHDL 的 s_parameters 指定，
+# 零件檔只用於選型、BOM 與組裝。
+# Capability profile (spec §12.6.1): what a real photonic_subcircuit part must specify. Its S-matrix always comes
+# from s_parameters in the QHDL; the part file only serves selection, the BOM and the assembly.
+profile: photonic_subcircuit/1.0
+component_type: photonic_subcircuit
+required:
+  insertion_loss: {dimension: dB, conditions: [wavelength]}   # 只供比對與選型 / informative only
+optional:
+  return_loss: {dimension: dB}
+  wavelength: {dimension: m}
+maps_to: {}

@@ -22,11 +22,12 @@ from typing import Literal
 
 from qcsope.errors import QCSOPEError
 from qcsope.hardware import RealizedDevice
+from qcsope.hardware.s_parameters import replaced_by_file
 from qcsope.physics.base import ClassicalTiming, ModeTransfer, overrides_model
 from qcsope.physics.components.phase_shifter import heater_from_params
 from qcsope.physics.env_model import EnvironmentModel
 from qcsope.physics.environment import EnvironmentSample
-from qcsope.physics.models import build_component, component_params
+from qcsope.physics.models import build_component, component_params, present_value
 from qcsope.physics.sources.qd import DEFAULT_PULSE_FWHM_S, DEFAULT_REEXCITATION, QuantumDotSource
 from qcsope.qec.latency import DecoderLatencyModel
 
@@ -162,6 +163,18 @@ class Effect:
             ExperimentError: EXP-E004.
         """
         t = self._target(rd, cid)
+        comp = rd.device.components[cid]
+        if replaced_by_file(comp, rd.device.templates, t.param):
+            raise ExperimentError(
+                "EXP-E004",
+                f"{cid} 由 S 參數檔描述，檔案取代了 {t.param}；注入 {self.name} 不會有任何物理作用",
+                f"{cid} is described by an S-parameter file, which replaces {t.param}; injecting {self.name} would "
+                "have no physical effect",
+                "改在由參數描述的元件上注入；要改變檔案的損耗，覆寫 s_parameter_loss_scale，波導也可以注入 "
+                "waveguide_loss",
+                "inject on a part described by its parameters; to change the loss of the file, override "
+                "s_parameter_loss_scale, and a waveguide also accepts waveguide_loss",
+            )
         params = component_params(rd, cid) if t.shadowed_by else {}
         if not t.shadowed_by or not all(p in params and overrides_model(params[p]) for p in t.shadowed_by):
             return
@@ -183,7 +196,7 @@ class Effect:
             ExperimentError: EXP-E002，參數不存在且沒有預設值 / parameter absent without a default.
         """
         t = self._target(rd, cid)
-        p = _value(rd, f"{cid}.{t.param}")
+        p = present_value(rd, cid, t.param)
         if t.encoding == "temperature_offset":
             chip = _chip_temperature(rd)
             return (p if p is not None else chip) - chip

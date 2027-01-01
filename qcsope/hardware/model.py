@@ -15,6 +15,7 @@ from dataclasses import field as dc_field
 from typing import Literal
 
 from qcsope.hardware.registry import ComponentSpec, FieldKind, Layer, PortSpec
+from qcsope.hardware.s_parameters import SParameterTable
 
 __all__ = [
     "ComponentDecl",
@@ -77,6 +78,7 @@ class FieldValue:
         range_si: 致動器或調諧範圍 / actuator or tuning range.
         meta: 其他字串中繼資料（calibrated_at、routine、actuator 等）/ other string metadata.
         source_ref: ``檔案:鍵`` / ``file:key``.
+        table: S 參數檔的內容 / the content of an S-parameter file.
     """
 
     layer: Layer
@@ -91,6 +93,7 @@ class FieldValue:
     range_si: tuple[float, float] | None = None
     meta: Mapping[str, str] = dc_field(default_factory=dict)
     source_ref: str = ""
+    table: SParameterTable | None = None
 
 
 @dataclass(frozen=True, slots=True)

@@ -6,11 +6,14 @@ GDS export, import and consistency checks of the chip layout (spec §12.6.3). Ne
 匯出 / export: 晶片上的元件（波導、耦合器、MZI、相移器、EO 元件）各畫成一個 cell，依光路順序分欄擺放，連線畫成
 有彎曲半徑的波導；連到晶片外的埠拉到晶片左右端面，以 127 µm 光纖陣列間距排列。不同連線只會交叉，不會重疊
 或貼近（每條縱向走線有自己的位置，左右兩側的水平走線彼此錯開）。加熱器與電極只畫元件本身，電性走線不在此產生。
+只有 S 參數檔的 ``photonic_subcircuit`` 是黑盒子：只畫出埠，內部不檢查，製作前要換成真正的 cell。
 Every on-chip component becomes a cell, placed in columns along the optical path; connections become
 waveguides with a proper bend radius, and ports that leave the chip are brought to the left / right facet
 at the 127 µm fibre-array pitch. Different connections only ever cross; they never overlap or run into
 each other (every vertical run has its own position and the horizontal runs of both sides are staggered).
-Heaters and electrodes are drawn; electrical routing is not generated.
+Heaters and electrodes are drawn; electrical routing is not generated. A ``photonic_subcircuit``, known by its
+S-parameter file only, is a black box: its ports are drawn, its inside is not checked, and the real cell has to
+take its place before fabrication.
 
 匯入 / import: 連線由「波導端點落在哪個埠上」這個幾何關係重建，不讀任何附帶的連線表；長度、間隙與寬度由多邊形
 路徑量得。因此手動修改或斷開的版圖會被 :func:`check_layout_vs_qhdl` 發現；波導之間不該有的重疊與過小的間距由
@@ -40,6 +43,7 @@ import numpy as np
 from qcsope.errors import HardwareError, QHDLError
 from qcsope.hardware import Device, Diagnostic
 from qcsope.hardware.binding import ORIGIN_STAND_IN
+from qcsope.hardware.model import ComponentDecl
 from qcsope.integration.pdk import PDKAdapter
 
 __all__ = [
@@ -55,7 +59,7 @@ __all__ = [
 ON_CHIP_TYPES = frozenset(
     {
         "waveguide", "directional_coupler", "mzi", "thermo_optic_phase_shifter", "eo_phase_modulator",
-        "eo_switch",
+        "eo_switch", "photonic_subcircuit",
     }
 )  # fmt: skip
 LABEL_LAYER = (100, 0)
@@ -237,9 +241,25 @@ def _coupler_rails(x: float, gap: float, length: float, w: float) -> tuple[list[
 _IN_OUT_2X2 = ("in0", "in1", "out0", "out1")
 
 
-def _draw(cid: str, ctype: str, dim: Mapping[str, float], radius: float) -> _Drawn:
+def _black_box(comp: ComponentDecl, w: float) -> _Drawn:
+    """只有 S 參數檔的元件：內部未知，只畫出埠的位置與短波導 / a part known by its S-parameter file only: its inside is
+    unknown, so only the ports are drawn, each with a short waveguide."""
+    span, stub = 200.0, 20.0
+    d = _Drawn(span)
+    for kind, x0, x1 in (("optical_in", 0.0, stub), ("optical_out", span, span - stub)):
+        names = [p.name for p in comp.ports if p.kind == kind]
+        for k, name in enumerate(names):
+            y = ((len(names) - 1) / 2 - k) * _PITCH
+            d.ports[name] = (x0, y)
+            d.paths.append(([(min(x0, x1), y), (max(x0, x1), y)], w))
+    return d
+
+
+def _draw(comp: ComponentDecl, dim: Mapping[str, float], radius: float) -> _Drawn:
     """畫一個元件；``dim`` 為 µm / draw one component; ``dim`` is in µm."""
-    w = dim["width"]
+    w, ctype = dim["width"], comp.type
+    if ctype == "photonic_subcircuit":
+        return _black_box(comp, w)
     hw = 2.0  # 加熱器寬 / heater width
     if ctype == "waveguide":
         length = dim["length"]
@@ -379,7 +399,7 @@ class LayoutIO:
         layers = {r: _gds_layer(pdk, r) for r in ("core", "heater", "electrode")}
         rules = pdk.design_rules()
         radius = max(rules.min_bend_radius_m / _UM, 1.0)
-        drawn = {c: _draw(c, device.components[c].type, _dimensions(device, c, pdk), radius) for c in ids}
+        drawn = {c: _draw(device.components[c], _dimensions(device, c, pdk), radius) for c in ids}
         plan = _Plan(device, ids, drawn, radius)
         lib = gdstk.Library(f"qcsope_{device.id}", unit=1e-6, precision=min(rules.grid_m, 1e-9))
         top = lib.new_cell(f"top${device.id}")
@@ -394,7 +414,11 @@ class LayoutIO:
                     cell.add(gdstk.rectangle((x0, y0), (x1, y1), layer=ly, datatype=dt))
             for name, pos in d.ports.items():
                 cell.add(gdstk.Label(name, pos, layer=LABEL_LAYER[0], texttype=LABEL_LAYER[1]))
-            top.add(gdstk.Reference(cell, plan.origin[c]))
+            (x, y) = plan.origin[c]
+            top.add(gdstk.Reference(cell, (x, y)))
+            if device.components[c].type == "photonic_subcircuit":
+                note = f"BLACK BOX {c} - REPLACE WITH THE CELL THAT ITS S-PARAMETERS DESCRIBE"
+                top.add(gdstk.Label(note, (x + d.width / 2, y), layer=LABEL_LAYER[0], texttype=1))
         wr = min((d.paths[0][1] for d in drawn.values()), default=0.5)
         for pts in plan.routes:
             top.add(_path(gdstk, pts, wr, layers["core"]))
@@ -420,7 +444,7 @@ class LayoutIO:
             return None
         radius = max(pdk.design_rules().min_bend_radius_m / _UM, 1.0)
         dims = {c: _dimensions(device, c, pdk) for c in ids}
-        drawn = {c: _draw(c, device.components[c].type, dims[c], radius) for c in ids}
+        drawn = {c: _draw(device.components[c], dims[c], radius) for c in ids}
         plan = _Plan(device, ids, drawn, radius)
         (x0, y0), (x1, y1) = plan.outline
 
@@ -489,7 +513,8 @@ class LayoutIO:
                 if ref.cell.get_polygons(depth=None, **_spec(layers["core"])):
                     problems.append(_not_read(f"cell {ref.cell.name}", top.name))
                 continue
-            problems += _stray_core(ref.cell, cid, layers["core"])
+            if ctype != "photonic_subcircuit":  # 內部不比對 / its inside is not compared
+                problems += _stray_core(ref.cell, cid, layers["core"])
             if cid in comps or ref.repetition.size > 1:
                 problems.append(
                     _diag(
@@ -1109,6 +1134,8 @@ def _diag(zh: str, en: str, where: str, hint_zh: str = "", hint_en: str = "") ->
 def _check_drawing(c: LayoutComponent) -> list[Diagnostic]:
     """元件內部的波導是否連續、加熱器與電極是否都在、尺寸是否量得出來 / whether the waveguides inside a
     component are continuous, its heaters and electrodes are there, and its dimensions can be measured."""
+    if c.type == "photonic_subcircuit":  # QHDL 只有它的 S 矩陣，內部無從比對 / the QHDL has its S-matrix only
+        return []
     want = _EXPECTED[c.type]
     out: list[Diagnostic] = []
     chains = _chains(c.paths)

@@ -63,8 +63,10 @@ from qcsope.hardware.qhdl_parser import (
     merge_overlay_entries,
     parse_document,
     schema_diagnostics,
+    warn_replaced_values,
 )
 from qcsope.hardware.registry.fields import ParameterUncertainty
+from qcsope.hardware.s_parameters import embed_s_parameters
 from qcsope.hardware.thermal import CrosstalkLink, parse_crosstalk
 from qcsope.rng import check_seed, make_generator
 
@@ -1154,6 +1156,7 @@ def _realize(dev: Device, seed: int, instance: Overlay | None, diags: Diagnostic
             values = parse_layer(
                 comp.spec, "instance", block, f"{instance.source}:entries[{cid}]", instance.source, diags
             )
+            warn_replaced_values(comp, dev.templates, values.values(), diags)
             for fv in values.values():
                 if fv.value_si is not None:
                     measured.setdefault(cid, {})[fv.param] = ResolvedParam(
@@ -1262,18 +1265,21 @@ def _build(
     Parse and build a device; raises QHDLValidationError on errors (diagnostics also stay in ``diags``)."""
     d = diags if diags is not None else DiagnosticList()
     source = str(path) if path is not None else "<memory>"
+    base_dir = path.parent if path is not None else Path.cwd()
     base_doc = unshare(base_doc)
     overrides = None if overrides is None else unshare(overrides)
     if bind != "none":
         schema_diagnostics(base_doc, source, d)  # 格式錯的文件不進行綁定 / never bind a malformed document
         d.raise_if_errors()
+    embed_s_parameters(base_doc, base_dir, source, d)
+    d.raise_if_errors()
+    if bind != "none":
         drawing = base_doc
         base_doc = bind_document(drawing, d, source, use_pack=bind == "pack")
         d.raise_if_errors()
         if base_doc is not drawing:
             base_doc[DATA_PACK_KEY]["drawing_hash"] = sha256_of(_design_view(drawing))
     doc = copy.deepcopy(base_doc)
-    base_dir = path.parent if path is not None else Path.cwd()
     parsed = parse_document(
         doc,
         source=source,

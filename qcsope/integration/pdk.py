@@ -34,6 +34,7 @@ from qcsope.errors import HardwareError, QHDLUnitError, choices
 from qcsope.hardware import Device, FabricationOverlay
 from qcsope.hardware.binding import ORIGIN_REAL, ORIGIN_STAND_IN
 from qcsope.hardware.registry import REGISTRY, get_spec
+from qcsope.hardware.s_parameters import S_PARAMETERS, replaced_by_file
 from qcsope.hardware.yamlio import safe_load
 from qcsope.integration.profiles import as_mapping, check_fields
 from qcsope.physics.materials import Material, get_material, material_names
@@ -495,8 +496,9 @@ def demo_pdk() -> PDKAdapter:
 def fabrication_overlay(
     pdk: PDKAdapter, device: Device, corner: str = CORNER_STATISTICAL
 ) -> FabricationOverlay:
-    """把製程變異展開成某裝置的 fabrication overlay / expand process variation into a device's
-    fabrication overlay."""
+    """把製程變異展開成某裝置的 fabrication overlay；S 參數檔描述的是做出來的元件，沒有製程變異 / expand process
+    variation into a device's fabrication overlay; a part described by an S-parameter file is the part as made and
+    has none."""
     ov = pdk.process_variation(corner)
     entries = {
         f"{cid}.{fname}": value
@@ -504,6 +506,9 @@ def fabrication_overlay(
         for ctype, _, fname in (key.partition("."),)
         for cid, comp in device.components.items()
         if comp.type == ctype
+        and not replaced_by_file(
+            comp, device.templates, comp.spec.param_of("fabrication", fname), measured=False
+        )
     }
     return FabricationOverlay(
         layer="fabrication", entries=entries, design_hash=device.design_hash(), lot=ov.lot, source=ov.source
@@ -525,6 +530,7 @@ def pdk_fields(pdk: PDKAdapter, corner: str, doc: Mapping[str, Any]) -> list[dic
     a QHDL document (in ``data_pack.fields`` form)."""
     cells = pdk.cell_models()
     variation = pdk.process_variation(corner).entries
+    templates = doc.get("templates") or {}
     out: list[dict[str, Any]] = []
 
     def put(target: str, kind: str, layer: str, name: str, value: Any) -> None:
@@ -535,13 +541,22 @@ def pdk_fields(pdk: PDKAdapter, corner: str, doc: Mapping[str, Any]) -> list[dic
             }
         )  # fmt: skip
 
+    def as_made(design: Mapping[str, Any], fname: str) -> bool:
+        """S 參數檔（元件自己的，或 MZI 兩個耦合器的）描述做出來的元件，沒有製程變異 / an S-parameter file (of the part,
+        or of both couplers of an MZI) describes the part as made: no spread."""
+        couplers = [(design.get(c) or {}).get("ref") for c in ("coupler_a", "coupler_b")]
+        return S_PARAMETERS in design or (
+            fname == "coupler_gap_deviation"
+            and all(S_PARAMETERS in (templates.get(ref) or {}) for ref in couplers)
+        )
+
     targets = [
         (str(c.get("id")), "component", str(c.get("type")), c.get("design") or {})
         for c in doc.get("components") or []
         if isinstance(c, Mapping)
     ] + [
         (str(tid), "template", str(t.get("type")), t)
-        for tid, t in (doc.get("templates") or {}).items()
+        for tid, t in templates.items()
         if isinstance(t, Mapping)
     ]
     for target, kind, ctype, design in targets:
@@ -555,6 +570,6 @@ def pdk_fields(pdk: PDKAdapter, corner: str, doc: Mapping[str, Any]) -> list[dic
         if kind == "component":
             for key, value in variation.items():
                 t, _, fname = key.partition(".")
-                if t == ctype:
+                if t == ctype and not as_made(design, fname):
                     put(target, kind, "fabrication", fname, value)
     return out

@@ -4,7 +4,7 @@ import * as THREE from "three";
 import { OrbitControls } from "three/addons/OrbitControls.js";
 import { RoomEnvironment } from "three/addons/RoomEnvironment.js";
 import { GLTFLoader } from "three/addons/GLTFLoader.js";
-import { $, platformBanner, getDoc, getJSON, fmt, esc } from "./core.js";
+import { $, platformBanner, getDoc, getJSON, fileLines, fmt, esc } from "./core.js";
 import { webglAvailable } from "./scene.js";
 import { DEVICES, SETUP, fillDevices, redraw, report } from "./pages2.js";
 import { MAT, box, buildBody } from "./machine_parts.js";
@@ -274,7 +274,7 @@ async function showParams(cid) {
   if (!info || view !== from) return; // 已換裝置 / another machine is shown by now
   const rows = info.params.map((p) => `<tr><td>${esc(p.name)}</td><td>${fmt(p.value_si)}</td><td><span class="layer layer-${esc(p.source_layer)}">${esc(p.source_layer)}</span></td></tr>`).join("");
   const el = $("#machine-params");
-  el.innerHTML = `<h2>${esc(info.id)} <span class="muted">${esc(info.type)}</span></h2><p>${esc(info.principle_zh)}</p>
+  el.innerHTML = `<h2>${esc(info.id)} <span class="muted">${esc(info.type)}</span></h2><p>${esc(info.principle_zh)}</p>${fileLines(info)}
     <table><thead><tr><th>參數 param</th><th>SI</th><th>狀態層 layer</th></tr></thead><tbody>${rows}</tbody></table>`;
   el.dataset.selected = cid;
 }

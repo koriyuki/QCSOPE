@@ -16,7 +16,7 @@ import fnmatch
 import json
 import math
 import os
-from collections.abc import Mapping, MutableMapping
+from collections.abc import Iterable, Mapping, MutableMapping
 from dataclasses import replace
 from importlib.resources import files
 from pathlib import Path
@@ -33,6 +33,14 @@ from qcsope.hardware.fieldparse import field_example, parse_layer, parse_layer_i
 from qcsope.hardware.model import ComponentDecl, Connection, FieldValue, OpticalGraph, TemplateDecl
 from qcsope.hardware.overlays import Overlay, overlay_from_mapping
 from qcsope.hardware.registry import LAYERS, REGISTRY, ComponentSpec, Layer, PortSpec, get_spec
+from qcsope.hardware.s_parameters import (
+    S_PARAMETERS,
+    check_s_parameters,
+    embed_s_parameters,
+    move_s_parameter_files,
+    optical_ports,
+    replaced_by_file,
+)
 from qcsope.hardware.thermal import parse_crosstalk
 from qcsope.hardware.yamlio import load_file
 from qcsope.units import parse_quantity, si_unit
@@ -47,6 +55,7 @@ __all__ = [
     "parse_document",
     "schema_diagnostics",
     "set_dotted",
+    "warn_replaced_values",
 ]
 
 DEFAULT_CALIBRATION_VALIDITY_S = 24 * 3600.0  # spec §6.3 rule 3: default 24 h
@@ -175,11 +184,11 @@ def _check_sections(doc: dict[str, Any], source: str, diags: DiagnosticList) -> 
             del doc[key]
 
 
-def _relocate_overlays(doc: dict[str, Any], folder: Path, root: Path) -> None:
-    """被 include 的檔案所列的 overlay 以該檔的資料夾為準；改寫成相對於主檔資料夾的路徑。
-    Overlay paths of an included file are relative to that file; rewrite them relative to the main file."""
-    lists = doc.get("overlays")
-    if folder == root or not isinstance(lists, Mapping):
+def _relocate_files(doc: dict[str, Any], folder: Path, root: Path) -> None:
+    """被 include 的檔案所列的 overlay 與 S 參數檔以該檔的資料夾為準；改寫成相對於主檔資料夾的路徑。
+    Overlay and S-parameter file paths of an included file are relative to that file; rewrite them relative to
+    the main file."""
+    if folder == root:
         return
 
     def moved(rel: Any) -> str:
@@ -189,7 +198,10 @@ def _relocate_overlays(doc: dict[str, Any], folder: Path, root: Path) -> None:
         except ValueError:  # Windows：不同磁碟機 / another drive
             return str(target)
 
-    doc["overlays"] = {k: [moved(r) for r in v] if isinstance(v, list) else v for k, v in lists.items()}
+    lists = doc.get("overlays")
+    if isinstance(lists, Mapping):
+        doc["overlays"] = {k: [moved(r) for r in v] if isinstance(v, list) else v for k, v in lists.items()}
+    move_s_parameter_files(doc, moved)
 
 
 def load_document(path: str | Path, diags: DiagnosticList, _stack: tuple[Path, ...] = ()) -> dict[str, Any]:
@@ -245,7 +257,7 @@ def load_document(path: str | Path, diags: DiagnosticList, _stack: tuple[Path, .
     if includes or _stack:
         _check_sections(result, str(p), diags)
     if _stack:
-        _relocate_overlays(result, p.parent, _stack[0].parent)
+        _relocate_files(result, p.parent, _stack[0].parent)
     merged_includes: dict[str, Any] = {}
     for inc in includes:
         sub = load_document(p.parent / str(inc), diags, (*_stack, p))
@@ -596,6 +608,9 @@ def _parse_component(
             "例如 ports: {out0: {kind: optical_out}}；只用固定的埠時移除 ports",
             "e.g. ports: {out0: {kind: optical_out}}; remove ports when only the fixed ports are used",
         )
+    fv = values["design"].get(S_PARAMETERS)
+    if fv is not None and fv.table is not None:
+        check_s_parameters(fv.table, optical_ports(tuple(ports)), fv.source_ref, diags)
     return ComponentDecl(cid, spec.type_name, fidelity, spec, values, tuple(ports), source)
 
 
@@ -624,6 +639,19 @@ def _parse_template(tid: str, raw: Any, source: str, diags: DiagnosticList) -> T
         return None
     body = {k: v for k, v in raw.items() if k != "type"}
     values = parse_layer(spec, "design", body, loc, source, diags)
+    fv = values.get(S_PARAMETERS)
+    if fv is not None and spec.type_name != "directional_coupler":
+        diags.add(
+            "QHDL-E013",
+            f"{spec.type_name} 的 template 不能有 {S_PARAMETERS}",
+            f"a {spec.type_name} template cannot have {S_PARAMETERS}",
+            f"{loc}.{S_PARAMETERS}",
+            "檔案描述的是一個完整的元件：寫在元件的 design:；只有 MZI 所用的 directional_coupler template 例外",
+            "the file describes one complete component: write it in the design: of the component; only a "
+            "directional_coupler template, as used by an MZI, may have it",
+        )
+    elif fv is not None and fv.table is not None:
+        check_s_parameters(fv.table, optical_ports(spec.ports), fv.source_ref, diags)
     return TemplateDecl(tid, spec.type_name, values, source)
 
 
@@ -913,6 +941,29 @@ def _parse_medium(
     return mtype, length
 
 
+def warn_replaced_values(
+    comp: ComponentDecl,
+    templates: Mapping[str, TemplateDecl],
+    values: Iterable[FieldValue],
+    diags: DiagnosticList,
+) -> None:
+    """S 參數檔描述整個元件（或 MZI 的兩個耦合器），所以製程變異與實體量測的幾何不再作用；寫了就提醒。
+    An S-parameter file describes the whole component (or both couplers of an MZI), so fabrication spread and
+    the measured geometry no longer act: say so when they are given."""
+    lost = [fv for fv in values if replaced_by_file(comp, templates, fv.param, measured=False)]
+    if lost:
+        names_ = ", ".join(f"{fv.layer}.{fv.field}" for fv in lost)
+        diags.add(
+            "QHDL-W004",
+            f"S 參數檔取代了 '{comp.id}' 的幾何模型，所以 {names_} 沒有作用",
+            f"the S-parameter file replaces the geometry model of '{comp.id}', so {names_} have no effect",
+            lost[0].source_ref,
+            f"移除這些值；要模擬製程變異時改用 {comp.type} 的解析模型（移除 {S_PARAMETERS}）",
+            f"remove these values; to simulate fabrication spread use the analytic model of {comp.type} "
+            f"(remove {S_PARAMETERS})",
+        )
+
+
 def _parse_connections(pd: ParsedDocument, raw_list: Any, source: str, diags: DiagnosticList) -> None:
     inputs_used: dict[str, int] = {}
     outputs_used: dict[str, str] = {}
@@ -1102,6 +1153,8 @@ def parse_document(
             impose_fields(doc)
     if overrides:
         apply_overrides(doc, overrides, f"{source}:overrides", diags)
+    # preset 與 overrides 也可以指定 S 參數檔 / presets and overrides may name S-parameter files too
+    embed_s_parameters(doc, base_dir, source, diags)
     pd.raw = copy.deepcopy(doc)
     schema_diagnostics(doc, source, diags)
     if diags.errors:
@@ -1215,6 +1268,9 @@ def parse_document(
                 comp.id, comp.type, comp.fidelity, comp.spec, new_values, comp.ports, comp.source
             )
     _check_companions(pd, diags)
+    for comp in pd.components.values():
+        given = [*comp.layer("fabrication").values(), *comp.layer("instance").values()]
+        warn_replaced_values(comp, pd.templates, given, diags)
     if now is not None:
         for comp in pd.components.values():
             check_calibration_staleness(

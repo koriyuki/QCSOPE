@@ -35,6 +35,8 @@ def _r(citation: str, in_spec: bool = True, needs_verify: bool = False) -> Refer
 BIBLIOGRAPHY: Mapping[str, Reference] = {
     # --- spec §27.F ---
     "Arbabi2013": _r("Arbabi & Goddard, Opt. Lett. 38, 3878 (2013)", needs_verify=True),
+    # S 參數與 Touchstone 檔的讀取（scikit-rf，§23.6）/ S-parameters and Touchstone files (scikit-rf, §23.6)
+    "Arsenovic2022": _r("Arsenovic et al., IEEE Microw. Mag. 23(1), 98 (2022)", in_spec=False),
     "Bartolucci2023": _r("Bartolucci et al., Nat. Commun. 14, 912 (2023)"),
     "Bayerbach2023": _r("Bayerbach, D'Aurelio, van Loock & Barz, Sci. Adv. 9, eadf4080 (2023)"),
     "Browne2005": _r("Browne & Rudolph, Phys. Rev. Lett. 95, 010501 (2005)"),
