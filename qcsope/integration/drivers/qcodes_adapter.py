@@ -118,7 +118,7 @@ class _Resource:
     def _encoded(self, cmd: str) -> bytes:
         text = cmd.rstrip("\r\n")
         # 一行可以有多個指令，例如 "VOLT 5;*OPC?" / one line can hold several commands, e.g. "VOLT 5;*OPC?"
-        asks = all("?" in part for part in re.split(r"[;\n]", text))
+        asks = all("?" in part for part in re.split(r"[;\r\n]", text))
         if not (self.writing or asks or text in self._allowed):
             raise HardwareError(
                 "HW-E009",

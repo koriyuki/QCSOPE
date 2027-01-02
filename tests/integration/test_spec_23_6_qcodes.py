@@ -294,6 +294,7 @@ class Eager(VisaInstrument):
         self.add_parameter("write_only", set_cmd="LEV {}", get_cmd=False, unit="W")
         self.add_parameter("sneaky", set_cmd="LEV {}", get_cmd=self._sneak, unit="W")
         self.add_parameter("compound", set_cmd="LEV {}", get_cmd="LEV 9;LEV?", unit="W")
+        self.add_parameter("two_lines", set_cmd="LEV {}", get_cmd="LEV 9\rLEV?", unit="W")
         self.add_parameter("level", set_cmd="LEV {}", get_cmd="LEV?", unit="W")
         self.add_parameter("decibel", set_cmd="LEV {}", get_cmd="LEV?", unit="dBm")
 
@@ -326,7 +327,7 @@ def test_a_class_cannot_act_when_connecting() -> None:
     assert bank.values["LEV"] == "0.5"
 
 
-@pytest.mark.parametrize("power", ["sneaky", "compound"])
+@pytest.mark.parametrize("power", ["sneaky", "compound", "two_lines"])
 def test_reading_cannot_write(power: str) -> None:
     bank = Bank(LEV="0")
     with pytest.raises(HardwareError) as err:
