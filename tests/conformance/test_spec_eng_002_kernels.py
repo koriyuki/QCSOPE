@@ -1,8 +1,7 @@
-"""SPEC-ENG-002（spec §8.6）：``sellmeier_n``、``dilate_lossy``、``fock_amplitudes``、``tableau_h／s／cz``
-的語義（向量比對在 ``test_ac_16_1_conformance``）。SPEC-ENG-007：``frame_inject`` 的 ``rand: u64[n,w,4]``。
+"""SPEC-ENG-002（spec §8.6）：``sellmeier_n``、``dilate_lossy``、``fock_amplitudes`` 的語義（向量比對在
+``test_ac_16_1_conformance``）。
 
-SPEC-ENG-002 (spec §8.6): semantics of the four kernel families (vector checks live in
-``test_ac_16_1_conformance``). SPEC-ENG-007: ``frame_inject`` takes ``rand: u64[n,w,4]``.
+SPEC-ENG-002 (spec §8.6): semantics of these kernels (vector checks live in ``test_ac_16_1_conformance``).
 """
 
 from __future__ import annotations
@@ -14,17 +13,11 @@ import numpy as np
 import pytest
 
 from qcsope.engines.t0.fock import FockEngine, LinearOpticalNetwork
-from qcsope.engines.t2.tableau import Tableau
 from qcsope.kernels import (
     dilate_lossy,
     fock_amplitudes,
-    frame_inject,
     sellmeier_n,
-    tableau_cz,
-    tableau_h,
-    tableau_s,
 )
-from qcsope.kernels.frame import shot_uniforms
 from qcsope.physics.materials import get_material
 
 
@@ -75,57 +68,6 @@ def test_spec_eng_002_fock_amplitudes_hom_and_engine() -> None:
     for t, p in zip(outs3, probs, strict=True):
         assert p == pytest.approx(dist.get(tuple(int(v) for v in t), 0.0), abs=1e-12)
     assert fock_amplitudes(q, s, np.array([[4, 0, 0]]))[0] == 0
-
-
-def test_spec_eng_002_tableau_kernels_drive_the_t2_tableau() -> None:
-    """Bell 態：H、CZ、H 後的穩定子為 XX、ZZ；kernel 與 Tableau 方法一致。
-    Bell state from H, CZ, H; the kernels and the Tableau methods agree."""
-    t = Tableau(2)
-    t.h(0)
-    t.h(1)
-    t.cz(0, 1)
-    t.h(1)
-    assert sorted(str(p) for p in t.stabilizers()) == ["+XX", "+ZZ"]
-    rng = np.random.default_rng(3)
-    for _ in range(50):
-        n = 4
-        ref = Tableau(n)
-        for _ in range(20):
-            g = str(rng.choice(["h", "s", "cx"]))
-            qs = rng.choice(n, 2, replace=False)
-            ref.apply(g, (int(qs[0]), int(qs[1])) if g == "cx" else (int(qs[0]),))
-        x, z, r = ref.x.copy(), ref.z.copy(), ref.r.copy()
-        a, b = (int(v) for v in rng.choice(n, 2, replace=False))
-        tableau_h(x, z, r, a)
-        tableau_s(x, z, r, b)
-        tableau_cz(x, z, r, a, b)
-        ref.h(a)
-        ref.s(b)
-        ref.h(b)
-        ref.cx(a, b)
-        ref.h(b)
-        assert np.array_equal(x, ref.x)
-        assert np.array_equal(z, ref.z)
-        assert np.array_equal(r, ref.r)
-    with pytest.raises(ValueError, match="distinct"):
-        tableau_cz(x, z, r, 1, 1)
-
-
-def test_spec_eng_007_frame_inject_takes_u64_keys() -> None:
-    n, w = 2, 300
-    x = np.zeros((n, w), dtype=np.uint64)
-    z, e = x.copy(), x.copy()
-    keys = np.random.default_rng(8).integers(0, 2**64, size=(n, w, 4), dtype=np.uint64)
-    u = shot_uniforms(keys)
-    assert u.shape == (n, 64 * w, 4)
-    assert u.min() >= 0.0
-    assert u.max() < 1.0
-    assert abs(u.mean() - 0.5) < 0.01
-    # 不同通道、不同 shot 不相關 / channels and shots uncorrelated
-    assert abs(np.corrcoef(u[0, :, 0], u[0, :, 1])[0, 1]) < 0.03
-    assert abs(np.corrcoef(u[0, :-1, 0], u[0, 1:, 0])[0, 1]) < 0.03
-    with pytest.raises(ValueError, match="u64"):
-        frame_inject(x, z, e, np.zeros((n, 4)), keys[:, :, :3])
 
 
 @pytest.mark.parametrize("backend", ["numpy", "cpp"])

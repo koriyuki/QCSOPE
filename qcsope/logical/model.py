@@ -516,7 +516,7 @@ def _save_bundle(
     / write a T2 simulation in the §21.1 run-bundle layout (the same files as ``Result.save`` plus
     ``qec/<name>.json``)."""
     # bundle id 只依物理設定（不含執行環境與時間）/ the id depends on the physical setup only
-    volatile = {"wall_time_s", "git_commit", "python", "numpy", "platform"}
+    volatile = {"wall_time_s", "git_commit", "python", "numpy", "stim", "platform"}
     key = json.dumps(
         {k: manifest[k] for k in sorted(manifest) if k not in volatile}, sort_keys=True, default=str
     )

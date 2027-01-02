@@ -43,17 +43,6 @@ _P4 = np.full((4, 4), 0.1)
 
 #: (案例, kernel, 參數) / (case, kernel, arguments)
 BAD: list[tuple[str, str, tuple[Any, ...]]] = [
-    ("cz-z-rows", "frame_cz_layer", (_u(4, 2), _u(1, 2), _i([0, 3]))),
-    ("cz-z-words", "frame_cz_layer", (_u(4, 2), _u(4, 1), _i([0, 3]))),
-    ("cz-x-1d", "frame_cz_layer", (_u(4), _u(4), _i([0, 3]))),
-    ("cz-odd-pairs", "frame_cz_layer", (_u(4, 2), _u(4, 2), _i(0, 1, 2))),
-    # 第一對有效、第二對越界：陣列也不得改動 / a valid pair before the bad one must not be applied
-    ("cz-index", "frame_cz_layer", (_u(4, 2), _u(4, 2), _i([0, 1], [2, 4]))),
-    ("cz-negative-index", "frame_cz_layer", (_u(4, 2), _u(4, 2), _i([0, 1], [-1, 2]))),
-    ("inject-z", "frame_inject", (_u(4, 2), _u(1, 2), _u(4, 2), _P4, _u(4, 2, 4))),
-    ("inject-e", "frame_inject", (_u(4, 2), _u(4, 2), _u(4, 1), _P4, _u(4, 2, 4))),
-    ("inject-probs", "frame_inject", (_u(4, 2), _u(4, 2), _u(4, 2), _P4[:3], _u(4, 2, 4))),
-    ("inject-rand", "frame_inject", (_u(4, 2), _u(4, 2), _u(4, 2), _P4, _u(4, 1, 4))),
     ("lindblad-d0", "lindblad_rhs", (_c(0, 0), _c(0, 0), _c(1, 0, 0))),
     ("lindblad-rho", "lindblad_rhs", (_c(4, 1), _c(2, 2), _c(1, 2, 2))),
     ("lindblad-h", "lindblad_rhs", (_c(2, 2), _c(1, 4), _c(1, 2, 2))),
@@ -72,9 +61,6 @@ BAD: list[tuple[str, str, tuple[Any, ...]]] = [
     ("fock-outs", "fock_amplitudes", (_c(2, 2), _i(1, 1), _i(1, 1))),
     ("fock-negative", "fock_amplitudes", (_c(2, 2), _i(1, 1), _i([3, -1]))),
     ("fock-too-many", "fock_amplitudes", (_c(2, 2), _i(62, 1), _i([1, 1]))),
-    ("tableau-z", "tableau_h", (_u(4, 1), _u(3, 1), _u(4), 0)),
-    ("tableau-r", "tableau_s", (_u(4, 1), _u(4, 1), _u(3), 0)),
-    ("tableau-cz-r", "tableau_cz", (_u(4, 1), _u(4, 1), _u(3), 0, 1)),
     ("sv-size", "sv_apply_1q", (_c(3), 0, _c(2, 2))),
     ("sv-k", "sv_apply_2q", (_c(4), 0, 1, _c(2, 2))),
     ("sv-qubit", "sv_measure_project", (_c(4), 2, np.diag([1.0 + 0j, 0.0]))),
@@ -91,13 +77,6 @@ def test_r2_c_04_inconsistent_arguments_are_refused(backend: str, name: str, arg
     for a, b in zip(args, mine, strict=True):
         if isinstance(a, np.ndarray):
             assert np.array_equal(a, b, equal_nan=a.dtype.kind == "c")
-
-
-@pytest.mark.parametrize("backend", BACKENDS)
-def test_r2_c_04_tableau_qubit_out_of_range(backend: str) -> None:
-    for q in (-1, 64):
-        with pytest.raises(IndexError):
-            get_kernel("tableau_h", backend)(_u(4, 1), _u(4, 1), _u(4), q)  # type: ignore[arg-type]
 
 
 @pytest.mark.parametrize("backend", BACKENDS)

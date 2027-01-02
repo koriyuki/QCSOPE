@@ -1,0 +1,226 @@
+{
+ "commit": "be0f5ff",
+ "runs": 100,
+ "seeds": [
+  1000,
+  1099
+ ],
+ "workloads": {
+  "qec_d3_mwpm": {
+   "shots": 2000,
+   "mean_and_std": {
+    "/decoder_latency/buffer_time_estimate_s": [
+     2.12434686706e-05,
+     1.93018e-07
+    ],
+    "/decoder_latency/buffer_time_per_layer_s[0]": [
+     1.05995619833e-05,
+     3.92627e-07
+    ],
+    "/decoder_latency/buffer_time_per_layer_s[1]": [
+     2.123172665e-05,
+     6.8466e-07
+    ],
+    "/decoder_latency/buffer_time_per_layer_s[2]": [
+     3.186280425e-05,
+     9.60795e-07
+    ],
+    "/decoder_latency/buffer_time_s": [
+     2.12313642944e-05,
+     6.59371e-07
+    ],
+    "/decoder_latency/final_queue_wait_s": [
+     2.1239949715e-05,
+     1.95662e-07
+    ],
+    "/decoder_latency/mean_cycles_per_layer": [
+     2658.55184667,
+     19.3983
+    ],
+    "/decoder_latency/mean_queue_wait_s": [
+     1.06203742144e-05,
+     1.03116e-07
+    ],
+    "/decoder_latency/t_decode_mean_s": [
+     2.12559680189e-05,
+     1.93018e-07
+    ],
+    "/decoder_latency/t_decode_p99_s": [
+     4.477324405e-05,
+     9.3762e-07
+    ],
+    "/decoder_latency/t_ff_s": [
+     2.12559680189e-05,
+     1.93018e-07
+    ],
+    "/failures": [
+     31.52,
+     5.17859
+    ],
+    "/p_logical": [
+     0.01576,
+     0.00258929
+    ]
+   }
+  },
+  "qec_d3_union_find": {
+   "shots": 2000,
+   "mean_and_std": {
+    "/decoder_latency/mean_cycles_per_layer": [
+     1.72321875,
+     0.00331989
+    ],
+    "/decoder_latency/t_decode_mean_s": [
+     6.89155277778e-09,
+     1.78633e-11
+    ],
+    "/decoder_latency/t_decode_p99_s": [
+     8.35333333333e-09,
+     7.95611e-11
+    ],
+    "/decoder_latency/t_ff_s": [
+     6.89155277778e-09,
+     1.78633e-11
+    ],
+    "/failures": [
+     31.47,
+     5.84904
+    ],
+    "/p_logical": [
+     0.015735,
+     0.00292452
+    ]
+   }
+  },
+  "qec_d5_mwpm": {
+   "shots": 100,
+   "mean_and_std": {
+    "/decoder_latency/buffer_time_estimate_s": [
+     0.000564282307968,
+     1.17581e-05
+    ],
+    "/decoder_latency/buffer_time_per_layer_s[0]": [
+     0.00018921587072,
+     5.34936e-06
+    ],
+    "/decoder_latency/buffer_time_per_layer_s[1]": [
+     0.0003782962096,
+     8.53346e-06
+    ],
+    "/decoder_latency/buffer_time_per_layer_s[2]": [
+     0.00056696899296,
+     1.19764e-05
+    ],
+    "/decoder_latency/buffer_time_per_layer_s[3]": [
+     0.00075520102784,
+     1.57305e-05
+    ],
+    "/decoder_latency/buffer_time_per_layer_s[4]": [
+     0.00094406809312,
+     1.96875e-05
+    ],
+    "/decoder_latency/buffer_time_s": [
+     0.000566750038848,
+     1.17192e-05
+    ],
+    "/decoder_latency/final_queue_wait_s": [
+     0.0007523394656,
+     1.58778e-05
+    ],
+    "/decoder_latency/mean_cycles_per_layer": [
+     47055.64888,
+     911.023
+    ],
+    "/decoder_latency/mean_queue_wait_s": [
+     0.000376210036576,
+     7.97896e-06
+    ],
+    "/decoder_latency/t_decode_mean_s": [
+     0.000564294807968,
+     1.17581e-05
+    ],
+    "/decoder_latency/t_decode_p99_s": [
+     0.00107621032176,
+     2.90295e-05
+    ],
+    "/decoder_latency/t_ff_s": [
+     0.000564294807968,
+     1.17581e-05
+    ],
+    "/failures": [
+     0.05,
+     0.261116
+    ],
+    "/p_logical": [
+     0.0005,
+     0.00261116
+    ]
+   }
+  },
+  "qec_d5_union_find": {
+   "shots": 1000,
+   "mean_and_std": {
+    "/decoder_latency/buffer_time_estimate_s": [
+     2.838756e-10,
+     2.63668e-11
+    ],
+    "/decoder_latency/buffer_time_per_layer_s[0]": [
+     1.6714e-10,
+     3.66882e-11
+    ],
+    "/decoder_latency/buffer_time_per_layer_s[1]": [
+     2.51895e-10,
+     5.80458e-11
+    ],
+    "/decoder_latency/buffer_time_per_layer_s[2]": [
+     3.06425e-10,
+     8.05364e-11
+    ],
+    "/decoder_latency/buffer_time_per_layer_s[3]": [
+     3.419e-10,
+     8.64085e-11
+    ],
+    "/decoder_latency/buffer_time_per_layer_s[4]": [
+     3.6386e-10,
+     9.70295e-11
+    ],
+    "/decoder_latency/buffer_time_s": [
+     2.86244e-10,
+     6.70176e-11
+    ],
+    "/decoder_latency/final_queue_wait_s": [
+     3.38539e-10,
+     3.52489e-11
+    ],
+    "/decoder_latency/mean_cycles_per_layer": [
+     3.0223555,
+     0.00687539
+    ],
+    "/decoder_latency/mean_queue_wait_s": [
+     2.119278e-10,
+     1.96163e-11
+    ],
+    "/decoder_latency/t_decode_mean_s": [
+     1.23014142e-08,
+     4.68445e-11
+    ],
+    "/decoder_latency/t_decode_p99_s": [
+     1.476409e-08,
+     1.52794e-10
+    ],
+    "/decoder_latency/t_ff_s": [
+     1.23014142e-08,
+     4.68445e-11
+    ],
+    "/failures": [
+     0.57,
+     0.714284
+    ],
+    "/p_logical": [
+     0.00057,
+     0.000714284
+    ]
+   }
+  }
+ }
+}

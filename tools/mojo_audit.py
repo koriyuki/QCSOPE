@@ -65,10 +65,10 @@ DYNAMIC_FIELD = re.compile(r"\b(Any|object|Callable|list|dict|set)\b")
 SIG_DTYPES = {"c128": "complex128", "f64": "float64", "i64": "int64", "u64": "uint64", "bool": "bool"}
 #: conformance 向量的 schema 名稱（與 tools/gen_conformance.SCHEMA 相同，spec §27.D）/ the vectors' schema
 CONFORMANCE_SCHEMA = "qcsope.kernel_conformance"
-#: §27.D「n = 0、n = 1、最大尺寸」：kernel → (決定尺寸的輸入與軸, 必要的最小尺寸, 最大尺寸至少為何)。狀態向量與
-#: tableau 沒有 n = 0（至少一個 qubit）；最大尺寸取 §8.1、§4.3 的引擎上限。
+#: §27.D「n = 0、n = 1、最大尺寸」：kernel → (決定尺寸的輸入與軸, 必要的最小尺寸, 最大尺寸至少為何)。狀態向量
+#: 沒有 n = 0（至少一個 qubit）；最大尺寸取 §8.1、§4.3 的引擎上限。
 #: §27.D "n=0, n=1, largest size": kernel → (input and axis giving the size, the small sizes required, the
-#: lower bound of the largest). State vectors and tableaus have no n = 0 (they need a qubit); the largest
+#: lower bound of the largest). State vectors have no n = 0 (they need a qubit); the largest
 #: sizes follow the engine limits of §8.1 and §4.3.
 EDGE_SIZES: dict[str, tuple[int, int, frozenset[int], int]] = {
     "permanent_glynn": (0, 0, frozenset({0, 1}), 8),
@@ -77,15 +77,10 @@ EDGE_SIZES: dict[str, tuple[int, int, frozenset[int], int]] = {
     "sv_apply_1q": (0, 0, frozenset({2}), 2**16),
     "sv_apply_2q": (0, 0, frozenset({4}), 2**16),
     "sv_measure_project": (0, 0, frozenset({2}), 2**16),
-    "frame_cz_layer": (0, 0, frozenset({0, 1}), 1000),
-    "frame_inject": (0, 0, frozenset({0, 1}), 1000),
     "lindblad_rhs": (0, 0, frozenset({1}), 16),
     "sellmeier_n": (0, 0, frozenset({0, 1}), 1000),
     "dilate_lossy": (0, 0, frozenset({0, 1}), 64),
     "fock_amplitudes": (0, 0, frozenset({0, 1}), 64),
-    "tableau_h": (0, 0, frozenset({2}), 2000),
-    "tableau_s": (0, 0, frozenset({2}), 2000),
-    "tableau_cz": (0, 0, frozenset({4}), 2000),
 }
 FORBIDDEN_ACCEL = frozenset({"numba", "cython", "Cython", "jax", "pythran"})
 FORBIDDEN_SERIAL = frozenset({"pickle", "cPickle", "marshal", "shelve", "dill", "cloudpickle", "joblib"})

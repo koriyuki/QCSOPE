@@ -12,7 +12,6 @@ and a future Mojo port are verified against the same conformance vectors. Specs:
 from collections.abc import Callable
 from typing import Any
 
-from qcsope.kernels.frame import frame_cz_layer, frame_inject
 from qcsope.kernels.lindblad import lindblad_rhs
 from qcsope.kernels.optics import dilate_lossy, fock_amplitudes, sellmeier_n
 from qcsope.kernels.permanent import permanent_glynn, permanent_glynn_batch, permanent_ryser
@@ -27,7 +26,6 @@ from qcsope.kernels.registry import (
     register_cpp_backend,
 )
 from qcsope.kernels.statevector import sv_apply_1q, sv_apply_2q, sv_measure_project
-from qcsope.kernels.tableau import tableau_cz, tableau_h, tableau_s
 
 #: numpy 參考 kernel（明確字典，spec §23.5 規則 3）/ numpy reference kernels (explicit table)
 NUMPY_KERNELS: dict[str, Callable[..., Any]] = {
@@ -37,15 +35,10 @@ NUMPY_KERNELS: dict[str, Callable[..., Any]] = {
     "sv_apply_1q": sv_apply_1q,
     "sv_apply_2q": sv_apply_2q,
     "sv_measure_project": sv_measure_project,
-    "frame_cz_layer": frame_cz_layer,
-    "frame_inject": frame_inject,
     "lindblad_rhs": lindblad_rhs,
     "sellmeier_n": sellmeier_n,
     "dilate_lossy": dilate_lossy,
     "fock_amplitudes": fock_amplitudes,
-    "tableau_h": tableau_h,
-    "tableau_s": tableau_s,
-    "tableau_cz": tableau_cz,
 }
 for _name, _fn in NUMPY_KERNELS.items():
     default_registry.register(_name, "numpy", _fn)
@@ -59,8 +52,6 @@ __all__ = [
     "default_registry",
     "dilate_lossy",
     "fock_amplitudes",
-    "frame_cz_layer",
-    "frame_inject",
     "get_kernel",
     "kernel",
     "lindblad_rhs",
@@ -72,7 +63,4 @@ __all__ = [
     "sv_apply_1q",
     "sv_apply_2q",
     "sv_measure_project",
-    "tableau_cz",
-    "tableau_h",
-    "tableau_s",
 ]

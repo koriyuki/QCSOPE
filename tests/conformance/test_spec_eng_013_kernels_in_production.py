@@ -91,21 +91,3 @@ def test_spec_eng_013_t1_uses_sv_kernels(monkeypatch: pytest.MonkeyPatch) -> Non
     assert calls["sv_apply_1q"] == 1
     assert calls["sv_apply_2q"] == 1
     assert calls["sv_measure_project"] == 2
-
-
-def test_spec_eng_013_t2_noise_uses_frame_inject(monkeypatch: pytest.MonkeyPatch) -> None:
-    import qcsope.engines.t2.frame as t2
-
-    calls = _spy(monkeypatch, t2)
-    sim = t2.FrameSimulator(3, 4000)
-    rng = np.random.default_rng(5)
-    sim.inject_pauli(np.array([0, 0, 1]), np.array([0.1, 0.1, 0.0]), 0.0, 0.0, rng)
-    sim.inject_erasure(np.array([2]), np.array([0.25]), rng)
-    assert calls["frame_inject"] == 2  # 每次注入一次查詢 / one lookup per injection
-    x = t2.unpack_bits(sim.fx, 4000)
-    # 兩次 10 % X 疊加：1 − (0.9² + 0.1²) = 0.18 / two 10 % X flips compose to 0.18
-    assert abs(x[0].mean() - 0.18) < 4 * np.sqrt(0.18 * 0.82 / 4000)
-    assert not x[1].any()
-    assert abs(sim.erased_mask(np.array([2]))[0].mean() - 0.25) < 4 * np.sqrt(0.25 * 0.75 / 4000)
-    # 不存在的 shot 位元保持 0 / padding bits stay 0
-    assert not (sim.fx & ~sim._valid).any()

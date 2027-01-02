@@ -124,78 +124,6 @@ def cases_sv_measure(rng: np.random.Generator) -> list[Case]:
     return out
 
 
-def _frames(rng: np.random.Generator, n: int, w: int) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-    g = [
-        rng.integers(0, 2**63, size=(n, w), dtype=np.uint64) * np.uint64(2)
-        + rng.integers(0, 2, size=(n, w), dtype=np.uint64)
-        for _ in range(3)
-    ]
-    return g[0], g[1], g[2]
-
-
-#: 大尺寸 frame 案例的 qubit 數 / qubits of the large frame cases
-LARGE_FRAME = 1024
-
-
-def _u64(*shape: int) -> np.ndarray:
-    return np.zeros(shape, dtype=np.uint64)
-
-
-def _sparse_words(rng: np.random.Generator, n: int, w: int) -> np.ndarray:
-    """約 n 個字各有一個位元 / about n of the words hold one bit."""
-    a = _u64(n, w)
-    a[rng.integers(0, n, size=n), rng.integers(0, w, size=n)] = np.uint64(1) << rng.integers(
-        0, 64, size=n, dtype=np.uint64
-    )
-    return a
-
-
-def cases_frame_cz(rng: np.random.Generator) -> list[Case]:
-    out: list[Case] = []
-    for n, w, p in ((1, 1, 0), (2, 1, 1), (4, 3, 2), (6, 2, 5)):
-        x, z, _ = _frames(rng, n, w)
-        pairs = np.array([rng.choice(n, size=2, replace=False) for _ in range(p)], dtype=np.int64).reshape(
-            -1, 2
-        )
-        out.append([("x", x), ("z", z), ("pairs", pairs)])
-    # n = 0、沒有 shot（w = 0）、大尺寸 / n = 0, no shots (w = 0) and a large layer
-    out.append([("x", _u64(0, 1)), ("z", _u64(0, 1)), ("pairs", np.zeros((0, 2), dtype=np.int64))])
-    out.append([("x", _u64(3, 0)), ("z", _u64(3, 0)), ("pairs", np.array([[0, 2]], dtype=np.int64))])
-    x, z = _sparse_words(rng, LARGE_FRAME, 16), _sparse_words(rng, LARGE_FRAME, 16)
-    pairs = np.stack([np.arange(LARGE_FRAME - 1), np.arange(1, LARGE_FRAME)], axis=1).astype(np.int64)
-    out.append([("x", x), ("z", z), ("pairs", pairs)])
-    return out
-
-
-def cases_frame_inject(rng: np.random.Generator) -> list[Case]:
-    out: list[Case] = []
-    for n, w in ((1, 1), (3, 2), (5, 1)):
-        x, z, e = _frames(rng, n, w)
-        probs = rng.uniform(0, 0.3, size=(n, 4))
-        probs[0] = (0.0, 0.0, 0.0, 0.0) if n > 1 else probs[0]
-        out.append(
-            [
-                ("x", x),
-                ("z", z),
-                ("e", e),
-                ("probs", probs),
-                ("rand", rng.integers(0, 2**64, size=(n, w, 4), dtype=np.uint64)),
-            ]
-        )
-    # n = 0 與大尺寸（低機率的實際情形）/ n = 0 and a large layer (realistic small probabilities)
-    for n, w in ((0, 1), (LARGE_FRAME, 1)):
-        out.append(
-            [
-                ("x", _u64(n, w)),
-                ("z", _u64(n, w)),
-                ("e", _u64(n, w)),
-                ("probs", np.tile([1e-3, 2e-3, 1e-3, 2e-2], (n, 1))),
-                ("rand", (np.arange(4 * n * w, dtype=np.uint64) << np.uint64(40)).reshape(n, w, 4)),
-            ]
-        )
-    return out
-
-
 def cases_lindblad(rng: np.random.Generator) -> list[Case]:
     out: list[Case] = []
     for d, k in ((1, 0), (1, 1), (2, 0), (2, 2), (3, 1), (6, 3), (16, 4)):
@@ -285,53 +213,6 @@ def cases_fock(rng: np.random.Generator) -> list[Case]:
     return out
 
 
-def _tableau(rng: np.random.Generator, n: int) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-    w = (n + 63) // 64
-    words = [rng.integers(0, 2**64, size=(2 * n, w), dtype=np.uint64) for _ in range(2)]
-    mask = np.uint64((1 << (n % 64)) - 1) if n % 64 else np.uint64(2**64 - 1)
-    for a in words:
-        a[:, -1] &= mask
-    return words[0], words[1], rng.integers(0, 2, size=2 * n, dtype=np.uint64)
-
-
-#: 大尺寸 tableau 案例的 qubit 數 / qubits of the large tableau case
-LARGE_TABLEAU = 1000
-
-
-def _identity_tableau(n: int) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-    """初始 tableau：destabilizer X_i、stabilizer Z_i，每第三列的相位為 1 / the |0…0⟩ tableau, with the
-    phase of every third row set."""
-    w = (n + 63) // 64
-    xs, zs = _u64(2 * n, w), _u64(2 * n, w)
-    q = np.arange(n)
-    bit = np.uint64(1) << (q % 64).astype(np.uint64)
-    xs[q, q // 64] = bit
-    zs[n + q, q // 64] = bit
-    zs[q, (n - 1 - q) // 64] |= np.uint64(1) << ((n - 1 - q) % 64).astype(np.uint64)
-    return xs, zs, (np.arange(2 * n) % 3 == 0).astype(np.uint64)
-
-
-def cases_tableau_1q(rng: np.random.Generator) -> list[Case]:
-    out: list[Case] = []
-    for n, q in ((1, 0), (3, 2), (70, 65), (130, 3)):
-        xs, zs, r = _tableau(rng, n)
-        out.append([("xs", xs), ("zs", zs), ("r", r), ("q", np.int64(q))])
-    xs, zs, r = _identity_tableau(LARGE_TABLEAU)
-    out.append([("xs", xs), ("zs", zs), ("r", r), ("q", np.int64(LARGE_TABLEAU - 1))])
-    return out
-
-
-def cases_tableau_cz(rng: np.random.Generator) -> list[Case]:
-    out: list[Case] = []
-    for n, a, b in ((2, 0, 1), (3, 2, 0), (70, 1, 66), (130, 129, 64)):
-        xs, zs, r = _tableau(rng, n)
-        out.append([("xs", xs), ("zs", zs), ("r", r), ("a", np.int64(a)), ("b", np.int64(b))])
-    xs, zs, r = _identity_tableau(LARGE_TABLEAU)
-    a, b = 0, LARGE_TABLEAU - 1
-    out.append([("xs", xs), ("zs", zs), ("r", r), ("a", np.int64(a)), ("b", np.int64(b))])
-    return out
-
-
 GENERATORS: dict[str, Callable[[np.random.Generator], list[Case]]] = {
     "permanent_glynn": cases_permanent,
     "permanent_ryser": cases_ryser,
@@ -339,33 +220,33 @@ GENERATORS: dict[str, Callable[[np.random.Generator], list[Case]]] = {
     "sv_apply_1q": cases_sv_1q,
     "sv_apply_2q": cases_sv_2q,
     "sv_measure_project": cases_sv_measure,
-    "frame_cz_layer": cases_frame_cz,
-    "frame_inject": cases_frame_inject,
     "lindblad_rhs": cases_lindblad,
     "sellmeier_n": cases_sellmeier,
     "dilate_lossy": cases_dilate,
     "fock_amplitudes": cases_fock,
-    "tableau_h": cases_tableau_1q,
-    "tableau_s": cases_tableau_1q,
-    "tableau_cz": cases_tableau_cz,
-}
-
-#: 就地 kernel：輸出為前幾個參數 / in-place kernels: outputs are the leading arguments
-IN_PLACE: dict[str, int] = {
-    "frame_cz_layer": 2,
-    "frame_inject": 3,
-    "tableau_h": 3,
-    "tableau_s": 3,
-    "tableau_cz": 3,
 }
 
 
-def run_case(fn: Callable[..., Any], name: str, args: list[Any]) -> list[np.ndarray]:
+#: 每個 kernel 固定的種子：刪除其他 kernel 不改變向量 / a fixed seed per kernel, so deleting another kernel does
+#: not change the vectors
+SEEDS: dict[str, int] = {
+    "permanent_glynn": 1600,
+    "permanent_ryser": 1601,
+    "permanent_glynn_batch": 1602,
+    "sv_apply_1q": 1603,
+    "sv_apply_2q": 1604,
+    "sv_measure_project": 1605,
+    "lindblad_rhs": 1609,
+    "sellmeier_n": 1610,
+    "dilate_lossy": 1611,
+    "fock_amplitudes": 1612,
+}
+
+
+def run_case(fn: Callable[..., Any], args: list[Any]) -> list[np.ndarray]:
     """執行一個案例並回傳輸出陣列 / run one case and return its outputs."""
     args = [np.array(a, copy=True) for a in args]
     res = fn(*args)
-    if name in IN_PLACE:
-        return [np.asarray(a) for a in args[: IN_PLACE[name]]]
     if isinstance(res, tuple):
         return [np.asarray(r) for r in res]
     return [np.asarray(res)]
@@ -373,8 +254,8 @@ def run_case(fn: Callable[..., Any], name: str, args: list[Any]) -> list[np.ndar
 
 def main() -> None:
     OUT.mkdir(parents=True, exist_ok=True)
-    for k, (name, gen) in enumerate(GENERATORS.items()):
-        rng = np.random.default_rng(1600 + k)
+    for name, gen in GENERATORS.items():
+        rng = np.random.default_rng(SEEDS[name])
         cases = gen(rng)
         data: dict[str, Any] = {
             "schema": np.array(SCHEMA),
@@ -385,7 +266,7 @@ def main() -> None:
         for i, case in enumerate(cases):
             for j, (arg, val) in enumerate(case):
                 data[f"c{i}.in.{j}.{arg}"] = np.asarray(val)
-            for j, o in enumerate(run_case(NUMPY_KERNELS[name], name, [v for _, v in case])):
+            for j, o in enumerate(run_case(NUMPY_KERNELS[name], [v for _, v in case])):
                 data[f"c{i}.out.{j}"] = o
         np.savez_compressed(OUT / f"{name}.npz", **data)
         print(f"{name}: {len(cases)} cases")

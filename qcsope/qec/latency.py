@@ -35,8 +35,10 @@ from __future__ import annotations
 import math
 from collections.abc import Sequence
 from dataclasses import dataclass, replace
+from typing import TypeVar
 
 import numpy as np
+from numpy.typing import NDArray
 
 __all__ = [
     "C_LIGHT",
@@ -120,12 +122,14 @@ class DecoderLatencyModel:
         return self if algorithm == self.algorithm else replace(self, algorithm=algorithm)
 
 
-def mwpm_work(defects: int, n_vertices: int, n_edges: int) -> int:
+#: 一個 shot 的整數，或每個 shot 一個的陣列 / one shot's integer, or an array with one per shot
+_Count = TypeVar("_Count", int, NDArray[np.int64])
+
+
+def mwpm_work(defects: _Count, n_vertices: int, n_edges: int) -> _Count:
     """MWPM 的循序運算量 W = k·(E + V)·⌈log₂ V⌉ + k³ / serial MWPM work for k defects."""
-    if defects <= 0:
-        return 0
     log_v = max(1, math.ceil(math.log2(max(2, n_vertices))))
-    return int(defects * (n_edges + n_vertices) * log_v + defects**3)
+    return defects * (n_edges + n_vertices) * log_v + defects**3
 
 
 @dataclass(frozen=True, slots=True)

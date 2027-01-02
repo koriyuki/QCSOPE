@@ -15,14 +15,13 @@ f = get_kernel("sv_apply_1q", backend="cpp")
 **[中]** `numpy` 是參考後端。`cpp` 由選配套件 `qcsope-cpp`（`pip install ./cpp`，pybind11、C++17）提供，`qcsope.kernels` 匯入時自動登錄；`QCSOPE_DISABLE_CPP=1` 可停用。非 numpy 後端只能登錄已有 numpy 參考實作的 kernel。
 **[EN]** `numpy` is the reference. `cpp` comes from the optional `qcsope-cpp` package (`pip install ./cpp`), registered automatically on import; `QCSOPE_DISABLE_CPP=1` disables it. A non-numpy backend may only register kernels that have a numpy reference.
 
-**[中]** 格式：`n_cases`；第 i 個案例的輸入 `c{i}.in.{k}.{name}`（k 為參數位置），輸出 `c{i}.out.{j}`；就地 kernel 的輸出為更新後的前幾個參數。
-**[EN]** Format: `n_cases`; inputs `c{i}.in.{k}.{name}` (k = argument position), outputs `c{i}.out.{j}`; in-place kernels output their updated leading arguments.
+**[中]** 格式：`n_cases`；第 i 個案例的輸入 `c{i}.in.{k}.{name}`（k 為參數位置），輸出 `c{i}.out.{j}`。
+**[EN]** Format: `n_cases`; inputs `c{i}.in.{k}.{name}` (k = argument position), outputs `c{i}.out.{j}`.
 
 ## 慣例 · Conventions
 
 - **狀態向量 · state vectors**：qubit q 是 `psi.reshape((2,)*n)` 的第 q 軸（索引的第 n−1−q 位元，qubit 0 最高位）。2-qubit 算符 K 的基底為 |b_q0 b_q1⟩（q0 為高位）/ qubit q is axis q (bit n−1−q); a 2-qubit K acts on |b_q0 b_q1⟩.
-- **Pauli frame**：shot s 在字 s // 64 的第 s % 64 位元（同 `engines.t2.frame.pack_bits`）/ shot s is bit s % 64 of word s // 64.
-- **錯誤 · errors**：形狀不一致、索引越界、非有限的 S 或 n > 62 的永久式在任何計算前以 `ValueError` 拒絕（tableau 的 qubit 越界為 `IndexError`），就地 kernel 的陣列維持原狀；所有後端相同 / inconsistent shapes, indices out of range, a non-finite S and permanents with n > 62 are refused with `ValueError` before any work (a tableau qubit out of range is an `IndexError`), and in-place kernels leave their arrays unchanged; the same on every backend.
+- **錯誤 · errors**：形狀不一致、索引越界、非有限的 S 或 n > 62 的永久式在任何計算前以 `ValueError` 拒絕；所有後端相同 / inconsistent shapes, indices out of range, a non-finite S and permanents with n > 62 are refused with `ValueError` before any work; the same on every backend.
 - **亂數 · randomness**：由呼叫端給定（§23.5 規則 5）/ supplied by the caller.
 
 ## Kernel 表 · Kernel Table
@@ -35,13 +34,10 @@ f = get_kernel("sv_apply_1q", backend="cpp")
 | `sv_apply_1q` | `(psi: c128[2^n], q: i64, K: c128[2,2]) -> c128[2^n]` | CP16 | numpy, cpp | 1e-12 絕對 / abs | n = 1；K 不必么正 / K need not be unitary |
 | `sv_apply_2q` | `(psi: c128[2^n], q0: i64, q1: i64, K: c128[4,4]) -> c128[2^n]` | CP16 | numpy, cpp | 1e-12 | q0 > q1；q0 = q1 → ValueError |
 | `sv_measure_project` | `(psi: c128[2^n], q: i64, P: c128[2,2]) -> (c128[2^(n−1)], f64)` | CP16 | numpy, cpp | 1e-12 | P 必須為秩 1（投影算符或 Kraus 算符 s\|u⟩⟨v\|）；作用 P 後 qubit q 處於 \|u⟩，移除它並回傳正規化的剩餘態 w·ψ（w = u†P）與機率 ‖(P⊗I)ψ‖²；秩 2 → ValueError；機率 0 → 零向量；n = 1 → 長度 1 / P must have rank 1 (projector or Kraus s\|u⟩⟨v\|); after P qubit q is \|u⟩, which is removed; returns the normalized rest w·ψ (w = u†P) and ‖(P⊗I)ψ‖²; rank 2 → ValueError; probability 0 → zeros (EDR DEF-PHYS-010.5) |
-| `frame_cz_layer` | `(X: u64[n,w], Z: u64[n,w], pairs: i64[p,2]) -> None` | CP16 | numpy, cpp | 完全相同 / exact | p = 0；依序套用 / pairs applied in order |
-| `frame_inject` | `(X, Z, E: u64[n,w], probs: f64[n,4], rand: u64[n,w,4]) -> None` | CP16；§8.6 簽章 EDR | numpy, cpp | 完全相同 / exact | probs = (p_x, p_y, p_z, p_e)；`rand` 是每個 (qubit, 字, 通道) 的 64 位元鍵，字內 shot 位元 b 的均勻數 u = (splitmix64(key + (b+1)·0x9E3779B97F4A7C15) >> 11)·2⁻⁵³（計數器式，kernel 不抽亂數）；u0 選 Pauli、u1 < p_e 抹除並以 u2、u3 < ½ 加 X、Z / per-(qubit, word, channel) keys, per-shot uniforms from counter-based SplitMix64 |
 | `lindblad_rhs` | `(rho: c128[d,d], H: c128[d,d], L: c128[k,d,d]) -> c128[d,d]` | CP16 | numpy, cpp | 1e-12 × max(1, max\|·\|) | d = 1；k = 0 |
 | `sellmeier_n` | `(lam_um: f64[k], B: f64[j], C: f64[j]) -> f64[k]` | EDR（SPEC-ENG-002） | numpy, cpp | 1e-12 × max(1, n) | j = 0 → 1；n² ≤ 0 → NaN（呼叫端判斷範圍）；A = 1、D = 0 的 Sellmeier（`physics.materials` 另含 A、D 與 pole 形式）/ n² ≤ 0 → NaN; plain Sellmeier with A = 1, D = 0 |
 | `dilate_lossy` | `(S: c128[m,m]) -> c128[2m,2m]` | EDR（SPEC-ENG-002） | numpy, cpp | 1e-12 | U = [[S, W D W†], [V D V†, −S†]]（SVD，D = √(1 − Σ²)，σ 夾到 [0, 1]）；m = 0, 1；么正 S → D = 0（1 − σ² ≤ 64 ε 視為無損）；U 的么正性與 S 區塊在 1e-12 內。D 對 S 的捨入誤差 δ 的敏感度為 δ/√(1 − σ²)，所以 S 接近么正而 D ≠ 0 時，兩個後端的補塊可相差約 m ε/√(1 − σ²)（最壞 √(64 ε) ≈ 1.2e-7），U 仍么正 / 1 − σ² ≤ 64 ε counts as lossless; U is unitary and its S block exact within 1e-12. D responds to a rounding δ of S with δ/√(1 − σ²), so for a nearly unitary S with D ≠ 0 the complements of two backends may differ by about m ε/√(1 − σ²) (at worst √(64 ε) ≈ 1.2e-7) while U stays unitary；`physics.linear.dilate` 檢查 σ_max 後呼叫 / called by `physics.linear.dilate` after its σ_max check |
 | `fock_amplitudes` | `(U: c128[M,M], s: i64[M], outs: i64[r,M]) -> c128[r]` | EDR（SPEC-ENG-002） | numpy, cpp | 1e-12 | ⟨t\|U\|s⟩ = Perm(U[t,s]) / √(Π s! Π t!)（欄 = 輸入模式）；光子數不同 → 0；負佔據 → ValueError |
-| `tableau_h` / `tableau_s` / `tableau_cz` | `(xs: u64[rows,w], zs: u64[rows,w], r: u64[rows], q...) -> None` | EDR（SPEC-ENG-002） | numpy, cpp | 完全相同 / exact | Aaronson–Gottesman：H r ^= x z、交換；S r ^= x z、z ^= x；CZ r ^= x_a x_b (z_a ⊕ z_b)、z_a ^= x_b、z_b ^= x_a；`engines.t2.tableau.Tableau` 使用它們；a = b → ValueError |
 
 **[中]** §8.6 的全部 kernel 都有 NumPy 參考、C++ 實作（`cpp/src/kernels.cpp`）與 conformance 向量；Mojo 版本以同一套向量驗證。
 **[EN]** Every §8.6 kernel has a NumPy reference, a C++ implementation (`cpp/src/kernels.cpp`) and conformance vectors; Mojo ports are checked against the same vectors.

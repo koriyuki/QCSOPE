@@ -72,7 +72,7 @@ def test_r2_i_07_grover_of_e7_reaches_t1_through_virtual_backend(monkeypatch: py
 
 
 def test_r2_i_07_e8_runs_t2_on_the_inputs_of_the_backend(monkeypatch: pytest.MonkeyPatch) -> None:
-    from qcsope.qec import errors
+    from qcsope.qec import experiment
 
     asked: list[VirtualBackend] = []
     original = VirtualBackend.module_instruments
@@ -82,7 +82,7 @@ def test_r2_i_07_e8_runs_t2_on_the_inputs_of_the_backend(monkeypatch: pytest.Mon
         return original(self)
 
     monkeypatch.setattr(VirtualBackend, "module_instruments", spy)
-    monkeypatch.setattr(errors, "FrameSimulator", _stop)
+    monkeypatch.setattr(experiment, "build_stim_circuit", _stop)
     with pytest.raises(_EngineReachedError):
         run_preset("E8", **ONE_POINT["E8"])
     assert asked

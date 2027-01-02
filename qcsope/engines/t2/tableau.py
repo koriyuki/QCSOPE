@@ -1,13 +1,13 @@
-"""Aaronson–Gottesman stabilizer tableau（spec §8.4）。
+"""Stabilizer tableau（spec §8.4）：Stim ``TableauSimulator`` 的薄配接層。
 
-Aaronson–Gottesman stabilizer tableau (spec §8.4); S. Aaronson & D. Gottesman, PRA 70, 052328 (2004).
+Stabilizer tableau (spec §8.4): a thin adapter over Stim's ``TableauSimulator``; C. Gidney, Quantum 5,
+497 (2021), after S. Aaronson & D. Gottesman, PRA 70, 052328 (2004).
 
-表示 / representation: 2n 列（前 n 列 destabilizer、後 n 列 stabilizer），每列為 x、z 位元與正負號 r。
-位元以 ``uint64`` 封裝（每列 ⌈n/64⌉ 個字），列運算以 numpy 向量化。
-2n rows (n destabilizers then n stabilizers), each with x, z bits and a sign r; bits are packed into
-``uint64`` words (⌈n/64⌉ per row) and row operations are vectorized with numpy.
-
-只有 Clifford 記帳，沒有態向量或閘矩陣 / Clifford bookkeeping only; no state vectors or gate matrices.
+隨機量測的結果由呼叫端的 ``Generator`` 抽出後交給 Stim 後選，所以結果只取決於傳入的亂數，與 Stim 的
+亂數無關（spec §23.5 規則 5）。只有 Clifford 記帳，沒有態向量或閘矩陣。
+Random outcomes are drawn from the caller's ``Generator`` and handed to Stim as a postselection, so the
+results depend on the given randomness only, never on Stim's own (spec §23.5 rule 5). Clifford
+bookkeeping only; no state vectors or gate matrices.
 """
 
 from __future__ import annotations
@@ -16,21 +16,21 @@ from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 
 import numpy as np
-
-from qcsope.kernels import kernel
+import stim
 
 __all__ = ["PauliString", "Tableau"]
 
-_ONE = np.uint64(1)
-
-
-def _words(n: int) -> int:
-    return max(1, (n + 63) // 64)
-
-
-def _popcount(a: np.ndarray) -> np.ndarray:
-    """每個 uint64 的 1 位元數（numpy ≥ 2.0）/ per-word popcount (numpy ≥ 2.0)."""
-    return np.bitwise_count(a)
+#: 支援的閘 → Stim 名稱 / supported gates → Stim names
+GATES: dict[str, str] = {
+    "h": "H",
+    "s": "S",
+    "sdg": "S_DAG",
+    "x": "X",
+    "y": "Y",
+    "z": "Z",
+    "cx": "CX",
+    "cz": "CZ",
+}
 
 
 @dataclass(frozen=True, slots=True)
@@ -75,13 +75,6 @@ class PauliString:
         return ("-" if self.sign else "+") + letters
 
 
-def _pack(bits: np.ndarray, words: int) -> np.ndarray:
-    out = np.zeros(words, dtype=np.uint64)
-    for q in np.flatnonzero(bits).tolist():
-        out[q >> 6] |= _ONE << np.uint64(q & 63)
-    return out
-
-
 class Tableau:
     """n qubit 的 stabilizer 態，初始為 |0…0⟩ / an n-qubit stabilizer state, initially |0…0⟩."""
 
@@ -89,158 +82,91 @@ class Tableau:
         if n < 1:
             raise ValueError("n ≥ 1")
         self.n = int(n)
-        self.w = _words(self.n)
-        # 列 2n 是 rowsum 的暫存列 / row 2n is the rowsum scratch row
-        self.x = np.zeros((2 * self.n + 1, self.w), dtype=np.uint64)
-        self.z = np.zeros((2 * self.n + 1, self.w), dtype=np.uint64)
-        self.r = np.zeros(2 * self.n + 1, dtype=np.uint64)
-        for i in range(self.n):
-            self.x[i, i >> 6] |= _ONE << np.uint64(i & 63)  # destabilizer X_i
-            self.z[self.n + i, i >> 6] |= _ONE << np.uint64(i & 63)  # stabilizer Z_i
-
-    # -- bit access ------------------------------------------------------------------------
-    def _col(self, q: int) -> tuple[int, np.uint64]:
-        if not 0 <= q < self.n:
-            raise IndexError(q)
-        return q >> 6, _ONE << np.uint64(q & 63)
-
-    def _xcol(self, q: int) -> np.ndarray:
-        w, m = self._col(q)
-        return np.asarray((self.x[:, w] & m) != 0, dtype=bool)
-
-    def _zcol(self, q: int) -> np.ndarray:
-        w, m = self._col(q)
-        return np.asarray((self.z[:, w] & m) != 0, dtype=bool)
+        # Stim 自己的亂數從不使用（見模組說明）；固定種子只是保險 / Stim's own randomness is never used
+        # (see the module docstring); the fixed seed is a safeguard
+        self._sim = stim.TableauSimulator(seed=0)
+        self._sim.set_num_qubits(self.n)
 
     # -- gates -----------------------------------------------------------------------------
-    def h(self, q: int) -> None:
-        self._col(q)
-        kernel("tableau_h")(self.x, self.z, self.r, q)
-
-    def s(self, q: int) -> None:
-        self._col(q)
-        kernel("tableau_s")(self.x, self.z, self.r, q)
-
-    def sdg(self, q: int) -> None:
-        for _ in range(3):
-            self.s(q)
-
-    def x_gate(self, q: int) -> None:
-        self.r ^= self._zcol(q).astype(np.uint64)
-
-    def z_gate(self, q: int) -> None:
-        self.r ^= self._xcol(q).astype(np.uint64)
-
-    def y_gate(self, q: int) -> None:
-        self.r ^= (self._xcol(q) ^ self._zcol(q)).astype(np.uint64)
-
-    def cx(self, a: int, b: int) -> None:
-        if a == b:
-            raise ValueError("cx needs two distinct qubits")
-        wa, ma = self._col(a)
-        wb, mb = self._col(b)
-        xa, za = (self.x[:, wa] & ma) != 0, (self.z[:, wa] & ma) != 0
-        xb, zb = (self.x[:, wb] & mb) != 0, (self.z[:, wb] & mb) != 0
-        self.r ^= (xa & zb & ~(xb ^ za)).astype(np.uint64)
-        self.x[xa, wb] ^= mb
-        self.z[zb, wa] ^= ma
-
-    def cz(self, a: int, b: int) -> None:
-        self._col(a)
-        self._col(b)
-        kernel("tableau_cz")(self.x, self.z, self.r, a, b)
-
     def apply(self, name: str, qubits: Sequence[int]) -> None:
         """依名稱套用 Clifford 閘（h、s、sdg、x、y、z、cx、cz）/ apply a Clifford gate by name."""
-        fn = {"h": self.h, "s": self.s, "sdg": self.sdg, "x": self.x_gate, "y": self.y_gate, "z": self.z_gate}
-        if name in fn:
-            fn[name](*qubits)
-        elif name == "cx":
-            self.cx(*qubits)
-        elif name == "cz":
-            self.cz(*qubits)
-        else:
+        gate = GATES.get(name)
+        if gate is None:
             raise ValueError(f"非 Clifford 或未支援的閘 / unsupported gate: {name}")
+        qs = [int(q) for q in qubits]
+        if len(qs) != (2 if name in ("cx", "cz") else 1):
+            raise ValueError(f"{name}: qubit 數不符 / wrong number of qubits: {qs}")
+        for q in qs:
+            if not 0 <= q < self.n:
+                raise IndexError(q)
+        if len(set(qs)) != len(qs):
+            raise ValueError(f"{name} 需要兩個不同的 qubit / {name} needs two distinct qubits")
+        self._sim.do(stim.CircuitInstruction(gate, qs))
 
-    # -- row algebra -------------------------------------------------------------------------
-    def _rowsum(self, h: int, i: int) -> None:
-        """列 h ← 列 i · 列 h / row h ← row i · row h."""
-        tot = 2 * int(self.r[h]) + 2 * int(self.r[i]) + self._g_sum_rows(i, h)
-        self.r[h] = 0 if tot % 4 == 0 else 1
-        self.x[h] ^= self.x[i]
-        self.z[h] ^= self.z[i]
+    def h(self, q: int) -> None:
+        self.apply("h", (q,))
 
-    def _g_sum_rows(self, i: int, h: int) -> int:
-        x1, z1, x2, z2 = self.x[i], self.z[i], self.x[h], self.z[h]
-        y1 = x1 & z1
-        xo = x1 & ~z1
-        zo = ~x1 & z1
-        plus = (y1 & z2 & ~x2) | (xo & z2 & x2) | (zo & x2 & ~z2)
-        minus = (y1 & x2 & ~z2) | (xo & z2 & ~x2) | (zo & x2 & z2)
-        return int(_popcount(plus).sum()) - int(_popcount(minus).sum())
+    def s(self, q: int) -> None:
+        self.apply("s", (q,))
+
+    def sdg(self, q: int) -> None:
+        self.apply("sdg", (q,))
+
+    def x_gate(self, q: int) -> None:
+        self.apply("x", (q,))
+
+    def y_gate(self, q: int) -> None:
+        self.apply("y", (q,))
+
+    def z_gate(self, q: int) -> None:
+        self.apply("z", (q,))
+
+    def cx(self, a: int, b: int) -> None:
+        self.apply("cx", (a, b))
+
+    def cz(self, a: int, b: int) -> None:
+        self.apply("cz", (a, b))
 
     # -- measurement -------------------------------------------------------------------------
+    def _observable(self, pauli: PauliString) -> stim.PauliString:
+        if pauli.n != self.n:
+            raise ValueError("Pauli 長度不符 / Pauli length mismatch")
+        return stim.PauliString.from_numpy(
+            xs=np.asarray(pauli.x, dtype=bool),
+            zs=np.asarray(pauli.z, dtype=bool),
+            sign=-1 if pauli.sign else 1,
+        )
+
     def measure_pauli(self, pauli: PauliString, rng: np.random.Generator | None = None) -> int:
         """量測 Pauli 算子 P（含正負號），回傳結果位元（0 ↔ +1）並更新態 / measure P, return the bit.
 
         隨機時以 ``rng`` 抽樣；``rng`` 為 None 時隨機結果取 0（測試用）/ random outcomes use ``rng``
         (0 when ``rng`` is None, for tests).
         """
-        if pauli.n != self.n:
-            raise ValueError("Pauli 長度不符 / Pauli length mismatch")
-        px, pz = _pack(pauli.x, self.w), _pack(pauli.z, self.w)
-        n = self.n
-        stab = slice(n, 2 * n)
-        anti = ((_popcount(self.x[stab] & pz) + _popcount(self.z[stab] & px)).sum(axis=1) % 2).astype(bool)
-        if anti.any():
-            p = n + int(np.flatnonzero(anti)[0])
-            # 其他反對易的列（含 destabilizer）乘上列 p / multiply every other anticommuting row by row p
-            all_anti = (
-                (_popcount(self.x[: 2 * n] & pz) + _popcount(self.z[: 2 * n] & px)).sum(axis=1) % 2
-            ).astype(bool)
-            for i in np.flatnonzero(all_anti):
-                if i != p:
-                    self._rowsum(int(i), p)
-            self.x[p - n], self.z[p - n], self.r[p - n] = self.x[p], self.z[p], self.r[p]
-            bit = int(rng.integers(2)) if rng is not None else 0
-            self.x[p], self.z[p] = px, pz
-            self.r[p] = (bit ^ pauli.sign) & 1
-            return bit
-        # 確定的結果：由 destabilizer 找出 P 在 stabilizer 群中的分解 / deterministic outcome
-        s = 2 * n
-        self.x[s] = 0
-        self.z[s] = 0
-        self.r[s] = 0
-        dest = slice(0, n)
-        anti_d = ((_popcount(self.x[dest] & pz) + _popcount(self.z[dest] & px)).sum(axis=1) % 2).astype(bool)
-        for i in np.flatnonzero(anti_d):
-            self._rowsum(s, int(i) + n)
-        return int(self.r[s] ^ pauli.sign) & 1
+        obs = self._observable(pauli)
+        expectation = self._sim.peek_observable_expectation(obs)
+        if expectation:  # 確定的結果 / deterministic outcome
+            return int(expectation < 0)
+        bit = int(rng.integers(2)) if rng is not None else 0
+        self._sim.postselect_observable(obs, desired_value=bool(bit))
+        return bit
 
     def measure_z(self, q: int, rng: np.random.Generator | None = None) -> int:
         return self.measure_pauli(PauliString.of(self.n, [(q, "Z")]), rng)
 
     def is_deterministic(self, pauli: PauliString) -> bool:
-        px, pz = _pack(pauli.x, self.w), _pack(pauli.z, self.w)
-        stab = slice(self.n, 2 * self.n)
-        anti = (_popcount(self.x[stab] & pz) + _popcount(self.z[stab] & px)).sum(axis=1) % 2
-        return not bool(anti.any())
+        return bool(self._sim.peek_observable_expectation(self._observable(pauli)))
 
     def stabilizers(self) -> list[PauliString]:
-        """目前的 stabilizer 生成元 / current stabilizer generators."""
+        """目前的 stabilizer 生成元（標準形）/ the current stabilizer generators (canonical form)."""
         out = []
-        for i in range(self.n, 2 * self.n):
-            xs = np.array(
-                [(self.x[i, q >> 6] >> np.uint64(q & 63)) & _ONE for q in range(self.n)], dtype=bool
-            )
-            zs = np.array(
-                [(self.z[i, q >> 6] >> np.uint64(q & 63)) & _ONE for q in range(self.n)], dtype=bool
-            )
-            out.append(PauliString(xs, zs, int(self.r[i])))
+        for g in self._sim.canonical_stabilizers():
+            xs, zs = g.to_numpy()
+            out.append(PauliString(xs, zs, int(g.sign.real < 0)))
         return out
 
     def copy(self) -> Tableau:
         t = Tableau.__new__(Tableau)
-        t.n, t.w = self.n, self.w
-        t.x, t.z, t.r = self.x.copy(), self.z.copy(), self.r.copy()
+        t.n = self.n
+        t._sim = self._sim.copy(seed=0)
         return t

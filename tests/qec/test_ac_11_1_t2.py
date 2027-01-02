@@ -155,3 +155,67 @@ def test_ac_11_1_frame_matches_tableau_under_noise() -> None:
     ca = np.mean(par_frame[0] & par_frame[1])
     cb = np.mean(par_tab[0] & par_tab[1])
     assert abs(ca - cb) < 4 * np.sqrt(ca * (1 - ca) / shots + cb * (1 - cb) / 1000) + 1e-3
+
+
+def test_spec_23_6_t2_noise_injection() -> None:
+    """重複的 qubit 依序疊加；不存在的 shot 位元保持 0；只用到的 Generator 決定結果 / repeated qubits compose,
+    bits beyond the shots stay 0, and the given Generator alone fixes the result."""
+    shots = 4001
+
+    def run(seed: int) -> FrameSimulator:
+        sim, rng = FrameSimulator(3, shots), np.random.default_rng(seed)
+        sim.inject_pauli(np.array([0, 0, 1]), np.array([0.1, 0.1, 0.0]), 0.0, 0.0, rng)
+        sim.inject_erasure(np.array([2]), np.array([0.25]), rng)
+        return sim
+
+    sim = run(5)
+    x = unpack_bits(sim.fx, shots)
+    # 兩次 10 % X 疊加：1 − (0.9² + 0.1²) = 0.18 / two 10 % X flips compose to 0.18
+    assert abs(x[0].mean() - 0.18) < 4 * np.sqrt(0.18 * 0.82 / shots)
+    assert not x[1].any()
+    assert abs(sim.erased_mask(np.array([2]))[0].mean() - 0.25) < 4 * np.sqrt(0.25 * 0.75 / shots)
+    padding = ~pack_bits(np.ones(shots, dtype=bool))
+    assert not ((sim.fx | sim.fz | sim.erased) & padding).any()
+    same, other = run(5), run(6)
+    assert np.array_equal(sim.fx, same.fx)
+    assert np.array_equal(sim.erased, same.erased)
+    assert not np.array_equal(sim.fx, other.fx)
+
+
+@pytest.mark.parametrize("how", ["inject", "mask", "joint"])
+def test_spec_23_6_erased_qubits_carry_a_uniform_pauli(how: str) -> None:
+    """三種抹除方式都給被抹除的 qubit 均勻的 I、X、Y、Z，且兩次抹除仍是抹除 / every way of erasing leaves a
+    uniform I, X, Y, Z on the erased qubits, and erased twice stays erased."""
+    shots, q = 20_000, np.array([0])
+    sim, rng = FrameSimulator(1, shots), np.random.default_rng(3)
+    for _ in range(2):
+        if how == "inject":
+            sim.inject_erasure(q, np.array([0.5]), rng)
+        elif how == "mask":
+            sim.erase_mask(q, rng.random((1, shots)) < 0.5, rng)
+        else:
+            table = np.zeros((1, 3, 3))
+            table[0, 0, 0] = table[0, 2, 0] = 0.5
+            sim.inject_joint(q, np.array([-1]), table, rng)
+    hit = sim.erased_mask(q)[0]
+    assert abs(hit.mean() - 0.75) < 4 * np.sqrt(0.75 * 0.25 / shots)
+    kind = (unpack_bits(sim.fx, shots)[0] + 2 * unpack_bits(sim.fz, shots)[0])[hit]
+    share = np.bincount(kind, minlength=4) / hit.sum()
+    assert np.max(np.abs(share - 0.25)) < 4 * np.sqrt(0.25 * 0.75 / hit.sum())
+    assert not unpack_bits(sim.fx | sim.fz, shots)[0][~hit].any()
+
+
+def test_spec_23_6_t2_rejects_bad_qubits() -> None:
+    t, sim = Tableau(2), FrameSimulator(2, 8)
+    with pytest.raises(IndexError):
+        t.h(2)
+    with pytest.raises(ValueError, match="distinct"):
+        t.cz(1, 1)
+    with pytest.raises(ValueError, match="unsupported"):
+        t.apply("t", (0,))
+    with pytest.raises(IndexError):
+        sim.apply("h", (-1,))
+    with pytest.raises(ValueError, match="unsupported"):
+        sim.apply("t", (0,))
+    with pytest.raises(ValueError, match="15/16"):
+        sim.depolarize2(0, 1, 0.95, np.random.default_rng(0))

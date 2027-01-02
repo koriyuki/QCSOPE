@@ -222,87 +222,6 @@ py::tuple sv_measure_project(const CArr &psi_in, std::int64_t q, const CArr &p_i
 }
 
 // ---------------------------------------------------------------- Pauli frames
-void check_frame(const UArr &a, const char *name) {
-  if (a.ndim() != 2) throw py::value_error(std::string(name) + " must be u64[n, w] / 須為 u64[n, w]");
-  if (!(a.flags() & py::array::c_style))
-    throw py::value_error(std::string(name) + " must be C-contiguous / 須為 C 連續");
-}
-
-void check_same_shape(const UArr &x, const UArr &a, const char *name) {
-  if (a.shape(0) != x.shape(0) || a.shape(1) != x.shape(1))
-    throw py::value_error(std::string(name) + " must have the shape of X / 形狀須與 X 相同");
-}
-
-void frame_cz_layer(UArr x, UArr z, const IArr &pairs_in) {
-  check_frame(x, "X");
-  check_frame(z, "Z");
-  check_same_shape(x, z, "Z");
-  const py::ssize_t n = x.shape(0), w = x.shape(1);
-  auto X = x.mutable_unchecked<2>();
-  auto Z = z.mutable_unchecked<2>();
-  if (pairs_in.size() % 2 != 0) throw py::value_error("pairs must be i64[p, 2] / pairs 須為 i64[p, 2]");
-  const std::int64_t *p = pairs_in.data();
-  const py::ssize_t np_ = pairs_in.size() / 2;
-  // 先檢查全部索引：出錯時陣列維持原狀 / check every index first: on error the arrays stay unchanged
-  for (py::ssize_t k = 0; k < 2 * np_; ++k)
-    if (p[k] < 0 || p[k] >= n) throw py::value_error("pair index out of range / pair 索引超出範圍");
-  for (py::ssize_t k = 0; k < np_; ++k) {
-    const std::int64_t a = p[2 * k], b = p[2 * k + 1];
-    for (py::ssize_t j = 0; j < w; ++j) {
-      const std::uint64_t xa = X(a, j);
-      Z(a, j) ^= X(b, j);
-      Z(b, j) ^= xa;
-    }
-  }
-}
-
-// SplitMix64 finalizer (Steele, Lea & Flood 2014); unsigned arithmetic wraps mod 2^64.
-inline std::uint64_t splitmix64(std::uint64_t v) {
-  v = (v ^ (v >> 30)) * 0xBF58476D1CE4E5B9ULL;
-  v = (v ^ (v >> 27)) * 0x94D049BB133111EBULL;
-  return v ^ (v >> 31);
-}
-
-void frame_inject(UArr x, UArr z, UArr e, const FArr &probs_in, const UArr &rand_in) {
-  check_frame(x, "X");
-  check_frame(z, "Z");
-  check_frame(e, "E");
-  check_same_shape(x, z, "Z");
-  check_same_shape(x, e, "E");
-  const py::ssize_t n = x.shape(0), w = x.shape(1);
-  if (probs_in.size() != 4 * n) throw py::value_error("probs must be f64[n, 4] / probs 須為 f64[n, 4]");
-  if (rand_in.ndim() != 3 || rand_in.shape(0) != n || rand_in.shape(1) != w || rand_in.shape(2) != 4)
-    throw py::value_error("rand must be u64[n, w, 4] / rand 須為 u64[n, w, 4]");
-  auto X = x.mutable_unchecked<2>();
-  auto Z = z.mutable_unchecked<2>();
-  auto E = e.mutable_unchecked<2>();
-  auto K = rand_in.unchecked<3>();
-  const double *pr = probs_in.data();
-  const std::uint64_t gamma = 0x9E3779B97F4A7C15ULL;
-  const double scale = 1.0 / 9007199254740992.0;  // 2^-53
-  for (py::ssize_t i = 0; i < n; ++i) {
-    const double px = pr[4 * i], py_ = pr[4 * i + 1], pz = pr[4 * i + 2], pe = pr[4 * i + 3];
-    const double cxy = px + py_, cxyz = (px + py_) + pz;
-    for (py::ssize_t j = 0; j < w; ++j) {
-      for (std::uint64_t b = 0; b < 64; ++b) {
-        double v[4];
-        for (int k = 0; k < 4; ++k)
-          v[k] = static_cast<double>(splitmix64(K(i, j, k) + (b + 1) * gamma) >> 11) * scale;
-        const bool is_x = v[0] < px;
-        const bool is_y = v[0] >= px && v[0] < cxy;
-        const bool is_z = v[0] >= cxy && v[0] < cxyz;
-        const bool hit = v[1] < pe;
-        const bool fx = (is_x || is_y) != (hit && v[2] < 0.5);
-        const bool fz = (is_z || is_y) != (hit && v[3] < 0.5);
-        const std::uint64_t bit = std::uint64_t(1) << b;
-        if (fx) X(i, j) ^= bit;
-        if (fz) Z(i, j) ^= bit;
-        if (hit) E(i, j) |= bit;
-      }
-    }
-  }
-}
-
 // ---------------------------------------------------------------- Lindblad right-hand side
 CArr lindblad_rhs(const CArr &rho_in, const CArr &h_in, const CArr &ls_in) {
   if (rho_in.ndim() != 2 || rho_in.shape(0) != rho_in.shape(1) || rho_in.shape(0) < 1)
@@ -491,69 +410,6 @@ CArr fock_amplitudes(const CArr &u_in, const IArr &s_in, const IArr &outs_in) {
   return out;
 }
 
-// ---------------------------------------------------------------- stabilizer tableau (in place)
-struct Tab {
-  std::uint64_t *xs, *zs, *r;
-  py::ssize_t rows, w;
-};
-
-Tab tab(UArr &xs, UArr &zs, UArr &r) {
-  if (xs.ndim() != 2 || zs.ndim() != 2 || xs.shape(0) != zs.shape(0) || xs.shape(1) != zs.shape(1) ||
-      r.ndim() != 1 || r.shape(0) != xs.shape(0))
-    throw py::value_error("tableau needs xs, zs: u64[rows, w] and r: u64[rows] / tableau 形狀不符");
-  return {xs.mutable_data(), zs.mutable_data(), r.mutable_data(), xs.shape(0), xs.shape(1)};
-}
-
-void check_q(const Tab &t, std::int64_t q) {
-  if (q < 0 || q >= 64 * t.w) throw py::index_error("qubit out of range / qubit 索引超出範圍");
-}
-
-void tableau_h(UArr &xs, UArr &zs, UArr &r, std::int64_t q) {
-  Tab t = tab(xs, zs, r);
-  check_q(t, q);
-  const py::ssize_t w = q >> 6;
-  const std::uint64_t m = std::uint64_t(1) << (q & 63);
-  for (py::ssize_t i = 0; i < t.rows; ++i) {
-    std::uint64_t &x = t.xs[i * t.w + w], &z = t.zs[i * t.w + w];
-    const bool xa = x & m, za = z & m;
-    t.r[i] ^= std::uint64_t(xa && za);
-    if (xa != za) {
-      x ^= m;
-      z ^= m;
-    }
-  }
-}
-
-void tableau_s(UArr &xs, UArr &zs, UArr &r, std::int64_t q) {
-  Tab t = tab(xs, zs, r);
-  check_q(t, q);
-  const py::ssize_t w = q >> 6;
-  const std::uint64_t m = std::uint64_t(1) << (q & 63);
-  for (py::ssize_t i = 0; i < t.rows; ++i) {
-    const std::uint64_t x = t.xs[i * t.w + w];
-    std::uint64_t &z = t.zs[i * t.w + w];
-    const bool xa = x & m, za = z & m;
-    t.r[i] ^= std::uint64_t(xa && za);
-    if (xa) z ^= m;
-  }
-}
-
-void tableau_cz(UArr &xs, UArr &zs, UArr &r, std::int64_t a, std::int64_t b) {
-  if (a == b) throw py::value_error("cz needs two distinct qubits / cz 需要兩個不同的 qubit");
-  Tab t = tab(xs, zs, r);
-  check_q(t, a);
-  check_q(t, b);
-  const py::ssize_t wa = a >> 6, wb = b >> 6;
-  const std::uint64_t ma = std::uint64_t(1) << (a & 63), mb = std::uint64_t(1) << (b & 63);
-  for (py::ssize_t i = 0; i < t.rows; ++i) {
-    const bool xa = t.xs[i * t.w + wa] & ma, za = t.zs[i * t.w + wa] & ma;
-    const bool xb = t.xs[i * t.w + wb] & mb, zb = t.zs[i * t.w + wb] & mb;
-    t.r[i] ^= std::uint64_t(xa && xb && (za != zb));
-    if (xb) t.zs[i * t.w + wa] ^= ma;
-    if (xa) t.zs[i * t.w + wb] ^= mb;
-  }
-}
-
 }  // namespace
 
 PYBIND11_MODULE(_kernels, m) {
@@ -562,17 +418,10 @@ PYBIND11_MODULE(_kernels, m) {
   m.def("sv_apply_1q", &sv_apply_1q, py::arg("psi"), py::arg("q"), py::arg("k"));
   m.def("sv_apply_2q", &sv_apply_2q, py::arg("psi"), py::arg("q0"), py::arg("q1"), py::arg("k"));
   m.def("sv_measure_project", &sv_measure_project, py::arg("psi"), py::arg("q"), py::arg("p"));
-  m.def("frame_cz_layer", &frame_cz_layer, py::arg("x").noconvert(), py::arg("z").noconvert(), py::arg("pairs"));
-  m.def("frame_inject", &frame_inject, py::arg("x").noconvert(), py::arg("z").noconvert(), py::arg("e").noconvert(), py::arg("probs"),
-        py::arg("rand"));
   m.def("lindblad_rhs", &lindblad_rhs, py::arg("rho"), py::arg("h"), py::arg("ls"));
   m.def("permanent_glynn_batch", &permanent_glynn_batch, py::arg("a"));
   m.def("permanent_ryser", &permanent_ryser, py::arg("a"));
   m.def("sellmeier_n", &sellmeier_n, py::arg("lam_um"), py::arg("b"), py::arg("c"));
   m.def("dilate_lossy", &dilate_lossy, py::arg("s"));
   m.def("fock_amplitudes", &fock_amplitudes, py::arg("u"), py::arg("s"), py::arg("outs"));
-  m.def("tableau_h", &tableau_h, py::arg("xs").noconvert(), py::arg("zs").noconvert(), py::arg("r").noconvert(), py::arg("q"));
-  m.def("tableau_s", &tableau_s, py::arg("xs").noconvert(), py::arg("zs").noconvert(), py::arg("r").noconvert(), py::arg("q"));
-  m.def("tableau_cz", &tableau_cz, py::arg("xs").noconvert(), py::arg("zs").noconvert(), py::arg("r").noconvert(), py::arg("a"),
-        py::arg("b"));
 }

@@ -3,13 +3,15 @@
 RunManifest (spec §21.1): the versioned manifest of every run, with its environment fields.
 
 **[中]** 各後端只提供自己知道的欄位（裝置、tier、seed、shots…），:func:`run_manifest` 補上 schema、
-版本、``git_commit``、Python／NumPy／平台與 §21.1 的預設欄位，並檢查 §21.1 的每個欄位都存在。
+版本、``git_commit``、Python／NumPy／Stim／平台與 §21.1 的預設欄位，並檢查 §21.1 的每個欄位都存在。
+NumPy 與 Stim 各有自己的亂數產生器，同一個種子的結果取決於它們的版本與平台（spec P7）。
 ``platform`` 依 §21.1 是執行平台（例如 ``win_amd64``）；模擬的裝置平台（P1、B1…）記在
 ``device_platform``。
 
 **[EN]** Backends supply what they know (device, tier, seed, shots…); :func:`run_manifest` adds the
-schema, versions, ``git_commit``, Python / NumPy / platform and the §21.1 defaults, and checks that
-every §21.1 field is present. Per §21.1 ``platform`` is the host platform (e.g. ``win_amd64``); the
+schema, versions, ``git_commit``, Python / NumPy / Stim / platform and the §21.1 defaults, and checks
+that every §21.1 field is present. NumPy and Stim each have a random number generator of their own, so
+what a seed gives depends on their versions and on the platform (spec P7). Per §21.1 ``platform`` is the host platform (e.g. ``win_amd64``); the
 simulated device platform (P1, B1…) is ``device_platform``.
 """
 
@@ -21,6 +23,7 @@ import platform as _platform
 import subprocess
 import sysconfig
 from collections.abc import Mapping
+from importlib.metadata import version
 from pathlib import Path
 from typing import Any
 
@@ -120,6 +123,7 @@ def run_manifest(fields: Mapping[str, Any], *, strict: bool = True) -> dict[str,
         "git_commit": git_commit(),
         "python": _platform.python_version(),
         "numpy": np.__version__,
+        "stim": version("stim"),
         "platform": host_platform(),
         **_DEFAULTS,
     }

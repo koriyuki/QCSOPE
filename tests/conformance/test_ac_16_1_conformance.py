@@ -75,7 +75,7 @@ def test_ac_16_1_every_kernel_has_vectors_and_a_numpy_reference() -> None:
 def test_ac_16_1_backend_matches_vectors(name: str, backend: str) -> None:
     fn = get_kernel(name, backend)  # type: ignore[arg-type]
     for i, (args, expected) in enumerate(_load(name)):
-        got = run_case(fn, name, args)
+        got = run_case(fn, args)
         assert len(got) == len(expected), (name, i)
         for g, e in zip(got, expected, strict=True):
             g = np.asarray(g)
