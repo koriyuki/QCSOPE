@@ -32,10 +32,12 @@ from qcsope.hardware.device import overridden
 from qcsope.hardware.model import FieldValue, TemplateDecl
 from qcsope.hardware.registry import LAYERS, ComponentSpec, Layer, get_spec, load_plugins
 from qcsope.hardware.registry.plugins import ComponentPlugin, add_unique, plugin_objects
+from qcsope.hardware.s_parameters import LOSS_SCALE, bound_tables
 from qcsope.physics.base import PhysicalComponent, SourceEmission
 from qcsope.physics.components.demux import ActiveDemux
 from qcsope.physics.components.eo import EOPhaseModulator, EOSwitch
 from qcsope.physics.components.fiber import FiberCoupler, FiberDelayLine
+from qcsope.physics.components.file_parts import FileWaveguide, PhotonicSubcircuit, file_model
 from qcsope.physics.components.free_space import FreeSpacePath
 from qcsope.physics.components.mzi import MZI
 from qcsope.physics.components.pbs import PolarizingBeamSplitter
@@ -62,6 +64,7 @@ __all__ = [
     "load_model_plugins",
     "model_validity_warnings",
     "physics_model",
+    "present_value",
     "source_wavelength",
     "validity_manifest_fields",
 ]
@@ -71,6 +74,7 @@ MODEL_REGISTRY: dict[str, type[PhysicalComponent]] = {
     "directional_coupler": DirectionalCoupler,
     "thermo_optic_phase_shifter": ThermoOpticPhaseShifter,
     "mzi": MZI,
+    "photonic_subcircuit": PhotonicSubcircuit,
     "eo_phase_modulator": EOPhaseModulator,
     "eo_switch": EOSwitch,
     "fiber_delay_line": FiberDelayLine,
@@ -225,39 +229,53 @@ def inert_overrides(
     wavelength_m: float,
     fidelity: Mapping[str, str] | None = None,
 ) -> tuple[str, ...]:
-    """L0 元件忽略的覆寫，每個（型別, 參數）一行警告：理想元件不讀損耗與雜訊參數，覆寫後元件作用完全不變。
-    Overrides that parts at L0 ignore, one warning line per (type, parameter): ideal parts do not read loss and
-    noise parameters, so the component action stays exactly the same.
+    """沒有作用的覆寫，每個（型別, 參數）一行警告：L0 的理想元件不讀損耗與雜訊參數，S 參數檔取代幾何參數；覆寫後
+    元件作用完全不變。
+    Overrides without effect, one warning line per (type, parameter): ideal parts at L0 do not read loss and
+    noise parameters, and an S-parameter file replaces the geometry; the component action stays exactly the same.
 
     Args:
         fidelity: 單次執行的精度層級（元件 id → 層級）/ per-run fidelity levels (component id → level).
     """
-    found: dict[tuple[str, str], list[str]] = {}
+    found: dict[tuple[str, str, bool], list[str]] = {}
     # 沒有覆寫、但精度層級與執行時相同的實體 / the instance without overrides, at the levels of the run
     rd = rd.before_overrides.with_run_overrides(None, {**rd.run_fidelity, **(fidelity or {})})
     for cid, given in overrides.items():
         comp = rd.device.components.get(cid)
-        if comp is None or comp.fidelity != "L0":
+        if comp is None:
+            continue
+        ideal = comp.fidelity == "L0"
+        filed = bool(bound_tables(comp, rd.device.templates))
+        # 沒有檔案時，檔案的損耗倍率也沒有作用 / without a file, the scale of its loss has no effect either
+        names = [n for n in given if ideal or filed or n.rpartition(".")[2] == LOSS_SCALE]
+        if not names:
             continue
         params = component_params(rd, cid)
         try:
             model = build_component(rd, cid)
             base = model.derive_dynamics(params, env, wavelength_m)
-            for name, value in given.items():
+            for name in names:
+                value = given[name]
                 if name in params and params[name].value_si == float(value):
                     continue
                 moved = model.derive_dynamics(
                     component_params(rd, cid, overrides={cid: {name: value}}), env, wavelength_m
                 )
                 if type(base) is type(moved) and _identical(_plain(base), _plain(moved)):
-                    found.setdefault((comp.type, name), []).append(cid)
+                    found.setdefault((comp.type, name, ideal), []).append(cid)
         except PhysicsError:
             continue  # 沒有光學模型的元件（例如電子元件）由使用它的程式讀參數 / parts without an optical model
     return tuple(
-        f"[override] {t}.{name}: L0 的元件忽略這個覆寫 / parts at L0 ignore this override: "
+        f"[override] {t}.{name}: "
+        + (
+            "L0 的元件忽略這個覆寫 / parts at L0 ignore this override: "
+            if ideal
+            else "這個覆寫不改變元件（參數由 S 參數檔取代，或沒有檔案）/ this override changes nothing (an S-parameter "
+            "file replaces the parameter, or there is none): "
+        )
         + ", ".join(ids[:3])
         + (f" (+{len(ids) - 3})" if len(ids) > 3 else "")
-        for (t, name), ids in sorted(found.items())
+        for (t, name, ideal), ids in sorted(found.items())
     )
 
 
@@ -307,6 +325,20 @@ def component_params(
     for name, value in given.items():
         out[name] = overridden(f"{component_id}.{name}", float(value), out.get(name))
     return out
+
+
+def present_value(rd: RealizedDevice, component_id: str, param: str) -> float | None:
+    """參數目前的值（SI），沒有值時為 None。由 S 參數檔描述的波導，``loss`` 是檔案在工作波長的總衰減，除非有校正值。
+    The present value of a parameter (SI), None without one. For a waveguide described by an S-parameter file,
+    ``loss`` is the total attenuation of the file at the working wavelength unless it is calibrated."""
+    if param == "loss":
+        model = build_component(rd, component_id)
+        if isinstance(model, FileWaveguide):
+            return model.attenuation(component_params(rd, component_id), source_wavelength(rd))
+    try:
+        return float(rd.resolve(f"{component_id}.{param}").value_si)
+    except QHDLError:
+        return None
 
 
 #: 沒有光源的裝置的工作波長 / working wavelength of a device without a source
@@ -360,6 +392,9 @@ def _component_params(
                 out[key] = ResolvedParam(
                     f"{prefix}{key}", tv.value_si, tv.uncertainty_si, "design", tv.source_ref
                 )
+    for head in bound_tables(comp, rd.device.templates):
+        name = f"{head}{LOSS_SCALE}"  # 沒寫就是 1 / 1 unless given
+        out.setdefault(name, ResolvedParam(f"{prefix}{name}", 1.0, None, "design", "default"))
     if level == "L0":
         sampled = [name for name, rp in out.items() if rp.source_layer == "fabrication_sampled"]
         known = rd.known().params(component_id) if sampled else {}
@@ -437,11 +472,14 @@ def build_component(rd: RealizedDevice, component_id: str) -> PhysicalComponent:
             f"change {component_id} to a type that has a physics model, or install a plug-in that "
             f"registers '{comp.type}' in qcsope.components",
         )
-    model = cls(component_id, comp.fidelity, component_settings(rd, component_id))
+    settings = component_settings(rd, component_id)
+    model: PhysicalComponent = (  # 有 S 參數檔時由檔案描述 / described by its S-parameter file when it has one
+        file_model(comp, rd.device.templates, settings) or cls(component_id, comp.fidelity, settings)
+    )
     templates = {head: tmpl.type for head, _, tmpl in _walk_templates(rd, comp.layer("design"), "", 1)}
     model.bind(lambda: component_params(rd, component_id), templates)
     model.carried = cls.find_carried(rd.device.components, component_id)
-    need = cls.required_by_level.get(comp.fidelity, ())
+    need = model.required_by_level.get(comp.fidelity, ())
     if need:
         have = component_params(rd, component_id)
         missing = [p for p in need if p not in have]

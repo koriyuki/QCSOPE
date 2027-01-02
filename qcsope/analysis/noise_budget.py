@@ -25,8 +25,11 @@ from qcsope.compiler.mbqc import MBQCProgram
 from qcsope.engines.t0.network import FIBER_CONNECTIONS
 from qcsope.frontend import LogicalIR, QuantumCircuit
 from qcsope.hardware import RealizedDevice
+from qcsope.hardware.model import ComponentDecl
 from qcsope.hardware.registry.plugins import plugin_noise_exclusions, plugin_noise_groups
+from qcsope.hardware.s_parameters import LOSS_SCALE, replaced_by_file
 from qcsope.physics import component_params
+from qcsope.physics.base import ParamMap, overrides_model
 from qcsope.physics.env_model import EnvironmentModel
 from qcsope.physics.models import physical_range
 from qcsope.results import B1_LABEL_EN, B1_LABEL_ZH, Estimate, Result
@@ -130,6 +133,10 @@ _RULES: dict[str, tuple[tuple[str, str, object], ...]] = {
         ("half_wave_plate", "insertion_loss", 0.0),
         ("quarter_wave_plate", "insertion_loss", 0.0),
         ("directional_coupler", "excess_loss", 0.0),
+        # S 參數檔的損耗（dB）乘上 0 / the loss (in dB) of an S-parameter file multiplied by 0
+        *((t, LOSS_SCALE, 0.0) for t in ("waveguide", "directional_coupler", "mzi", "photonic_subcircuit")),
+        ("mzi", f"coupler_a.{LOSS_SCALE}", 0.0),
+        ("mzi", f"coupler_b.{LOSS_SCALE}", 0.0),
     ),
     "coupler_error": (
         ("mzi", "coupler_gap_deviation", 0.0),
@@ -196,6 +203,14 @@ def _rules(rd: RealizedDevice, group: str) -> tuple[tuple[str, str, object], ...
     return tuple((t, p, _DESIGN if v is None else v) for t, p, v in mine)
 
 
+def _used(rd: RealizedDevice, comp: ComponentDecl, params: ParamMap, name: str) -> bool:
+    """元件是否有這個參數，而且沒有被它的 S 參數檔取代 / whether the component has the parameter and no S-parameter file
+    replaces it."""
+    return name in params and not replaced_by_file(
+        comp, rd.device.templates, name, measured=overrides_model(params[name])
+    )
+
+
 def group_overrides(rd: RealizedDevice, group: str) -> dict[str, dict[str, float]]:
     """群組理想化的參數覆蓋 / parameter overrides that idealize a group."""
     out: dict[str, dict[str, float]] = {}
@@ -213,6 +228,8 @@ def group_overrides(rd: RealizedDevice, group: str) -> dict[str, dict[str, float
         params = component_params(rd, cid)
         known_params = component_params(known, cid) if any(v is _DESIGN for _, v in mine) else {}
         for p, v in mine:
+            if p in params and not _used(rd, comp, params, p):
+                continue
             if v is _DESIGN:
                 if p in params and p in known_params and params[p].source_layer == "fabrication_sampled":
                     out.setdefault(cid, {})[p] = known_params[p].value_si
@@ -301,7 +318,7 @@ def sensitivity_parameters(rd: RealizedDevice, groups: Iterable[str] = DEFAULT_G
                 if comp.type != t:
                     continue
                 params = component_params(rd, cid)
-                if p in params and 0.0 < params[p].value_si < math.inf:
+                if _used(rd, comp, params, p) and 0.0 < params[p].value_si < math.inf:
                     out[f"{t}.{p}"] = None
                     break
     return tuple(out)
@@ -315,7 +332,7 @@ def scaled_overrides(rd: RealizedDevice, name: str, h: float) -> dict[str, dict[
         if comp.type != t:
             continue
         params = component_params(rd, cid)
-        if p in params and params[p].value_si > 0:
+        if _used(rd, comp, params, p) and params[p].value_si > 0:
             out[cid] = {p: params[p].value_si * math.exp(h)}
     return out
 

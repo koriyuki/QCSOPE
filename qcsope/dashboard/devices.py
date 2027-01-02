@@ -25,10 +25,14 @@ from qcsope.errors import HardwareError, QHDLError
 from qcsope.hardware import DEFAULT_PRESET, Device, RealizedDevice, load_device
 from qcsope.hardware.binding import bound_parts, data_pack_summary
 from qcsope.hardware.overlays import Overlay
+from qcsope.hardware.s_parameters import S_PARAMETERS
 from qcsope.integration import PartCatalog, active_pack, bom_lines, bom_warnings, open_pack
 from qcsope.integration.assembly import assemble
 from qcsope.integration.datapack import active_name, discover
 from qcsope.integration.readiness import readiness
+from qcsope.physics.base import C_LIGHT
+from qcsope.physics.components.file_parts import FileModel
+from qcsope.physics.models import build_component
 from qcsope.results import platform_label_for
 
 __all__ = [
@@ -124,7 +128,8 @@ def device_layout(rd: RealizedDevice) -> dict[str, Any]:
 
 
 def component_info(rd: RealizedDevice, cid: str) -> dict[str, Any]:
-    """元件參數（含狀態層與來源）、精度層級、文獻 / parameters with layers, fidelity, references.
+    """元件參數（含狀態層與來源）、精度層級、文獻，以及模型使用的 S 參數檔 / parameters with layers, fidelity,
+    references, and the S-parameter files its model uses.
 
     Raises:
         DeviceNotFoundError: 沒有此元件 / no such component.
@@ -144,6 +149,17 @@ def component_info(rd: RealizedDevice, cid: str) -> dict[str, Any]:
             }
         )
     spec = decl.spec
+    model = build_component(rd, cid) if spec.design_fields.get(S_PARAMETERS) is not None else None
+    files = [
+        {
+            "part": head.rstrip("."),
+            "file": t.file,
+            "sha256": t.sha256,
+            "points": len(t.frequency_hz),
+            "band_m": [C_LIGHT / float(t.frequency_hz[-1]), C_LIGHT / float(t.frequency_hz[0])],
+        }
+        for head, t in (model.files.tables if isinstance(model, FileModel) else {}).items()
+    ]
     return {
         "id": cid,
         "type": decl.type,
@@ -154,6 +170,7 @@ def component_info(rd: RealizedDevice, cid: str) -> dict[str, Any]:
         "references": list(spec.references),
         "limitations": list(spec.limitations),
         "params": params,
+        "s_parameter_files": files,
     }
 
 

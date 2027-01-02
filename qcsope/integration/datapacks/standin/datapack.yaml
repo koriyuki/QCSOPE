@@ -35,6 +35,7 @@ shapes:
   spdc_source: "QCSOPE-StandIn:SPDC-PPKTP@0"
   active_demux: "QCSOPE-StandIn:DEMUX-1x4@0"
   waveguide: "QCSOPE-StandIn:WG-SIN@0"
+  photonic_subcircuit: "QCSOPE-StandIn:WG-SIN@0"   # 外型由晶片版圖決定 / shape taken from the chip layout
   directional_coupler: "QCSOPE-StandIn:DC-SIN@0"
   thermo_optic_phase_shifter: "QCSOPE-StandIn:PS-THERMAL@0"
   mzi: "QCSOPE-StandIn:MZI-SIN@0"

@@ -124,6 +124,13 @@ _OPT_2X2: tuple[tuple[str, PortKind], ...] = (
     ("out0", "optical_out"),
     ("out1", "optical_out"),
 )
+#: 直接使用 S 參數檔：取代解析模型；``s_parameter_loss_scale`` 為檔案損耗（dB）的倍率，0 為最接近的無損元件 / use an
+#: S-parameter file instead of the analytic model; ``s_parameter_loss_scale`` multiplies its loss in dB, 0
+#: gives the nearest lossless part
+_S_FILE = {
+    "s_parameters": FieldSpec("s_parameters"),
+    "s_parameter_loss_scale": needs(num(phys=NON_NEG), "s_parameters"),
+}
 _MATERIALS = ("Si3N4", "SiO2", "alpha_quartz", "LiNbO3", "KTP", "air", "GaAs", "InAs")
 
 # 常用 runtime 欄位 / common runtime fields
@@ -384,6 +391,7 @@ _SPECS: list[ComponentSpec] = [
             "n_eff_slope": needs(q("1/m"), "n_eff", "reference_wavelength"),
             "n_eff_curvature": needs(q("1/m^2"), "n_eff", "reference_wavelength"),
             "reference_wavelength": q("length", phys=POS),
+            **_S_FILE,
         },
         fabrication={
             "length_deviation": dev("length", "length"),
@@ -429,6 +437,7 @@ _SPECS: list[ComponentSpec] = [
             "kappa_wavelength0": q("length", phys=POS),
             "wavelength_exponent": needs(num(), "kappa0", "kappa_wavelength0"),
             "bend_angle": q("angle"),
+            **_S_FILE,
         },
         fabrication={"gap_deviation": dev("length", "gap"), "length_deviation": dev("length", "length")},
         instance={"measured_gap": q("length", phys=POS, param="gap")},
@@ -489,6 +498,7 @@ _SPECS: list[ComponentSpec] = [
             "waveguide": ref("waveguide"),
             "control.internal_phase": control(),
             "control.external_phase": control(),
+            **_S_FILE,
         },
         fabrication={
             "coupler_gap_deviation": dev("length"),
@@ -526,6 +536,32 @@ _SPECS: list[ComponentSpec] = [
         validity=ValidityDomain(
             assumptions_zh=("兩臂為相同單模波導",),
             assumptions_en=("both arms are identical single-mode waveguides",),
+        ),
+    ),
+    _spec(
+        "photonic_subcircuit",
+        ports_=(),
+        extra_port_kinds=("optical_in", "optical_out"),
+        levels=_LEVELS_L0_L3,
+        design={**_S_FILE, "s_parameters": FieldSpec("s_parameters", required=True)},
+        principle_zh=(
+            "被動光子子電路：一塊線性光路（分光器、交叉、干涉網路…）由 S 矩陣 S(λ) 完整描述，矩陣來自電磁模擬或"
+            "網路分析儀量測。"
+        ),
+        principle_en=(
+            "Passive photonic subcircuit: a block of linear optics (splitters, crossings, interferometer meshes, "
+            "...) fully described by its scattering matrix S(λ), from an electromagnetic simulation or a network "
+            "analyser."
+        ),
+        references=("Politi2008", "Arsenovic2022"),
+        limitations=(
+            "One fixed matrix per wavelength: no heaters, temperature dependence or fabrication spread.",
+            "Light reflected into an input or sent to an unused port counts as loss.",
+        ),
+        model_factory="qcsope.physics.components.file_parts:PhotonicSubcircuit",
+        validity=ValidityDomain(
+            assumptions_zh=("線性、被動、非時變",),
+            assumptions_en=("linear, passive and time-invariant",),
         ),
     ),
     _spec(

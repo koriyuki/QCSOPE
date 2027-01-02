@@ -27,7 +27,9 @@ DEVICES = (
     "p2_fbqc_small",
 )
 #: 沒有公開廠商資料的型別 / types without public vendor data
-NO_PUBLIC_DATA = {"directional_coupler", "mzi", "thermo_optic_phase_shifter", "free_space_path"}
+NO_PUBLIC_DATA = {
+    "directional_coupler", "mzi", "thermo_optic_phase_shifter", "free_space_path", "photonic_subcircuit",
+}  # fmt: skip
 
 
 @pytest.fixture

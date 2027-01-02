@@ -9,6 +9,7 @@ from phys_helpers import LAM, catalogue, params
 
 from qcsope.errors import PhysicsError
 from qcsope.hardware.registry import get_spec
+from qcsope.hardware.s_parameters import OpticalPorts, SParameterTable
 from qcsope.physics import (
     MODEL_REGISTRY,
     NOMINAL_ENVIRONMENT,
@@ -18,16 +19,29 @@ from qcsope.physics import (
     survival_probabilities,
     unitarity_error,
 )
+from qcsope.physics.base import C_LIGHT
+from qcsope.physics.components.file_parts import PartFiles, PhotonicSubcircuit
 
 CASES = catalogue()
 NON_LINEAR_OPTICAL = {"qd_single_photon_source", "spdc_source", "pulsed_laser", "snspd", "spad"}
 IDS = [f"{t}-{f}" for t, f, *_ in CASES]
 
 
+def _lossy_file() -> SParameterTable:
+    """有損但被動的四埠檔案，與波長無關 / a lossy but passive four-port file, independent of the wavelength."""
+    forward = np.array([[0.68, 0.66j], [0.64j, 0.7]]) @ np.diag([0.98, 0.9 * np.exp(0.3j)])
+    s = np.zeros((3, 4, 4), dtype=complex)
+    s[:, 2:, :2], s[:, :2, 2:] = forward, forward.T
+    f = C_LIGHT / LAM + np.array([-1e12, 0.0, 1e12])
+    return SParameterTable.build("t.s4p", "", "exp(-iwt)", ("in0", "in1", "out0", "out1"), f, s)
+
+
 def _action(
     type_name: str, fidelity: str, settings: dict[str, str], values: dict[str, float]
 ) -> ModeTransfer:
     comp = MODEL_REGISTRY[type_name]("c0", fidelity, settings)
+    if isinstance(comp, PhotonicSubcircuit):
+        comp.files = PartFiles("c0", {"": _lossy_file()}, OpticalPorts(("in0", "in1"), ("out0", "out1")))
     act = comp.derive_dynamics(params(**values), NOMINAL_ENVIRONMENT, LAM)
     assert isinstance(act, ModeTransfer)
     return act

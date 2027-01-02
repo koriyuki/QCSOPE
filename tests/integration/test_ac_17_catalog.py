@@ -55,7 +55,7 @@ def _sha(path: Path) -> str:
 # ------------------------------------------------------------------------------------------- AC-17.1
 def test_ac_17_1_every_photonic_type_has_a_profile() -> None:
     reg = builtin_profiles()
-    assert len(PHOTONIC_SPECS) == 23
+    assert len(PHOTONIC_SPECS) == 24
     assert set(PHOTONIC_SPECS) <= set(reg.types())
     for t in reg.types():
         p = reg.latest(t)

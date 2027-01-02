@@ -244,6 +244,7 @@ QHDL hardware description: parsing, validation, five-layer state resolution (spe
 - `qcsope.hardware.overlays` — 狀態層 overlay 檔（spec §6.1、§6.3）：``*.fab.yaml``、``*.instance.yaml``、``*.cal.yaml``。
 - `qcsope.hardware.qhdl_parser` — QHDL 載入與驗證（spec §6.1、§6.6）。
 - `qcsope.hardware.registry` — 元件型別註冊表（spec §6.4）。以明確字典實作；plugin 於邊界登錄（spec §5.5、§23.5）。
+- `qcsope.hardware.s_parameters` — S 參數檔：QHDL 欄位 ``s_parameters`` 的內容（spec §23.6 PR-7）。
 - `qcsope.hardware.thermal` — 晶片熱串擾網路的資料（spec §7.4）：由 QHDL ``thermal`` 區塊與加熱功率求鄰近相移器的溫升。
 - `qcsope.hardware.yamlio` — QHDL 的 YAML 讀取：YAML 1.2 數字與布林規則、不接受重複 key 的 safe loader。
 
@@ -277,7 +278,8 @@ Real-hardware integration layer (spec §12.6, CP17-CP19).
 | `check_layout_vs_qhdl(layout: 'LayoutGraph', device: 'Device', *, tol_m: 'float' = 2e-09) -> 'list[Diagnostic]'` | function | 版圖與 QHDL 的一致性檢查（類似 LVS）：元件、元件內部、連線與尺寸 / LVS-like check of a layout against the QHDL: components, what is drawn inside them, connections and dimensions. |
 | `discover() -> 'dict[str, Path]'` | function | 名稱 → 資料夾；以資料夾名稱為資料包名稱。內建名稱一定指內建資料包，其次是以路徑選用的資料包。 Name → folder, keyed by the folder name. A built-in name always means the built-in pack; a pack chosen by its path comes next. |
 | `export_bom(…)` | function | 匯出 BOM（spec §12.6.2）/ export the BOM (spec §12.6.2). Raises: ValueError 未知格式. |
-| `fabrication_overlay(…)` | function | 把製程變異展開成某裝置的 fabrication overlay / expand process variation into a device's fabrication overlay. |
+| `export_s_parameters(…)` | function | 把一個線性光學元件目前的模型寫成 Touchstone 檔（293.15 K、e^{+jωt}、無反射、互易）/ write the present model of one linear-optical component as a Touchstone file (293.15 K, e^{+jωt}, reflection-free, reciprocal). |
+| `fabrication_overlay(…)` | function | 把製程變異展開成某裝置的 fabrication overlay；S 參數檔描述的是做出來的元件，沒有製程變異 / expand process variation into a device's fabrication overlay; a part described by an S-parameter file is the part as made and has none. |
 | `load_pdk(ref: 'str \| Path', *, origin: 'str' = 'real') -> 'PDKAdapter'` | function | 載入 ``*.pdk.yaml``，或以名稱載入 ``qcsope.pdks`` 外掛 / load a ``*.pdk.yaml``, or a ``qcsope.pdks`` plug-in by name. Raises: HardwareError (HW-E007). |
 | `open_pack(name: 'str') -> 'DataPack'` | function | 以名稱或路徑載入 / load by name or path. Raises: HardwareError (HW-E010). |
 | `register_migration(component_type: 'str', from_major: 'int', to_major: 'int', fn: 'Migration') -> 'None'` | function | 登錄一個 major 版遷移函式（spec §12.6.1：major 變更 MUST 附遷移函式）。 Register a major-version migration (spec §12.6.1: a major change MUST ship one). |
@@ -303,6 +305,7 @@ Real-hardware integration layer (spec §12.6, CP17-CP19).
 - `qcsope.integration.readiness` — 資料包的檢查、待補清單與範本（``qcsope data check``、``qcsope data init``）。
 - `qcsope.integration.reference` — 只有外部資料才能做的驗證（``qcsope data verify``）/ checks that only external data make possible.
 - `qcsope.integration.suggest` — 零件替換建議（spec §12.6.2 ``suggest_parts``）：以 §17 的敏感度預測換零件後的效果。
+- `qcsope.integration.touchstone` — Touchstone（``.sNp``、``.ts``）S 參數檔的讀取與匯出，建立在 scikit-rf 上（spec §23.6 PR-7）。
 - `qcsope.integration.twin` — 由量測資料建立數位分身（spec §12.6.5）/ a digital twin from measurement data (spec §12.6.5).
 
 ## `qcsope.integration.closed_loop`

@@ -31,6 +31,7 @@ from qcsope.compiler.compile import CompileOptions
 from qcsope.frontend import LogicalIR, QuantumCircuit
 from qcsope.hardware import RealizedDevice, load_device
 from qcsope.jsontypes import JSONObject, as_int
+from qcsope.physics.models import present_value
 from qcsope.results import Estimate
 from qcsope.results.bundle import SCHEMA, check_schema
 
@@ -205,7 +206,9 @@ def _targets(rd: RealizedDevice, knob: Knob) -> list[str]:
     return sorted(
         cid
         for cid, c in rd.device.components.items()
-        if c.type in knob.component_types and c.fidelity != "L0" and knob.param in rd.params(cid)
+        if c.type in knob.component_types
+        and c.fidelity != "L0"
+        and present_value(rd, cid, knob.param) is not None
     )
 
 
@@ -219,7 +222,7 @@ def bundle_knobs(bundle: str | Path) -> dict[str, Any]:
         cids = _targets(rd, k)
         if not cids:
             continue
-        vals = [rd.resolve(f"{c}.{k.param}").value_si for c in cids]
+        vals = [v for c in cids if (v := present_value(rd, c, k.param)) is not None]
         knobs.append(
             {
                 "key": k.key,

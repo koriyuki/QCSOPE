@@ -232,8 +232,10 @@ def heater_phase(
             "PHYS-E001",
             "相移器需要 heater 模型或校正的 P_π",
             "a shifter needs a heater model or calibrated P_π",
-            "在 design 給 length 與 thermal_resistance，或在 calibration 給 power_per_pi",
-            "give length and thermal_resistance in design, or power_per_pi in calibration",
+            "在 design 給 length 與 thermal_resistance，或在 calibration 給 power_per_pi；沒有加熱器的干涉儀用型別 "
+            "photonic_subcircuit",
+            "give length and thermal_resistance in design, or power_per_pi in calibration; an interferometer "
+            "without heaters is of type photonic_subcircuit",
         )
     power = drive_power(heater, power_w, target, cal_power_per_pi, wavelength_m)
     if cal_power_per_pi is not None:

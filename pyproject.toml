@@ -49,6 +49,8 @@ fast-optics = ["thewalrus>=0.22"]
 # 真實儀器：QCoDeS 的儀器驅動（0.57 起可使用既有的連線）、序列埠與 VISA / real instruments: the drivers of QCoDeS
 # (since 0.57 they can use a connection that is already open), serial ports and VISA
 lab = ["qcodes>=0.57", "pyserial>=3.5", "pyvisa>=1.14", "pyvisa-py>=0.7"]
+# 元件的 S 參數檔 .sNp（spec §7.3、§23.6）/ S-parameter files .sNp of components (spec §7.3, §23.6)
+photonics = ["scikit-rf>=1.8"]
 dev = [
     "cascadio>=0.1.1",
     "gdstk>=0.9.50",
@@ -160,7 +162,7 @@ files = ["qcsope"]
 
 [[tool.mypy.overrides]]
 # 沒有型別資訊 / ships no type information
-module = ["pymatching", "stim", "qutip.*", "thewalrus", "qcodes.*"]
+module = ["pymatching", "stim", "qutip.*", "thewalrus", "qcodes.*", "skrf.*"]
 ignore_missing_imports = true
 
 # ---------------------------------------------------------------- coverage
@@ -260,4 +262,4 @@ source_modules = [
     "qcsope.provenance",
     "qcsope.analysis",
 ]
-forbidden_modules = ["stim", "pymatching", "qutip", "openqasm3", "thewalrus", "qcodes"]
+forbidden_modules = ["stim", "pymatching", "qutip", "openqasm3", "thewalrus", "qcodes", "skrf"]

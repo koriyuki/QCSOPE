@@ -146,6 +146,11 @@ export function esc(x) {
   return String(x ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 }
 
+/** 元件的模型取自 S 參數檔時，說明是哪個檔案與波長範圍 / names the S-parameter files behind a component's model. */
+export function fileLines(info) {
+  return info.s_parameter_files.map((f) => `<p>S 參數檔 S-parameter file${f.part ? ` (${esc(f.part)})` : ""}：${esc(f.file)}，${f.band_m.map((x) => fmt(x * 1e9, 2)).join("–")} nm，${esc(f.points)} 點 samples</p>`).join("");
+}
+
 export function table(id, head, rows) {
   const h = `<thead><tr>${head.map((x) => `<th>${esc(x)}</th>`).join("")}</tr></thead>`;
   const b = rows.map((r) => `<tr>${r.map((x) => `<td>${esc(x)}</td>`).join("")}</tr>`).join("");

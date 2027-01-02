@@ -52,6 +52,7 @@ import yaml
 
 from qcsope.errors import HardwareError
 from qcsope.hardware.binding import DATA_PACK_KEY, ORIGIN_REAL, ORIGIN_STAND_IN, unshare
+from qcsope.hardware.s_parameters import S_PARAMETERS
 from qcsope.hardware.yamlio import load_file
 from qcsope.integration.catalog import PartBinding, PartCatalog, PartDefinition, part_ref
 from qcsope.integration.pdk import PDKAdapter, demo_pdk, load_pdk, pdk_fields
@@ -527,11 +528,11 @@ def resolve_document(
     for comp in _components(new):
         cid, ctype = comp["id"], comp["type"]
         binding, part = _choose(pack, entry, comp)
+        # 使用者自己的 S 參數檔就是這個元件的資料 / a user's own S-parameter file is the data of its component
+        if (part is None or part.origin != ORIGIN_REAL) and S_PARAMETERS not in (comp.get("design") or {}):
+            without.append(cid)
         if binding is None or part is None:
-            without.append(cid)
             continue
-        if part.origin != ORIGIN_REAL:
-            without.append(cid)
         comp["binding"] = {"part": part.ref, "spec_point": binding.spec_point}
         if binding.operating_point is not None:
             comp["binding"]["operating_point"] = binding.operating_point
