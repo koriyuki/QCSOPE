@@ -25,6 +25,7 @@ from qcsope.integration.datapack import (
     open_pack,
     resolve_document,
 )
+from qcsope.integration.gdsfactory_layout import export_gdsfactory, gdsfactory_component, gdsfactory_pdk
 from qcsope.integration.layout_io import LayoutGraph, LayoutIO, check_design_rules, check_layout_vs_qhdl
 from qcsope.integration.pdk import PDKAdapter, YamlPDK, fabrication_overlay, load_pdk
 from qcsope.integration.profiles import CapabilityProfile, ProfileRegistry, register_migration
@@ -54,8 +55,11 @@ __all__ = [
     "check_layout_vs_qhdl",
     "discover",
     "export_bom",
+    "export_gdsfactory",
     "export_s_parameters",
     "fabrication_overlay",
+    "gdsfactory_component",
+    "gdsfactory_pdk",
     "load_pdk",
     "open_pack",
     "register_migration",

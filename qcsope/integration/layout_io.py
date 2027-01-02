@@ -32,7 +32,7 @@ ignored.
 from __future__ import annotations
 
 import math
-from collections.abc import Iterable, Iterator, Mapping, Sequence
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from itertools import pairwise
 from pathlib import Path
@@ -65,8 +65,8 @@ ON_CHIP_TYPES = frozenset(
 LABEL_LAYER = (100, 0)
 CHIP_LAYER = (99, 0)
 _UM = 1e-6
-_PITCH = 25.0  # 兩軌間距（µm）/ rail pitch (µm)
-_SBEND = 100.0  # S 形彎長度（µm）/ S-bend length (µm)
+_PITCH = 25.0  # 兩軌的最小間距（µm）/ smallest rail pitch (µm)
+_SBEND = 100.0  # 耦合器 S 形彎的最短長度（µm）/ shortest S-bend of a coupler (µm)
 _FACET_PITCH = 127.0  # 光纖陣列間距（µm）/ fibre-array pitch (µm)
 _LANE = 20.0  # 走線通道內的最小間距（µm）/ smallest lane pitch in routing channels (µm)
 _CLEAR = 5.0  # 不同連線的平行走線至少相隔（µm）/ least distance of parallel runs of different nets (µm)
@@ -176,6 +176,13 @@ def _sbend(x0: float, y0: float, x1: float, y1: float, n: int = 48) -> list[Poin
     ]
 
 
+def _sbend_length(height: float, radius: float) -> float:
+    """:func:`_sbend` 的長度，使最小曲率半徑 2L²/(π²·高度) 不小於 ``radius``（µm）
+    The length of :func:`_sbend` for which its smallest radius of curvature, 2L²/(π²·height), is at least ``radius``
+    (µm)."""
+    return max(_SBEND, math.pi * math.sqrt(radius * max(height, 0.0) / 2.0))
+
+
 def _rounded(points: Sequence[Point], radius: float) -> list[Point]:
     """把直角折線的轉角換成圓弧 / replace the corners of a Manhattan polyline by arcs."""
     out: list[Point] = [points[0]]
@@ -189,7 +196,7 @@ def _rounded(points: Sequence[Point], radius: float) -> list[Point]:
         t0 = math.atan2(b[1] + r * ua[1] - centre[1], b[0] + r * ua[0] - centre[0])
         t1 = math.atan2(b[1] + r * uc[1] - centre[1], b[0] + r * uc[0] - centre[0])
         d = (t1 - t0 + math.pi) % (2 * math.pi) - math.pi
-        n = 32
+        n = points_per_corner(radius)
         out += [
             (centre[0] + r * math.cos(t0 + d * i / n), centre[1] + r * math.sin(t0 + d * i / n))
             for i in range(n + 1)
@@ -198,13 +205,19 @@ def _rounded(points: Sequence[Point], radius: float) -> list[Point]:
     return out
 
 
+def points_per_corner(radius: float) -> int:
+    """直角彎的折線段數：折線離圓弧不超過 15 nm / the number of pieces of a right-angle bend that keeps the polyline
+    within 15 nm of the arc."""
+    return math.ceil(32 * max(1.0, math.sqrt(radius / 50.0)))
+
+
 def _jog(x: float, y0: float, y1: float, radius: float) -> list[Point]:
     """以 ``x`` 為中心、由兩段圓弧組成的高度偏移（|y1 − y0| ≤ 2 × 半徑）
     A height offset centred at ``x`` made of two arcs (|y1 − y0| ≤ 2 radii)."""
     h, up = abs(y1 - y0), math.copysign(1.0, y1 - y0)
     phi = math.acos(max(1.0 - h / (2.0 * radius), -1.0))
     half = radius * math.sin(phi)
-    n = max(1, math.ceil(32 * phi / (math.pi / 2)))
+    n = max(1, math.ceil(points_per_corner(radius) * phi / (math.pi / 2)))
     arc = [(radius * math.sin(phi * i / n), radius * (1.0 - math.cos(phi * i / n))) for i in range(n + 1)]
     first = [(x - half + dx, y0 + up * dy) for dx, dy in arc]
     return first + [(x + half - dx, y1 - up * dy) for dx, dy in reversed(arc[:-1])]
@@ -213,6 +226,51 @@ def _jog(x: float, y0: float, y1: float, radius: float) -> list[Point]:
 def _unit(a: Point, b: Point) -> Point:
     d = math.dist(a, b)
     return ((b[0] - a[0]) / d, (b[1] - a[1]) / d)
+
+
+@dataclass(frozen=True)
+class Bends:
+    """波導轉彎的畫法 / how the bends of waveguides are drawn.
+
+    Attributes:
+        radius: 最小曲率半徑（µm）/ the smallest radius of curvature (µm).
+        room: 直角彎在轉角兩側各占的長度（µm）/ length that a right-angle bend takes on either side of its corner
+            (µm).
+        saved: 直角彎比沿著轉角走短多少（µm）/ how much shorter a right-angle bend is than the way round its corner
+            (µm).
+        draw: 由折線的各點得到中心線。四點的折線是換道，高度差可以不到兩個 ``room`` / the centre line for the points
+            of a polyline; one with four points is a change of lane, which may be lower than two ``room``.
+    """
+
+    radius: float
+    room: float
+    saved: float
+    draw: Callable[[Sequence[Point]], list[Point]]
+
+    @property
+    def clear(self) -> float:
+        """不同連線的水平走線至少相隔多少（µm）。換道的走線由其中一條彎向另一條，相隔夠遠，穿過別條時的夾角才夠大
+        （約 30°）。
+        How far apart horizontal runs of different connections are at least (µm): a route that changes lanes has then
+        turned far enough to cross the others at a proper angle (about 30°)."""
+        return math.ceil(max(_CLEAR, 0.15 * self.room) / _SNAP) * _SNAP
+
+    @property
+    def rail(self) -> float:
+        """元件兩軌波導的中心距離一半（µm）/ half the distance between the two rails of a component (µm)."""
+        return max(_PITCH, self.clear) / 2.0
+
+
+def _arcs(corners: Sequence[Point], radius: float) -> list[Point]:
+    if len(corners) == 4 and abs(corners[0][1] - corners[3][1]) < 2 * radius:
+        (x0, y0), (lane, _), _, (x1, y1) = corners
+        return [(x0, y0), *_jog(lane, y0, y1, radius), (x1, y1)]
+    return _rounded(corners, radius)
+
+
+def arc_bends(radius: float) -> Bends:
+    """圓弧彎 / bends made of arcs."""
+    return Bends(radius, radius, (2.0 - math.pi / 2) * radius, lambda corners: _arcs(corners, radius))
 
 
 @dataclass
@@ -230,10 +288,13 @@ class _Drawn:
         return min(ys), max(ys)
 
 
-def _coupler_rails(x: float, gap: float, length: float, w: float) -> tuple[list[Point], list[Point]]:
+def _coupler_rails(
+    x: float, gap: float, length: float, w: float, bends: Bends
+) -> tuple[list[Point], list[Point]]:
     """耦合器的上下兩軌：S 形彎靠近、平行段、S 形彎分開 / the two rails of a coupler."""
-    h, near = _PITCH / 2, (gap + w) / 2
-    x1, x2, x3 = x + _SBEND, x + _SBEND + length, x + 2 * _SBEND + length
+    h, near = bends.rail, (gap + w) / 2
+    fan = _sbend_length(h - near, bends.radius)
+    x1, x2, x3 = x + fan, x + fan + length, x + 2 * fan + length
     up = [*_sbend(x, h, x1, near), *_sbend(x2, near, x3, h)]
     return up, [(px, -py) for px, py in up]
 
@@ -241,7 +302,7 @@ def _coupler_rails(x: float, gap: float, length: float, w: float) -> tuple[list[
 _IN_OUT_2X2 = ("in0", "in1", "out0", "out1")
 
 
-def _black_box(comp: ComponentDecl, w: float) -> _Drawn:
+def _black_box(comp: ComponentDecl, w: float, bends: Bends) -> _Drawn:
     """只有 S 參數檔的元件：內部未知，只畫出埠的位置與短波導 / a part known by its S-parameter file only: its inside is
     unknown, so only the ports are drawn, each with a short waveguide."""
     span, stub = 200.0, 20.0
@@ -249,44 +310,43 @@ def _black_box(comp: ComponentDecl, w: float) -> _Drawn:
     for kind, x0, x1 in (("optical_in", 0.0, stub), ("optical_out", span, span - stub)):
         names = [p.name for p in comp.ports if p.kind == kind]
         for k, name in enumerate(names):
-            y = ((len(names) - 1) / 2 - k) * _PITCH
+            y = (len(names) - 1 - 2 * k) * bends.rail
             d.ports[name] = (x0, y)
             d.paths.append(([(min(x0, x1), y), (max(x0, x1), y)], w))
     return d
 
 
-def _draw(comp: ComponentDecl, dim: Mapping[str, float], radius: float) -> _Drawn:
+def _draw(comp: ComponentDecl, dim: Mapping[str, float], bends: Bends) -> _Drawn:
     """畫一個元件；``dim`` 為 µm / draw one component; ``dim`` is in µm."""
-    w, ctype = dim["width"], comp.type
+    w, h, ctype = dim["width"], bends.rail, comp.type
     if ctype == "photonic_subcircuit":
-        return _black_box(comp, w)
+        return _black_box(comp, w, bends)
     hw = 2.0  # 加熱器寬 / heater width
     if ctype == "waveguide":
         length = dim["length"]
         span = length
         pts: list[Point] = [(0.0, 0.0), (length, 0.0)]
-        slack = (8.0 - 2.0 * math.pi) * radius
-        if length > 3000.0 and length > 1000.0 + 4 * radius:
-            # 長波導折成一個 U 形：長度 = 跨距 + 2h − 四個圓角省下的長度 / fold long guides into a U
-            span = max(1000.0, 8 * radius)
-            h = (length - span + slack) / 2.0
+        folded = max(1000.0, 8 * bends.room)
+        deep = (length - folded + 4.0 * bends.saved) / 2.0
+        if length > 3000.0 and deep >= 2 * bends.room:
+            # 長波導折成一個 U 形：長度 = 跨距 + 2 × 深度 − 四個彎省下的長度 / fold long guides into a U
+            span = folded
             a, b = span / 4, 3 * span / 4
-            pts = _rounded([(0.0, 0.0), (a, 0.0), (a, h), (b, h), (b, 0.0), (span, 0.0)], radius)
+            pts = bends.draw([(0.0, 0.0), (a, 0.0), (a, deep), (b, deep), (b, 0.0), (span, 0.0)])
         d = _Drawn(span, [(pts, w)])
         d.ports = {"in": (0.0, 0.0), "out": (span, 0.0)}
         return d
     if ctype == "directional_coupler":
-        up, lo = _coupler_rails(0.0, dim["gap"], dim["length"], w)
+        up, lo = _coupler_rails(0.0, dim["gap"], dim["length"], w, bends)
         span = up[-1][0]
-        return _Drawn(span, [(up, w), (lo, w)], ports=_ports_2x2(span))
+        return _Drawn(span, [(up, w), (lo, w)], ports=_ports_2x2(span, h))
     if ctype == "mzi":
-        up, lo = _coupler_rails(0.0, dim["coupler_a.gap"], dim["coupler_a.length"], w)
+        up, lo = _coupler_rails(0.0, dim["coupler_a.gap"], dim["coupler_a.length"], w, bends)
         x, arm = up[-1][0], dim["arm_length"]
         ps_int, ps_ext = dim["internal_heater"], dim["external_heater"]
-        up2, lo2 = _coupler_rails(x + arm, dim["coupler_b.gap"], dim["coupler_b.length"], w)
+        up2, lo2 = _coupler_rails(x + arm, dim["coupler_b.gap"], dim["coupler_b.length"], w, bends)
         x2 = up2[-1][0]
         span = x2 + ps_ext + 40.0
-        h = _PITCH / 2
         d = _Drawn(span, [([*up, *up2, (span, h)], w), ([*lo, *lo2, (span, -h)], w)])
         inner = min(ps_int, max(arm - 20.0, 1.0))
         mid = x + arm / 2
@@ -294,15 +354,16 @@ def _draw(comp: ComponentDecl, dim: Mapping[str, float], radius: float) -> _Draw
             (mid - inner / 2, h - hw / 2, mid + inner / 2, h + hw / 2),
             (x2 + 20.0, h - hw / 2, x2 + 20.0 + ps_ext, h + hw / 2),
         ]
-        d.ports = _ports_2x2(span)
+        d.ports = _ports_2x2(span, h)
         return d
     if ctype == "eo_switch":  # 內部以兩個耦合器與兩臂電極示意 / drawn as an MZI with arm electrodes
-        up, lo = _coupler_rails(0.0, dim["gap"], dim["coupler_length"], w)
+        up, lo = _coupler_rails(0.0, dim["gap"], dim["coupler_length"], w, bends)
         x, arm = up[-1][0], dim["length"]
-        up2, lo2 = _coupler_rails(x + arm, dim["gap"], dim["coupler_length"], w)
+        up2, lo2 = _coupler_rails(x + arm, dim["gap"], dim["coupler_length"], w, bends)
         span = up2[-1][0]
-        d = _Drawn(span, [([*up, *up2], w), ([*lo, *lo2], w)], ports=_ports_2x2(span))
-        d.electrodes = [(x, y - 3.0, x + arm, y + 3.0) for y in (0.0, _PITCH, -_PITCH)]
+        d = _Drawn(span, [([*up, *up2], w), ([*lo, *lo2], w)], ports=_ports_2x2(span, h))
+        near, far = h - 9.5, h + 9.5  # 電極內緣離兩臂 9.5 µm / the electrodes end 9.5 µm from the two arms
+        d.electrodes = [(x, y0, x + arm, y1) for y0, y1 in ((-near, near), (far, far + 6), (-far - 6, -far))]
         return d
     length = dim["length"]
     span = length + 40.0
@@ -315,8 +376,7 @@ def _draw(comp: ComponentDecl, dim: Mapping[str, float], radius: float) -> _Draw
     return d
 
 
-def _ports_2x2(span: float) -> dict[str, Point]:
-    h = _PITCH / 2
+def _ports_2x2(span: float, h: float) -> dict[str, Point]:
     return {"in0": (0.0, h), "in1": (0.0, -h), "out0": (span, h), "out1": (span, -h)}
 
 
@@ -325,7 +385,6 @@ def _dimensions(device: Device, cid: str, pdk: PDKAdapter) -> dict[str, float]:
     completed by the PDK."""
     rd = device.realize(0).known()
     comp = device.components[cid]
-    cells = pdk.cell_models()
 
     def get(path: str, default: float | None = None) -> float:
         try:
@@ -335,9 +394,7 @@ def _dimensions(device: Device, cid: str, pdk: PDKAdapter) -> dict[str, float]:
                 raise
             return default
 
-    wg_cell = cells.get("waveguide")
-    w_pdk = wg_cell.si("width") / _UM if wg_cell is not None and "width" in wg_cell.params else 0.5
-    width = get("width", get("waveguide.width", get("cross_section.width", w_pdk)))
+    width = get("width", get("waveguide.width", get("cross_section.width", waveguide_width_um(pdk))))
     dim = {"width": width}
     t = comp.type
     if t in ("waveguide", "thermo_optic_phase_shifter"):
@@ -376,6 +433,70 @@ def _levels(ids: Sequence[str], edges: Iterable[tuple[str, str]]) -> dict[str, i
     return level
 
 
+@dataclass(frozen=True)
+class ChipPlan:
+    """晶片上要畫的東西，與寫檔的套件無關（µm）/ what is to be drawn on a chip, independent of the package that writes
+    the file (µm).
+
+    Attributes:
+        drawn: 元件 id → 它的圖形 / component id → its shapes.
+        plan: 擺放與走線 / placement and routes.
+        bends: 走線轉彎的畫法 / how the bends of the routes are drawn.
+        width: 走線的寬度 / width of the routes.
+        notes: 給讀版圖的人看的文字與位置 / text for whoever reads the layout, with its position.
+    """
+
+    drawn: Mapping[str, _Drawn]
+    plan: _Plan
+    bends: Bends
+    width: float
+    notes: tuple[tuple[str, Point], ...]
+
+
+def plan_chip(device: Device, pdk: PDKAdapter, bends: Bends) -> ChipPlan:
+    """畫出每個晶片元件，並決定位置與走線 / draw every on-chip component and decide on places and routes.
+
+    Raises:
+        HardwareError: HW-E007，裝置沒有晶片元件 / the device has no on-chip parts.
+    """
+    ids = [c for c in sorted(device.components) if device.components[c].type in ON_CHIP_TYPES]
+    if not ids:
+        raise HardwareError(
+            "HW-E007",
+            f"裝置 {device.id} 沒有晶片上的元件",
+            f"device {device.id} has no on-chip parts",
+            f"只有晶片上的型別畫得出來：{', '.join(sorted(ON_CHIP_TYPES))}；換一個含這些元件的裝置",
+            f"only on-chip types are drawn: {', '.join(sorted(ON_CHIP_TYPES))}; pick a device that has "
+            "some of them",
+        )
+    drawn = {c: _draw(device.components[c], _dimensions(device, c, pdk), bends) for c in ids}
+    plan = _Plan(device, ids, drawn, bends)
+    notes = [
+        (
+            f"BLACK BOX {c} - REPLACE WITH THE CELL THAT ITS S-PARAMETERS DESCRIBE",
+            (plan.origin[c][0] + drawn[c].width / 2, plan.origin[c][1]),
+        )
+        for c in ids
+        if device.components[c].type == "photonic_subcircuit"
+    ]
+    if pdk.origin == ORIGIN_STAND_IN:
+        x0, y0 = plan.outline[0]
+        notes.append(("STAND-IN PDK - NOT FOR FABRICATION", (x0 + 50.0, y0 + 30.0)))
+    width = min(d.paths[0][1] for d in drawn.values())
+    return ChipPlan(drawn, plan, bends, width, tuple(notes))
+
+
+def waveguide_width_um(pdk: PDKAdapter) -> float:
+    """製程的波導寬度；沒寫時為 0.5 µm / the waveguide width of the process, 0.5 µm when it gives none."""
+    cell = pdk.cell_models().get("waveguide")
+    return cell.si("width") / _UM if cell is not None and "width" in cell.params else 0.5
+
+
+def bend_radius_um(pdk: PDKAdapter) -> float:
+    """製程的最小彎曲半徑，至少 1 µm / the smallest bend radius of the process, at least 1 µm."""
+    return max(pdk.design_rules().min_bend_radius_m / _UM, 1.0)
+
+
 class LayoutIO:
     """GDS 匯出與匯入（spec §12.6.3）/ GDS export and import (spec §12.6.3)."""
 
@@ -386,26 +507,14 @@ class LayoutIO:
             HardwareError: HW-E007，裝置沒有晶片元件、PDK 沒有所需的圖層，或缺少 gdstk。
         """
         gdstk = _gdstk()
-        ids = [c for c in sorted(device.components) if device.components[c].type in ON_CHIP_TYPES]
-        if not ids:
-            raise HardwareError(
-                "HW-E007",
-                f"裝置 {device.id} 沒有晶片上的元件",
-                f"device {device.id} has no on-chip parts",
-                f"只有晶片上的型別畫得出來：{', '.join(sorted(ON_CHIP_TYPES))}；換一個含這些元件的裝置",
-                f"only on-chip types are drawn: {', '.join(sorted(ON_CHIP_TYPES))}; pick a device that has "
-                "some of them",
-            )
+        chip = plan_chip(device, pdk, arc_bends(bend_radius_um(pdk)))
+        plan = chip.plan
         layers = {r: _gds_layer(pdk, r) for r in ("core", "heater", "electrode")}
-        rules = pdk.design_rules()
-        radius = max(rules.min_bend_radius_m / _UM, 1.0)
-        drawn = {c: _draw(device.components[c], _dimensions(device, c, pdk), radius) for c in ids}
-        plan = _Plan(device, ids, drawn, radius)
-        lib = gdstk.Library(f"qcsope_{device.id}", unit=1e-6, precision=min(rules.grid_m, 1e-9))
+        grid = min(pdk.design_rules().grid_m, 1e-9)
+        lib = gdstk.Library(f"qcsope_{device.id}", unit=1e-6, precision=grid)
         top = lib.new_cell(f"top${device.id}")
-        for c in ids:
+        for c, d in chip.drawn.items():
             cell = lib.new_cell(f"{device.components[c].type}${c}")
-            d = drawn[c]
             for pts, w in d.paths:
                 cell.add(_path(gdstk, pts, w, layers["core"]))
             for role, boxes in (("heater", d.heaters), ("electrode", d.electrodes)):
@@ -414,21 +523,15 @@ class LayoutIO:
                     cell.add(gdstk.rectangle((x0, y0), (x1, y1), layer=ly, datatype=dt))
             for name, pos in d.ports.items():
                 cell.add(gdstk.Label(name, pos, layer=LABEL_LAYER[0], texttype=LABEL_LAYER[1]))
-            (x, y) = plan.origin[c]
-            top.add(gdstk.Reference(cell, (x, y)))
-            if device.components[c].type == "photonic_subcircuit":
-                note = f"BLACK BOX {c} - REPLACE WITH THE CELL THAT ITS S-PARAMETERS DESCRIBE"
-                top.add(gdstk.Label(note, (x + d.width / 2, y), layer=LABEL_LAYER[0], texttype=1))
-        wr = min((d.paths[0][1] for d in drawn.values()), default=0.5)
-        for pts in plan.routes:
-            top.add(_path(gdstk, pts, wr, layers["core"]))
+            top.add(gdstk.Reference(cell, plan.origin[c]))
+        for route in plan.routes:
+            top.add(_path(gdstk, chip.bends.draw(route.corners), chip.width, layers["core"]))
         for name, pos in plan.facets.items():
             top.add(gdstk.Label(f"io:{name}", pos, layer=LABEL_LAYER[0], texttype=LABEL_LAYER[1]))
         (x0, y0), (x1, y1) = plan.outline
         top.add(gdstk.rectangle((x0, y0), (x1, y1), layer=CHIP_LAYER[0], datatype=CHIP_LAYER[1]))
-        if pdk.origin == ORIGIN_STAND_IN:
-            note = "STAND-IN PDK - NOT FOR FABRICATION"
-            top.add(gdstk.Label(note, (x0 + 50.0, y0 + 30.0), layer=LABEL_LAYER[0], texttype=1))
+        for text, pos in chip.notes:
+            top.add(gdstk.Label(text, pos, layer=LABEL_LAYER[0], texttype=1))
         p = Path(path)
         p.parent.mkdir(parents=True, exist_ok=True)
         # 固定時間戳，讓相同輸入產生相同檔案 / fixed timestamp: same input, same file
@@ -439,21 +542,18 @@ class LayoutIO:
     def draw(self, device: Device, pdk: PDKAdapter) -> LayoutGraph | None:
         """不經檔案直接產生自動版圖（3D 畫面用）；沒有晶片元件時為 None / the automatic layout without a
         file, for the 3D view; None when the device has no on-chip parts."""
-        ids = [c for c in sorted(device.components) if device.components[c].type in ON_CHIP_TYPES]
-        if not ids:
+        if not any(c.type in ON_CHIP_TYPES for c in device.components.values()):
             return None
-        radius = max(pdk.design_rules().min_bend_radius_m / _UM, 1.0)
-        dims = {c: _dimensions(device, c, pdk) for c in ids}
-        drawn = {c: _draw(device.components[c], dims[c], radius) for c in ids}
-        plan = _Plan(device, ids, drawn, radius)
+        chip = plan_chip(device, pdk, arc_bends(bend_radius_um(pdk)))
+        plan = chip.plan
         (x0, y0), (x1, y1) = plan.outline
 
         def box(b: tuple[float, float, float, float], o: Point) -> tuple[float, float, float, float]:
             return (b[0] + o[0] - x0, b[1] + o[1] - y0, b[2] + o[0] - x0, b[3] + o[1] - y0)
 
         comps = {}
-        for c in ids:
-            d, o = drawn[c], plan.origin[c]
+        for c, d in chip.drawn.items():
+            o = plan.origin[c]
             at = (o[0] - x0, o[1] - y0)
             comps[c] = LayoutComponent(
                 c,
@@ -464,8 +564,8 @@ class LayoutIO:
                 tuple(box(b, o) for b in d.heaters),
                 tuple(box(b, o) for b in d.electrodes),
             )
-        wr = min((d.paths[0][1] for d in drawn.values()), default=0.5)
-        routes = tuple(LayoutPath(tuple((x - x0, y - y0) for x, y in r), wr) for r in plan.routes)
+        lines = [chip.bends.draw(r.corners) for r in plan.routes]
+        routes = tuple(LayoutPath(tuple((x - x0, y - y0) for x, y in line), chip.width) for line in lines)
         facets = {n: (p[0] - x0, p[1] - y0) for n, p in plan.facets.items()}
         return LayoutGraph(device.id, comps, frozenset(), facets, (), routes, (x1 - x0, y1 - y0))
 
@@ -507,10 +607,13 @@ class LayoutIO:
         layers = {r: _gds_layer(pdk, r) for r in ("core", "heater", "electrode")}
         comps: dict[str, LayoutComponent] = {}
         problems = _stray_core(top, top.name, layers["core"])
+        lines = list(top.paths)
         for ref in top.references:
             ctype, sep, cid = ref.cell.name.partition("$")
             if not sep or ctype not in ON_CHIP_TYPES:
-                if ref.cell.get_polygons(depth=None, **_spec(layers["core"])):
+                # 走線也可以各自是一個 cell / a route may be a cell of its own
+                lines += ref.get_paths(depth=None, **_spec(layers["core"]))
+                if ref.get_polygons(include_paths=False, depth=None, **_spec(layers["core"])):
                     problems.append(_not_read(f"cell {ref.cell.name}", top.name))
                 continue
             if ctype != "photonic_subcircuit":  # 內部不比對 / its inside is not compared
@@ -545,7 +648,7 @@ class LayoutIO:
         ends = _Lookup({**ports, **{f"io:{k}": v for k, v in facets.items()}})
         edges, opens, routes = set(), [], []
         seen_facets: dict[str, Point] = {}
-        for p in top.paths:
+        for p in lines:
             if (p.layers[0], p.datatypes[0]) != layers["core"]:
                 continue
             pts = _spine(p)
@@ -597,8 +700,8 @@ def _not_read(what: str, where: str) -> Diagnostic:
         f"波導層上的 {what} 無法解讀，未納入連線與尺寸檢查",
         f"{what} on the waveguide layer cannot be interpreted; connections and dimensions ignore it",
         where,
-        "波導請畫成 path，並直接放在頂層或元件 cell 內",
-        "draw waveguides as paths, directly in the top cell or in a component cell",
+        "波導請畫成 path；元件內的波導直接放在元件的 cell 中，不再分子 cell",
+        "draw waveguides as paths; those of a component belong directly in its cell, not in a sub-cell",
     )
 
 
@@ -623,6 +726,15 @@ def _need(layer: tuple[int, int] | None, role: str) -> tuple[int, int]:
             f"add gds: [layer, datatype] to the {role} layer in the layer_stack of the PDK",
         )
     return layer
+
+
+def gds_layer(pdk: PDKAdapter, role: str) -> tuple[int, int]:
+    """某一層的 GDS 編號 / the GDS number of a layer.
+
+    Raises:
+        HardwareError: HW-E007，PDK 沒有寫它的編號 / the PDK does not give its number.
+    """
+    return _need(_gds_layer(pdk, role), role)
 
 
 def _path(gdstk: Any, pts: Sequence[Point], width: float, layer: tuple[int, int] | None) -> Any:
@@ -665,6 +777,16 @@ class _Net:
     dst: str
     k0: int
     k1: int
+
+
+@dataclass(frozen=True)
+class _Route:
+    """一條走線：兩端的埠（端面為 ``io:<埠>``）與折線的各點 / a route: the ports at its ends (``io:<port>`` at a facet) and
+    the points of its polyline."""
+
+    src: str
+    dst: str
+    corners: tuple[Point, ...]
 
 
 def _snap(y: float) -> float:
@@ -734,7 +856,8 @@ class _Plan:
     positions (:func:`_lanes`); connections that skip columns have their own height in the bus below.
     """
 
-    def __init__(self, device: Device, ids: list[str], drawn: Mapping[str, _Drawn], radius: float) -> None:
+    def __init__(self, device: Device, ids: list[str], drawn: Mapping[str, _Drawn], bends: Bends) -> None:
+        radius, clear = bends.room, bends.clear
         on = set(ids)
         internal: list[tuple[str, str]] = []
         to_left: list[str] = []
@@ -760,8 +883,9 @@ class _Plan:
         nets += [_Net(s, f"io:{s}", col(s) + 1, n_col) for s in to_right]
         starts = [[(i, n.src) for i, n in enumerate(nets) if n.k0 == k] for k in range(n_col + 1)]
         stops = [[(i, n.dst) for i, n in enumerate(nets) if n.k1 == k] for k in range(n_col + 1)]
-        clear = math.ceil(max(_CLEAR, 0.15 * radius) / _SNAP) * _SNAP
         pitch = max(_LANE, 0.5 * radius)
+        # 半徑大時，光纖陣列每隔幾根才用一根 / with large radii only every n-th fibre of the array is used
+        facet = _FACET_PITCH * math.ceil(clear / _FACET_PITCH)
 
         # 高度 / heights
         y0: dict[str, float] = {}
@@ -784,7 +908,7 @@ class _Plan:
         for names, pins, k in ((to_left, stops[0], 0), (to_right, starts[n_col], n_col)):
             order = sorted(names, key=lambda n: -high[n])
             mid = _snap(sum(high[n] for n in order) / len(order)) if order else 0.0
-            at = {f"io:{n}": mid + ((len(order) - 1) / 2 - i) * _FACET_PITCH for i, n in enumerate(order)}
+            at = {f"io:{n}": mid + ((len(order) - 1) / 2 - i) * facet for i, n in enumerate(order)}
             ends = starts[0] if k == 0 else stops[n_col]
             shift = _stagger([(i, high[p]) for i, p in pins], [(i, at[p]) for i, p in ends], clear)
             high.update({name: v + shift for name, v in at.items()})
@@ -825,29 +949,26 @@ class _Plan:
                 self.facets[name] = port[f"io:{name}"] = (fx, high[f"io:{name}"])
 
         bus = min([y_top, *(p[1] for p in self.facets.values())], default=0.0) - 4 * radius
-        self.routes: list[list[Point]] = []
+        self.routes: list[_Route] = []
         for i, net in enumerate(nets):
             p, q = port[net.src], port[net.dst]
-            if net.k0 == net.k1:
-                self.routes.append(_route(p, q, lane.get((i, net.k0), 0.0), radius))
-                continue
-            # 跨欄的連線走晶片下方的匯流通道，不穿過其他元件 / routes that skip columns use a bus below
-            # the components instead of running through them
-            xa, xb = lane[i, net.k0], lane[i, net.k1]
-            self.routes.append(_rounded([p, (xa, p[1]), (xa, bus), (xb, bus), (xb, q[1]), q], radius))
-            bus -= pitch
-        ys = [y for r in self.routes for _, y in r] + [
+            corners: tuple[Point, ...]
+            if net.k0 != net.k1:
+                # 跨欄的連線走晶片下方的匯流通道，不穿過其他元件 / routes that skip columns use a bus below
+                # the components instead of running through them
+                xa, xb = lane[i, net.k0], lane[i, net.k1]
+                corners = (p, (xa, p[1]), (xa, bus), (xb, bus), (xb, q[1]), q)
+                bus -= pitch
+            elif abs(p[1] - q[1]) < 1e-9:
+                corners = (p, q)
+            else:
+                x = lane[i, net.k0]
+                corners = (p, (x, p[1]), (x, q[1]), q)
+            self.routes.append(_Route(net.src, net.dst, corners))
+        ys = [y for r in self.routes for _, y in r.corners] + [
             o[1] + v for c, o in self.origin.items() for v in drawn[c].y_range()
         ]
         self.outline = ((0.0, min(ys) - 200.0), (right_edge, max(ys) + 200.0))
-
-
-def _route(p: Point, q: Point, lane_x: float, radius: float) -> list[Point]:
-    if abs(p[1] - q[1]) < 1e-9:
-        return [p, q]
-    if abs(p[1] - q[1]) >= 2 * radius:
-        return _rounded([p, (lane_x, p[1]), (lane_x, q[1]), q], radius)
-    return [p, *_jog(lane_x, p[1], q[1], radius), q]
 
 
 def _is_optical(device: Device, endpoint: str) -> bool:
@@ -1359,14 +1480,48 @@ _FROM_TEMPLATE = (
 )
 
 
-def _min_radius(points: Sequence[Point]) -> float:
-    """折線的最小彎曲半徑（三點外接圓，µm）/ smallest bend radius of a polyline (µm)."""
+_KINK = 0.1  # 折線可以離它所代表的曲線多遠（µm）/ how far a polyline may be from the curve it stands for (µm)
+
+
+def _bend_radius(points: Sequence[Point], rule: float, grid: float) -> float:
+    """折線所代表的波導中，最小的曲率半徑（µm）；用來與 ``rule`` 比較，不會低估。
+    The smallest radius of curvature of the waveguide that a polyline stands for (µm); made for the comparison with
+    ``rule``, and never an underestimate.
+
+    在每個頂點 b 的兩側，沿著路徑各取距離 w 的點 a、c：三點決定的圓半徑為 ab·bc/(2h)，h 是 b 到直線 ac 的距離。曲率
+    半徑處處不小於 ``rule`` 的曲線，取到的圓（總長不超過 π·rule 時）也不小於 ``rule``。h 先扣掉兩種誤差：座標捨入到格
+    點，以及折線與曲線的距離（由線段長度估計，最多 0.1 µm）。各種 w 中取最小：大的 w 不受捨入影響，小的 w 看得到轉角。
+    On either side of every vertex b it takes the points a and c at the distance w along the path; the circle through
+    the three has the radius ab·bc/(2h), with h the distance of b from the line ac. Where no radius of curvature is
+    below ``rule``, no such circle is smaller either (for a total length up to π·rule). Two errors are taken off h first:
+    the rounding of the coordinates to the grid, and the distance between the polyline and the curve (estimated from
+    the length of the pieces, at most 0.1 µm). The smallest result over several w counts: a large w does not suffer from
+    the rounding, a small one sees corners.
+
+    Args:
+        rule: 製程的最小彎曲半徑（µm）/ the smallest bend radius of the process (µm).
+        grid: 座標的格點（µm）/ the grid of the coordinates (µm).
+    """
+    p = np.asarray(points, dtype=float)
+    step = np.linalg.norm(np.diff(p, axis=0), axis=1)
+    p, step = p[np.r_[True, step > 0.0]], step[step > 0.0]
+    if len(p) < 3:
+        return math.inf
+    at = np.r_[0.0, np.cumsum(step)]
     best = math.inf
-    for a, b, c in zip(points, points[1:], points[2:], strict=False):
-        ab, bc, ca = math.dist(a, b), math.dist(b, c), math.dist(c, a)
-        area2 = abs((b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0]))
-        if area2 > 1e-9 and min(ab, bc) > 1e-9:
-            best = min(best, ab * bc * ca / (2.0 * area2))
+    for w in rule * 0.5 ** np.arange(1, 7):
+        # 弧的頂點若在切線的交點，離弧（較短的相鄰線段）²/(2·半徑) / a vertex where two tangents of an arc meet is
+        # (its shorter piece)²/(2 radii) away from the arc
+        arms, piece = [], 2.0 * np.minimum(step[:-1], step[1:])
+        for s in (np.maximum(at[1:-1] - w, 0.0), np.minimum(at[1:-1] + w, at[-1])):
+            arms.append(np.stack([np.interp(s, at, p[:, k]) for k in (0, 1)], axis=1) - p[1:-1])
+            piece = np.maximum(piece, step[np.clip(np.searchsorted(at, s) - 1, 0, len(step) - 1)])
+        ab, bc, ca = (np.linalg.norm(v, axis=1) for v in (arms[0], arms[1], arms[1] - arms[0]))
+        twice_area = np.abs(arms[0][:, 0] * arms[1][:, 1] - arms[0][:, 1] * arms[1][:, 0])
+        back = np.einsum("ij,ij->i", *arms) > 0.0  # 轉了 90° 以上 / turned by more than 90°
+        h = np.where(back, np.minimum(ab, bc), twice_area / np.maximum(ca, 1e-12))
+        h -= math.sqrt(2.0) * grid + np.minimum(piece**2 / (8.0 * rule), _KINK)
+        best = min(best, float((ab * bc / np.maximum(2.0 * h, 1e-12)).min()))
     return best
 
 
@@ -1501,6 +1656,7 @@ def check_design_rules(layout: LayoutGraph, pdk: PDKAdapter) -> list[Diagnostic]
     crossings and are not reported.
     """
     r = pdk.design_rules()
+    rule, grid = r.min_bend_radius_m / _UM, max(r.grid_m, 1e-9) / _UM
     out: list[Diagnostic] = []
     named = [(c.id, p) for c in layout.components.values() for p in c.paths]
     named += [(f"route[{i}]", p) for i, p in enumerate(layout.routes)]
@@ -1515,8 +1671,8 @@ def check_design_rules(layout: LayoutGraph, pdk: PDKAdapter) -> list[Diagnostic]
                     f"the process minimum is {r.min_width_m / _UM:.3f} µm; widen the waveguide",
                 )
             )
-        rad = _min_radius(p.points)
-        if rad * _UM < r.min_bend_radius_m * 0.98:
+        rad = _bend_radius(p.points, rule, grid)
+        if rad < 0.98 * rule:
             out.append(
                 _diag(
                     f"彎曲半徑 {rad:.1f} µm 太小",

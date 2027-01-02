@@ -333,14 +333,21 @@ def _write_json(path: str, data: Any, indent: int | None = None) -> None:
 
 
 def _cmd_layout(args: argparse.Namespace) -> int:
-    from qcsope.integration import LayoutIO, active_pack, check_design_rules, check_layout_vs_qhdl
+    from qcsope.integration import (
+        LayoutIO,
+        active_pack,
+        check_design_rules,
+        check_layout_vs_qhdl,
+        export_gdsfactory,
+    )
     from qcsope.integration.datapack import device_pdk
 
     dev = _load(args)
     pdk = device_pdk(active_pack(), dev.id)
     io = LayoutIO()
     if args.action == "export":
-        io.export_gds(dev, pdk, args.gds)
+        export = export_gdsfactory if args.engine == "gdsfactory" else io.export_gds
+        export(dev, pdk, args.gds)
     layout = io.import_gds(args.gds, pdk)
     diags = [*check_layout_vs_qhdl(layout, dev), *check_design_rules(layout, pdk)]
     for d in diags:
@@ -711,5 +718,12 @@ def add_parsers(sub: argparse._SubParsersAction[argparse.ArgumentParser]) -> Non
     p.add_argument("action", choices=("export", "check"))
     add_device_options(p)
     p.add_argument("--gds", required=True)
+    p.add_argument(
+        "--engine",
+        choices=("gdstk", "gdsfactory"),
+        default="gdstk",
+        help="產生版圖的套件；gdsfactory 需要 qcsope[layout-gdsfactory] / the package that makes the layout; "
+        "gdsfactory needs qcsope[layout-gdsfactory]",
+    )
     p.add_argument("--adopt", default="", help="把版圖尺寸寫成 overrides JSON / write as-drawn overrides")
     p.set_defaults(func=_cmd_layout)

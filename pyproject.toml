@@ -43,6 +43,10 @@ dashboard = ["fastapi>=0.110", "uvicorn>=0.29", "opentelemetry-api<1.46"]
 reference = ["networkx>=3.2", "fusion-blossom>=0.2.13"]
 # 晶片版圖 GDS 匯出入（spec §12.6.3）/ chip-layout GDS import and export (spec §12.6.3)
 layout = ["gdstk>=0.9.50"]
+# 以 gdsfactory 產生版圖（spec §23.6）。gdsfactory（MIT）需要 GPL-3.0 的 KLayout，所以不得放進其他 extra；9.46 起需要
+# Python 3.12 / layouts made with gdsfactory (spec §23.6). gdsfactory (MIT) needs KLayout (GPL-3.0), so no other extra
+# may contain it; from 9.46 on it needs Python 3.12
+layout-gdsfactory = ["gdsfactory>=9.45,<10", "gdstk>=0.9.50"]
 cad = ["cascadio>=0.1.1"]
 # 獨立的永久式實作（spec §8.6）/ an independent implementation of the permanents (spec §8.6)
 fast-optics = ["thewalrus>=0.22"]
@@ -162,7 +166,7 @@ files = ["qcsope"]
 
 [[tool.mypy.overrides]]
 # 沒有型別資訊 / ships no type information
-module = ["pymatching", "stim", "qutip.*", "thewalrus", "qcodes.*", "skrf.*"]
+module = ["pymatching", "stim", "qutip.*", "thewalrus", "qcodes.*", "skrf.*", "gdsfactory.*", "kfactory.*"]
 ignore_missing_imports = true
 
 # ---------------------------------------------------------------- coverage
@@ -262,4 +266,15 @@ source_modules = [
     "qcsope.provenance",
     "qcsope.analysis",
 ]
-forbidden_modules = ["stim", "pymatching", "qutip", "openqasm3", "thewalrus", "qcodes", "skrf"]
+forbidden_modules = [
+    "stim",
+    "pymatching",
+    "qutip",
+    "openqasm3",
+    "thewalrus",
+    "qcodes",
+    "skrf",
+    "gdsfactory",
+    "kfactory",
+    "klayout",
+]

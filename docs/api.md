@@ -278,8 +278,11 @@ Real-hardware integration layer (spec §12.6, CP17-CP19).
 | `check_layout_vs_qhdl(layout: 'LayoutGraph', device: 'Device', *, tol_m: 'float' = 2e-09) -> 'list[Diagnostic]'` | function | 版圖與 QHDL 的一致性檢查（類似 LVS）：元件、元件內部、連線與尺寸 / LVS-like check of a layout against the QHDL: components, what is drawn inside them, connections and dimensions. |
 | `discover() -> 'dict[str, Path]'` | function | 名稱 → 資料夾；以資料夾名稱為資料包名稱。內建名稱一定指內建資料包，其次是以路徑選用的資料包。 Name → folder, keyed by the folder name. A built-in name always means the built-in pack; a pack chosen by its path comes next. |
 | `export_bom(…)` | function | 匯出 BOM（spec §12.6.2）/ export the BOM (spec §12.6.2). Raises: ValueError 未知格式. |
+| `export_gdsfactory(device: 'Device', pdk: 'PDKAdapter', path: 'str \| Path') -> 'None'` | function | 以 gdsfactory 把裝置晶片上的部分寫成 GDS；相同輸入產生相同檔案。 Write the on-chip part of a device as GDS with gdsfactory; the same input gives the same file. |
 | `export_s_parameters(…)` | function | 把一個線性光學元件目前的模型寫成 Touchstone 檔（293.15 K、e^{+jωt}、無反射、互易）/ write the present model of one linear-optical component as a Touchstone file (293.15 K, e^{+jωt}, reflection-free, reciprocal). |
 | `fabrication_overlay(…)` | function | 把製程變異展開成某裝置的 fabrication overlay；S 參數檔描述的是做出來的元件，沒有製程變異 / expand process variation into a device's fabrication overlay; a part described by an S-parameter file is the part as made and has none. |
+| `gdsfactory_component(device: 'Device', pdk: 'PDKAdapter') -> 'Any'` | function | 裝置晶片上的部分，為可以接著設計的 ``gdsfactory.Component``。 The on-chip part of a device, as a ``gdsfactory.Component`` that can be developed further. |
+| `gdsfactory_pdk(pdk: 'PDKAdapter') -> 'Any'` | function | 製程的 ``gdsfactory.Pdk``：有 GDS 編號的圖層、它們的厚度與高度，以及截面 ``strip``（寬度與最小彎曲半徑）。 The process as a ``gdsfactory.Pdk``: the layers that have a GDS number, their thickness and height, and the cross-section ``strip`` (width and smallest bend radius). |
 | `load_pdk(ref: 'str \| Path', *, origin: 'str' = 'real') -> 'PDKAdapter'` | function | 載入 ``*.pdk.yaml``，或以名稱載入 ``qcsope.pdks`` 外掛 / load a ``*.pdk.yaml``, or a ``qcsope.pdks`` plug-in by name. Raises: HardwareError (HW-E007). |
 | `open_pack(name: 'str') -> 'DataPack'` | function | 以名稱或路徑載入 / load by name or path. Raises: HardwareError (HW-E010). |
 | `register_migration(component_type: 'str', from_major: 'int', to_major: 'int', fn: 'Migration') -> 'None'` | function | 登錄一個 major 版遷移函式（spec §12.6.1：major 變更 MUST 附遷移函式）。 Register a major-version migration (spec §12.6.1: a major change MUST ship one). |
@@ -296,6 +299,7 @@ Real-hardware integration layer (spec §12.6, CP17-CP19).
 - `qcsope.integration.dataset` — 量測資料集（spec §12.6.5）：校正掃描、暗計數與元件量測，存成一個資料夾。
 - `qcsope.integration.drift` — 漂移追蹤與下一次校正的時間（spec §12.6.6，AC-19.4）/ drift tracking and the time of the next calibration.
 - `qcsope.integration.drivers` — 真實儀器驅動（spec §12.6.4，CP18）/ real instrument drivers (spec §12.6.4, CP18).
+- `qcsope.integration.gdsfactory_layout` — 以 gdsfactory 產生晶片版圖（spec §12.6.3）。需要非預設的選配套件 ``[layout-gdsfactory]``。
 - `qcsope.integration.history` — 閉環校正的版本紀錄（spec §12.6.6，AC-19.3）/ versioned calibration history (spec §12.6.6, AC-19.3).
 - `qcsope.integration.importers` — 內建的零件匯入器（entry point ``qcsope.part_importers``，spec §12.6.2 規則 3）：CSV 與 JSON。
 - `qcsope.integration.layout_io` — 晶片版圖的 GDS 匯出、匯入與一致性檢查（spec §12.6.3）。需要選配套件 ``gdstk``。
