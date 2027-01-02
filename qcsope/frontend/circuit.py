@@ -128,8 +128,12 @@ class QuantumCircuit:
         params: tuple[float, ...] = (),
         clbits: tuple[int, ...] = (),
         condition: ClassicalCondition | None = None,
+        *,
+        line: int | None = None,
     ) -> QuantumCircuit:
         """加入一個操作 / append one operation.
+
+        ``line`` 是原始碼行號，只供診斷 / ``line`` is the source line, for diagnostics only.
 
         ``condition`` 未給時，使用 :meth:`if_bit` 區塊的條件 / without ``condition`` the enclosing
         :meth:`if_bit` block's condition applies.
@@ -224,7 +228,7 @@ class QuantumCircuit:
                 f"got clbit {cond.clbit} and value {cond.value}; the circuit has {self.n_clbits} clbit(s), "
                 "numbered from 0",
             )
-        self._ops.append(LogicalOp(name, qubits, params, clbits, cond))
+        self._ops.append(LogicalOp(name, qubits, params, clbits, cond, line))
         return self
 
     @contextmanager
