@@ -1,4 +1,4 @@
-"""AC-16.1：每個已安裝後端（numpy、cpp、…）通過同一組 kernel conformance 向量（spec §8.6、§23.5 規則 6）。
+"""AC-16.1：每個已安裝後端（numpy、選配的 thewalrus）通過同一組 kernel conformance 向量（spec §8.6、§23.5 規則 6）。
 
 AC-16.1: every installed backend passes the same kernel conformance vectors.
 """
@@ -6,6 +6,7 @@ AC-16.1: every installed backend passes the same kernel conformance vectors.
 from __future__ import annotations
 
 import sys
+from importlib.util import find_spec
 from pathlib import Path
 from typing import Any
 
@@ -90,17 +91,17 @@ def test_ac_16_1_backend_matches_vectors(name: str, backend: str) -> None:
                 assert np.max(np.abs(g @ g.conj().T - np.eye(len(g))), initial=0.0) <= ATOL, (backend, i)
 
 
-def test_ac_16_1_cpp_backend_is_installed_when_requested() -> None:
-    """CI 安裝 C++ 擴充後設 QCSOPE_REQUIRE_CPP=1：確保 cpp 後端真的被測到。
-    CI sets QCSOPE_REQUIRE_CPP=1 after building the extension, so the cpp backend is really tested."""
-    import os
+def test_ac_16_1_no_compiled_code_in_the_repository() -> None:
+    """自己的程式只有 Python：不需要編譯器（spec §23.6，PR-5）/ our own code is Python only, so that no
+    compiler is needed (spec §23.6, PR-5)."""
+    native = {".c", ".cc", ".cpp", ".cxx", ".h", ".hpp", ".pyx", ".pyd", ".so", ".rs"}
+    assert not (ROOT / "cpp").exists()
+    assert [f for f in (ROOT / "qcsope").rglob("*") if f.suffix in native] == []
 
-    if os.environ.get("QCSOPE_REQUIRE_CPP") != "1":
-        pytest.skip("QCSOPE_REQUIRE_CPP not set / 未要求 C++ 後端")
-    assert "cpp" in available_backends()
-    # 每個 §8.6 kernel 都有 C++ 實作，且引擎經 preferred_backend 用到它（SPEC-ENG-013）/
-    # every §8.6 kernel has a C++ implementation and the engines pick it (SPEC-ENG-013)
-    from qcsope.kernels import NUMPY_KERNELS, preferred_backend
 
-    assert set(default_registry.names("cpp")) == set(NUMPY_KERNELS)
-    assert {preferred_backend(n) for n in NUMPY_KERNELS} == {"cpp"}
+def test_ac_16_1_thewalrus_is_registered_when_installed() -> None:
+    """選配後端只提供永久式；沒安裝時不存在 / the optional backend offers permanents only, and is absent when
+    the package is not installed."""
+    want = {n for n in NUMPY_KERNELS if n.startswith("permanent_")} if find_spec("thewalrus") else set()
+    assert set(default_registry.names("thewalrus")) == want
+    assert default_registry.names("numpy") == tuple(sorted(NUMPY_KERNELS))

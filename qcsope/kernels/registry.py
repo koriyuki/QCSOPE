@@ -19,12 +19,10 @@ __all__ = [
     "default_registry",
     "get_kernel",
     "kernel",
-    "preferred_backend",
-    "register_cpp_backend",
 ]
 
-Backend = Literal["numpy", "cpp", "mojo"]
-BACKENDS: tuple[Backend, ...] = ("numpy", "cpp", "mojo")
+Backend = Literal["numpy", "thewalrus", "mojo"]
+BACKENDS: tuple[Backend, ...] = ("numpy", "thewalrus", "mojo")
 Kernel = Callable[..., Any]
 
 
@@ -100,65 +98,19 @@ def get_kernel(name: str, backend: Backend = "numpy") -> Kernel:
     return default_registry.get(name, backend)
 
 
-def preferred_backend(name: str) -> Backend:
-    """引擎使用的後端：有 C++ 實作就用 ``cpp``，否則 ``numpy``（spec §8.6、AC-16.1）。
-
-    Backend the engines use for ``name``: ``cpp`` when the extension provides it, else ``numpy``.
-    ``QCSOPE_REQUIRE_CPP=1`` 時缺少 C++ 實作即報錯（CI 的 C++ 工作用來保證沒有靜默退回 NumPy）/
-    with ``QCSOPE_REQUIRE_CPP=1`` a missing C++ implementation is an error (the CI C++ job uses it so the
-    engines never fall back to NumPy silently). ``QCSOPE_DISABLE_CPP=1`` 時不會登錄 C++ / with
-    ``QCSOPE_DISABLE_CPP=1`` the C++ kernels are never registered.
-
-    Raises:
-        KernelNotFoundError: ``QCSOPE_REQUIRE_CPP=1`` 而 ``name`` 沒有 C++ 實作 / C++ required but missing.
-    """
-    import os
-
-    if name in default_registry.names("cpp"):
-        return "cpp"
-    if os.environ.get("QCSOPE_REQUIRE_CPP") == "1":
-        raise KernelNotFoundError(
-            f"QCSOPE_REQUIRE_CPP=1，但 kernel '{name}' 沒有 C++ 實作",
-            f"QCSOPE_REQUIRE_CPP=1 but kernel '{name}' has no C++ implementation",
-            "以 `pip install ./cpp` 安裝 qcsope-cpp，或取消 QCSOPE_REQUIRE_CPP",
-            "install qcsope-cpp with `pip install ./cpp`, or unset QCSOPE_REQUIRE_CPP",
-        )
-    return "numpy"
-
-
 def kernel(name: str) -> Kernel:
-    """引擎呼叫 kernel 的唯一入口：依 :func:`preferred_backend` 取實作（spec §8.6、§23.5 規則 6）。
-    The engines' single entry point to a kernel: the implementation of :func:`preferred_backend`."""
-    return default_registry.get(name, preferred_backend(name))
+    """引擎呼叫 kernel 的唯一入口（spec §8.6、§23.5 規則 6）：一律用 NumPy，裝了 The Walrus 也一樣。引擎整批計算
+    小矩陣，這比逐一呼叫 The Walrus 快；它只在單一矩陣 n ≥ 10 時快約 2 倍。
 
-
-def available_backends() -> tuple[Backend, ...]:
-    """目前已安裝（至少有一個 kernel）的後端；``numpy`` 永遠可用。
-    Installed backends (with at least one kernel); ``numpy`` is always available."""
-    found = default_registry.backends_with_kernels()
-    return found if "numpy" in found else ("numpy", *found)
-
-
-def register_cpp_backend(registry: KernelRegistry) -> tuple[str, ...]:
-    """若已安裝 ``qcsope-cpp``（``cpp/``），把其 kernel 登錄為 ``cpp`` 後端；回傳登錄的名稱。
-
-    If the optional ``qcsope-cpp`` extension is installed, register its kernels as the ``cpp`` backend;
-    returns the registered names. 這是唯一的邊界匯入（spec §23.5 規則 3）/ the single boundary import.
-    設定 ``QCSOPE_DISABLE_CPP=1`` 可停用 / set ``QCSOPE_DISABLE_CPP=1`` to disable.
+    The engines' single entry point to a kernel: always NumPy, also with The Walrus installed. The engines
+    compute small permanents in batches, which beats calling The Walrus matrix by matrix; it is about twice as
+    fast only for single matrices with n ≥ 10.
     """
-    import os
+    return default_registry.get(name)
 
-    if os.environ.get("QCSOPE_DISABLE_CPP") == "1":
-        return ()
-    try:
-        from qcsope_cpp import KERNELS  # type: ignore[import-not-found,import-untyped,unused-ignore]
-    except ImportError:
-        return ()
-    added = []
-    # 舊版擴充可能還帶著已刪除的 kernel：沒有 numpy 參考的略過 / an older extension may still carry deleted
-    # kernels: those without a numpy reference are skipped
-    for name in sorted(set(KERNELS) & set(registry.names("numpy"))):
-        if name not in registry.names("cpp"):
-            registry.register(name, "cpp", KERNELS[name])
-            added.append(name)
-    return tuple(added)
+
+def available_backends(name: str | None = None) -> tuple[Backend, ...]:
+    """已安裝（至少有一個 kernel）的後端；給定 ``name`` 時只列出有這個 kernel 的。
+    Installed backends (with at least one kernel); with ``name`` only those that have this kernel."""
+    found = default_registry.backends_with_kernels()
+    return found if name is None else tuple(b for b in found if name in default_registry.names(b))

@@ -38,19 +38,15 @@ jobs:
           cache-dependency-path: pyproject.toml
       - name: Install
         run: python -m pip install --upgrade pip && pip install -e ".[dev,dashboard]"
-      - name: Install architecture plug-ins and C++ kernels (spec §24.4, as in ci.yml)
-        run: |
-          pip install -e plugins/qcsope-superconducting -e plugins/qcsope-trapped-ion
-          pip install ./cpp
+      - name: Install architecture plug-ins (spec §24.4, as in ci.yml)
+        run: pip install -e plugins/qcsope-superconducting -e plugins/qcsope-trapped-ion
       - name: pytest -m slow
-        # 與 ci.yml 相同：禁止理想閘、要求 C++ 核心（spec §24.3、§24.4）/ as in ci.yml: ideal gates
-        # forbidden, C++ kernels required
+        # 與 ci.yml 相同：禁止理想閘（spec §24.3）/ as in ci.yml: ideal gates forbidden (spec §24.3)
         # exit code 5 = no tests collected (no slow tests yet) / 尚無 slow 測試時視為通過
         # 檢查點與 tmp_path 都放在 qcsope-runs，下一步才有 run bundle 可上傳（放在 repo 外，不影響
         # git_commit）/ checkpoints and tmp_path go to qcsope-runs so the next step has run bundles to
         # upload (outside the repository, so git_commit is unaffected)
         env:
-          QCSOPE_REQUIRE_CPP: "1"
           QCSOPE_FORBID_IDEAL: "1"
           QCSOPE_RUNS_DIR: ${{ runner.temp }}/qcsope-runs/checkpoints
         run: |

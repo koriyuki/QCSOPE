@@ -30,7 +30,7 @@
 | CP13 實驗模式（故障注入、E1–E8）與儀表板 v2（3D、QEC、校正、provenance、twin）· experiment mode & dashboard v2 | ✅ |
 | CP14 光源與糾纏路線比較（SPDC vs 量子點、postselected CZ vs FBQC、自旋 cluster 插件）· source & route comparisons | ✅ |
 | CP15 多架構 plugin（超導 transmon、離子阱，entry points + conformance suite）· cross-architecture plug-ins | ✅ |
-| CP16 效能、C++ kernel、Mojo 準備度、文件 · performance, C++ kernels, Mojo readiness, docs | ✅ |
+| CP16 效能、kernel、Mojo 準備度、文件 · performance, kernels, Mojo readiness, docs | ✅ |
 
 ## 安裝 · Install
 
@@ -194,7 +194,6 @@ print(run_plugin_suite("superconducting", "devices/superconducting/sc_minimal.qh
 ### 效能、kernel 與文件 · Performance, kernels and docs (CP16)
 
 ```bash
-pip install ./cpp                         # 選配 C++（pybind11）kernel；缺少時自動用 NumPy / optional, NumPy fallback
 qcsope bench --mode quick --out bench.json   # spec §24.6 的 10 個效能預算 / the ten §24.6 budgets
 python tools/mojo_audit.py                # §23.5 規則 1–7 的 AST 稽核（應為 0 違規）/ Mojo readiness audit
 python tools/gen_conformance.py           # 由 NumPy 參考實作重建 tests/conformance/*.npz
@@ -202,8 +201,8 @@ python tools/run_examples.py              # 以 QCSOPE_SMOKE=1 執行 examples/0
 python tools/gen_api_docs.py              # 產生雙語 API 參考 docs/api.md
 ```
 
-**[中]** 熱點 kernel（`permanent_glynn`、`sv_apply_1q/2q`、`sv_measure_project` 等）都是固定 dtype 的純函式，規格在 [`qcsope/kernels/SPEC.md`](qcsope/kernels/SPEC.md)，語言中立的 conformance 向量在 `tests/conformance/`。`cpp/` 以 pybind11 實作全部 9 個並逐一通過向量。引擎以 `qcsope.kernels.kernel(name)` 取用 kernel：安裝 C++ 擴充時自動用 C++，否則用 NumPy；設 `QCSOPE_REQUIRE_CPP=1` 時缺少 C++ 實作即報錯，`QCSOPE_DISABLE_CPP=1` 則強制 NumPy。T1／T3 的狀態向量作用與量測走 `sv_apply_1q/2q`、`sv_measure_project`。T2 的穩定子與 Pauli frame 由 Stim 計算，MWPM 解碼使用 PyMatching，主方程式由 QuTiP 積分。`qcsope bench` 在 quick 模式只跑部分 shot 並線性外推，報告含機器資訊與 kernel 後端。範例 `examples/01–12` 從單光子 H 閘到有 QEC 的 Shor-15；完整 API 見 [docs/api.md](docs/api.md)。
-**[EN]** Hot kernels are pure fixed-dtype functions specified in [`qcsope/kernels/SPEC.md`](qcsope/kernels/SPEC.md) with language-neutral conformance vectors in `tests/conformance/`. `cpp/` implements all nine with pybind11, each passing the vectors. The engines fetch kernels with `qcsope.kernels.kernel(name)`: C++ when the extension is installed, NumPy otherwise; `QCSOPE_REQUIRE_CPP=1` turns a missing C++ implementation into an error and `QCSOPE_DISABLE_CPP=1` forces NumPy. T1 / T3 state-vector updates and measurements run through `sv_apply_1q/2q` and `sv_measure_project`. Stim computes the T2 stabilizers and Pauli frames, MWPM decoding uses PyMatching, and QuTiP integrates the master equations. `qcsope bench` quick mode runs a fraction of the shots and extrapolates linearly; the report records the machine and kernel backends. Examples `examples/01–12` go from a single-photon H gate to Shor-15 with QEC; the full API is in [docs/api.md](docs/api.md).
+**[中]** 熱點 kernel（`permanent_glynn`、`sv_apply_1q/2q`、`sv_measure_project` 等）都是固定 dtype 的純函式，規格在 [`qcsope/kernels/SPEC.md`](qcsope/kernels/SPEC.md)，語言中立的 conformance 向量在 `tests/conformance/`。全部以 NumPy 實作，安裝不需要編譯器。選配的 The Walrus（`pip install -e ".[fast-optics]"`）提供另一份獨立的永久式，供 `get_kernel(name, "thewalrus")` 對照；引擎一律用 NumPy。T1／T3 的狀態向量作用與量測走 `sv_apply_1q/2q`、`sv_measure_project`。T2 的穩定子與 Pauli frame 由 Stim 計算，MWPM 解碼使用 PyMatching，主方程式由 QuTiP 積分。`qcsope bench` 在 quick 模式只跑部分 shot 並線性外推，報告含機器資訊與 kernel 後端。範例 `examples/01–12` 從單光子 H 閘到有 QEC 的 Shor-15；完整 API 見 [docs/api.md](docs/api.md)。
+**[EN]** Hot kernels are pure fixed-dtype functions specified in [`qcsope/kernels/SPEC.md`](qcsope/kernels/SPEC.md) with language-neutral conformance vectors in `tests/conformance/`. All are written in NumPy, so installing needs no compiler. The optional The Walrus (`pip install -e ".[fast-optics]"`) adds an independent implementation of the permanents to compare with, `get_kernel(name, "thewalrus")`; the engines always use NumPy. T1 / T3 state-vector updates and measurements run through `sv_apply_1q/2q` and `sv_measure_project`. Stim computes the T2 stabilizers and Pauli frames, MWPM decoding uses PyMatching, and QuTiP integrates the master equations. `qcsope bench` quick mode runs a fraction of the shots and extrapolates linearly; the report records the machine and kernel backends. Examples `examples/01–12` go from a single-photon H gate to Shor-15 with QEC; the full API is in [docs/api.md](docs/api.md).
 
 ```python
 import qcsope as qs

@@ -24,10 +24,10 @@ def test_register_and_get() -> None:
 def test_non_numpy_requires_reference() -> None:
     reg = KernelRegistry()
     with pytest.raises(ValueError, match="numpy reference"):
-        reg.register("double", "cpp", _double)
+        reg.register("double", "mojo", _double)
     reg.register("double", "numpy", _double)
-    reg.register("double", "cpp", _double)
-    assert reg.get("double", "cpp") is _double
+    reg.register("double", "mojo", _double)
+    assert reg.get("double", "mojo") is _double
 
 
 def test_duplicate_and_unknown_backend_rejected() -> None:
@@ -51,8 +51,10 @@ def test_missing_kernel_and_backend_raise_bilingual_error() -> None:
 
 
 def test_default_registry() -> None:
-    assert BACKENDS == ("numpy", "cpp", "mojo")
+    assert BACKENDS == ("numpy", "thewalrus", "mojo")
     assert "numpy" in available_backends()
+    assert available_backends("sv_apply_1q") == ("numpy",)
+    assert available_backends("definitely_not_a_kernel") == ()
     with pytest.raises(KernelNotFoundError):
         get_kernel("definitely_not_a_kernel")
     assert isinstance(default_registry, KernelRegistry)

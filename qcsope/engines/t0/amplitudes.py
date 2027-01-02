@@ -32,7 +32,6 @@ Each output term t is an (R, L) occupation array (rows × internal labels); dist
 
 from __future__ import annotations
 
-import itertools
 import math
 from collections.abc import Sequence
 from dataclasses import dataclass
@@ -40,6 +39,7 @@ from dataclasses import dataclass
 import numpy as np
 from numpy.typing import NDArray
 
+from qcsope.engines.t0.fock import factorial_weights, output_occupations
 from qcsope.kernels import kernel
 
 __all__ = ["AmplitudeTerms", "amplitude_terms", "isometry_extension"]
@@ -89,13 +89,6 @@ def isometry_extension(s: ComplexArray, tol: float = 1e-13) -> tuple[ComplexArra
     return np.vstack([s, e]), int(np.count_nonzero(keep))
 
 
-def _factorial_weights(counts: NDArray[np.int64]) -> NDArray[np.float64]:
-    """Π_r t_r!（逐列）/ product of factorials per row."""
-    fac = np.array([math.factorial(k) for k in range(int(np.max(counts, initial=0)) + 1)], dtype=np.float64)
-    out: NDArray[np.float64] = np.prod(fac[counts], axis=-1)
-    return out
-
-
 def _input_norm(modes: Sequence[int]) -> float:
     """⟨ψ|ψ⟩ = Π_m (重數)! / product of factorials of the input-mode multiplicities."""
     _, mult = np.unique(np.asarray(modes, dtype=np.int64), return_counts=True)
@@ -108,12 +101,8 @@ def _group_terms(
     """一組相同光子的輸出列舉 / enumerate the outputs of one group of identical photons."""
     n_rows = u.shape[0]
     g = len(photons)
-    combos = np.array(list(itertools.combinations_with_replacement(range(n_rows), g)), dtype=np.int64)
-    combos = combos.reshape(-1, g)
-    occ = np.zeros((combos.shape[0], n_rows), dtype=np.int64)
-    for k in range(g):
-        np.add.at(occ, (np.arange(combos.shape[0]), combos[:, k]), 1)
-    fact = _factorial_weights(occ)
+    combos, occ = output_occupations(n_rows, g)
+    fact = factorial_weights(occ)
     amps = np.empty((combos.shape[0], len(inputs)), dtype=np.complex128)
     for i, modes in enumerate(inputs):
         cols = [modes[k] for k in photons]
@@ -211,12 +200,8 @@ def _coordinate_terms(u: ComplexArray, inputs: Sequence[Sequence[int]], c: Compl
     n_rows = u.shape[0]
     k_eff, n = c.shape
     ext = n_rows * k_eff
-    combos = np.array(list(itertools.combinations_with_replacement(range(ext), n)), dtype=np.int64)
-    combos = combos.reshape(-1, n)
-    occ = np.zeros((combos.shape[0], ext), dtype=np.int64)
-    for k in range(n):
-        np.add.at(occ, (np.arange(combos.shape[0]), combos[:, k]), 1)
-    fact = _factorial_weights(occ)
+    combos, occ = output_occupations(ext, n)
+    fact = factorial_weights(occ)
     amps = np.empty((combos.shape[0], len(inputs)), dtype=np.complex128)
     for i, modes in enumerate(inputs):
         v = np.zeros((u.shape[1], n), dtype=np.complex128)

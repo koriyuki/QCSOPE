@@ -44,6 +44,8 @@ reference = ["networkx>=3.2", "fusion-blossom>=0.2.13"]
 # 晶片版圖 GDS 匯出入（spec §12.6.3）/ chip-layout GDS import and export (spec §12.6.3)
 layout = ["gdstk>=0.9.50"]
 cad = ["cascadio>=0.1.1"]
+# 獨立的永久式實作（spec §8.6）/ an independent implementation of the permanents (spec §8.6)
+fast-optics = ["thewalrus>=0.22"]
 # 真實儀器的連線：序列埠與 VISA（TCP 不需額外套件）/ serial and VISA connections (TCP needs nothing extra)
 lab = ["pyserial>=3.5", "pyvisa>=1.14", "pyvisa-py>=0.7"]
 dev = [
@@ -151,7 +153,7 @@ files = ["qcsope"]
 
 [[tool.mypy.overrides]]
 # 沒有型別資訊 / ships no type information
-module = ["pymatching", "stim", "qutip.*"]
+module = ["pymatching", "stim", "qutip.*", "thewalrus"]
 ignore_missing_imports = true
 
 # ---------------------------------------------------------------- coverage
@@ -251,4 +253,4 @@ source_modules = [
     "qcsope.provenance",
     "qcsope.analysis",
 ]
-forbidden_modules = ["stim", "pymatching", "qutip", "openqasm3"]
+forbidden_modules = ["stim", "pymatching", "qutip", "openqasm3", "thewalrus"]

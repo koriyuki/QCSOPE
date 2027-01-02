@@ -2,11 +2,10 @@
 
 Core numerical kernels: pure functions over fixed-dtype arrays (spec §8.6, §23.5).
 
-每個 kernel 有 NumPy 參考實作；C++（pybind11，選配套件 ``qcsope-cpp``，原始碼在 ``cpp/``）與未來的 Mojo
-版本以同一套 conformance 向量（``tests/conformance/<kernel>.npz``）驗證。Kernel 規格見
-``qcsope/kernels/SPEC.md``。
-Each kernel has a NumPy reference; the C++ build (optional ``qcsope-cpp`` package, sources in ``cpp/``)
-and a future Mojo port are verified against the same conformance vectors. Specs: ``SPEC.md``.
+每個 kernel 有 NumPy 參考實作；選配的 The Walrus（只有永久式）與未來的 Mojo 版本以同一套 conformance 向量
+（``tests/conformance/<kernel>.npz``）驗證。Kernel 規格見 ``qcsope/kernels/SPEC.md``。
+Each kernel has a NumPy reference; the optional The Walrus (permanents only) and a future Mojo port are
+verified against the same conformance vectors. Specs: ``SPEC.md``.
 """
 
 from collections.abc import Callable
@@ -21,10 +20,9 @@ from qcsope.kernels.registry import (
     default_registry,
     get_kernel,
     kernel,
-    preferred_backend,
-    register_cpp_backend,
 )
 from qcsope.kernels.statevector import sv_apply_1q, sv_apply_2q, sv_measure_project
+from qcsope.kernels.walrus import register_thewalrus
 
 #: numpy 參考 kernel（明確字典，spec §23.5 規則 3）/ numpy reference kernels (explicit table)
 NUMPY_KERNELS: dict[str, Callable[..., Any]] = {
@@ -40,7 +38,7 @@ NUMPY_KERNELS: dict[str, Callable[..., Any]] = {
 }
 for _name, _fn in NUMPY_KERNELS.items():
     default_registry.register(_name, "numpy", _fn)
-register_cpp_backend(default_registry)
+register_thewalrus(default_registry)
 
 __all__ = [
     "BACKENDS",
@@ -55,7 +53,6 @@ __all__ = [
     "permanent_glynn",
     "permanent_glynn_batch",
     "permanent_ryser",
-    "preferred_backend",
     "sellmeier_n",
     "sv_apply_1q",
     "sv_apply_2q",
