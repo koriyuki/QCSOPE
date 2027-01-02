@@ -12,6 +12,7 @@ from pathlib import Path
 
 import numpy as np
 import pytest
+import stim
 
 import qcsope as qs
 from qcsope.compiler.compile import CompileOptions
@@ -73,6 +74,7 @@ def test_spec_api_004_manifest_has_every_section_21_1_field() -> None:
     assert m["device_platform"] == "P1"
     assert (m["shots_requested"], m["shots_completed"]) == (400, 400)
     assert m["numpy"] == np.__version__
+    assert m["stim"] == stim.__version__  # 有自己的亂數（spec P7）/ has random numbers of its own (P7)
 
 
 def test_spec_api_004_git_commit_is_the_checkout_head() -> None:

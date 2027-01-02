@@ -8,8 +8,14 @@ frame 記錄「相對於無雜訊參考執行」的 Pauli 誤差；Clifford 閘�
 propagate it by conjugation and measurements report flips relative to the reference.
 
 亂數：Stim 的種子一律由傳入的 ``Generator`` 衍生（spec §8.4 規則 3）；換成另一個 ``Generator`` 時重新
-設定種子 / randomness: Stim's seed always comes from the given ``Generator`` (spec §8.4 rule 3) and is
-set again when another ``Generator`` is passed.
+設定種子。Stim 用自己的亂數產生器：同一個種子只在相同的 Stim 版本與平台上給出位元相同的樣本。Windows 與
+Linux 的樣本不同（C++ 標準函式庫不同），但分佈相同；執行的 manifest 因此記錄 Stim 的版本與平台。
+
+Randomness: Stim's seed always comes from the given ``Generator`` (spec §8.4 rule 3) and is set again when
+another ``Generator`` is passed. Stim has a random number generator of its own: one seed gives bit-identical
+samples only with the same Stim version on the same platform. Windows and Linux draw different samples (their
+C++ standard libraries differ) of the same distribution; a run's manifest therefore records the Stim version
+and the platform.
 """
 
 from __future__ import annotations

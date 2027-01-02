@@ -40,7 +40,7 @@ def test_spec_api_009_document_bundles_have_full_manifest(tmp_path: Path) -> Non
     man = json.loads((out / "manifest.json").read_text(encoding="utf-8"))
     for k in RUN_MANIFEST_FIELDS:
         assert k in man, k
-    for k in ("git_commit", "python", "numpy", "platform"):
+    for k in ("git_commit", "python", "numpy", "stim", "platform"):
         assert man[k], k
     assert man["tier"] == "T2"
     assert man["seed"] == 3
