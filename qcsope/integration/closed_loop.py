@@ -41,8 +41,8 @@ from dataclasses import dataclass, field, replace
 from typing import Any, Literal
 
 from qcsope.backends.base import checked_seed, checked_shots
-from qcsope.backends.drivers import brief, restored_on_failure
-from qcsope.backends.real import RealBackend, run_source
+from qcsope.backends.drivers import brief, require_guard, restored_on_failure, run_source
+from qcsope.backends.real import RealBackend
 from qcsope.backends.virtual import VirtualBackend
 from qcsope.calibration import CalibrationError, routine_names, run_calibration
 from qcsope.compiler import CompiledProgram
@@ -52,14 +52,12 @@ from qcsope.frontend import QuantumCircuit
 from qcsope.hardware.overlays import Overlay
 from qcsope.integration.dataset import MeasurementDataset, Recorder
 from qcsope.integration.drift import DriftTracker, Schedule
-from qcsope.integration.drivers.guard import guard_of
+from qcsope.integration.drivers.guard import guard_of, only
+from qcsope.integration.drivers.safety import range_text
 from qcsope.integration.history import UNKNOWN_CHIP, CalibrationHistory, HistoryEntry, utc_text
 from qcsope.integration.twin import FitReport, TwinBuilder
 
 __all__ = ["ApprovalRequest", "ClosedLoopCalibrator", "ControlChange", "LoopReport"]
-
-#: 不改變類比控制量的指令 / commands that set no analogue control
-_COMMANDS = ("sequence", "feedforward", "trigger")
 
 #: 驗證前等待的熱時間常數倍數；殘餘的功率誤差 e⁻¹² ≈ 6e-6，相位影響可忽略（只等 5 倍時殘餘 0.7 %，TVD 可差 0.02）/
 #: thermal time constants to wait before verifying: the remaining power error is e⁻¹² ≈ 6e-6 (after only five
@@ -125,7 +123,7 @@ class ApprovalRequest:
                 f"第 {self.version} 次校正會掃描 {self.device_id} 的控制量 / "
                 f"calibration {self.version} will scan controls of {self.device_id}",
                 f"  流程 / routines: {', '.join(self.routines)}",
-                *(f"  {k:<40} [{lo:.6g}, {hi:.6g}]" for k, (lo, hi) in sorted(self.ranges.items())),
+                *(range_text(k, lo, hi) for k, (lo, hi) in sorted(self.ranges.items())),
             ]
         else:
             lines = [
@@ -233,7 +231,8 @@ class ClosedLoopCalibrator:
         routines: 校正流程或 ``"all"`` / calibration routines or ``"all"``.
         benchmarks: 驗證用的電路，名稱不可重複 / the circuits used for verification, with distinct names.
         tvd_threshold: 接受門檻 / the acceptance threshold.
-        require_human_approval: 寫入前是否需要人工確認 / whether writes need a person's approval.
+        require_human_approval: 寫入前是否需要人工確認；有真實儀器時必須為 True / whether writes need a person's
+            approval; it must be True with real instruments.
         approver: 詢問人的函式；沒有時 :meth:`step` 回報 ``"awaiting_approval"``，由 :meth:`approve` 確認後再
             呼叫一次 / asks a person; without one :meth:`step` returns ``"awaiting_approval"``: call
             :meth:`approve`, then :meth:`step` again.
@@ -245,8 +244,9 @@ class ClosedLoopCalibrator:
         builder: 分身擬合器 / the twin builder.
         clock: 目前時間 / the present time.
     Raises:
-        HardwareError: HW-E001，真實儀器沒有經由安全限制連線；HW-E008，``history`` 屬於別的晶片 / real
-            instruments without safety limits; ``history`` belongs to another chip.
+        HardwareError: HW-E001，真實儀器沒有經由安全限制連線；HW-E008，``history`` 屬於別的晶片；HW-E009，真實儀器
+            不要求人工確認 / real instruments without safety limits; ``history`` belongs to another chip; real
+            instruments without a person's approval.
     """
 
     def __init__(
@@ -275,13 +275,17 @@ class ClosedLoopCalibrator:
         self.backend = backend
         self.source = run_source(backend.identity)
         self._guard = guard_of(backend.drivers)
-        if self.source == "hardware" and self._guard is None:
+        require_guard(backend.drivers)
+        if not require_human_approval and self._guard is not None and self._guard.real:
             raise HardwareError(
-                "HW-E001",
-                "閉環校正只操作受安全限制保護的真實儀器",
-                "the closed loop operates real instruments only behind safety limits",
-                "以 qcsope.integration.drivers.open_lab(device) 連線",
-                "connect with qcsope.integration.drivers.open_lab(device)",
+                "HW-E009",
+                "真實儀器的每次寫入都要由人確認；--auto（require_human_approval=False）只能用在模擬的實驗室",
+                "a person must approve every write to real instruments; --auto (require_human_approval=False) works "
+                "on simulated labs only",
+                "移除 --auto，逐一確認每次寫入；要無人值守地試跑，先以 qcsope data use standin 換成模擬儀器"
+                "的資料包",
+                "leave out --auto and confirm every write; for an unattended trial, first switch to the "
+                "pack of simulated instruments with qcsope data use standin",
             )
         self.twin = twin
         self.routines: Sequence[str] | Literal["all"] = (
@@ -355,18 +359,7 @@ class ClosedLoopCalibrator:
             """寫回這次循環動過的控制量 / putting back a control this loop has moved."""
             return path in self.backend.touched and value == (rt0.get(path) if rt0.has(path) else 0.0)
 
-        def gate(path: str, value: float | None) -> None:
-            command = path in _COMMANDS or path.endswith((".sequence", ".emission"))
-            if not command and not (value is not None and (allowed(path, value) or initial(path, value))):
-                raise HardwareError(
-                    "HW-E009",
-                    f"{path} = {value} 不在人工確認的範圍內，拒絕寫入",
-                    f"{path} = {value} is not covered by the approval; the write is refused",
-                    "對這次的內容重新執行 step() 並確認；確認之後設定改變時，要重新確認",
-                    "run step() again and approve its content; a setting changed after the approval needs "
-                    "a new one",
-                )
-
+        gate = only(lambda path, value: allowed(path, value) or initial(path, value))
         before, self._guard.gate = self._guard.gate, gate
         try:
             yield
@@ -393,7 +386,8 @@ class ClosedLoopCalibrator:
             HardwareError: 儀器、安全限制（儀器已還原）/ instrument or safety errors (controls restored).
             CalibrationError: 擬合失敗 / a fit failed.
         """
-        with restored_on_failure(self.backend):
+        # 任何時候都可以把動過的控制量寫回去 / putting back the controls that were moved is always allowed
+        with self._writes(lambda _path, _value: False), restored_on_failure(self.backend):
             if self._candidate is None:
                 waiting = self._measure()
                 if waiting is not None:
@@ -434,14 +428,8 @@ class ClosedLoopCalibrator:
     def _measure(self) -> LoopReport | None:
         version = self.history.next_version()
         names = ("all",) if self.routines == "all" else tuple(self.routines)
-        limits = {} if self._guard is None else self._guard.limits.limits
-        request = ApprovalRequest(
-            "measure",
-            self.backend.device.id,
-            version,
-            names,
-            {k: (v.lo, v.hi) for k, v in limits.items() if _is_control(k)},
-        )
+        ranges = {} if self._guard is None else self._guard.scope()
+        request = ApprovalRequest("measure", self.backend.device.id, version, names, ranges)
         if not self._approved(request):
             return self._waiting(request)
         at = self.clock()
@@ -617,17 +605,6 @@ def _slowest_heater_s(backend: RealBackend) -> float:
                 except QCSOPEError:
                     continue
     return max(taus)
-
-
-def _is_control(path: str) -> bool:
-    return path.rsplit(".", 1)[-1] in (
-        "power",
-        "voltage",
-        "stark_voltage",
-        "delay_stage",
-        "fast_axis_angle",
-        "average_power",
-    )
 
 
 def _superseded(old: Overlay, new: Overlay) -> bool:

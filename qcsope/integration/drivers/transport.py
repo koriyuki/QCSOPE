@@ -5,6 +5,7 @@
     tcp://192.168.0.20:5025                 LAN 儀器（SCPI raw socket）/ LAN instrument
     visa://USB0::0x1313::0x8078::P1::INSTR  VISA（需要 pyvisa）/ VISA (needs pyvisa)
     serial:///dev/ttyUSB0?baud=115200       序列埠（需要 pyserial；Windows 寫 serial://COM3）/ serial port
+    sdk://1947000ABC                        由廠商 SDK 的外掛開啟，寫序號 / opened by a plug-in on a vendor's SDK
     sim://mocklab?seed=1                    協定模擬器，背後是 MockLab / protocol simulator on a MockLab
     sim://memory                            協定模擬器，只記住寫入的值 / protocol simulator, memory only
 
@@ -16,31 +17,36 @@ failure or an interrupt (Ctrl-C) drops the connection and the next command opens
 controls needs it), so the late answer to one query is never taken for the answer to the next; commands are
 never sent again on their own. The instrument may not have carried out an interrupted command yet, so its
 answer is waited for (one timeout at most) before the new connection; otherwise it could still act after the
-controls were restored. Nothing is reopened after ``close()``.
+controls were restored. Nothing is reopened after ``close()``. An object of a vendor's SDK is treated the same
+way (:class:`SdkTransport`).
 """
 
 from __future__ import annotations
 
 import contextlib
+import ipaddress
 import socket
 import time
 from abc import ABC, abstractmethod
 from collections.abc import Callable, Iterator
-from typing import Any
+from typing import Any, TypeVar
 from urllib.parse import parse_qsl, unquote, urlsplit
 
 from qcsope.errors import HardwareError
 
 __all__ = [
+    "SdkTransport",
     "SerialTransport",
     "TcpTransport",
     "Transport",
     "VisaTransport",
+    "is_local",
     "open_transport",
     "split_address",
     "transport_error",
 ]
 
+_T = TypeVar("_T")
 _TERM = b"\n"
 #: 序列線安靜這麼久就算沒有遲到的回應 / a serial line silent for this long holds no late answer
 _QUIET_S = 0.2
@@ -81,6 +87,24 @@ class Transport(ABC):
 
     @abstractmethod
     def query(self, cmd: bytes, timeout_s: float) -> bytes: ...
+
+    def sdk(self, open_: Callable[[str], Any], close: Callable[[Any], None]) -> SdkTransport:
+        """給廠商 SDK 的外掛：以 SDK 開啟裝置 / for plug-ins on a vendor's SDK: open the device with the SDK.
+
+        Args:
+            open_: 由位址中的序號得到 SDK 的物件 / the object of the SDK, from the serial number in the address.
+            close: 關閉那個物件 / closes that object.
+        Raises:
+            HardwareError: HW-E003，這是位元組連線，不是 ``sdk://`` 位址 / this connection carries bytes; its
+                address is not ``sdk://``.
+        """
+        raise transport_error(
+            self.address,
+            "這個驅動經由廠商的 SDK 連線",
+            "this driver connects through the SDK of its vendor",
+            "位址寫成 sdk://<儀器序號>",
+            "write the address as sdk://<serial number>",
+        )
 
     def close(self) -> None:
         """關閉連線；沒有資源的 transport 不需覆寫 / close the connection (override if there is one)."""
@@ -353,6 +377,94 @@ class VisaTransport(_LibraryTransport):
             return bytes(self._io("read", read).rstrip(b"\r\n"))
 
 
+class SdkTransport(Transport):
+    """廠商 SDK 自己管理的連線：不傳送位元組，只保管 SDK 的物件 / a connection that a vendor's SDK manages: it
+    carries no bytes and only holds the object of the SDK.
+
+    外掛在 ``create`` 中以 :meth:`sdk` 開啟，之後每次使用 SDK 都經過 :meth:`call`。
+    A plug-in opens it with :meth:`sdk` in ``create`` and makes every use of the SDK through :meth:`call`.
+    """
+
+    def __init__(self, address: str, target: str) -> None:
+        self.address = address
+        self._target = target
+        self._closed = False
+        self._handle: Any = None
+        self._open: Callable[[str], Any] | None = None
+        self._release: Callable[[Any], None] = lambda _: None
+
+    def sdk(self, open_: Callable[[str], Any], close: Callable[[Any], None]) -> SdkTransport:
+        self._open, self._release = open_, close
+        self._link()
+        return self
+
+    def call(self, what: str, fn: Callable[[Any], _T]) -> _T:
+        """以 SDK 的物件執行 ``fn``；失敗或中斷（Ctrl-C）後物件作廢，下一次呼叫重新開啟。
+        Run ``fn`` on the object of the SDK; after a failure or an interrupt (Ctrl-C) the object is dropped, and
+        the next call opens a new one.
+
+        Raises:
+            HardwareError: HW-E003，SDK 的任何例外 / any exception of the SDK.
+        """
+        handle = self._link()
+        try:
+            return fn(handle)
+        except BaseException as exc:
+            self._drop()
+            if isinstance(exc, HardwareError) or not isinstance(exc, Exception):
+                raise
+            raise transport_error(self.address, f"{what} 失敗（{exc}）", f"{what} failed ({exc})") from exc
+
+    def _link(self) -> Any:
+        if self._closed:
+            raise _is_closed(self.address)
+        if self._handle is None:
+            if self._open is None:
+                raise transport_error(
+                    self.address,
+                    "這個驅動沒有使用廠商的 SDK",
+                    "this driver does not use the SDK of a vendor",
+                    "位址改用 tcp://、serial:// 或 visa://，或換成提供這台儀器 SDK 驅動的外掛",
+                    "use a tcp://, serial:// or visa:// address, or the plug-in that drives this instrument "
+                    "through its SDK",
+                )
+            try:
+                self._handle = self._open(self._target)
+            except ImportError as exc:
+                raise transport_error(
+                    self.address,
+                    f"沒有安裝廠商的 SDK（{exc}）",
+                    f"the SDK of the vendor is not installed ({exc})",
+                    "依外掛的說明安裝；專有的 SDK 由廠商提供",
+                    "install it as the plug-in describes; a proprietary SDK comes from its vendor",
+                ) from exc
+            except Exception as exc:
+                raise transport_error(self.address, f"無法開啟（{exc}）", f"cannot open ({exc})") from exc
+        return self._handle
+
+    def _drop(self) -> None:
+        handle, self._handle = self._handle, None
+        if handle is not None:
+            with contextlib.suppress(Exception):  # 已經壞掉的物件 / it is broken already
+                self._release(handle)
+
+    def write(self, cmd: bytes) -> None:
+        self.query(cmd, 0.0)
+
+    def query(self, cmd: bytes, timeout_s: float) -> bytes:
+        raise transport_error(
+            self.address,
+            "sdk:// 連線不傳送指令",
+            "an sdk:// connection carries no commands",
+            "這個驅動以文字指令控制儀器；位址改用 tcp://、serial:// 或 visa://",
+            "this driver controls its instrument with text commands: use a tcp://, serial:// or visa:// address",
+        )
+
+    def close(self) -> None:
+        self._closed = True
+        self._drop()
+
+
 def _library(module: str, package: str, address: str) -> Any:
     import importlib
 
@@ -385,6 +497,19 @@ def split_address(address: str) -> tuple[str, str, dict[str, str]]:
         )
     target, _, query = rest.partition("?")
     return scheme.lower(), unquote(target), dict(parse_qsl(query))
+
+
+def is_local(address: str) -> bool:
+    """位址是否為模擬器：``sim://``，或本機的 TCP 埠 / whether an address is a simulator: ``sim://`` or a TCP port of
+    this computer."""
+    scheme, _, _ = split_address(address)
+    if scheme != "tcp":
+        return scheme == "sim"
+    try:
+        host = urlsplit(address).hostname or ""
+        return host == "localhost" or ipaddress.ip_address(host).is_loopback
+    except ValueError:
+        return False
 
 
 def open_transport(address: str, timeout_s: float = 5.0) -> Transport:
@@ -423,10 +548,12 @@ def open_transport(address: str, timeout_s: float = 5.0) -> Transport:
         return SerialTransport(target, int(baud), timeout_s)
     if scheme == "visa":
         return VisaTransport(target, timeout_s)
+    if scheme == "sdk":
+        return SdkTransport(address, target)
     raise transport_error(
         address,
         f"不支援的連線種類 '{scheme}'",
         f"unsupported transport '{scheme}'",
-        "使用 tcp://、serial:// 或 visa://；sim:// 由 open_lab() 開啟",
-        "use tcp://, serial:// or visa://; sim:// addresses are opened by open_lab()",
+        "使用 tcp://、serial://、visa:// 或 sdk://；sim:// 由 open_lab() 開啟",
+        "use tcp://, serial://, visa:// or sdk://; sim:// addresses are opened by open_lab()",
     )

@@ -27,6 +27,7 @@ from qcsope.backends.drivers import (
     brief,
     put_back,
     recording,
+    require_guard,
     restore_controls,
 )
 from qcsope.compiler.pir import Instruction, PhysicalIR, StaticSetting, photon_sequence
@@ -79,9 +80,14 @@ class LabSession:
         drivers: 實驗室驅動 / lab drivers.
         model: 控制系統的裝置模型 / the control system's device model.
         window_s: 偵測視窗最小寬度 / minimum detection-window width.
+
+    Raises:
+        HardwareError: HW-E001，真實儀器沒有經由 ``open_lab`` 連線 / real instruments that are not connected through
+            ``open_lab``.
     """
 
     def __init__(self, drivers: DriverSet, model: RealizedDevice, window_s: float = 2e-9) -> None:
+        require_guard(drivers)
         self.drivers = drivers
         self.model = model
         self.window_s = float(window_s)

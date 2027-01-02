@@ -1,8 +1,9 @@
 """整條「換上真實資料」流程：同一個 QHDL 檔與同一組指令，只切換資料包（spec §12.6）。
 
 The whole "swap in real data" flow: the same QHDL file and the same commands; only the data pack changes
-(spec §12.6). 「真實」儀器是本機 TCP 埠上的協定模擬器，背後是 MockLab；廠商與數值皆虛構。The "real" instruments
-are protocol simulators on local TCP ports, wired to a MockLab; vendor and values are fictional.
+(spec §12.6). 「真實」儀器是本機 TCP 埠上的協定模擬器，背後是 MockLab，由 ``acme-*`` 驅動；廠商與數值皆虛構。The "real"
+instruments are protocol simulators on local TCP ports, wired to a MockLab and driven by ``acme-*``; vendor and
+values are fictional.
 """
 
 from __future__ import annotations
@@ -19,6 +20,7 @@ from typing import Any
 import numpy as np
 import pytest
 import yaml
+from instrument_helpers import install_acme
 from pack_helpers import SNSPD_SPECS, part_doc, use_packs, write_pack
 
 from qcsope.backends.drivers import SourceTuningDriver
@@ -61,6 +63,7 @@ class _Instrument:
 def bench(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Path]:
     """一個完整的「真實」資料包：零件、儀器、安全限制 / a complete 'real' pack: parts, instruments, limits."""
     use_packs(tmp_path, monkeypatch)
+    install_acme(monkeypatch)
     device = load_device(CHIP)
     backing = MockLab(device, seed=11).drivers
     tuning = wiring(device)[SourceTuningDriver]
@@ -71,8 +74,9 @@ def bench(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Path]:
                 backing, {"channels": dict(i.channels), "tuning_channels": tuning}
             )
             servers.append(_Instrument(sim))
+            driver = i.plugin.replace("mock-scpi", "acme")
             instruments.append(
-                {"id": i.id, "driver": i.plugin, "address": servers[-1].address, "channels": dict(i.channels)}
+                {"id": i.id, "driver": driver, "address": servers[-1].address, "channels": dict(i.channels)}
             )
     pack = write_pack(
         tmp_path,
@@ -117,7 +121,15 @@ def test_one_switch_takes_everything_from_stand_in_to_real(
 
     out("data", "use", "my_lab")
     assert "(hardware)" in out("lab", "check", *dev)
-    assert "hardware, V3" in calibrate("real")
+    monkeypatch.setattr("builtins.input", lambda _prompt: "no")
+    assert main(["calibrate", *dev, "--routines", "mzi_fringe", "--out", str(tmp_path / "runs/no")]) == 1
+    assert "HW-E009" in capsys.readouterr().err
+    monkeypatch.setattr("builtins.input", lambda _prompt: "yes")
+    asked = calibrate("real")
+    assert (
+        "mzi_q0.internal_phase.power" in asked.split("✓")[0]
+    )  # 先列出控制量 / the controls are listed first
+    assert "hardware, V3" in asked
 
     # 數位分身填回資料包後，所有模擬都用量測值 / with the twin in the pack, every simulation uses the measurements
     out("twin", "fit", *dev, "--data", str(tmp_path / "data_real"), "--routines", "mzi_fringe",

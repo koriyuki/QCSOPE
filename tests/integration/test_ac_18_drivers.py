@@ -18,6 +18,7 @@ from typing import Any
 import numpy as np
 import pytest
 import yaml
+from instrument_helpers import install_acme
 from pack_helpers import use_packs, write_pack
 
 from qcsope.backends import RealBackend
@@ -50,7 +51,7 @@ from qcsope.integration.drivers import (
 )
 from qcsope.integration.drivers import plugin as plugin_module
 from qcsope.integration.drivers.memory import MemoryLab
-from qcsope.integration.drivers.reference import ScpiHeater
+from qcsope.integration.drivers.mock_scpi import MockScpiHeater
 from qcsope.integration.drivers.safety import load_safety_file
 from qcsope.integration.readiness import check_pack, readiness
 
@@ -61,9 +62,14 @@ WIDE = SafetyLimits.from_device(
 )
 
 
+@pytest.fixture(autouse=True)
+def _acme(monkeypatch: pytest.MonkeyPatch) -> None:
+    install_acme(monkeypatch)
+
+
 def _memory(**extra: Any) -> list[dict[str, Any]]:
     names = ("voltage", "heater", "rotation", "delay", "tagger", "fpga")
-    return [{"id": n, "driver": f"scpi-{n}", "address": "sim://memory", **extra} for n in names]
+    return [{"id": n, "driver": f"mock-scpi-{n}", "address": "sim://memory", **extra} for n in names]
 
 
 # ---------------------------------------------------------------------------------- AC-18.1
@@ -79,8 +85,15 @@ def _entry(monkeypatch: pytest.MonkeyPatch, obj: object) -> EntryPoint:
 
 def test_ac_18_1_reference_drivers_load_from_entry_points() -> None:
     names = set(driver_plugins())
-    assert {"scpi-laser", "scpi-voltage", "scpi-heater", "scpi-rotation", "scpi-tagger", "scpi-fpga"} <= names
-    assert find_plugin(part="QCSOPE-StandIn:TAGGER-16@0").name == "scpi-tagger"
+    assert {
+        "mock-scpi-laser",
+        "mock-scpi-voltage",
+        "mock-scpi-heater",
+        "mock-scpi-rotation",
+        "mock-scpi-tagger",
+        "mock-scpi-fpga",
+    } <= names
+    assert find_plugin(part="QCSOPE-StandIn:TAGGER-16@0").name == "mock-scpi-tagger"
     for bad in ({"name": "nope"}, {"part": "NoVendor:X"}):
         with pytest.raises(HardwareError) as err:
             find_plugin(**bad)
@@ -89,7 +102,7 @@ def test_ac_18_1_reference_drivers_load_from_entry_points() -> None:
 
 @pytest.mark.parametrize("version", ["2.0", "0.9", "1.7", "latest"])
 def test_ac_18_1_wrong_driver_api_is_refused(version: str, monkeypatch: pytest.MonkeyPatch) -> None:
-    class Acme(ScpiHeater):
+    class Acme(MockScpiHeater):
         name = "acme"
         driver_api = version
 
@@ -101,7 +114,7 @@ def test_ac_18_1_wrong_driver_api_is_refused(version: str, monkeypatch: pytest.M
 
 
 def test_ac_18_1_third_party_driver_is_used(monkeypatch: pytest.MonkeyPatch) -> None:
-    class Acme(ScpiHeater):
+    class Acme(MockScpiHeater):
         name = "acme"
         supported_parts = ("Acme:HEAT-*",)
 
@@ -138,7 +151,7 @@ class _Server:
 @pytest.fixture
 def heater_server() -> Iterator[tuple[_Server, MemoryLab]]:
     lab = MemoryLab()
-    sim = ScpiHeater().simulator(lab.drivers, {"channels": {"mzi_a.internal_phase": "3"}})
+    sim = MockScpiHeater().simulator(lab.drivers, {"channels": {"mzi_a.internal_phase": "3"}})
     server = _Server(sim.handle)
     yield server, lab
     server.sock.close()
@@ -147,7 +160,7 @@ def heater_server() -> Iterator[tuple[_Server, MemoryLab]]:
 def test_ac_18_1_tcp_transport(heater_server: tuple[_Server, MemoryLab]) -> None:
     server, lab = heater_server
     t = open_transport(server.address)
-    d = ScpiHeater().create(t, {"channels": {"mzi_a.internal_phase": 3}})
+    d = MockScpiHeater().create(t, {"channels": {"mzi_a.internal_phase": 3}})
     d.set_power("mzi_a.internal_phase", 0.0125)
     assert lab.values == {"heater:mzi_a.internal_phase": 0.0125}
     assert d.get_power("mzi_a.internal_phase") == 0.0125
@@ -180,7 +193,7 @@ class _Port:
 
     def __init__(self, *args: Any, **kw: Any) -> None:
         self.args, self.kw, self.out, self.timeout = args, kw, b"", 0.0
-        sim = ScpiHeater().simulator(MemoryLab().drivers, {"channels": {"h": "1"}})
+        sim = MockScpiHeater().simulator(MemoryLab().drivers, {"channels": {"h": "1"}})
         self.handle = sim.handle
 
     def write(self, data: bytes) -> None:
@@ -220,7 +233,7 @@ def test_ac_18_1_serial_and_visa_transports(monkeypatch: pytest.MonkeyPatch) -> 
     monkeypatch.setitem(sys.modules, "pyvisa", visa)
     for address in ("serial:///dev/ttyUSB0?baud=9600", "visa://TCPIP0::1.2.3.4::INSTR"):
         t = open_transport(address)
-        d = ScpiHeater().create(t, {"channels": {"h": 1}})
+        d = MockScpiHeater().create(t, {"channels": {"h": 1}})
         d.set_power("h", 0.02)
         assert d.get_power("h") == 0.02
         t.close()
@@ -231,6 +244,8 @@ def test_ac_18_1_serial_and_visa_transports(monkeypatch: pytest.MonkeyPatch) -> 
 # ---------------------------------------------------------------------------------- AC-18.2
 @pytest.mark.parametrize("name", sorted(driver_plugins()))
 def test_ac_18_2_reference_drivers_conform(name: str) -> None:
+    if name.startswith("qcodes-"):
+        pytest.importorskip("qcodes")  # extra [lab]
     assert check_plugin(find_plugin(name)) == []
 
 
@@ -241,7 +256,7 @@ def test_ac_18_2_the_six_instrument_classes_are_covered() -> None:
 
 
 def test_ac_18_2_conformance_finds_a_faulty_driver() -> None:
-    class WrongUnit(ScpiHeater):
+    class WrongUnit(MockScpiHeater):
         name = "wrong"
 
         def create(self, transport: Transport, config: Mapping[str, Any]) -> Any:
@@ -250,7 +265,7 @@ def test_ac_18_2_conformance_finds_a_faulty_driver() -> None:
             good.set_power = lambda c, w: send(c, 1e3 * w)  # 送出 mW / sends mW
             return good
 
-    class Silent(ScpiHeater):
+    class Silent(MockScpiHeater):
         name = "silent"
 
         def create(self, transport: Transport, config: Mapping[str, Any]) -> Any:
@@ -299,7 +314,12 @@ def _real(dev: Any) -> list[dict[str, Any]]:
     """所有通道都寫明、位址為真實儀器 / every channel stated, real addresses."""
     with open_lab(dev, instruments=_memory(), limits=WIDE) as lab:
         return [
-            {"id": i.id, "driver": i.plugin, "address": "tcp://test:1", "channels": dict(i.channels)}
+            {
+                "id": i.id,
+                "driver": i.plugin.replace("mock-scpi", "acme"),
+                "address": "tcp://test:1",
+                "channels": dict(i.channels),
+            }
             for i in lab.instruments
         ]
 
@@ -319,6 +339,7 @@ def test_ac_18_3_writes_outside_the_limits_never_reach_the_wire(path: str, ok: f
     dev = load_device(BENCH)
     wire = _Wire()
     lab = open_lab(dev, instruments=_real(dev), limits=WIDE, opener=lambda *_: wire)
+    lab.approve(lambda _text: True)
     wire.sent.clear()
     with pytest.raises(HardwareError) as err:
         apply_control(lab.drivers, path, bad)
@@ -359,7 +380,7 @@ def test_ac_18_3_laser_power_and_emission(tmp_path: Path) -> None:
     f = tmp_path / "bench.qhdl.yaml"
     f.write_text(src + laser, encoding="utf-8")
     dev = load_device(f)
-    instruments = [*_memory(), {"id": "laser", "driver": "scpi-laser", "address": "sim://memory"}]
+    instruments = [*_memory(), {"id": "laser", "driver": "mock-scpi-laser", "address": "sim://memory"}]
     lab = open_lab(dev, instruments=instruments, limits=SafetyLimits.from_device(dev, dict(WIDE.limits)))
     laser_driver = lab.drivers.laser
     assert laser_driver is not None
@@ -460,12 +481,12 @@ def test_one_simulated_instrument_makes_the_lab_a_simulation(
         ({"channels": {}}, "must state channels"),
         ({"channels": {"mzi_z.internal_phase": 1}}, "has no channels"),
         ({"channels": {"mzi_a.internal_phase": 1, "mzi_b.internal_phase": 1}}, "share one"),
-        ({"driver": "scpi-tagger"}, "already provided|has no channels"),
+        ({"driver": "acme-tagger"}, "already provided|has no channels"),
     ],
 )
 def test_wiring_mistakes_are_reported(change: dict[str, Any], message: str) -> None:
     dev = load_device(BENCH)
-    ins = [{**i, **change} if i["driver"] == "scpi-heater" else i for i in _real(dev)]
+    ins = [{**i, **change} if i["id"] == "heater" else i for i in _real(dev)]
     with pytest.raises(HardwareError, match=message) as err:
         open_lab(dev, instruments=ins, limits=WIDE, opener=lambda *_: _Wire())
     assert err.value.code == "HW-E010"
@@ -473,7 +494,7 @@ def test_wiring_mistakes_are_reported(change: dict[str, Any], message: str) -> N
 
 def test_double_wiring_and_missing_instruments() -> None:
     dev = load_device(BENCH)
-    twice = [*_memory(), {"id": "h2", "driver": "scpi-heater", "address": "sim://memory"}]
+    twice = [*_memory(), {"id": "h2", "driver": "mock-scpi-heater", "address": "sim://memory"}]
     with pytest.raises(HardwareError, match="already wired"):
         open_lab(dev, instruments=twice, limits=WIDE)
     with pytest.raises(HardwareError, match="TimingController"):

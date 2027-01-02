@@ -124,7 +124,11 @@ def test_ac_07_4_real_backend_cannot_reach_hidden_truth(device: Any) -> None:
     # 驅動集合的公開屬性只有驅動 / the driver set exposes drivers only
     public = {f.name for f in dataclasses.fields(lab.drivers) if not f.name.startswith("_")}
     assert public <= {"timing", "detectors", "heater", "switch", "eo", "tuning", "delay", "waveplates",
-                      "laser"}  # fmt: skip
+                      "laser", "monitors"}  # fmt: skip
+    # 虛擬實驗室沒有唯讀儀器，真值也不會從那裡漏出 / the virtual lab has no read-only instruments, so nothing
+    # can leak the truth there either
+    assert not lab.drivers.monitors
+    assert lab.drivers.readings() == {}
 
 
 def test_ac_07_4_calibrated_model_is_measured_not_revealed(device: Any) -> None:

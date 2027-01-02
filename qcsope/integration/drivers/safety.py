@@ -36,7 +36,16 @@ from qcsope.hardware import Device
 from qcsope.hardware.yamlio import load_file
 from qcsope.units import parse_quantity, unit_example
 
-__all__ = ["EO_V_PI_FACTOR", "WRITABLE", "Limit", "SafetyLimits", "load_safety_file", "with_unit"]
+__all__ = [
+    "EO_V_PI_FACTOR",
+    "WRITABLE",
+    "Limit",
+    "SafetyLimits",
+    "is_control",
+    "load_safety_file",
+    "range_text",
+    "with_unit",
+]
 
 #: 沒有另外指定時 EO 驅動電壓的上限（V_π 的倍數）；eo_vpi 掃描到 1.3 V_π / the EO drive limit in units of
 #: V_π unless stated otherwise; eo_vpi sweeps to 1.3 V_π
@@ -164,6 +173,18 @@ class SafetyLimits:
                 f"use a value inside the range; widen the limit in {lim.source} only after confirming that "
                 "the hardware can take it",
             )
+
+
+def is_control(path: str) -> bool:
+    """``元件.欄位`` 是否為驅動可寫入的類比控制量 / whether ``component.field`` is an analogue control that a driver
+    writes."""
+    return path.rsplit(".", 1)[-1] in _DIMENSION
+
+
+def range_text(path: str, lo: float, hi: float) -> str:
+    """給人確認的一行：控制量與範圍 / one line for a person to approve: a control and its range."""
+    what = "關／開 off/on" if path.endswith(".emission") else f"{with_unit(path, lo)} … {with_unit(path, hi)}"
+    return f"  {path:<40} {what}"
 
 
 def with_unit(path: str, value_si: float) -> str:

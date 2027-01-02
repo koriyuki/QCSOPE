@@ -1,6 +1,15 @@
-"""參考驅動：以 SCPI 風格的文字協定控制六類儀器（spec §12.6.4，AC-18.2）。
+"""模擬儀器的驅動 ``mock-scpi-*``：僅供離線模擬測試，不是任何廠商的協定（spec §12.6.4 規則 6，AC-18.2）。
 
-Reference drivers for the six instrument classes over a SCPI-style text protocol (spec §12.6.4, AC-18.2).
+Drivers of the simulated instruments, ``mock-scpi-*``: for offline simulation and tests only, not the protocol
+of any vendor (spec §12.6.4 rule 6, AC-18.2).
+
+替代資料包的六類儀器都說這個自訂的文字協定，位址只能是 ``sim://`` 或本機的 TCP 埠（``offline_only``）。真實的雷射、電源與
+加熱器用 ``qcodes-*``（:mod:`~qcsope.integration.drivers.qcodes_adapter`），時間標記器、FPGA 與馬達用廠商 SDK 的外掛
+（docs/hardware.md）。
+The six instrument classes of the stand-in pack speak this made-up text protocol, at ``sim://`` addresses or TCP
+ports of this computer only (``offline_only``). Real lasers, supplies and heaters use ``qcodes-*``
+(:mod:`~qcsope.integration.drivers.qcodes_adapter`); time taggers, FPGAs and motors use plug-ins on the SDKs of
+their vendors (docs/hardware.md).
 
 協定（每行一個指令；ch 是儀器通道）/ protocol (one command per line; ch is the instrument channel)::
 
@@ -13,9 +22,8 @@ Reference drivers for the six instrument classes over a SCPI-style text protocol
     ACQ:STAR  ACQ:STOP  COUN?  TAGS?                時間標記器 / time tagger
     SEQ:LOAD <PIR JSON>  FF:LOAD <JSON>  SWIT<ch>:PATT <JSON>  TRIG <n>  SYNC  WAIT <s>   FPGA
 
-每次寫入後讀取錯誤佇列；非零即 HW-E003。真實儀器的指令多半不同，為它寫新外掛時可以這裡為範本。
-The error queue is read after every write; non-zero is HW-E003. Real instruments mostly use other
-commands: take these plug-ins as templates.
+每次寫入後讀取錯誤佇列；非零即 HW-E003。
+The error queue is read after every write; non-zero is HW-E003.
 """
 
 from __future__ import annotations
@@ -53,13 +61,13 @@ from qcsope.integration.drivers.transport import Transport, transport_error
 from qcsope.results.events import CAUSE_UNKNOWN, EventBatch
 
 __all__ = [
-    "ScpiDelayStage",
-    "ScpiFpga",
-    "ScpiHeater",
-    "ScpiLaser",
-    "ScpiRotationStage",
-    "ScpiTimeTagger",
-    "ScpiVoltageSource",
+    "MockScpiDelayStage",
+    "MockScpiFpga",
+    "MockScpiHeater",
+    "MockScpiLaser",
+    "MockScpiRotationStage",
+    "MockScpiTimeTagger",
+    "MockScpiVoltageSource",
 ]
 
 
@@ -483,6 +491,7 @@ class _FpgaSim(_ScpiSimulator):
 # ---------------------------------------------------------------------------- plug-ins
 class _ScpiPlugin(DriverPlugin):
     version = "1.0"
+    offline_only = True
     _driver: Callable[[Transport, Mapping[str, Any]], Any]
     _sim: type[_ScpiSimulator]
 
@@ -493,70 +502,70 @@ class _ScpiPlugin(DriverPlugin):
         return self._sim(self.name.upper(), backing, config)
 
 
-class ScpiLaser(_ScpiPlugin):
+class MockScpiLaser(_ScpiPlugin):
     """雷射：平均功率與輸出開關 / laser: average power and emission."""
 
-    name = "scpi-laser"
+    name = "mock-scpi-laser"
     supported_parts = ("QCSOPE-StandIn:LASER-*",)
     implements = (LaserDriver,)
     _driver = _LaserDriver
     _sim = _LaserSim
 
 
-class ScpiVoltageSource(_ScpiPlugin):
+class MockScpiVoltageSource(_ScpiPlugin):
     """電壓源：EO 調變器與量子點 Stark 調諧 / voltage source: EO modulators and quantum-dot Stark tuning."""
 
-    name = "scpi-voltage"
+    name = "mock-scpi-voltage"
     supported_parts = ("QCSOPE-StandIn:EOM-*",)
     implements = (EODriver, SourceTuningDriver)
     _driver = _VoltageDriver
     _sim = _VoltageSim
 
 
-class ScpiHeater(_ScpiPlugin):
+class MockScpiHeater(_ScpiPlugin):
     """熱光相移器的多通道加熱器電源 / multi-channel heater supply of thermo-optic phase shifters."""
 
-    name = "scpi-heater"
+    name = "mock-scpi-heater"
     supported_parts = ("QCSOPE-StandIn:PS-THERMAL", "QCSOPE-StandIn:MZI-*")
     implements = (HeaterDriver,)
     _driver = _HeaterDriver
     _sim = _HeaterSim
 
 
-class ScpiRotationStage(_ScpiPlugin):
+class MockScpiRotationStage(_ScpiPlugin):
     """電動旋轉台 / motorised rotation mounts."""
 
-    name = "scpi-rotation"
+    name = "mock-scpi-rotation"
     supported_parts = ("QCSOPE-StandIn:ROT-*",)
     implements = (WaveplateDriver,)
     _driver = _MountDriver
     _sim = _MountSim
 
 
-class ScpiDelayStage(_ScpiPlugin):
+class MockScpiDelayStage(_ScpiPlugin):
     """電動平移台（光程延遲）/ motorised translation stage (optical delay)."""
 
-    name = "scpi-delay"
+    name = "mock-scpi-delay"
     supported_parts = ("QCSOPE-StandIn:FREE-SPACE",)
     implements = (DelayStageDriver,)
     _driver = _DelayDriver
     _sim = _DelaySim
 
 
-class ScpiTimeTagger(_ScpiPlugin):
+class MockScpiTimeTagger(_ScpiPlugin):
     """單光子探測器的時間標記器 / time tagger of the single-photon detectors."""
 
-    name = "scpi-tagger"
+    name = "mock-scpi-tagger"
     supported_parts = ("QCSOPE-StandIn:TAGGER-*",)
     implements = (PhotonDetectorDriver,)
     _driver = _TaggerDriver
     _sim = _TaggerSim
 
 
-class ScpiFpga(_ScpiPlugin):
+class MockScpiFpga(_ScpiPlugin):
     """FPGA 時序控制器：序列、feed-forward、主動開關 / FPGA timing: sequence, feed-forward, active switches."""
 
-    name = "scpi-fpga"
+    name = "mock-scpi-fpga"
     supported_parts = ("QCSOPE-StandIn:FPGA-*",)
     implements = (TimingController, SwitchDriver)
     _driver = _FpgaDriver

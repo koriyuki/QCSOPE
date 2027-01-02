@@ -28,7 +28,7 @@ from qcsope.integration.closed_loop import ClosedLoopCalibrator
 from qcsope.integration.drivers import Limit, SafetyLimits, Transport, find_plugin, open_transport
 from qcsope.integration.drivers.lab import wiring
 from qcsope.integration.drivers.memory import MemoryLab
-from qcsope.integration.drivers.reference import ScpiHeater, ScpiTimeTagger
+from qcsope.integration.drivers.mock_scpi import MockScpiHeater, MockScpiTimeTagger
 from qcsope.integration.drivers.safety import WRITABLE, load_safety_file
 
 
@@ -69,7 +69,7 @@ def test_bug_int_01_after_a_failure_only_initial_values_are_written(bench: Calla
 
 
 def test_bug_int_01_a_closed_connection_stays_closed() -> None:
-    sim = ScpiHeater().simulator(MemoryLab().drivers, {"channels": {"h": "1"}})
+    sim = MockScpiHeater().simulator(MemoryLab().drivers, {"channels": {"h": "1"}})
     server = Server(sim.handle)
     t = open_transport(server.address)
     assert t.query(b"SOUR1:POW?", 60.0) == b"0.0"
@@ -92,7 +92,7 @@ class _Port:
     def __init__(self, *_: Any, **__: Any) -> None:
         type(self).opened += 1
         self.timeout, self.out = 0.0, b""
-        self.handle = ScpiHeater().simulator(self.lab.drivers, {"channels": {"h": "1"}}).handle
+        self.handle = MockScpiHeater().simulator(self.lab.drivers, {"channels": {"h": "1"}}).handle
 
     def write(self, data: bytes) -> None:
         if type(self).fail:
@@ -137,7 +137,7 @@ def test_bug_int_01_serial_and_visa_reopen_after_a_failure(
     visa.ResourceManager = lambda: types.SimpleNamespace(open_resource=port)  # type: ignore[attr-defined]
     monkeypatch.setitem(sys.modules, "serial", serial)
     monkeypatch.setitem(sys.modules, "pyvisa", visa)
-    heater = ScpiHeater().create(open_transport(address), {"channels": {"h": 1}})
+    heater = MockScpiHeater().create(open_transport(address), {"channels": {"h": 1}})
     heater.set_power("h", 0.02)
     port.fail = True
     with pytest.raises(HardwareError, match="HW-E003"):
@@ -352,12 +352,12 @@ def test_bug_int_07_numpy_values_reach_the_wire_as_plain_numbers(bench: Callable
 @pytest.mark.parametrize(
     ("name", "call"),
     [
-        ("scpi-laser", lambda d, v: d.set_power("c", v)),
-        ("scpi-heater", lambda d, v: d.set_power("c", v)),
-        ("scpi-voltage", lambda d, v: d.set_voltage("c", v)),
-        ("scpi-rotation", lambda d, v: d.move_to(v)),
-        ("scpi-delay", lambda d, v: d.set_position("c", v)),
-        ("scpi-fpga", lambda d, v: d.wait(v)),
+        ("mock-scpi-laser", lambda d, v: d.set_power("c", v)),
+        ("mock-scpi-heater", lambda d, v: d.set_power("c", v)),
+        ("mock-scpi-voltage", lambda d, v: d.set_voltage("c", v)),
+        ("mock-scpi-rotation", lambda d, v: d.move_to(v)),
+        ("mock-scpi-delay", lambda d, v: d.set_position("c", v)),
+        ("mock-scpi-fpga", lambda d, v: d.wait(v)),
     ],
 )
 def test_bug_int_07_every_reference_driver_formats_numpy_values(
@@ -399,13 +399,13 @@ def test_bug_int_31_a_failed_trigger_stops_the_tagger(bench: Callable[..., Bench
 # ---------------------------------------------------------------------------------- INT-32
 def test_bug_int_32_old_instrument_errors_are_not_blamed_on_a_new_command() -> None:
     lab = MemoryLab()
-    sim = ScpiHeater().simulator(lab.drivers, {"channels": {"h": "1"}})
+    sim = MockScpiHeater().simulator(lab.drivers, {"channels": {"h": "1"}})
     server = Server(sim.handle)
     earlier = open_transport(server.address)
     for _ in range(3):
         earlier.write(b"NONSENSE 1")
     assert earlier.query(b"*IDN?", 60.0)
-    heater = ScpiHeater().create(open_transport(server.address), {"channels": {"h": 1}})
+    heater = MockScpiHeater().create(open_transport(server.address), {"channels": {"h": 1}})
     heater.set_power("h", 0.01)
     assert lab.values == {"heater:h": 0.01}
     with pytest.raises(HardwareError, match="instrument error"):
@@ -429,7 +429,7 @@ def test_bug_int_33_impossible_counts_are_a_transport_error(answer: bytes) -> No
         def query(self, cmd: bytes, timeout_s: float) -> bytes:
             return answer
 
-    tagger = ScpiTimeTagger().create(Wire(), {"channels": {"det": 1}})
+    tagger = MockScpiTimeTagger().create(Wire(), {"channels": {"det": 1}})
     with pytest.raises(HardwareError, match="HW-E003"):
         tagger.get_counts()
 

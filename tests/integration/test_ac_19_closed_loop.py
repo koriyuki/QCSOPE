@@ -12,6 +12,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from instrument_helpers import install_acme
 
 from qcsope.backends.drivers import HeaterDriver, SourceTuningDriver, apply_control
 from qcsope.backends.mocklab import HiddenSpec, MockLab, reveal
@@ -43,6 +44,11 @@ def _circuits() -> list[QuantumCircuit]:
         c.measure(0, 0)
         out.append(c)
     return out
+
+
+@pytest.fixture(autouse=True)
+def _acme(monkeypatch: pytest.MonkeyPatch) -> None:
+    install_acme(monkeypatch)
 
 
 @pytest.fixture(scope="module")
@@ -146,7 +152,12 @@ def _real_lab(device: Device) -> tuple[LabConnection, list[bytes]]:
     sent: list[bytes] = []
     with open_lab(device) as listed:
         instruments = [
-            {"id": i.id, "driver": i.plugin, "address": f"tcp://bench:{n}", "channels": dict(i.channels)}
+            {
+                "id": i.id,
+                "driver": i.plugin.replace("mock-scpi", "acme"),
+                "address": f"tcp://bench:{n}",
+                "channels": dict(i.channels),
+            }
             for n, i in enumerate(listed.instruments, 1)
         ]
         limits = listed.guard.limits
@@ -253,9 +264,36 @@ def test_ac_19_2_the_driver_layer_refuses_writes_outside_the_approval(device: De
     with loop._writes(lambda p, v: p == path and v == 0.01):
         apply_control(lab.drivers, path, 0.01)
     assert sent
-    assert (
-        lab.guard.gate is None
-    )  # 循環以外不影響使用者自己的操作 / outside the loop the user's own work is free
+    sent.clear()
+    with pytest.raises(HardwareError, match="HW-E009"):  # 循環的確認只在循環中有效 / it ends with the loop
+        apply_control(lab.drivers, path, 0.01)
+    assert sent == []
+    lab.approve(lambda _text: True)  # 使用者自己的操作另外確認 / the user's own work has its own approval
+    apply_control(lab.drivers, path, 0.02)
+    assert sent
+
+
+def test_ac_19_2_real_instruments_always_need_a_person(device: Device) -> None:
+    lab, sent = _real_lab(device)
+    backend = RealBackend(device, lab.drivers)
+    with pytest.raises(HardwareError, match="simulated labs only") as err:
+        ClosedLoopCalibrator(backend, backend.twin(), ["mzi_fringe"], _circuits(), 0.01, False)
+    assert err.value.code == "HW-E009"
+    assert sent == []
+
+
+def test_ac_19_2_a_failed_loop_still_switches_real_heaters_off(
+    device: Device, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """還原不需要另外確認 / putting the controls back needs no approval of its own."""
+    loop, lab, _ = _guarded(device, approver=lambda _request: True)
+    monkeypatch.setattr(loop.backend.drivers.detectors, "get_timestamps", lambda: 1 / 0)
+    with pytest.raises(ZeroDivisionError):
+        loop.step()
+    power = [r.value for r in lab.log if r.path == f"{SHIFTER}.power"]
+    assert max(power) > 0.0
+    assert power[-1] == 0.0
+    assert loop.backend.touched == ()
 
 
 def test_ac_19_2_real_instruments_need_safety_limits(device: Device) -> None:

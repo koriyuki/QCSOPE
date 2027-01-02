@@ -5,7 +5,8 @@
 * ``qcsope bom --device D [--format csv|json] [--out F]``：物料清單 / bill of materials.
 * ``qcsope suggest --device D --objective success_probability``：零件替換建議 / part suggestions.
 * ``qcsope assemble --device D``：整機組裝檢查，有衝突時結束碼為 1 / assembly check; exit code 1 on conflicts.
-* ``qcsope lab check --device D``、``qcsope lab drivers``：儀器連線與驅動檢查 / instrument and driver checks.
+* ``qcsope lab check --device D``、``qcsope lab drivers``：儀器連線與驅動檢查；``lab drivers`` 以 ``○`` 標示缺少選配套件的
+  驅動 / instrument and driver checks; ``lab drivers`` marks drivers whose optional package is missing with ``○``.
 * ``qcsope twin fit --device D --data DIR --out DIR``：由量測資料建立數位分身，模型差異超過門檻時結束碼為 1 /
   digital twin from measurement data; exit code 1 when the model may be missing physics.
 * ``qcsope loop run|status|rollback --device D [--history DIR]``：閉環校正。真實儀器一律由人在終端機確認每次寫入；
@@ -33,7 +34,6 @@ from qcsope.hardware import DEFAULT_PRESET, QHDLValidationError
 if TYPE_CHECKING:
     from qcsope.calibration import CalibrationSet
     from qcsope.hardware import Device
-    from qcsope.integration.closed_loop import ApprovalRequest
     from qcsope.integration.dataset import MeasurementDataset
     from qcsope.integration.drivers.guard import WriteRecord
 
@@ -397,6 +397,7 @@ def calibrate_with_lab(args: argparse.Namespace, dev: Device, root: Path, rid: s
     if args.save_data:  # 量測無法重來，先確認存得下 / measurements cannot be repeated: check the target first
         MeasurementDataset.check_target(args.save_data)
     with open_lab(dev, dry_run=args.dry_run) as lab:
+        lab.approve()
         rec = Recorder(lab.drivers)
         try:
             cal = run_calibration(
@@ -475,6 +476,7 @@ def _cmd_lab(args: argparse.Namespace) -> int:
     if args.action == "drivers":
         failed = 0
         for name in driver_plugins():
+            absent = False
             try:
                 plugin = find_plugin(name)
                 problems = check_plugin(plugin)
@@ -484,10 +486,12 @@ def _cmd_lab(args: argparse.Namespace) -> int:
                 )
             except QCSOPEError as exc:
                 problems = [str(exc)]
-                print(f"✗ {name}")
+                # 沒有安裝選配套件不算驅動有問題 / an optional package that is not installed is no fault of the driver
+                absent = exc.code == "HW-E003" and isinstance(exc.__cause__, ImportError)
+                print(f"{'○' if absent else '✗'} {name}")
             for p in problems:
                 print(f"    {p}")
-            failed += bool(problems)
+            failed += bool(problems) and not absent
         return 1 if failed else 0
     if not args.device:
         raise HardwareError(
@@ -503,6 +507,8 @@ def _cmd_lab(args: argparse.Namespace) -> int:
             print(f"  {i.id:<12} {i.plugin:<14} {i.address:<32} {kind}, {len(i.channels)} ch")
         print(f"  身分 / identity: {dict(lab.drivers.timing.identify())}")
         print(f"  安全限制 / safety limits: {len(lab.guard.limits.limits)}")
+        for name, value in lab.drivers.readings().items():
+            print(f"  讀值 / reading: {name} = {value:.6g} (SI)")
         for c in lab.missing:
             print(f"  ⚠ 沒有儀器 / no instrument: {c}")
         print(f"✓ 連線正常，沒有寫入任何設定 / connected; nothing was written ({lab.source})")
@@ -531,16 +537,6 @@ def _cmd_twin(args: argparse.Namespace) -> int:
     print(fit[2].text(), end="")
     print(f"✓ → {out}")
     return 0 if fit[2].model_is_adequate else 1
-
-
-def _ask(request: ApprovalRequest) -> bool:
-    """在終端機請人確認；沒有輸入時視為不同意 / ask a person at the terminal; no input means no."""
-    print(request.text())
-    try:
-        return input("輸入 yes 確認，其他則不寫入 / type yes to approve, anything else to refuse: ") == "yes"
-    except EOFError:
-        print()
-        return False
 
 
 def _history_folder(args: argparse.Namespace, device_id: str) -> Path:
@@ -580,7 +576,7 @@ def _cmd_loop(args: argparse.Namespace) -> int:
     from qcsope.frontend import QuantumCircuit
     from qcsope.integration.closed_loop import ClosedLoopCalibrator
     from qcsope.integration.drift import DriftTracker
-    from qcsope.integration.drivers import open_lab
+    from qcsope.integration.drivers import ask_at_terminal, open_lab
     from qcsope.integration.history import UNKNOWN_CHIP, CalibrationHistory
 
     dev = _load(args)
@@ -614,16 +610,6 @@ def _cmd_loop(args: argparse.Namespace) -> int:
         c.measure(0, 0)
         circuits.append(c)
     with open_lab(dev) as lab:
-        if args.auto and lab.source == "hardware":
-            raise HardwareError(
-                "HW-E009",
-                "--auto 只能用在模擬的實驗室；真實儀器的每次寫入都要由人確認",
-                "--auto works on simulated labs only; a person confirms every write to real instruments",
-                "移除 --auto，逐一確認每次寫入；要無人值守地試跑，先以 qcsope data use standin 換成模擬儀器"
-                "的資料包",
-                "leave out --auto and confirm every write; for an unattended trial, first switch to the "
-                "pack of simulated instruments with qcsope data use standin",
-            )
         told: set[str] = set()
 
         def once(warnings: Sequence[str]) -> tuple[str, ...]:
@@ -642,7 +628,9 @@ def _cmd_loop(args: argparse.Namespace) -> int:
             circuits,
             args.tvd,
             not args.auto,
-            approver=lambda request: _ask(replace(request, warnings=once(request.warnings))),
+            approver=lambda request: ask_at_terminal(
+                replace(request, warnings=once(request.warnings)).text()
+            ),
             history=history,
             shots=args.shots,
             instance_id=args.instance or UNKNOWN_CHIP,
