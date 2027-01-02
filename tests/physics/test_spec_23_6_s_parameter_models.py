@@ -25,6 +25,7 @@ from s_parameter_helpers import (
     um,
     write_snp,
 )
+from scipy.interpolate import CubicSpline
 
 from qcsope.errors import PhysicsError
 from qcsope.hardware.model import ComponentDecl
@@ -32,6 +33,7 @@ from qcsope.hardware.registry import get_spec
 from qcsope.hardware.s_parameters import LOSS_SCALE, SParameterTable, replaced_by_file
 from qcsope.physics import max_singular_value, unitarity_error
 from qcsope.physics.base import C_LIGHT
+from qcsope.physics.em.coupler import coupler_matrix
 from qcsope.physics.em.s_parameters import MAX_INTERPOLATION_ERROR, file_transfer
 from qcsope.physics.models import build_component, component_params, model_validity_warnings
 
@@ -53,6 +55,9 @@ KAPPA = {
 SMOOTH = {"wg": {**TEMPLATES["wg"], **N_EFF}, "dc": {**TEMPLATES["dc"], **KAPPA}}
 TYPES = tuple(DESIGNS)
 TWO = (("out0", "out1"), ("in0", "in1"))
+#: σ_max 的上限，與 AC-02.3 和 ``dilate`` 相同：1 加上捨入誤差 / the limit of σ_max, as in AC-02.3 and ``dilate``: 1 plus
+#: rounding errors
+CONTRACTION = 1.0 + 1e-12
 
 
 def _distance(a: Any, b: Any) -> float:
@@ -157,6 +162,14 @@ def _random_s(rng: np.random.Generator, top: float, n: int = 4) -> np.ndarray:
     return np.asarray((v * (sigma / sigma[0] * top)) @ wh)
 
 
+def _through(t: np.ndarray) -> np.ndarray:
+    """沒有反射的四埠矩陣，由輸入到輸出為 ``t``（最後兩軸）/ the matrix of a four-port without reflections, ``t`` (last two
+    axes) from the inputs to the outputs."""
+    s = np.zeros((*t.shape[:-2], 4, 4), dtype=complex)
+    s[..., 2:, :2], s[..., :2, 2:] = t, np.swapaxes(t, -1, -2)
+    return s
+
+
 def _table(s: np.ndarray, span: float = 1e12) -> SParameterTable:
     f0 = C_LIGHT / LAM
     f = f0 + span * np.linspace(-1.0, 1.0, len(s))
@@ -174,8 +187,10 @@ def test_spec_23_6_every_non_passive_matrix_is_refused() -> None:
             file_transfer(table, *TWO, LAM, "x")
         assert exc.value.code == "PHYS-E004", k
     for top in (0.3, 1.0, 1.0 + 0.99e-6):
-        t = file_transfer(_table(np.repeat(_random_s(rng, top)[None], 3, axis=0)), *TWO, LAM, "x")
-        assert max_singular_value(t.matrix) <= 1.0
+        s = _through(_random_s(rng, top, 2))
+        t = file_transfer(_table(np.repeat(s[None], 3, axis=0)), *TWO, LAM, "x")
+        assert max_singular_value(t.matrix) == pytest.approx(min(top, 1.0), rel=1e-12)
+        assert max_singular_value(t.matrix) <= CONTRACTION
 
 
 def test_spec_23_6_only_the_working_wavelength_has_to_be_passive() -> None:
@@ -193,8 +208,23 @@ def test_spec_23_6_only_the_working_wavelength_has_to_be_passive() -> None:
             file_transfer(table, *TWO, C_LIGHT / at, "x")
 
 
-def test_spec_23_6_interpolation_never_amplifies(tmp_path: Path) -> None:
-    """無損元件在取樣之間仍然 σ_max ≤ 1 / a lossless part keeps σ_max ≤ 1 between the samples."""
+def test_spec_23_6_interpolation_never_amplifies() -> None:
+    """分光比在取樣之間折返時，三次樣條會超過 1；求得的矩陣仍然不放大光 / where a splitting ratio turns around between the
+    samples, a cubic spline overshoots 1; the matrix that is returned amplifies nothing all the same."""
+    x = np.linspace(-1.0, 1.0, 9)
+    table = _table(_through(np.stack([coupler_matrix(0.6 + 0.5 * v * v) for v in x])))
+    f = table.frequency_hz
+    spline = CubicSpline(f, table.s[:, 2:, :2])
+    between = np.linspace(f[0], f[-1], 201)[1:-1]
+    assert max(max_singular_value(spline(v)) for v in between) > 1.0 + 1e-6
+    for v in between:
+        t = file_transfer(table, *TWO, C_LIGHT / float(v), "x").matrix
+        assert max_singular_value(t) <= CONTRACTION
+        assert unitarity_error(t) < 2.0 * MAX_INTERPOLATION_ERROR
+
+
+def test_spec_23_6_a_lossless_mzi_stays_lossless(tmp_path: Path) -> None:
+    """無損的 MZI 在取樣之間仍然無損 / a lossless MZI stays lossless between the samples."""
     quiet = {"loss": {"value": 0, "unit": "1/m"}}
     doc = document(
         part("mzi"),
@@ -205,7 +235,7 @@ def test_spec_23_6_interpolation_never_amplifies(tmp_path: Path) -> None:
     back = bound(rd, doc, tmp_path).realize(seed=0)
     for lam in np.linspace(LAM - 1.9e-9, LAM + 1.9e-9, 101):
         s = act(back, lam=lam).matrix
-        assert max_singular_value(s) <= 1.0 + 1e-15
+        assert max_singular_value(s) <= CONTRACTION
         assert unitarity_error(s) < 1e-9
 
 
