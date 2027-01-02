@@ -22,7 +22,7 @@ from dataclasses import dataclass
 
 import numpy as np
 from numpy.typing import NDArray
-from scipy.optimize import least_squares
+from scipy.optimize import least_squares, lsq_linear
 
 from qcsope.errors import QCSOPEError
 
@@ -44,6 +44,9 @@ POOL_MIN_EXPECTED = 5.0
 #: condition number of the normalised Jacobian; beyond it the weakest parameter combination is only the
 #: round-off of the finite differences and its σ means nothing
 MAX_CONDITION = 1e5
+#: 收斂到捨入誤差所需的 Gauss–Newton 步數上限；通常 3–6 步 / limit on the Gauss–Newton steps that converge to
+#: rounding error; usually 3–6 suffice
+_MAX_POLISH = 30
 
 
 class FitError(QCSOPEError):
@@ -161,6 +164,62 @@ def _start(
     return np.clip(x, low, high), (low, high)
 
 
+def _minimise(
+    names: Sequence[str],
+    resid: Model,
+    x0: NDArray[np.float64],
+    box: tuple[NDArray[np.float64], NDArray[np.float64]],
+) -> NDArray[np.float64]:
+    """殘差平方和的極小點，準到捨入誤差 / the minimum of the sum of squared residuals, to rounding error.
+
+    ``least_squares`` 比較平方和的大小；平方和在極小點附近是平的，所以它的解最多準到約 √ε。這裡從它的解出發，以
+    Gauss–Newton 步（界限內的線性最小平方解）解 Jᵀr = 0，直到步長不再縮小；J 以四階差分求得。
+    ``least_squares`` compares sums of squares, which are flat around the minimum, so its solution is good to about
+    √ε at best. From there Gauss–Newton steps (linear least squares within the bounds) solve Jᵀr = 0 until they
+    stop shrinking; J comes from fourth-order differences.
+
+    Raises:
+        FitError: CAL-E001，最佳化失敗 / the optimisation failed.
+    """
+    sol = least_squares(resid, x0, bounds=box, x_scale="jac", method="trf")
+    if not sol.success:
+        raise FitError(
+            "CAL-E001",
+            f"擬合失敗：{sol.message}",
+            f"fit failed: {sol.message}",
+            f"提高 shot 數，或把掃描點改到 {'、'.join(names)} 會改變計數的範圍",
+            f"raise the shots, or move the scan points to where the counts depend on {', '.join(names)}",
+        )
+    low, high = box
+    x, norm = np.asarray(sol.x, dtype=float), np.linalg.norm(sol.jac, axis=0)
+    if not (np.all(np.isfinite(norm)) and np.all(norm > 0.0)):
+        return x  # 有參數不影響資料，由 _finish 回報 / a parameter has no effect: _finish reports it
+    r, last = resid(x), np.inf
+    for _ in range(_MAX_POLISH):
+        # 差分步長為 0.1σ，且不超出界限 / steps of 0.1σ that stay within the bounds
+        h = np.clip(np.minimum(x - low, high - x) / 2, 1e-6 * np.maximum(1.0, np.abs(x)), 0.1 / norm)
+        scaled = (
+            np.stack(
+                [
+                    (8 * (resid(x + d) - resid(x - d)) - resid(x + 2 * d) + resid(x - 2 * d)) / (12 * d.sum())
+                    for d in np.diag(h)
+                ],
+                axis=1,
+            )
+            / norm
+        )
+        if not np.linalg.cond(scaled) <= MAX_CONDITION:
+            break
+        step = lsq_linear(scaled, -r, ((low - x) * norm, (high - x) * norm), method="bvls").x
+        size = float(np.linalg.norm(scaled @ step))
+        new = np.clip(x + step / norm, low, high)
+        r_new = resid(new)
+        if not (size < last / 2 and r_new @ r_new <= r @ r + 1e-9 * (1.0 + r @ r)):
+            break
+        x, r, last = new, r_new, size
+    return x
+
+
 def _require_events(names: Sequence[str], events: float) -> None:
     """n 個事件最多決定 n 個參數 / n events determine n parameters at most.
 
@@ -204,17 +263,7 @@ def fit_counts(
         p = np.clip(prob(theta), _P_FLOOR, 1.0 - _P_FLOOR)
         return np.asarray((k - n * p) / np.sqrt(n * p * (1.0 - p)))
 
-    x0, box = _start(names, x0, bounds)
-    sol = least_squares(resid, x0, bounds=box, x_scale="jac", method="trf")
-    if not sol.success:
-        raise FitError(
-            "CAL-E001",
-            f"擬合失敗：{sol.message}",
-            f"fit failed: {sol.message}",
-            f"提高 shot 數，或把掃描點改到 {'、'.join(names)} 會改變計數的範圍",
-            f"raise the shots, or move the scan points to where the counts depend on {', '.join(names)}",
-        )
-    x = np.asarray(sol.x, dtype=float)
+    x = _minimise(names, resid, *_start(names, x0, bounds))
     p = np.clip(prob(x), _P_FLOOR, 1.0 - _P_FLOOR)
     w = 1.0 / np.sqrt(n * p * (1.0 - p))
     chi2 = float(np.sum(resid(x) ** 2))
@@ -285,17 +334,7 @@ def multinomial_fit(
         p = np.clip(cells(theta), _P_FLOOR, 1.0)
         return np.asarray((k - n_total * p) / np.sqrt(n_total * p))
 
-    x0, box = _start(names, x0, bounds)
-    sol = least_squares(resid, x0, bounds=box, x_scale="jac", method="trf")
-    if not sol.success:
-        raise FitError(
-            "CAL-E001",
-            f"擬合失敗：{sol.message}",
-            f"fit failed: {sol.message}",
-            f"提高 shot 數，或把掃描點改到 {'、'.join(names)} 會改變計數的範圍",
-            f"raise the shots, or move the scan points to where the counts depend on {', '.join(names)}",
-        )
-    x = np.asarray(sol.x, dtype=float)
+    x = _minimise(names, resid, *_start(names, x0, bounds))
     w = 1.0 / np.sqrt(n_total * np.clip(cells(x), _P_FLOOR, 1.0))
 
     def expected(theta: NDArray[np.float64]) -> NDArray[np.float64]:

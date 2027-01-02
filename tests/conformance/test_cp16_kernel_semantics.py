@@ -23,7 +23,6 @@ from qcsope.kernels import (
     sv_apply_1q,
     sv_apply_2q,
     sv_measure_project,
-    uf_decode,
 )
 
 BACKENDS = [b for b in available_backends()]
@@ -105,55 +104,6 @@ def test_cp16_frame_inject_statistics() -> None:
     assert not be[0].any()
     assert abs(be[1].mean() - 0.4) < 0.01
     assert abs(bx[1][be[1]].mean() - 0.5) < 0.02  # 抹除後均勻 Pauli / uniform Pauli on erasure
-
-
-@pytest.mark.parametrize("backend", BACKENDS)
-def test_cp16_uf_correction_matches_syndrome(backend: str) -> None:
-    f = get_kernel("uf_decode", backend)  # type: ignore[arg-type]
-    rng = np.random.default_rng(5)
-    rows, cols = 7, 7
-    nv = rows * cols + 2
-    edges = []
-    for r in range(rows):
-        for c in range(cols):
-            v = r * cols + c
-            if c + 1 < cols:
-                edges.append((v, v + 1))
-            if r + 1 < rows:
-                edges.append((v, v + cols))
-        edges += [(nv - 2, r * cols), (r * cols + cols - 1, nv - 1)]
-    e = np.array(edges, dtype=np.int64)
-    bnd = np.zeros(nv, dtype=bool)
-    bnd[-2:] = True
-    for _ in range(30):
-        err = rng.random(len(e)) < 0.07
-        er = rng.random(len(e)) < 0.1
-        err |= er & (rng.random(len(e)) < 0.5)
-        syn = np.zeros(nv, dtype=bool)
-        np.logical_xor.at(syn, e[err].ravel(), True)
-        syn[bnd] = False
-        corr = np.asarray(f(e, er, syn, bnd))
-        got = np.zeros(nv, dtype=bool)
-        np.logical_xor.at(got, e[corr].ravel(), True)
-        assert np.array_equal(got[~bnd], syn[~bnd])
-    empty = np.asarray(f(e, np.zeros(len(e), bool), np.zeros(nv, bool), bnd))
-    assert not empty.any()
-
-
-def test_cp16_uf_only_erasures_corrects_inside_erasure() -> None:
-    """全部錯誤在 erasure 內時，修正也只在 erasure 內 / pure erasure decoding stays inside the erasure."""
-    edges = np.array([(0, 1), (1, 2), (2, 3), (3, 4)], dtype=np.int64)
-    er = np.array([False, True, True, False])
-    syn = np.array([False, True, False, True, False])
-    corr = uf_decode(edges, er, syn, np.array([True, False, False, False, True]))
-    assert corr.tolist() == [False, True, True, False]
-
-
-def test_cp16_uf_raises_when_unsolvable() -> None:
-    with pytest.raises(ValueError, match="odd cluster"):
-        uf_decode(
-            np.array([(0, 1)], dtype=np.int64), np.zeros(1, bool), np.array([True, False]), np.zeros(2, bool)
-        )
 
 
 @pytest.mark.parametrize("backend", BACKENDS)

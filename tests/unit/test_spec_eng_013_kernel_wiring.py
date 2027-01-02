@@ -32,7 +32,6 @@ WIRED = {
     "tableau_s",
     "tableau_cz",
     "frame_cz_layer",
-    "uf_decode",
 }
 
 
@@ -102,3 +101,21 @@ def test_spec_eng_013_fock_fast_path_matches_general_path() -> None:
     for k, p in p_fast.items():
         assert abs(p - p_gen[k]) < 1e-12
     assert abs(sum(p_fast.values()) - 1.0) < 1e-12
+
+
+def test_spec_23_6_older_cpp_extension_with_deleted_kernels(monkeypatch: pytest.MonkeyPatch) -> None:
+    """仍帶有已刪除 kernel 的舊版擴充不得使匯入失敗 / an older extension that still has a deleted kernel
+    must not break the import."""
+    import sys
+    import types
+
+    from qcsope.kernels import KernelRegistry, register_cpp_backend
+
+    old = types.ModuleType("qcsope_cpp")
+    monkeypatch.setattr(old, "KERNELS", {"uf_decode": len, "sellmeier_n": len}, raising=False)
+    monkeypatch.setitem(sys.modules, "qcsope_cpp", old)
+    monkeypatch.delenv("QCSOPE_DISABLE_CPP", raising=False)
+    reg = KernelRegistry()
+    reg.register("sellmeier_n", "numpy", NUMPY_KERNELS["sellmeier_n"])
+    assert register_cpp_backend(reg) == ("sellmeier_n",)
+    assert reg.names("cpp") == ("sellmeier_n",)

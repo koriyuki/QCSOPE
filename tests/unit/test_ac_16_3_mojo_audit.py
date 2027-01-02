@@ -119,7 +119,7 @@ def test_ac_16_3_rules_catch_violations(tmp_path: Path) -> None:
     (pkg / "kernels" / "bad_kernel.py").write_text(BAD_KERNEL, encoding="utf-8")
     (pkg / "integration").mkdir()
     (pkg / "integration" / "glue.py").write_text("import pickle\n", encoding="utf-8")  # §12.6 邊界 / boundary
-    (tmp_path / "tests/conformance/uf_decode.npz").unlink()
+    (tmp_path / "tests/conformance/frame_cz_layer.npz").unlink()
     spec = pkg / "kernels" / "SPEC.md"
     spec.write_text(spec.read_text(encoding="utf-8").replace("`lindblad_rhs`", "lindblad"), encoding="utf-8")
     vs = _tool().audit(pkg, tmp_path)
@@ -139,7 +139,7 @@ def test_ac_16_3_rules_catch_violations(tmp_path: Path) -> None:
     assert "allow_pickle" in text
     assert "dynamic 'getattr()'" in text
     assert "np.random" in text
-    assert "uf_decode" in text
+    assert "frame_cz_layer" in text
     assert "kernel 'lindblad_rhs' is not specified" in text
     assert "integration" not in text  # 只有 integration 層豁免（§12.6）/ only the integration layer is exempt
 
@@ -214,7 +214,7 @@ def test_api_006_audit_checks_kernel_abi(tmp_path: Path) -> None:
     tool = _tool()
     assert tool.audit(pkg, tmp_path) == []  # 原樣乾淨 / clean as shipped
     table = tool.spec_kernel_table(tmp_path)
-    assert {"uf_decode", "frame_inject", "sv_apply_1q"} <= set(table)
+    assert {"frame_cz_layer", "frame_inject", "sv_apply_1q"} <= set(table)
     # 把一個輸入改成錯的 dtype / give one input the wrong dtype
     path = tmp_path / "tests/conformance/frame_inject.npz"
     with np.load(path, allow_pickle=False) as z:

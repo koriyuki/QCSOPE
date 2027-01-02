@@ -57,6 +57,43 @@ def test_fit_counts_recovers_binomial_model_and_pulls_are_unit() -> None:
     assert np.all((p.std(axis=0) > 0.6) & (p.std(axis=0) < 1.4))
 
 
+def test_fits_reach_the_minimum_to_rounding_error() -> None:
+    """單一機率的最小 χ² 是二次方程式的根；擬合須與它相同到捨入誤差 / the minimum χ² of one common probability is
+    the root of a quadratic equation, which the fit must match to rounding error.
+
+    S(p) = Σ (k_i − n p)² / (n p (1 − p))，S'(p) = 0 ⇒ (m n² − 2 n Σk) p² + 2 Σk² p − Σk² = 0
+    """
+    k, n = make_generator(7).binomial(20_000, 0.3, 30).astype(float), 20_000.0
+    squares, lead = float(k @ k), k.size * n * n - 2 * n * float(k.sum())
+    exact = squares / (squares + math.sqrt(squares * (squares + lead)))
+    for start in (0.05, 0.9):
+        fit = fit_counts(["p"], lambda th: np.full(k.size, th[0]), k, np.full(k.size, n), [start], ([0], [1]))
+        assert fit["p"] == pytest.approx(exact, rel=1e-14)
+
+
+def test_fits_do_not_depend_on_the_start_and_keep_a_bound() -> None:
+    """不同初值得到同一個解；碰到界限的參數正好在界上，其餘參數等於固定它時的解 / every start gives the same
+    solution; a parameter at its bound is exactly there and the others equal the fit with it fixed."""
+    x = np.linspace(0.0, 2 * math.pi, 25)
+
+    def prob(th: np.ndarray) -> np.ndarray:
+        return th[0] * (1 + th[1] * np.cos(x + th[2])) / 2
+
+    n = np.full(x.size, 20_000.0)
+    k = make_generator(3).binomial(20_000, prob(np.array([0.8, 0.9, 0.7]))).astype(float)
+    names, box = ["a", "v", "phi"], ([0.0, 0.0, -4.0], [1.0, 1.0, 4.0])
+    fits = [fit_counts(names, prob, k, n, x0, box) for x0 in ([0.5, 0.5, 0.0], [0.9, 0.99, 1.5])]
+    spread = np.abs(fits[0].values - fits[1].values) / [fits[0].sigma(nm) for nm in names]
+    assert np.max(spread) < 1e-10
+
+    top = 0.85  # 低於最佳值 / below the best value
+    held = fit_counts(names, prob, k, n, [0.5, 0.5, 0.0], ([0.0, 0.0, -4.0], [1.0, top, 4.0]))
+    fixed = fit_counts(["a", "phi"], lambda th: prob(np.array([th[0], top, th[1]])), k, n, [0.5, 0.0])
+    assert held["v"] == top
+    for nm in ("a", "phi"):
+        assert held[nm] == pytest.approx(fixed[nm], abs=1e-10 * fixed.sigma(nm))
+
+
 def test_multinomial_fit_and_overdispersion_scaling() -> None:
     """多項分布擬合；χ²/ν > 1 時協方差放大 / covariance is scaled when χ²/ν > 1."""
     rng = make_generator(5)

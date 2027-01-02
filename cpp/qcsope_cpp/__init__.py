@@ -28,7 +28,6 @@ KERNELS: dict[str, Callable[..., Any]] = {
     "sv_measure_project": _sv_measure_project,
     "frame_cz_layer": _kernels.frame_cz_layer,
     "frame_inject": _kernels.frame_inject,
-    "uf_decode": _kernels.uf_decode,
     "lindblad_rhs": _kernels.lindblad_rhs,
     "permanent_glynn_batch": lambda a, chunk=16384: _kernels.permanent_glynn_batch(a),
     "permanent_ryser": lambda a: complex(_kernels.permanent_ryser(a)),

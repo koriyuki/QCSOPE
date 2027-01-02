@@ -1,14 +1,14 @@
 """AC-11.2：解碼器測試（spec §14.4）/ decoder tests.
 
 (1) 純 erasure 下 peeling 在 erasure 數 < d 時永不失敗；(2) UF 與 MWPM 在小錯誤率時邏輯錯誤率比值
-0.5–2；(3) MWPM 與參考一致（自寫 blossom 對暴力 DP；networkx 若已安裝則一併比對）；(4) 單一錯誤必被
+0.5–2；(3) MWPM 的權重等於窮舉的最小值（對 Fusion Blossom 與舊版的比對在 tests/reference、tests/golden）；(4) 單一錯誤必被
 修正。(1) peeling never fails with fewer than d erasures; (2) UF/MWPM ratio 0.5–2 at low error;
-(3) MWPM agrees with references; (4) every single error is corrected.
+(3) MWPM's weight equals the exhaustive minimum (Fusion Blossom and the old decoder: tests/reference and
+tests/golden); (4) every single error is corrected.
 """
 
 from __future__ import annotations
 
-import functools
 import itertools
 
 import numpy as np
@@ -23,7 +23,6 @@ from qcsope.qec import (
     planar_code_graph,
     ring6_graph,
 )
-from qcsope.qec.blossom import max_weight_matching, min_weight_perfect_matching
 
 GRAPHS = {
     "planar3": lambda: planar_code_graph(3),
@@ -79,58 +78,6 @@ def test_ac_11_2_2_uf_vs_mwpm_low_error() -> None:
         assert 0.5 <= pa / pb <= 2.0, (g.name, pa, pb)
 
 
-def _brute_mwpm(n: int, edges: list[tuple[int, int, float]]) -> float:
-    w: dict[tuple[int, int], float] = {}
-    for a, b, x in edges:
-        k = (min(a, b), max(a, b))
-        w[k] = min(w.get(k, np.inf), x)
-
-    @functools.cache
-    def f(mask: int) -> float:
-        if mask == (1 << n) - 1:
-            return 0.0
-        i = next(k for k in range(n) if not mask >> k & 1)
-        best = np.inf
-        for j in range(i + 1, n):
-            if not mask >> j & 1 and (i, j) in w:
-                best = min(best, w[(i, j)] + f(mask | 1 << i | 1 << j))
-        return best
-
-    return f(0)
-
-
-def test_ac_11_2_3_blossom_matches_reference() -> None:
-    rng = np.random.default_rng(1)
-    for _ in range(400):
-        n = int(rng.integers(1, 6)) * 2
-        edges = [
-            (a, b, float(rng.integers(0, 20)))
-            for a in range(n)
-            for b in range(a + 1, n)
-            if rng.random() < 0.7
-        ]
-        ref = _brute_mwpm(n, edges)
-        if not np.isfinite(ref):
-            with pytest.raises(ValueError, match="perfect"):
-                min_weight_perfect_matching(n, edges)
-            continue
-        mate = min_weight_perfect_matching(n, edges)
-        w = {(min(a, b), max(a, b)): x for a, b, x in edges}
-        assert sum(w[(i, mate[i])] for i in range(n) if i < mate[i]) == pytest.approx(ref)
-    nx = pytest.importorskip("networkx", reason="networkx 為選配參考 / optional reference")
-    for _ in range(50):
-        n = int(rng.integers(2, 12))
-        edges = [
-            (a, b, int(rng.integers(1, 30))) for a in range(n) for b in range(a + 1, n) if rng.random() < 0.5
-        ]
-        g = nx.Graph()
-        g.add_weighted_edges_from(edges)
-        ref = sum(g[a][b]["weight"] for a, b in nx.max_weight_matching(g))
-        mate = max_weight_matching(edges, n=n)
-        w = {(min(a, b), max(a, b)): x for a, b, x in edges}
-        assert sum(w[(i, mate[i])] for i in range(n) if mate[i] > i) == ref
-
-
 def test_ac_11_2_3_mwpm_is_minimum_weight() -> None:
     """MWPM 修正的權重 = 窮舉查表的最小權重（平面碼 d = 3，含 erasure）/ equals the exhaustive minimum."""
     g = planar_code_graph(3)
@@ -176,3 +123,46 @@ def test_ac_11_2_lookup_d2() -> None:
         c = lk.decode(g, g.syndrome(f)[0])
         assert c.sum() == 1
         assert np.array_equal(g.syndrome(c[None]), g.syndrome(f))
+
+
+def test_ac_11_2_3_mwpm_prefers_the_erased_parallel_edge() -> None:
+    """L = 2 的平行邊：修正使用被抹除的那一條，否則邏輯切面會算錯 / of two parallel edges the erased one is
+    used; the other may cross a logical cut the first does not."""
+    g = ring6_graph(2)
+    pair = np.sort(g.edges, axis=1)
+    twins = np.flatnonzero((pair == pair[0]).all(axis=1))
+    assert twins.size > 1
+    for e in twins:
+        flip = np.zeros(g.n_edges, dtype=bool)
+        flip[e] = True
+        corr = MWPMDecoder().decode(g, g.syndrome(flip[None])[0], flip)
+        assert np.flatnonzero(corr).tolist() == [e]
+    w = np.ones(g.n_edges)
+    w[twins[-1]] = 0.5
+    flip = np.zeros(g.n_edges, dtype=bool)
+    flip[twins[0]] = True
+    corr = MWPMDecoder().decode(g, g.syndrome(flip[None])[0], None, w)
+    assert np.flatnonzero(corr).tolist() == [twins[-1]]
+
+
+def test_ac_11_2_3_mwpm_refuses_what_has_no_matching() -> None:
+    g = cubic_graph(3)
+    syn = np.zeros(g.n_nodes, dtype=bool)
+    syn[4] = True
+    with pytest.raises(ValueError, match="perfect"):
+        MWPMDecoder().decode(g, syn)
+    syn[5] = True
+    with pytest.raises(ValueError, match="finite"):
+        MWPMDecoder().decode(g, syn, None, np.full(g.n_edges, np.inf))
+
+
+def test_ac_11_2_3_mwpm_rebuilds_for_changed_weights() -> None:
+    """同一個陣列原地改值後，不得沿用舊的求解器 / weights changed in place must not reuse the old solver."""
+    g = planar_code_graph(2)
+    syn = np.ones(g.n_nodes, dtype=bool)
+    w = np.ones(g.n_edges)
+    dec = MWPMDecoder()
+    first = dec.decode(g, syn, None, w)
+    w[first] = 50.0
+    second = dec.decode(g, syn, None, w)
+    assert w[second].sum() < w[first].sum()

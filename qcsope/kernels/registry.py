@@ -155,7 +155,9 @@ def register_cpp_backend(registry: KernelRegistry) -> tuple[str, ...]:
     except ImportError:
         return ()
     added = []
-    for name in sorted(KERNELS):
+    # 舊版擴充可能還帶著已刪除的 kernel：沒有 numpy 參考的略過 / an older extension may still carry deleted
+    # kernels: those without a numpy reference are skipped
+    for name in sorted(set(KERNELS) & set(registry.names("numpy"))):
         if name not in registry.names("cpp"):
             registry.register(name, "cpp", KERNELS[name])
             added.append(name)

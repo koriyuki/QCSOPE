@@ -1,7 +1,7 @@
-"""解碼器（spec §14.4）：union-find（erasure 優先 + peeling）、MWPM（自寫 blossom）、查表。
+"""解碼器（spec §14.4）：union-find（erasure 優先 + peeling）、MWPM（PyMatching）、查表。
 
-Decoders (spec §14.4): union-find with erasure-first peeling, MWPM on our own blossom, and an exact
-lookup table for tiny codes.
+Decoders (spec §14.4): union-find with erasure-first peeling, MWPM on PyMatching, and an exact lookup table for
+tiny codes.
 
 * :class:`UnionFindDecoder` — Delfosse & Nickerson, Quantum 5, 595 (2021)：被抹除的邊一開始就是
   完整長成的邊；奇數 cluster 以半邊同步成長直到全部為偶（或碰到邊界），再以 peeling（Delfosse &
@@ -10,27 +10,29 @@ lookup table for tiny codes.
   Erased edges start fully grown; odd clusters grow by half-edges in lockstep until every cluster is
   even (or touches the boundary); peeling on a spanning forest then yields the correction. Growth
   is the unweighted lockstep variant; growth steps and cluster counts feed the latency model.
-* :class:`MWPMDecoder` — 以 Dijkstra 求 defect 間（及到邊界）的最短距離，邊界以每個 defect 一個
-  複本表示，再以 :mod:`qcsope.qec.blossom` 求最小權重完美匹配。被抹除的邊權重為 0（數值上取 1e-9）。
-  Dijkstra distances between defects (and to the boundary), one boundary copy per defect, then our
-  own minimum-weight perfect matching; erased edges have weight 0 (1e-9 numerically).
+* :class:`MWPMDecoder` — 最小權重完美匹配，由 PyMatching（Higgott & Gidney, Quantum 9, 1600 (2025)）求解；每個
+  shot 被抹除的邊權重為 0。Minimum-weight perfect matching solved by PyMatching; each shot's erased edges have
+  weight 0.
 * :class:`LookupDecoder` — 窮舉所有修正（E ≤ 16），只用於 d = 2 的測試 / exhaustive table, d = 2 tests.
 """
 
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
+from collections import deque
 from dataclasses import dataclass
+from typing import TYPE_CHECKING
 
 import numpy as np
 from numpy.typing import NDArray
-from scipy.sparse import coo_matrix, csr_matrix
-from scipy.sparse.csgraph import connected_components, dijkstra
+from scipy.sparse import coo_matrix, csc_matrix
+from scipy.sparse.csgraph import connected_components
 
-from qcsope.kernels import kernel
-from qcsope.qec.blossom import min_weight_perfect_matching
 from qcsope.qec.graph import SyndromeGraph
 from qcsope.qec.latency import DecoderLatencyModel, mwpm_work
+
+if TYPE_CHECKING:
+    import pymatching
 
 __all__ = [
     "DecodeStats",
@@ -41,8 +43,6 @@ __all__ = [
     "decode_batch",
     "union_find_growth",
 ]
-
-_EPS_W = 1e-9
 
 
 @dataclass(frozen=True, slots=True)
@@ -164,6 +164,48 @@ def union_find_growth(
     return [{"full": np.flatnonzero(f).tolist(), "half": np.flatnonzero(h).tolist()} for f, h in frames]
 
 
+def _peel(graph: SyndromeGraph, full: NDArray[np.bool_], d: NDArray[np.bool_]) -> NDArray[np.bool_]:
+    """Peeling：在滿邊子圖的每個連通分量上建 BFS 生成樹（根 = 邊界頂點，否則編號最小的頂點；鄰邊依邊編號），
+    由葉往根，頂點有缺陷就翻轉往父節點的邊並把缺陷移到父節點。沒有缺陷的分量不需修正，直接略過。
+    Peeling: a BFS tree on each component of the full subgraph (rooted at the boundary vertex, else at the
+    lowest vertex; neighbours by edge index), leaves first: a defect flips the edge to its parent and moves
+    there. Components without a defect need no correction and are skipped."""
+    corr = np.zeros(graph.n_edges, dtype=bool)
+    adj: dict[int, list[tuple[int, int]]] = {}
+    on = np.flatnonzero(full)
+    for k, (u, v) in zip(on.tolist(), graph.edges[on].tolist(), strict=True):
+        adj.setdefault(u, []).append((k, v))
+        adj.setdefault(v, []).append((k, u))
+    defects = set(np.flatnonzero(d).tolist())
+    roots = sorted(adj)
+    if graph.has_boundary and graph.n_nodes in adj:
+        roots.insert(0, graph.n_nodes)
+    seen: set[int] = set()
+    for root in roots:
+        if not defects:
+            break
+        if root in seen:
+            continue
+        seen.add(root)
+        order: list[tuple[int, int, int]] = []  # (頂點 vertex, 往父節點的邊 edge, 父節點 parent)
+        queue = deque([root])
+        while queue:
+            u = queue.popleft()
+            for k, v in adj[u]:
+                if v not in seen:
+                    seen.add(v)
+                    order.append((v, k, u))
+                    queue.append(v)
+        for v, k, parent in reversed(order):
+            if v in defects:
+                corr[k] = True
+                defects.remove(v)
+                defects ^= {parent}
+        if graph.has_boundary:
+            defects.discard(graph.n_nodes)
+    return corr
+
+
 class UnionFindDecoder(Decoder):
     """Union-find 解碼器（erasure 優先 + peeling）/ union-find decoder with erasure-first peeling."""
 
@@ -188,42 +230,91 @@ class UnionFindDecoder(Decoder):
         touched[b[full]] = True
         touched |= d
         clusters = int(np.unique(lab[touched]).size)
-        # 上面的迴圈只計算延遲模型用的統計（成長步數、叢集數）；修正本身由 uf_decode kernel 從原始
-        # erasure 成長並 peeling（spec §8.6；C++ 或 NumPy 參考實作）/ the loop above only counts the
-        # statistics of the latency model; the correction itself comes from the uf_decode kernel, which
-        # grows from the raw erasures and peels (spec §8.6; C++ or the NumPy reference)
         self.last_stats = DecodeStats(steps, clusters, n_def)
-        bnd = np.zeros(nv, dtype=bool)
-        if graph.has_boundary:
-            bnd[graph.n_nodes] = True
-        return np.asarray(
-            kernel("uf_decode")(np.asarray(graph.edges, dtype=np.int64), er, d, bnd), dtype=bool
-        )
+        return _peel(graph, full, d)
+
+
+@dataclass(frozen=True, slots=True, eq=False)
+class _MatchingProblem:
+    """一個圖與一組權重的匹配問題 / the matching problem of one graph with one set of weights.
+
+    PyMatching 的圖是固定的，沒有逐 shot 的抹除參數，所以在每條邊 u–v（權重 w）中間放一個節點 x，兩段各重 w/2：
+    PyMatching's graph is fixed and takes no erasures per shot, so a node x splits every edge u–v of weight w into
+    two halves of weight w/2:
+
+    * 沒被抹除：x 沒有 defect，兩段都用（w）或都不用（0），與原來的邊相同 / not erased: x has no defect; both halves
+      are used (w) or neither (0), which is the original edge.
+    * 被抹除：x 有 defect，並翻轉 u 的 syndrome。x 恰好接上一段：接 u–x 表示不用這條邊，接 x–v 表示使用；兩者都花
+      w/2，所以使用它不多花權重 / erased: x has a defect and the syndrome of u is toggled. x uses exactly one half:
+      u–x leaves the edge out, x–v uses it. Both cost w/2, so using the edge adds no weight.
+
+    因此 x–v 這一段代表原邊；接到邊界的一段只有一端 / hence the half x–v stands for the edge; a half at the boundary
+    has one end only.
+
+    Attributes:
+        graph: 原圖 / the graph.
+        weights: float64[E] 建立時的權重（None = 全為 1）/ the weights it was built with (None = all 1).
+        matching: 節點為檢查節點與每條邊的 x，fault e 為原邊 e / its nodes are the checks and the x of every edge;
+            fault e is the original edge e.
+    """
+
+    graph: SyndromeGraph
+    weights: NDArray[np.float64] | None
+    matching: pymatching.Matching
+
+
+def _matching_problem(graph: SyndromeGraph, weights: NDArray[np.float64] | None) -> _MatchingProblem:
+    import pymatching  # 連帶載入 matplotlib，所以用到時才匯入 / loads matplotlib too, so only when needed
+
+    n, n_edges = graph.n_nodes, graph.n_edges
+    w = np.ones(n_edges) if weights is None else np.maximum(np.asarray(weights, dtype=float), 0.0)
+    if w.shape != (n_edges,) or not np.all(np.isfinite(w)):
+        raise ValueError("weights 須為每條邊一個有限值 / weights must hold one finite value per edge")
+    # 第 2e 欄是 u–x、第 2e + 1 欄是 x–v / column 2e is u–x, column 2e + 1 is x–v
+    half = np.arange(2 * n_edges)
+    end = graph.edges.ravel()
+    inner = end < n
+    rows = np.concatenate([end[inner], n + half // 2])
+    columns = np.concatenate([half[inner], half])
+    checks = csc_matrix(
+        (np.ones(rows.size, dtype=np.uint8), (rows, columns)), shape=(n + n_edges, 2 * n_edges)
+    )
+    faults = csc_matrix(
+        (np.ones(n_edges, dtype=np.uint8), (half[:n_edges], half[1::2])), shape=(n_edges, 2 * n_edges)
+    )
+    matching = pymatching.Matching(checks, weights=np.repeat(w / 2, 2), faults_matrix=faults)
+    kept = None if weights is None else np.array(weights, dtype=np.float64)
+    return _MatchingProblem(graph, kept, matching)
 
 
 class MWPMDecoder(Decoder):
-    """最小權重完美匹配解碼器 / minimum-weight perfect-matching decoder."""
+    """最小權重完美匹配解碼器 / minimum-weight perfect-matching decoder.
+
+    PyMatching 以整數權重求解，解析度為最大權重的 2⁻²⁴；總權重差在此以內的匹配視為等價，任一組都可能被選中。
+    PyMatching solves with integer weights of resolution 2⁻²⁴ times the largest weight; matchings whose total
+    weights differ by less count as equal and either may be returned.
+    """
 
     name = "mwpm"
     algorithm = "mwpm"
+    #: 保留的匹配問題數：記憶實驗輪流解 primal 與 dual / problems kept: primal and dual take turns
+    max_problems = 4
 
-    def _matrices(
-        self, graph: SyndromeGraph, w: NDArray[np.float64]
-    ) -> tuple[csr_matrix, dict[tuple[int, int], int]]:
-        nv = graph.n_vertices
-        e = graph.edges
-        order = np.argsort(w, kind="stable")
-        pair = np.minimum(e[:, 0], e[:, 1]) * nv + np.maximum(e[:, 0], e[:, 1])
-        _, first = np.unique(pair[order], return_index=True)
-        sel = order[first]
-        sel = sel[e[sel, 0] != e[sel, 1]]
-        m = csr_matrix((w[sel], (e[sel, 0], e[sel, 1])), shape=(nv, nv))
-        ids = {}
-        for k in sel:
-            u, v = int(e[k, 0]), int(e[k, 1])
-            ids[(u, v)] = int(k)
-            ids[(v, u)] = int(k)
-        return m, ids
+    def __init__(self) -> None:
+        super().__init__()
+        self._problems: list[_MatchingProblem] = []
+
+    def _problem(self, graph: SyndromeGraph, weights: NDArray[np.float64] | None) -> _MatchingProblem:
+        for p in self._problems:
+            if p.graph is graph and (
+                p.weights is None
+                if weights is None
+                else p.weights is not None and np.array_equal(p.weights, weights)
+            ):
+                return p
+        new = _matching_problem(graph, weights)
+        self._problems = [new, *self._problems[: self.max_problems - 1]]
+        return new
 
     def decode(
         self,
@@ -232,48 +323,26 @@ class MWPMDecoder(Decoder):
         erased: NDArray[np.bool_] | None = None,
         weights: NDArray[np.float64] | None = None,
     ) -> NDArray[np.bool_]:
-        corr = np.zeros(graph.n_edges, dtype=bool)
-        defects = np.flatnonzero(np.asarray(syndrome, dtype=bool))
-        k = int(defects.size)
+        """見 :meth:`Decoder.decode` / see :meth:`Decoder.decode`.
+
+        Raises:
+            ValueError: 某個不含邊界的連通分量有奇數個 defect，沒有修正存在 / a component without a
+                boundary holds an odd number of defects, so no correction exists.
+        """
+        syn = np.asarray(syndrome, dtype=bool)
+        k = int(np.count_nonzero(syn))
         self.last_stats = DecodeStats(0, k, k, mwpm_work(k, graph.n_vertices, graph.n_edges))
         if k == 0:
-            return corr
-        w = np.ones(graph.n_edges) if weights is None else np.asarray(weights, dtype=np.float64).copy()
-        w = np.maximum(w, _EPS_W)
-        if erased is not None:
-            w[np.asarray(erased, dtype=bool)] = _EPS_W
-        m, ids = self._matrices(graph, w)
-        dist, pred = dijkstra(m, directed=False, indices=defects, return_predecessors=True)
-        medges: list[tuple[int, int, float]] = []
-        bd = dist[:, graph.n_nodes] if graph.has_boundary else None
-        for i in range(k):
-            for j in range(i + 1, k):
-                dij = float(dist[i, defects[j]])
-                if not np.isfinite(dij):
-                    continue
-                if bd is not None and dij > float(bd[i]) + float(bd[j]):
-                    continue  # 兩者都接邊界不會更差 / matching both to the boundary is no worse
-                medges.append((i, j, dij))
-        n_match = k
-        if bd is not None:
-            n_match = 2 * k
-            for i in range(k):
-                if np.isfinite(bd[i]):
-                    medges.append((i, k + i, float(bd[i])))
-                for j in range(i + 1, k):
-                    medges.append((k + i, k + j, 0.0))
-        mate = min_weight_perfect_matching(n_match, medges)
-        for i in range(k):
-            j = mate[i]
-            if j < i and j < k:
-                continue
-            target = defects[j] if j < k else graph.n_nodes
-            v = int(target)
-            while v != int(defects[i]):
-                p = int(pred[i, v])
-                corr[ids[(p, v)]] ^= True
-                v = p
-        return corr
+            return np.zeros(graph.n_edges, dtype=bool)
+        er = np.zeros(graph.n_edges, dtype=bool) if erased is None else np.asarray(erased, dtype=bool)
+        toggled = np.bincount(graph.edges[er, 0], minlength=graph.n_vertices)[: graph.n_nodes] % 2
+        try:
+            used = self._problem(graph, weights).matching.decode(np.concatenate([syn ^ toggled, er]))
+        except ValueError as exc:
+            if "perfect matching" not in str(exc):
+                raise
+            raise ValueError("圖沒有完美匹配 / the graph has no perfect matching for this syndrome") from exc
+        return np.asarray(used, dtype=bool)
 
 
 class LookupDecoder(Decoder):

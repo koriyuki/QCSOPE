@@ -109,24 +109,3 @@ def test_spec_eng_013_t2_noise_uses_frame_inject(monkeypatch: pytest.MonkeyPatch
     assert abs(sim.erased_mask(np.array([2]))[0].mean() - 0.25) < 4 * np.sqrt(0.25 * 0.75 / 4000)
     # 不存在的 shot 位元保持 0 / padding bits stay 0
     assert not (sim.fx & ~sim._valid).any()
-
-
-def test_spec_eng_013_uf_decoder_correction_comes_from_kernel(monkeypatch: pytest.MonkeyPatch) -> None:
-    import qcsope.qec.decoders as dec
-    from qcsope.qec import planar_code_graph
-
-    calls = _spy(monkeypatch, dec)
-    g = planar_code_graph(5)
-    rng = np.random.default_rng(2)
-    for _ in range(20):
-        flips = rng.random(g.n_edges) < 0.04
-        erased = rng.random(g.n_edges) < 0.05
-        flips |= erased & (rng.random(g.n_edges) < 0.5)
-        syn = g.syndrome(flips[None, :])[0]
-        if not syn.any():
-            continue
-        d = dec.UnionFindDecoder()
-        corr = d.decode(g, syn, erased)
-        assert np.array_equal(g.syndrome((flips ^ corr)[None, :])[0], np.zeros_like(syn))
-        assert d.last_stats.growth_steps >= 0
-    assert calls["uf_decode"] >= 1
