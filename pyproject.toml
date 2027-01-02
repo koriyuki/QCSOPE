@@ -32,13 +32,15 @@ dependencies = [
     "stim>=1.16",
     # OpenQASM 3 解析器（spec §19.2、§23.6）/ the OpenQASM 3 parser (spec §19.2, §23.6)
     "openqasm3[parser]>=1.0.2",
+    # 主方程式（spec §8.2、§23.6），用到時才載入 / master equations (spec §8.2, §23.6), loaded on first use
+    "qutip>=5.0.3",
 ]
 
 [project.optional-dependencies]
 # opentelemetry-api 1.46.0 改了 get_logger 的簽章，fastapi 0.165 的 ASGI telemetry 呼叫失敗（TypeError）
 # opentelemetry-api 1.46.0 changed get_logger's signature and breaks fastapi 0.165's ASGI telemetry
 dashboard = ["fastapi>=0.110", "uvicorn>=0.29", "opentelemetry-api<1.46"]
-reference = ["qutip>=5.0", "networkx>=3.2", "fusion-blossom>=0.2.13"]
+reference = ["networkx>=3.2", "fusion-blossom>=0.2.13"]
 # 晶片版圖 GDS 匯出入（spec §12.6.3）/ chip-layout GDS import and export (spec §12.6.3)
 layout = ["gdstk>=0.9.50"]
 cad = ["cascadio>=0.1.1"]
@@ -149,7 +151,7 @@ files = ["qcsope"]
 
 [[tool.mypy.overrides]]
 # 沒有型別資訊 / ships no type information
-module = ["pymatching", "stim"]
+module = ["pymatching", "stim", "qutip.*"]
 ignore_missing_imports = true
 
 # ---------------------------------------------------------------- coverage

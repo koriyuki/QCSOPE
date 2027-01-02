@@ -26,7 +26,6 @@ KERNELS: dict[str, Callable[..., Any]] = {
     "sv_apply_1q": lambda psi, q, k: _kernels.sv_apply_1q(psi, int(q), k),
     "sv_apply_2q": lambda psi, q0, q1, k: _kernels.sv_apply_2q(psi, int(q0), int(q1), k),
     "sv_measure_project": _sv_measure_project,
-    "lindblad_rhs": _kernels.lindblad_rhs,
     "permanent_glynn_batch": lambda a, chunk=16384: _kernels.permanent_glynn_batch(a),
     "permanent_ryser": lambda a: complex(_kernels.permanent_ryser(a)),
     "sellmeier_n": _kernels.sellmeier_n,

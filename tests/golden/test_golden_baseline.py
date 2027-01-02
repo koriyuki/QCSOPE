@@ -30,6 +30,7 @@ DELETED_VECTORS = {
     "tableau_h",
     "tableau_s",
     "tableau_cz",
+    "lindblad_rhs",
 }
 #: 記憶實驗：Stim 的亂數不同，且隨平台而異，所以以統計比對（規則 3）/ memory experiments: Stim draws other random
 #: numbers, and different ones on every platform, so the comparison is statistical (rule 3)

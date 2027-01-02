@@ -22,7 +22,7 @@ ADAPTERS: dict[str, frozenset[str]] = {
         }
     ),
     "openqasm3": frozenset({"qcsope.frontend.qasm3"}),
-    "qutip": frozenset(),
+    "qutip": frozenset({"qcsope.engines.lindblad"}),
     "fusion_blossom": frozenset(),
 }
 

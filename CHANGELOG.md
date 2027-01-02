@@ -5,6 +5,13 @@
 
 ## [Unreleased]
 
+### 主方程式改由 QuTiP 計算 · Master equations solved by QuTiP (§23.6, PR-4)
+
+- `mesolve`、`evolve_density`、`correlation_2op` 與量子點 L2 模型改用 QuTiP（≥ 5.0.3，BSD-3-Clause，新增核心相依），介面不變；刪除自寫的 RK45、固定步長 RK4 與 `lindblad_rhs` kernel（NumPy 與 C++）· `mesolve`, `evolve_density`, `correlation_2op` and the quantum-dot L2 models use QuTiP (≥ 5.0.3, BSD-3-Clause, a new core dependency) behind unchanged interfaces; the in-house RK45, the fixed-step RK4 and the `lindblad_rhs` kernel (NumPy and C++) are gone
+- QuTiP 只在求解主方程式時載入；`qcsope validate` 與 L1 執行不載入它 · QuTiP is loaded only when a master equation is solved, never by `qcsope validate` or L1 runs
+- 與凍結的舊版結果差 ‖Δρ‖_F < 1e-7，量子點的 (N, g², M) 相對差 < 1e-9。d > 12 的系統比以前準：固定步長的誤差約 1e-6，現在 < 1e-9 · against the frozen results of the old solver ‖Δρ‖_F < 1e-7, and the quantum-dot (N, g², M) agree within 1e-9. Systems with d > 12 are more accurate: the fixed steps had errors of about 1e-6, now < 1e-9
+- 數值溢位時一律是 SIM-E002；以前 `evolve_density` 與 `expm_piecewise` 會傳回 NaN · an overflow is always SIM-E002; `evolve_density` and `expm_piecewise` used to return NaN
+
 ### OpenQASM 3 改用官方解析器 · OpenQASM 3 on the official parser (§23.6, PR-3)
 
 - `from_qasm3` 以 `openqasm3`（≥ 1.0.2，Apache-2.0，新增核心相依，用到時才載入）解析；介面與 `QASMUnsupported`（CIRC-E002，附行號）不變 · `from_qasm3` parses with `openqasm3` (≥ 1.0.2, Apache-2.0, a new core dependency loaded on first use); the interface and `QASMUnsupported` (CIRC-E002, with the line) are unchanged

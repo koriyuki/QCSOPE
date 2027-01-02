@@ -12,7 +12,6 @@ and a future Mojo port are verified against the same conformance vectors. Specs:
 from collections.abc import Callable
 from typing import Any
 
-from qcsope.kernels.lindblad import lindblad_rhs
 from qcsope.kernels.optics import dilate_lossy, fock_amplitudes, sellmeier_n
 from qcsope.kernels.permanent import permanent_glynn, permanent_glynn_batch, permanent_ryser
 from qcsope.kernels.registry import (
@@ -35,7 +34,6 @@ NUMPY_KERNELS: dict[str, Callable[..., Any]] = {
     "sv_apply_1q": sv_apply_1q,
     "sv_apply_2q": sv_apply_2q,
     "sv_measure_project": sv_measure_project,
-    "lindblad_rhs": lindblad_rhs,
     "sellmeier_n": sellmeier_n,
     "dilate_lossy": dilate_lossy,
     "fock_amplitudes": fock_amplitudes,
@@ -54,7 +52,6 @@ __all__ = [
     "fock_amplitudes",
     "get_kernel",
     "kernel",
-    "lindblad_rhs",
     "permanent_glynn",
     "permanent_glynn_batch",
     "permanent_ryser",

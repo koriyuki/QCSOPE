@@ -15,7 +15,6 @@ from qcsope.kernels import (
     available_backends,
     default_registry,
     get_kernel,
-    lindblad_rhs,
     permanent_ryser,
     sv_apply_1q,
     sv_apply_2q,
@@ -70,23 +69,6 @@ def test_cp16_sv_measure_project(backend: str) -> None:
     out, p = f(bell, 1, np.array([[1, 1], [0, 0]], dtype=np.complex128) / math.sqrt(2))  # X = + on qubit 1
     assert math.isclose(p, 0.5, abs_tol=1e-15)
     assert np.allclose(out, np.array([1, 1]) / math.sqrt(2))
-
-
-@pytest.mark.parametrize("backend", BACKENDS)
-def test_cp16_lindblad_rhs_matches_superoperator(backend: str) -> None:
-    from qcsope.engines.lindblad import liouvillian
-
-    f = get_kernel("lindblad_rhs", backend)  # type: ignore[arg-type]
-    rng = np.random.default_rng(6)
-    d = 4
-    h = _crand(rng, d, d)
-    h = h + h.conj().T
-    ls = _crand(rng, 2, d, d)
-    rho = _crand(rng, d, d)
-    rho = rho @ rho.conj().T
-    vec = liouvillian(h, list(ls)) @ rho.reshape(-1, order="F")
-    assert np.allclose(np.asarray(f(rho, h, ls)), vec.reshape(d, d, order="F"), atol=1e-10)
-    assert np.allclose(lindblad_rhs(rho, h, np.zeros((0, d, d))), -1j * (h @ rho - rho @ h))
 
 
 @pytest.mark.parametrize("backend", BACKENDS)

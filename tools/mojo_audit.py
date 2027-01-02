@@ -77,7 +77,6 @@ EDGE_SIZES: dict[str, tuple[int, int, frozenset[int], int]] = {
     "sv_apply_1q": (0, 0, frozenset({2}), 2**16),
     "sv_apply_2q": (0, 0, frozenset({4}), 2**16),
     "sv_measure_project": (0, 0, frozenset({2}), 2**16),
-    "lindblad_rhs": (0, 0, frozenset({1}), 16),
     "sellmeier_n": (0, 0, frozenset({0, 1}), 1000),
     "dilate_lossy": (0, 0, frozenset({0, 1}), 64),
     "fock_amplitudes": (0, 0, frozenset({0, 1}), 64),
