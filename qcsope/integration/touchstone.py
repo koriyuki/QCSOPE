@@ -1,6 +1,6 @@
-"""Touchstone（``.sNp``、``.ts``）S 參數檔的讀取與匯出，建立在 scikit-rf 上（spec §23.6 PR-7）。
+"""Touchstone（``.sNp``、``.ts``）S 參數檔的讀取與匯出，建立在 scikit-rf 上（spec §7.18）。
 
-Reading and writing Touchstone S-parameter files (``.sNp``, ``.ts``), built on scikit-rf (spec §23.6 PR-7).
+Reading and writing Touchstone S-parameter files (``.sNp``, ``.ts``), built on scikit-rf (spec §7.18).
 
 讀檔由 :mod:`qcsope.hardware.s_parameters` 在載入裝置時呼叫；:func:`export_s_parameters` 把任何線性光學元件的模型寫成
 檔案，可以交給其他軟體，也用來核對匯入器。scikit-rf 是選配套件（``pip install qcsope[photonics]``），只有讀寫檔案時

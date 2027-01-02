@@ -1,4 +1,4 @@
-"""由 S 參數檔描述的光子元件（spec §23.6 PR-7）/ photonic components described by an S-parameter file.
+"""由 S 參數檔描述的光子元件（spec §7.18）/ photonic components described by an S-parameter file.
 
 QHDL 的 ``s_parameters`` 讓波導、定向耦合器、MZI 與 ``photonic_subcircuit`` 直接使用模擬軟體或網路分析儀匯出的矩陣。
 解析模型（:mod:`qcsope.physics.em.waveguide`、:mod:`~qcsope.physics.em.coupler`、:mod:`~.mzi`）不變；

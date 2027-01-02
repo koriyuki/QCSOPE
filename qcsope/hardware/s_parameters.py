@@ -1,6 +1,6 @@
-"""S 參數檔：QHDL 欄位 ``s_parameters`` 的內容（spec §23.6 PR-7）。
+"""S 參數檔：QHDL 欄位 ``s_parameters`` 的內容（spec §7.18）。
 
-S-parameter files: the content of the QHDL field ``s_parameters`` (spec §23.6 PR-7).
+S-parameter files: the content of the QHDL field ``s_parameters`` (spec §7.18).
 
 元件可以直接使用光學模擬軟體（Lumerical、Tidy3D、Femwell…）或網路分析儀匯出的 Touchstone 檔::
 

@@ -244,7 +244,7 @@ QHDL hardware description: parsing, validation, five-layer state resolution (spe
 - `qcsope.hardware.overlays` — 狀態層 overlay 檔（spec §6.1、§6.3）：``*.fab.yaml``、``*.instance.yaml``、``*.cal.yaml``。
 - `qcsope.hardware.qhdl_parser` — QHDL 載入與驗證（spec §6.1、§6.6）。
 - `qcsope.hardware.registry` — 元件型別註冊表（spec §6.4）。以明確字典實作；plugin 於邊界登錄（spec §5.5、§23.5）。
-- `qcsope.hardware.s_parameters` — S 參數檔：QHDL 欄位 ``s_parameters`` 的內容（spec §23.6 PR-7）。
+- `qcsope.hardware.s_parameters` — S 參數檔：QHDL 欄位 ``s_parameters`` 的內容（spec §7.18）。
 - `qcsope.hardware.thermal` — 晶片熱串擾網路的資料（spec §7.4）：由 QHDL ``thermal`` 區塊與加熱功率求鄰近相移器的溫升。
 - `qcsope.hardware.yamlio` — QHDL 的 YAML 讀取：YAML 1.2 數字與布林規則、不接受重複 key 的 safe loader。
 
@@ -309,7 +309,7 @@ Real-hardware integration layer (spec §12.6, CP17-CP19).
 - `qcsope.integration.readiness` — 資料包的檢查、待補清單與範本（``qcsope data check``、``qcsope data init``）。
 - `qcsope.integration.reference` — 只有外部資料才能做的驗證（``qcsope data verify``）/ checks that only external data make possible.
 - `qcsope.integration.suggest` — 零件替換建議（spec §12.6.2 ``suggest_parts``）：以 §17 的敏感度預測換零件後的效果。
-- `qcsope.integration.touchstone` — Touchstone（``.sNp``、``.ts``）S 參數檔的讀取與匯出，建立在 scikit-rf 上（spec §23.6 PR-7）。
+- `qcsope.integration.touchstone` — Touchstone（``.sNp``、``.ts``）S 參數檔的讀取與匯出，建立在 scikit-rf 上（spec §7.18）。
 - `qcsope.integration.twin` — 由量測資料建立數位分身（spec §12.6.5）/ a digital twin from measurement data (spec §12.6.5).
 
 ## `qcsope.integration.closed_loop`

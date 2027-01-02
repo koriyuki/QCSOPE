@@ -213,11 +213,13 @@ def union_find_growth(
 ) -> list[dict[str, list[int]]]:
     """union-find 解碼的叢集成長逐輪快照（儀表板 QEC 頁的成長動畫，spec §20.2）：第 0 幀為 erasure，
     之後每輪一幀；``full`` 為已長滿的邊、``half`` 為長了一半的邊。與 :class:`UnionFindDecoder` 用同一個
-    成長迴圈，所以幀數 − 1 = ``growth_steps``。
+    成長迴圈，所以幀數 − 1 = ``growth_steps``。只供動畫與教學，不是高速解碼核：大量 shot 用
+    :meth:`MWPMDecoder.decode_shots`。
     Round-by-round snapshots of union-find cluster growth (the QEC page's growth animation, §20.2):
     frame 0 holds the erasures, then one frame per round; ``full`` are fully grown edges, ``half``
     half-grown ones. The same growth loop as :class:`UnionFindDecoder`, so frames − 1 =
-    ``growth_steps``."""
+    ``growth_steps``. For the animation and for teaching only, not a fast decoding kernel: many shots go
+    to :meth:`MWPMDecoder.decode_shots`."""
     d = _vertex_syndrome(graph, syndrome)
     er = np.zeros(graph.n_edges, dtype=bool) if erased is None else np.asarray(erased, dtype=bool)
     frames: list[tuple[NDArray[np.bool_], NDArray[np.bool_]]] = []
